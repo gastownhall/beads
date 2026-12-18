@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1041,5 +1042,31 @@ func TestAssembleImportResultDedupesRetiredRowsAndDropsTheirUpdates(t *testing.T
 	}
 	if !slices.Equal(result.ImportedIDs, []string{"bd-kept", "bd-new"}) || result.Created != 2 {
 		t.Errorf("Created = %d, ImportedIDs = %v; want 2, [bd-kept bd-new]", result.Created, result.ImportedIDs)
+	}
+}
+
+// Metadata compares as a JSON value: the stored rendering differs by backend
+// and route (Dolt/Postgres re-render a JSON column; the http server
+// json.Marshals it, compacted and HTML-escaped), and a byte comparison made
+// the same document a "change" on one route and not another (bts-xpw.3.9.8).
+func TestImportMetadataEqualComparesJSONValues(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{``, ``, true},
+		{`{"a":1}`, `{"a": 1}`, true},
+		{`{"b":"<x>","a":[1,2]}`, `{"a":[1,2],"b":"<x>"}`, true},
+		{`{"b":"\u003cx\u003e"}`, `{"b": "<x>"}`, true},
+		{`{"n":12345678901234567890}`, `{"n": 12345678901234567890}`, true},
+		{`{"n":12345678901234567890}`, `{"n":12345678901234567891}`, false},
+		{`{"a":1}`, `{"a":2}`, false},
+		{`{"a":1}`, ``, false},
+		{`not json`, `not json`, true},
+		{`not json`, `{"a":1}`, false},
+	} {
+		if got := importMetadataEqual(json.RawMessage(tc.a), json.RawMessage(tc.b)); got != tc.want {
+			t.Errorf("importMetadataEqual(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

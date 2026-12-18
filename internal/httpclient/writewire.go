@@ -92,6 +92,12 @@ type WriteWire interface {
 	// them.
 	ApplyBatch(ctx context.Context, body wire.ApplyBatchRequest) (*apigen.ApplyBatchResponse, error)
 
+	// ImportIssues upserts interchange rows as one transaction: bd import's
+	// write half. A refused row travels in the problem document's item_*
+	// members and the role rebuilds *issueops.ImportRowError from them
+	// (importer.go).
+	ImportIssues(ctx context.Context, body apigen.ImportIssuesRequest) (*apigen.ImportIssuesResponse, error)
+
 	// BatchCloseIssues closes a set of issues as one act. Its response carries
 	// per-item outcomes inside a 200, which the BatchCloser role walks; the top
 	// level classifies through the shared problem mapper like every other write.

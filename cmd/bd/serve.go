@@ -786,10 +786,12 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"batch applier", func() (err error) { roles.batchApplier, err = src.BatchApplier(); return }},
 		{"importer", func() (err error) {
 			roles.importer, err = src.Importer()
-			// A backend with no import role (the http client, until `bd
-			// import` over HTTP lands) does not stop the server: everything
-			// else it serves is unaffected, and an import answers the
-			// backend's own refusal.
+			// A backend with no import role does not stop the server:
+			// everything else it serves is unaffected, and an import answers
+			// the backend's own refusal. The http client has one now (it
+			// relays to its upstream's importIssues, refused before the dial
+			// when the upstream does not advertise issues.import), so bd serve
+			// over an http workspace binds it like every other relayed role.
 			var unsupported *storage.ErrUnsupported
 			if errors.As(err, &unsupported) {
 				roles.importer, err = serveRefusingImporter{err: err}, nil

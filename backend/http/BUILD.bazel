@@ -43,6 +43,7 @@ go_test(
         "e2e_export_test.go",
         "e2e_gates_test.go",
         "e2e_heartbeat_test.go",
+        "e2e_import_test.go",
         "e2e_link_test.go",
         "e2e_list_filters_test.go",
         "e2e_list_page_edges_test.go",

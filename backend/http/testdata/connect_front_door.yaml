@@ -1222,11 +1222,13 @@ commands:
   - command: bd import
     cases:
       - id: import
-        class: refuses
+        class: works
         native_fix: [B12]
+        fresh: true
+        note: 'fresh: the import writes e2e-nimport, and the part''s import-dry-run must still see it as new; source is each side''s own copy of import.jsonl'
         args: [import, '{file:import.jsonl}', '--json']
-        exit: 1
-        words: 'operation "CreateIssuesWithFullOptions" not supported by the http backend'
+        ignore_fields: [source]
+        verify: [[show, e2e-nimport, '--json']]
       - id: import-dry-run
         class: works
         native_fix: [B15]

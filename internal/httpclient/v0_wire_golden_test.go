@@ -691,14 +691,9 @@ func v0WireUnifiedDiff(name, want, got string) string {
 
 // v0WireCensusWaivers names an Op constant or a literal site no row can drive,
 // with the reason. Shrink-only: v0WireCensusWaiverCeiling is its size today.
-var v0WireCensusWaivers = map[string]string{
-	// Classified ahead of its client role so the capability table matches the
-	// server's route table; `bd import` over HTTP adds the client importer that
-	// sends it, with its row, and deletes this waiver (ceiling back to 0).
-	"OpImportIssues": "bd serve publishes importIssues; no client role sends it yet",
-}
+var v0WireCensusWaivers = map[string]string{}
 
-const v0WireCensusWaiverCeiling = 1
+const v0WireCensusWaiverCeiling = 0
 
 func v0WireCensus(sites map[string]*v0WireSite, ops map[string]string, waivers map[string]string, results []v0WireResult) []string {
 	var problems []string

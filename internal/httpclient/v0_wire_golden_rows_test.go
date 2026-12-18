@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 	"github.com/steveyegge/beads/memoryops"
@@ -70,6 +71,7 @@ var v0WireAnswers = map[string]string{
 	"batchCreateIssues":       `{"items":[` + v0WireIssue + `]}`,
 	"batchCloseIssues":        `{"outcomes":[{"issue_id":"bd-1","issue":` + v0WireIssue + `}]}`,
 	"applyBatch":              `{"items":[{"kind":"create","issue_id":"bd-1","changed":true,"revision":"1"}],"keys":{"k1":"bd-1"}}`,
+	"importIssues":            `{"applied":1,"ids":["bd-1"],"stale_rejected_ids":[],"skipped_dependencies":[],"dry_run":false}`,
 	"rememberMemory":          `{"key":"golden-key","value":"remember me","replaced":false}`,
 	"getMemory":               `{"key":"golden-key","value":"remember me"}`,
 	"forgetMemory":            `{"key":"golden-key","value":"remember me"}`,
@@ -380,6 +382,17 @@ func v0WireRows() []v0WireRow {
 			_, err := b.ApplyBatch(c.ctx, issueops.ApplyBatchRequest{Actor: v0WireActor, Items: []issueops.ApplyItem{{
 				Kind: issueops.ItemCreate, Create: &issueops.CreateItem{Key: "k1", Issue: &issueops.Issue{Title: "golden", Priority: 2}},
 			}}})
+			return err
+		}},
+
+		{name: "importIssues", call: func(c v0WireCall) error {
+			im := v0WireMust(c.store.Importer())
+			// bd import keys every chunk, so the golden pins the header too.
+			ctx := wire.WithIdempotencyKey(c.ctx, "golden-invocation:rows:1")
+			_, err := im.ImportBatch(ctx, issueops.ImportBatchRequest{
+				Actor: v0WireActor, Source: "golden.jsonl", SkipPrefixValidation: true,
+				Issues: []*types.Issue{{ID: "bd-1", Title: "golden", Priority: 2, Status: types.StatusOpen, IssueType: types.TypeTask}},
+			})
 			return err
 		}},
 

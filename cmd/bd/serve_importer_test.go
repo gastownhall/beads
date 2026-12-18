@@ -10,7 +10,8 @@ import (
 )
 
 // serveNoImporterSource is a role source whose backend has no import role:
-// the http client today, whose Importer() is the generated unsupported stub.
+// its Importer() answers the typed unsupported refusal, as a backend's
+// generated stub does.
 type serveNoImporterSource struct{ *serveRolesStore }
 
 func (serveNoImporterSource) Importer() (issueops.Importer, error) {

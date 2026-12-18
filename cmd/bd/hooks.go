@@ -2483,6 +2483,10 @@ func importJSONLForSync(reason string) {
 	if beadsDir == "" {
 		return
 	}
+	if server, ok := httpWorkspaceServer(beadsDir); ok {
+		debug.Logf("%s: skipping JSONL import because this workspace is served over HTTP by %s\n", reason, server)
+		return
+	}
 
 	fullPath := syncImportJSONLPath(hookJSONLDir(beadsDir))
 
