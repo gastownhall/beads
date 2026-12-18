@@ -95,13 +95,15 @@ const connectedBackend = "http"
 
 // workspaceIsConnected reports whether the current workspace is connected to
 // a Beads server: its metadata.json selects the http backend, so it has no
-// local Dolt database for the instructions to describe.
+// local Dolt database for the instructions to describe. Detection is
+// read-only (LoadForDiscovery): bd setup must not migrate or rewrite a
+// legacy config.json just to pick its wording.
 func workspaceIsConnected() bool {
 	beadsDir := beads.FindBeadsDir()
 	if beadsDir == "" {
 		return false
 	}
-	cfg, err := configfile.Load(beadsDir)
+	cfg, err := configfile.LoadForDiscovery(beadsDir)
 	return err == nil && cfg != nil && cfg.Backend == connectedBackend
 }
 
