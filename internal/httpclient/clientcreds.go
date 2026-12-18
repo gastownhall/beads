@@ -667,6 +667,9 @@ func (clientCredentialsMethod) Describe(req SectionRequest) MethodStatus {
 	if req.Section.Keys["token_cache"] == CacheDisk {
 		st.Cache.Detail = "token_cache = disk is configured, but " + st.Cache.Detail
 	}
+	// The source is checked here; the content only when it is used, since
+	// status never reads the secret.
+	add("client_secret_content", "checked on use")
 	st.Err = cfg.checkSecretSource()
 	return st
 }

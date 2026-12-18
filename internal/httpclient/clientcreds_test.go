@@ -1429,6 +1429,7 @@ func TestClientCredentialsStatusDescribesTheSection(t *testing.T) {
 		"audience":                   "beads",
 		"resource":                   "https://api.example.com/",
 		"token_endpoint_auth_method": "client_secret_post",
+		"client_secret_content":      "checked on use",
 	} {
 		if got[name] != want {
 			t.Errorf("detail %s = %q, want %q", name, got[name], want)
@@ -1504,5 +1505,43 @@ func TestClientCredentialsSourceSlug(t *testing.T) {
 	p.mu.Unlock()
 	if src != clientCredentialsSourceName || !isMethodSource(src) {
 		t.Errorf("source = %q, want %q", src, clientCredentialsSourceName)
+	}
+}
+
+// A 401 on one configuration's token leaves another configuration's cached
+// token alone (compare and invalidate by value, not "drop everything").
+func TestClientCredentials401LeavesOtherConfigurationsCached(t *testing.T) {
+	a := newDataServer(t, ccTokenPre+"1")
+	fa := newCCFixture(t, a,
+		"method = client_credentials",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+		"scope = a")
+	// A second section, same file, other server and scope, same token endpoint.
+	b := newDataServer(t)
+	body := "[" + fa.section + "]\nmethod = client_credentials\ntoken_endpoint = " + fa.as.endpoint() +
+		"\nclient_id = " + ccClientID + "\nclient_secret_file = " + writeSecretFile(t, ccSecret, 0o600) + "\nscope = a\n" +
+		"[" + b.sectionFor(t) + "]\nmethod = client_credentials\ntoken_endpoint = " + fa.as.endpoint() +
+		"\nclient_id = " + ccClientID + "\nclient_secret_file = " + writeSecretFile(t, ccSecret, 0o600) + "\nscope = b\n"
+	writeSection(t, body)
+	if _, err := authorizeTo(t, NewBearerProvider(mustParseURL(t, a.srv.URL)), a.srv.URL+"/"); err != nil { // t1 for A
+		t.Fatal(err)
+	}
+	if _, err := authorizeTo(t, NewBearerProvider(mustParseURL(t, b.srv.URL)), b.srv.URL+"/"); err != nil { // t2 for B
+		t.Fatal(err)
+	}
+	before := fa.as.mints.Load()
+	// A's server refuses t1: one re-mint, for A only.
+	if err := fa.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{}); err != nil {
+		t.Fatalf("A: %v", err)
+	}
+	// B, through a fresh provider, still finds t2 in the process cache.
+	got, err := authorizeTo(t, NewBearerProvider(mustParseURL(t, b.srv.URL)), b.srv.URL+"/")
+	if err != nil || got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("B = %s, %v; want its cached t2", redact(got), err)
+	}
+	if n := fa.as.mints.Load() - before; n != 1 {
+		t.Errorf("a 401 on A's token caused %d mints, want 1 (B's cached token was dropped too)", n)
 	}
 }

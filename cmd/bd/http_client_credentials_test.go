@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,7 +134,13 @@ func TestHTTPWorkspaceClientCredentialsEndToEnd(t *testing.T) {
 	if mints.Load() == 0 {
 		t.Fatal("bd connect succeeded without minting a token")
 	}
-	id := c.create(t, bd, "minted with client credentials")
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(run("create", "minted with client credentials", "--type", "task", "--json"))), &created); err != nil || created.ID == "" {
+		t.Fatalf("parse create: %v", err)
+	}
+	id := created.ID
 	out := run("list", "--json")
 	if !strings.Contains(out, id) {
 		t.Errorf("bd list does not show %s:\n%s", id, out)
