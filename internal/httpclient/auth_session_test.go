@@ -244,3 +244,34 @@ func helperCallRecords(t *testing.T, dir string) []map[string]any {
 	}
 	return out
 }
+
+// Logout reads no secret, so it works with the secret file gone (the usual
+// state after a rotation that removed the old file) or unsafe; login fails
+// on it.
+func TestAuthLogoutClientCredentialsWithoutTheSecretFile(t *testing.T) {
+	f := newCCFixture(t, nil)
+	mustAuthorize(t, f)
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "client_secret_file = "); ok {
+			if err := os.Remove(v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	base := mustParseURL(t, f.data.srv.URL)
+	if _, err := AuthLogin(context.Background(), base); err == nil {
+		t.Fatal("login without the secret file succeeded")
+	}
+	rep, err := AuthLogout(context.Background(), base)
+	noSessionCanary(t, "logout", rep, err)
+	if err != nil || rep.Outcome != OutcomeLoggedOut || rep.Removed != 1 {
+		t.Fatalf("AuthLogout = %+v, %v", rep, err)
+	}
+	if n := len(ccEntries(t, f)); n != 0 {
+		t.Fatalf("entries left = %d", n)
+	}
+}

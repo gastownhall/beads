@@ -138,9 +138,10 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 	if file == nil || file.State == StateNotFound || file.State == StateNoCredential {
 		return rep, fmt.Errorf("%s: %w", st.Origin, ErrNoCredentialSection)
 	}
-	if file.State == StateError {
-		return rep, fmt.Errorf("%s", file.Error)
-	}
+	// A broken rung (StateError) is not refused here: the read and the plan
+	// below report a broken file or section, and the method reports its own
+	// configuration error, except where the verb does not need what is
+	// broken (a client_credentials logout reads no secret).
 
 	src := newCredentialsFileTokenSource(base, nil)
 	sec, err := configfile.ReadCredentialsSection(src.Host, src.Port)
