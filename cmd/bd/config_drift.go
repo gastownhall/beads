@@ -115,6 +115,10 @@ func checkHooksDrift() []DriftItem {
 	for _, s := range statuses {
 		if !s.Installed {
 			missing = append(missing, s.Name)
+		} else if s.Outdated && s.IsShim {
+			// A marker-managed section: its version may equal this bd's, so
+			// naming the two versions would explain nothing.
+			outdated = append(outdated, fmt.Sprintf("%s (section is not the one bd %s writes)", s.Name, Version))
 		} else if s.Outdated {
 			outdated = append(outdated, fmt.Sprintf("%s (have %s, want %s)", s.Name, s.Version, Version))
 		}

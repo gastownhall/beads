@@ -81,6 +81,45 @@ func generateHookSection(hookName string) string {
 		hookSectionEndLine() + "\n"
 }
 
+// hookSectionBody returns the lines between the section's two marker lines. It
+// reports false when content holds no well-formed section: a marker is missing
+// or the END marker comes first.
+func hookSectionBody(content string) (string, bool) {
+	beginIdx := strings.Index(content, hookSectionBeginPrefix)
+	endIdx := strings.Index(content, hookSectionEndPrefix)
+	if beginIdx == -1 || endIdx == -1 || endIdx < beginIdx {
+		return "", false
+	}
+	beginLineEnd := strings.Index(content[beginIdx:endIdx], "\n")
+	if beginLineEnd == -1 {
+		return "", false
+	}
+	endLineStart := strings.LastIndex(content[:endIdx], "\n") + 1
+	return content[beginIdx+beginLineEnd+1 : endLineStart], true
+}
+
+// hookSectionIsCurrent reports whether the section in content is the one this
+// bd writes for hookName, so that 'bd hooks install' would leave what the hook
+// does unchanged. The version in the marker lines is not compared: it names the
+// bd that wrote the section, and a section written by an older bd is current
+// for as long as its lines are the same. A broken section is not current.
+func hookSectionIsCurrent(content, hookName string) bool {
+	installed, ok := hookSectionBody(content)
+	if !ok {
+		return false
+	}
+	current, _ := hookSectionBody(generateHookSection(hookName))
+	return installed == current
+}
+
+// installedHookSectionIsCurrent is hookSectionIsCurrent for the hook file at
+// hookPath. A file that cannot be read is not current.
+func installedHookSectionIsCurrent(hookPath, hookName string) bool {
+	// #nosec G304 -- hook path constrained to the hooks directory
+	content, err := os.ReadFile(hookPath)
+	return err == nil && hookSectionIsCurrent(string(content), hookName)
+}
+
 // injectHookSection merges the beads section into existing hook file content.
 // If section markers are found, only the content between them is replaced.
 // If broken markers exist (orphaned BEGIN, reversed order), the stale markers
@@ -498,9 +537,15 @@ func checkGitHooksAt(hooksDir string) []HookStatus {
 			status.Version = versionInfo.Version
 			status.IsShim = versionInfo.IsShim
 
-			// Thin shims are never outdated (they delegate to bd)
-			// bd hooks are outdated if version is missing (legacy inline) or differs
-			if !versionInfo.IsShim && versionInfo.Version != Version {
+			// A marker-managed hook is outdated when its section is not the one
+			// this bd writes. Its marker version cannot say: a section can
+			// change between two builds of one version, and stay the same
+			// across many releases.
+			// Other thin shims are never outdated (they delegate to bd).
+			// Other bd hooks are outdated if version is missing (legacy inline) or differs.
+			if versionInfo.IsSection {
+				status.Outdated = !installedHookSectionIsCurrent(hookPath, hookName)
+			} else if !versionInfo.IsShim && versionInfo.Version != Version {
 				status.Outdated = true
 			}
 		}
@@ -516,6 +561,9 @@ type hookVersionInfo struct {
 	Version  string // bd version (for legacy hooks) or shim version
 	IsShim   bool   // true if this is a thin shim
 	IsBdHook bool   // true if bd owns the file: bd wrote it and may rewrite or remove it
+	// IsSection is true for a hook that carries bd's marker-managed section,
+	// the one kind of shim whose text bd can compare with what it would write.
+	IsSection bool
 	// IsExternalIntegration is true for a hook bd did NOT write that delegates to
 	// bd anyway — the "bd hooks run" shape beads prescribes for external managers
 	// like lefthook and husky (GH#946). Such a file is a working beads
@@ -550,7 +598,7 @@ func getHookVersion(path string) (hookVersionInfo, error) {
 			after = strings.TrimPrefix(after, "v")
 			after = strings.TrimSuffix(after, "---")
 			version := strings.TrimSpace(after)
-			return hookVersionInfo{Version: version, IsShim: true, IsBdHook: true}, nil
+			return hookVersionInfo{Version: version, IsShim: true, IsBdHook: true, IsSection: true}, nil
 		}
 		// Check for thin shim marker first
 		if strings.HasPrefix(line, shimVersionPrefix) {
@@ -787,10 +835,14 @@ var hooksListCmd = &cobra.Command{
 					// dangling "(shim )" — the same confusing empty-parens shape
 					// GH#6084 reported. Only the rendered string changes;
 					// HookStatus is marshaled verbatim by --json.
-					if status.Version == "" {
-						fmt.Printf("  ✓ %s: installed (shim)\n", status.Name)
+					shim := "shim"
+					if status.Version != "" {
+						shim = "shim " + status.Version
+					}
+					if status.Outdated {
+						fmt.Printf("  ⚠ %s: installed (%s) - outdated, run 'bd hooks install'\n", status.Name, shim)
 					} else {
-						fmt.Printf("  ✓ %s: installed (shim %s)\n", status.Name, status.Version)
+						fmt.Printf("  ✓ %s: installed (%s)\n", status.Name, shim)
 					}
 				} else if status.Outdated {
 					fmt.Printf("  ⚠ %s: installed (version %s, current: %s) - outdated\n",

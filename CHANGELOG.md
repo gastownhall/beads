@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeout until you run `bd hooks install`; `bd doctor` does not report them
   as outdated.
 
+### Fixed
+
+- **An outdated hook section is reported as outdated.** `bd hooks list`,
+  `bd info` and `bd config drift` treated every marker-managed hook as a shim
+  that is never outdated, so a section written by an older `bd` read as
+  current even when the section `bd` writes had changed, and `bd init` skipped
+  it when it checked the hooks. A section is now outdated when the lines
+  between its markers are not the ones this `bd` writes. The version in the
+  markers is not compared, so a section stays current across releases that do
+  not change it. `bd doctor` still compares versions.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the

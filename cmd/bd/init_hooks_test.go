@@ -924,11 +924,18 @@ func TestHooksNeedUpdate(t *testing.T) {
 			wantNeedUpdate: false,
 		},
 		{
-			name:           "section marker hooks older version (shim-like, not outdated)",
+			name:           "section marker hooks from an older bd, same lines (not outdated)",
+			setupHooks:     true,
+			preCommitBody:  "#!/bin/sh\n" + strings.ReplaceAll(generateHookSection("pre-commit"), "v"+Version+" ---", "v0.40.0 ---"),
+			postMergeBody:  "#!/bin/sh\n" + strings.ReplaceAll(generateHookSection("post-merge"), "v"+Version+" ---", "v0.40.0 ---"),
+			wantNeedUpdate: false, // the marker's version alone does not make a section outdated
+		},
+		{
+			name:           "section marker hooks with other lines (outdated)",
 			setupHooks:     true,
 			preCommitBody:  "#!/bin/sh\n# --- BEGIN BEADS INTEGRATION v0.40.0 ---\nbd hooks run pre-commit \"$@\"\n# --- END BEADS INTEGRATION ---\n",
 			postMergeBody:  "#!/bin/sh\n# --- BEGIN BEADS INTEGRATION v0.40.0 ---\nbd hooks run post-merge \"$@\"\n# --- END BEADS INTEGRATION ---\n",
-			wantNeedUpdate: false, // section-marker hooks delegate to bd hooks run, like shims
+			wantNeedUpdate: true, // not the section this bd writes, so bd hooks install would change it
 		},
 		{
 			name:           "section marker with user content preserved",
@@ -1251,8 +1258,9 @@ func TestCheckGitHooks_BeadsHookIsInstalled(t *testing.T) {
 	}{
 		{
 			name: "section-marker",
-			// Minimal hook with a BEGIN BEADS INTEGRATION section marker.
-			body:          "#!/bin/sh\n" + hookSectionBeginPrefix + " v" + Version + " ---\nbd hooks run pre-commit \"$@\"\n" + hookSectionEndPrefix + " v" + Version + " ---\n",
+			// The section this bd writes. Sections with other lines are covered
+			// by TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer.
+			body:          "#!/bin/sh\n" + generateHookSection("pre-commit"),
 			wantInstalled: true,
 		},
 		{
@@ -1315,6 +1323,105 @@ func TestCheckGitHooks_BeadsHookIsInstalled(t *testing.T) {
 					return
 				}
 				t.Error("pre-commit hook status not found in CheckGitHooks result")
+			})
+		})
+	}
+}
+
+// TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer covers the one kind of
+// hook whose text bd can compare with what it would write. The marker's version
+// decides nothing: a section an older bd wrote is current while its lines are
+// the same, and one that carries this bd's version is outdated when they are
+// not. Every command that reports hook status must agree, so each is checked.
+func TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer(t *testing.T) {
+	current := generateHookSection("pre-commit")
+	begin, end := hookSectionBeginLine()+"\n", hookSectionEndLine()+"\n"
+	cases := []struct {
+		name         string
+		section      string
+		wantOutdated bool
+	}{
+		{name: "the section this bd writes", section: current},
+		{
+			name:    "the same lines under an older bd's markers",
+			section: strings.ReplaceAll(current, "v"+Version+" ---", "v0.0.1 ---"),
+		},
+		{
+			name:         "other lines under this bd's markers",
+			section:      begin + "timeout 300 bd hooks run pre-commit \"$@\"\n" + end,
+			wantOutdated: true,
+		},
+		{
+			name:         "a section with no END marker",
+			section:      strings.TrimSuffix(current, end),
+			wantOutdated: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := newGitRepo(t)
+			runInDir(t, tmpDir, func() {
+				hooksDir := filepath.Join(tmpDir, ".git", "hooks")
+				if err := os.MkdirAll(hooksDir, 0750); err != nil {
+					t.Fatalf("failed to create hooks dir: %v", err)
+				}
+				hook := "#!/bin/sh\necho mine\n" + tc.section
+				if err := os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte(hook), 0755); err != nil {
+					t.Fatalf("failed to write hook: %v", err)
+				}
+
+				statuses := CheckGitHooks()
+				var status HookStatus
+				for _, s := range statuses {
+					if s.Name == "pre-commit" {
+						status = s
+					}
+				}
+				if !status.Installed {
+					t.Fatalf("pre-commit: got Installed=false for a hook with a beads section")
+				}
+				if status.Outdated != tc.wantOutdated {
+					t.Errorf("CheckGitHooks: got Outdated=%v, want %v", status.Outdated, tc.wantOutdated)
+				}
+
+				// bd init
+				if got := hookStatusesNeedUpdate(statuses); got != tc.wantOutdated {
+					t.Errorf("bd init: hooks need update = %v, want %v", got, tc.wantOutdated)
+				}
+
+				// bd info
+				warnings := FormatHookWarnings(statuses)
+				if got := strings.Contains(warnings, "Git hooks are outdated (1 hooks)"); got != tc.wantOutdated {
+					t.Errorf("bd info: outdated warning shown = %v, want %v\n%s", got, tc.wantOutdated, warnings)
+				}
+
+				// bd config drift
+				var drift string
+				for _, item := range checkHooksDrift() {
+					if item.Check == "hooks.outdated" {
+						drift = item.Message
+					}
+				}
+				if got := strings.Contains(drift, "pre-commit (section is not the one bd "+Version+" writes)"); got != tc.wantOutdated {
+					t.Errorf("bd config drift: outdated section reported = %v, want %v\n%q", got, tc.wantOutdated, drift)
+				}
+
+				// bd hooks list
+				listed := captureStdout(t, func() error { return hooksListCmd.RunE(hooksListCmd, nil) })
+				var line string
+				for _, l := range strings.Split(listed, "\n") {
+					if strings.Contains(l, " pre-commit: ") {
+						line = l
+					}
+				}
+				wantMark, wantTail := "✓", ")"
+				if tc.wantOutdated {
+					wantMark, wantTail = "⚠", ") - outdated, run 'bd hooks install'"
+				}
+				if !strings.HasPrefix(line, "  "+wantMark+" pre-commit: installed (shim ") || !strings.HasSuffix(line, wantTail) {
+					t.Errorf("bd hooks list: got %q, want a %s line ending in %q", line, wantMark, wantTail)
+				}
 			})
 		})
 	}

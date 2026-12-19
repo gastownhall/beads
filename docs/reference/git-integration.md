@@ -171,7 +171,9 @@ beads.
 The deadline is enforced inside `bd`, the same way on every platform. It does
 not need `timeout`, `gtimeout`, or Perl on the `PATH`. Hook sections installed
 by an older `bd` still wrap `bd hooks run` in a shell-side timeout that also
-covers the chained hook. Run `bd hooks install` once to refresh them.
+covers the chained hook. `bd hooks list` marks such a section as outdated, and
+`bd info` and `bd config drift` report it. Run `bd hooks install` once to
+refresh them.
 
 ## Conflict Resolution
 
