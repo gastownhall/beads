@@ -27,6 +27,7 @@ const (
 	testFakeDoltReadyEnv    = "BEADS_TEST_FAKE_DOLT_READY"
 	testFakeDoltLaunchesEnv = "BEADS_TEST_FAKE_DOLT_LAUNCHES"
 	testFakeDoltVersionEnv  = "BEADS_TEST_FAKE_DOLT_VERSION"
+	testFakeDoltEnvFileEnv  = "BEADS_TEST_FAKE_DOLT_ENVFILE"
 	// testFakeDoltDelay is the fake dolt's startup time. It is longer than
 	// the 200ms "did it exit immediately?" check Start used to rely on, which
 	// is the window that let a foreign listener's greeting pass as ready.
@@ -362,6 +363,33 @@ func assertNoStateFiles(t *testing.T, beadsDir string) {
 	for _, p := range []string{pidPath(beadsDir), portPath(beadsDir)} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s left behind after a failed start", filepath.Base(p))
+		}
+	}
+}
+
+// TestStart_PassesTheOperatorsDoltRootVars drives the real server-mode Start
+// with a fake dolt that records the DOLT_ROOT_PASSWORD and DOLT_ROOT_HOST it
+// was launched with. Only proxied-server mode has a managed root password in
+// this release, so a server-mode or shared-server start must launch dolt with
+// the operator's own values, which Dolt uses to secure the root account it
+// creates. (An earlier draft started every server-mode server without them.)
+func TestStart_PassesTheOperatorsDoltRootVars(t *testing.T) {
+	beadsDir, _ := fakeStartWorkspace(t)
+	envFile := filepath.Join(t.TempDir(), "dolt-env")
+	t.Setenv(testFakeDoltEnvFileEnv, envFile)
+	t.Setenv("DOLT_ROOT_PASSWORD", "operator-secret")
+	t.Setenv("DOLT_ROOT_HOST", "%")
+
+	if _, err := startForTest(t, beadsDir); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("the fake dolt did not record its environment: %v", err)
+	}
+	for _, want := range []string{"DOLT_ROOT_PASSWORD=operator-secret\n", "DOLT_ROOT_HOST=%\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("dolt sql-server was launched without %q; it saw:\n%s", strings.TrimSpace(want), got)
 		}
 	}
 }

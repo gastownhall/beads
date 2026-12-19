@@ -40,6 +40,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
 
+- **Proxied servers bd manages are confined to a private directory, without
+  an edit to their config.** bd launches the proxied server from a private
+  copy of its config (`proxy-child.launch-config.yaml` in the proxied root)
+  and sets `secure_file_priv` in that copy to
+  `~/.beads/secure-file-priv/<id>/files`, where `<id>` is derived from the
+  proxied root's path, whatever the config sets; the config file itself is
+  not changed, and a newly generated config sets none. To keep a config's own
+  value, set `BEADS_DOLT_SECURE_FILE_PRIV=keep` in your shell environment (a
+  `.beads/.env` cannot set it); bd still refuses a config inside the
+  workspace or a git work tree, and a value that is relative, or that
+  resolves to `/`, into your home directory (other than `~/.beads`) or a
+  directory that holds it, or inside the workspace or a git work tree, and
+  warns about one other users can write. bd creates the directory that holds `files`
+  readable and writable by you alone, checks it and every directory above
+  `~/.beads` at every start, and refuses to start the server, saying what to
+  fix, when one of them is a symlink bd cannot trust, not yours, or writable
+  by other users (a directory group-writable only through your own private
+  group counts as yours; bd removes group write from `~/.beads`, its own
+  directories and a workspace's `.beads` when you own them, with a note).
+  With no usable home directory (`HOME` unset or relative, or a read-only home), bd keeps these directories under `bd-<uid>` in `$XDG_RUNTIME_DIR` (when it is a private directory of yours), else in an absolute `$TMPDIR`, else in `/tmp`; it must be a 0700 directory of your own. When bd moves between the two places, files you put in the old `secure_file_priv` directory stay there. A workspace picks this up at its next
+  proxied server start (`bd dolt stop` stops a running one). bd refuses to
+  open a workspace whose config it cannot set the value in (placeholders that
+  expand to a second spelling, a `system_variables` that is a YAML alias or an
+  anchored flow mapping). See
+  [Server config file](docs/architecture/dolt.md).
+
+- **Server-mode and shared servers are confined to a private directory too.**
+  Their generated config now names `~/.beads/secure-file-priv/<id>/files`
+  in place of `dolt-server-files` beside it, with the same checks at every
+  start. When bd connects to a server it manages that reports no
+  `secure_file_priv` (one an older bd started, including a long-lived proxied
+  server), it warns once per command with the restart to run, and `bd doctor`
+  reports it (server and shared modes).
+
+- **A managed server whose `dolt version` bd cannot read is launched from its
+  generated config.** It used to be launched with command-line flags, without
+  the config's settings; now only the config's `archive_level` is left out.
+
+- **The Dolt server bd manages for a proxied-server workspace has a root
+  password.** Its root account used to accept an empty password from any local
+  user who could reach its loopback port. The first time bd starts or opens a
+  proxied-server workspace with a server root of its own, it creates a random
+  password, keeps it in `root_password` in the server root (`.beads/dolt/` by
+  default, mode `0600`), and sets it on the root account, offline before the
+  server starts when an older bd left the account without one (bd edits the
+  privileges file itself; no login is involved). A `root_password` that bd did
+  not create in that directory (one a clone or a checkout put there) is never
+  used: it is moved aside as `root_password.unbound-<time>` and a new password
+  is created, unless the server already has that password (a restored backup;
+  bd then says it kept it). The file is bound to its directory by a MAC under
+  a per-user key bd keeps in its private directory
+  (`~/.beads/private/root-binding.key`, or under `<temp dir>/bd-<uid>` when
+  the home directory is unusable or is a git work tree); moving the directory,
+  or using bd with another home directory, makes bd re-check the password
+  against the server and say so, once. bd edits the account table when the
+  server is stopped; a Dolt server that is not bd's, run on the same data, can
+  undo that edit. bd presents it only to its own server (literal `127.0.0.1`,
+  and never with an auth method that sends the password itself). Embedders
+  that open a workspace through the `beads` package get this with no change.
+  - **A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
+    `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`.** bd ignores
+    them there with a warning; set them in your shell. A relative
+    `BEADS_SHARED_SERVER_DIR` is ignored as well.
+  - **Upgrade every bd that uses the workspace first.** bd 1.4.0 and every
+    1.3.x release do not know the password and fail on a workspace this bd
+    has opened with `Error 1045 (28000): Access denied for user 'root'`.
+    This includes an open this bd then refuses because the store's schema is
+    behind, so it happens on the first command, and a bd 1.4.0 process still
+    using a server this bd adopted starts failing at once. Upgrade Gas City to
+    1.5.2 or later before bd 1.4.x.
+  - **Going back to an older bd.** Stop Gas City first if it runs the
+    workspace (`gc stop`). With this bd still installed, stop the server
+    (`bd dolt stop`), then move aside the privileges file the server's
+    config names (`<server root>/.doltcfg/privileges.db` by default) and
+    delete `<server root>/root_password`. The older bd then starts the server
+    with a passwordless root again, and your data is untouched. Moving the
+    privileges file aside also removes every other SQL account and grant on
+    that server; recreate any you added. Opening the workspace with this bd
+    again sets a new password.
+  - **What it does not cover.** Server mode, shared-server mode, and a
+    proxied-server workspace whose root is the shared server's data directory
+    keep a passwordless root in this release (the proxied open says so for the
+    last); if a bd that did not see the data as shared (an agent with another
+    `HOME`) set a password there, the next shared-server start takes it back
+    off. bd records the shared data in a `.bd_shared_root` file there; if you
+    move the shared server's directory, delete that file in it, and the next
+    shared-server start records it again. The password protects a proxied
+    workspace only while no passwordless Dolt server runs as the same OS user:
+    such a server (server or shared-server mode, a server an older bd started
+    and that has not restarted, a Gas City managed Dolt server, or a `dolt
+    sql-server` you run yourself) can reach every database that user owns
+    through `file://` procedures, and one that runs without bd's
+    `secure_file_priv` directory (an older bd's server, Gas City's managed
+    Dolt server, one you run yourself) can read `root_password` itself with
+    `LOAD_FILE`. On Windows `root_password` inherits its directory's access
+    control list, so anyone who can read that directory can read it. Do not
+    present the password with the `dolt` or `mysql` command-line clients: they
+    fetch the server's RSA key and can send the password to whoever holds the
+    port.
+  - `bd migrate from-proxied-server-to-server` and
+    `bd migrate from-proxied-server-to-shared-server` take the password off
+    the root account and remove `root_password` before they switch; a
+    server-mode open refused for root where `root_password` is still present
+    says so. `.beads/.gitignore` and `bd doctor` cover the file and the temp
+    files it is written through, and every start removes a temp file older
+    than ten minutes left by a crash.
+  - When a start secures a root that had no password, bd lists any other
+    SQL accounts on that server (an account with no password is marked) the
+    next time it shows advisories (not with `--json` or `--quiet`). Check
+    them with `bd sql "SELECT user, host FROM mysql.user"` and drop any you
+    did not create.
+
 ### Fixed
 
 - **The `linux_amd64` release binary runs on baseline x86-64 CPUs again

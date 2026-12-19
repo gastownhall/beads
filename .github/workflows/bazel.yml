@@ -3311,6 +3311,7 @@ jobs:
         run: >-
           python3 tools/bazel/check_testcases.py
           --bep "$RUNNER_TEMP/bazel-bep.json"
+          --label //internal/doltserver:doltserver_dolt_test
           --label //internal/storage/dolt:dolt_server_full_test
           --label //internal/storage/dolt:dolt_server_conformance_test
           --label //internal/storage/versioncontrolops:versioncontrolops_dolt_test
@@ -3424,7 +3425,7 @@ jobs:
           python3 tools/bazel/classify_tier_results.py
           --bep "$RUNNER_TEMP/bazel-bep.json"
           --rc "$TEST_RC"
-          --tier server-storage=//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test,//internal/storage/versioncontrolops:versioncontrolops_dolt_test
+          --tier server-storage=//internal/doltserver:doltserver_dolt_test,//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test,//internal/storage/versioncontrolops:versioncontrolops_dolt_test
           --tier cmd-dolt=//cmd/bd:bd_dolt_server_test,//tests/regression:regression_test
           --gate-tier server-storage
           --check "server-storage=$CHECK_SS_OUTCOME"

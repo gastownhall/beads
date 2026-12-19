@@ -11,6 +11,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -168,7 +169,81 @@ func RunServerHealthChecks(path string) ServerHealthResult {
 		result.OverallOK = false
 	}
 
+	// Check 7: SQL file access confinement on a server bd manages (a warning
+	// at most: the remedy is a restart)
+	result.Checks = append(result.Checks, checkFileAccessConfinement(db, cfg, beadsDir, port))
+
 	return result
+}
+
+// checkFileAccessConfinement reports whether the Dolt server bd manages for
+// this workspace confines LOAD_FILE, LOAD DATA and SELECT ... INTO OUTFILE
+// (secure_file_priv). Every server bd starts does; one an older bd started
+// does not until it restarts, and bd keeps using it. A server bd does not
+// manage is its operator's to configure, so it is not judged.
+func checkFileAccessConfinement(db *sql.DB, cfg *configfile.Config, beadsDir string, port int) DoctorCheck {
+	const name = "SQL File Access"
+	serverDir := doltserver.ResolveServerDirForTarget(beadsDir)
+	if cfg.GetDoltServerTLS() || cfg.GetDoltServerSocket() != "" ||
+		!configfile.BdRunsServerAt(cfg.GetDoltServerHost()) ||
+		!doltserver.ManagesLiveServerOnPort(serverDir, port) {
+		return DoctorCheck{
+			Name:     name,
+			Status:   StatusOK,
+			Message:  "Not checked: bd does not manage this server",
+			Category: CategoryDolt,
+		}
+	}
+	mode := doltsecure.ServerMode
+	if doltserver.IsSharedServerModeForDir(beadsDir) {
+		mode = doltsecure.SharedServerMode
+	}
+	return fileAccessConfinementCheck(db, mode)
+}
+
+// fileAccessConfinementCheck is the SQL File Access check of a server bd
+// manages in mode, read through db.
+func fileAccessConfinementCheck(db doltsecure.Querier, mode doltsecure.Mode) DoctorCheck {
+	const name = "SQL File Access"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	confined, value, err := doltsecure.ServerConfined(ctx, db)
+	switch {
+	case err != nil:
+		return DoctorCheck{
+			Name:     name,
+			Status:   StatusWarning,
+			Message:  "Could not read the server's secure_file_priv",
+			Detail:   err.Error(),
+			Category: CategoryDolt,
+		}
+	case !confined:
+		return DoctorCheck{
+			Name:   name,
+			Status: StatusWarning,
+			Message: "The bd-managed Dolt server does not confine LOAD_FILE, LOAD DATA and " +
+				"SELECT ... INTO OUTFILE (secure_file_priv is not set)",
+			Detail:   "It was started without secure_file_priv, likely by an older bd; bd keeps using it until it restarts.",
+			Fix:      mode.Fix(),
+			Category: CategoryDolt,
+		}
+	}
+	if why := doltsecure.WideValue(value); why != "" {
+		return DoctorCheck{
+			Name:     name,
+			Status:   StatusWarning,
+			Message:  "secure_file_priv is " + remedy.PrintedValue(value) + ", and " + why,
+			Detail:   "SQL on this server can read and write files there.",
+			Fix:      "Leave secure_file_priv out of the server's config so bd confines it to a private directory, then " + mode.Remedy(),
+			Category: CategoryDolt,
+		}
+	}
+	return DoctorCheck{
+		Name:     name,
+		Status:   StatusOK,
+		Message:  "Confined to " + remedy.PrintedValue(value),
+		Category: CategoryDolt,
+	}
 }
 
 // staleDatabasePrefixes are prefixes that indicate test/polecat databases that

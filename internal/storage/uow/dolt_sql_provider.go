@@ -196,6 +196,11 @@ func classifyInitSchemaError(err error) error {
 type ProviderOption func(*providerOptions)
 
 type providerOptions struct {
+	// advisory receives the managed root password's one-time account audit
+	// (managedroot.FlushPendingAudit). nil keeps the audit for a later open
+	// that takes advisories (a person's command, not --json, --quiet or a
+	// probe).
+	advisory io.Writer
 	// preview opens for a command that promised not to mutate anything
 	// (--dry-run, --inspect). Such a command must reach its own RunE before
 	// anything writes, so the open may neither CREATE DATABASE nor run
@@ -274,6 +279,13 @@ func OpensForBeadWrites(opts ...ProviderOption) bool {
 // depends on it, and only the proxied CLI open may set it.
 func WithProxiedServerMode() ProviderOption {
 	return func(o *providerOptions) { o.proxiedServerMode = true }
+}
+
+// WithAdvisory sends the one-time account audit of a managed server whose
+// root this open or its proxy child just secured to w. Without it the audit
+// is kept for a later open that passes one.
+func WithAdvisory(w io.Writer) ProviderOption {
+	return func(o *providerOptions) { o.advisory = w }
 }
 
 // WithServerLogRotation lets the proxy start rotate an oversized server log.
