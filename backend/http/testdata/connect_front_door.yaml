@@ -315,9 +315,9 @@ commands:
     cases:
       - id: backup-status
         class: works
-        note: a connect workspace has no local database to size
+        note: a connect workspace has no local database to size and cannot list Dolt backup destinations; status leaves both fields out
         args: [backup, status, '--json']
-        ignore_fields: [database_size]
+        ignore_fields: [database_size, destinations]
   - command: bd backup sync
     cases:
       - id: backup-sync
