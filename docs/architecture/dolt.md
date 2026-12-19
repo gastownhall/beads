@@ -653,7 +653,7 @@ S3, GCS, file, or git). On brand-new projects, `bd init` auto-detects
 `git origin` and persists it as `sync.remote`, so the first `bd dolt push`
 publishes Dolt history to `refs/dolt/data` on the same git remote.
 
-In 1.4.0, `bd init` can import existing Dolt history from `git origin`
+In 1.4.0 and 1.4.1, `bd init` can import existing Dolt history from `git origin`
 without a separate confirmation. In a fresh clone, check `sync.remote`
 and run `bd bootstrap --dry-run` to verify the source before
 [bootstrapping](/getting-started/sync-setup#cloning-to-a-new-computer).
@@ -741,7 +741,7 @@ access, switch to server mode. See [Migrating Between Backends](#migrating-betwe
 
 # Dolt settings
 dolt:
-  # Auto-commit Dolt history after writes (default: on for embedded, off for server)
+  # Auto-commit Dolt history after writes (default: on, in embedded and server mode)
   auto-commit: on        # on | off | batch
 
   # Storage mode (default: embedded)

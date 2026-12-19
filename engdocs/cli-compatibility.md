@@ -378,7 +378,7 @@ Metrics on macOS also stay off, silently, when the user config has a commented-o
 
 On macOS bd leaves a `.lock` file named after the user config (`config.yaml.lock`), or after its target when the config is a symlink to an existing file. Paths are unchanged on Linux and Windows.
 
-## Workspace configuration after 1.4.0
+## Workspace configuration on main
 
 On main, Dolt stores all issues. Setting `no-db` now fails. Beads warns
 and ignores `no-db: true` and `BD_NO_DB=true`. Use `bd config unset no-db`
@@ -388,7 +388,7 @@ entries by hand.
 ### Missing metadata on main
 
 When `.beads/metadata.json` is missing, source builds can select the only
-existing embedded database or refuse when several exist. In 1.4.0, opening
+existing embedded database or refuse when several exist. In 1.4.0 and 1.4.1, opening
 the workspace can create an empty database. Follow the
 [release recovery steps](../docs/reference/configuration.md#missing-metadatajson).
 
@@ -398,14 +398,14 @@ the workspace can create an empty database. Follow the
 about missing IDs and names `bd export -o <resolved-path>` as the refresh
 action. It checks ID coverage only. Matching IDs say nothing about edits
 to descriptions or status. Bare `bd doctor` and `bd doctor --check=artifacts`
-do not perform this coverage check. For 1.4.0, use the
+do not perform this coverage check. For 1.4.0 and 1.4.1, use the
 [manual refresh](../docs/core-concepts/sync-concepts.md#export-lag).
 
 ### Blocked flag repair on main
 
 Migration 0059 could leave incorrect blocked flags
 ([#7037](https://github.com/gastownhall/beads/issues/7037)). Builds with
-migration 0075 repair them automatically. For 1.4.0, follow the
+migration 0075 repair them automatically. For 1.4.0 and 1.4.1, follow the
 [manual repair](../docs/getting-started/upgrading.md#repair-blocked-flags-after-migrating).
 
 The repair commit replicates to other clones. An interrupted repair

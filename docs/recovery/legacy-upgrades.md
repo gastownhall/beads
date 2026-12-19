@@ -20,8 +20,8 @@ backends are unsupported. The SQLite bridge only accepts SQLite sources.
 
 ## Check the server selection
 
-A local `.beads/dolt/` can hold a current server database. In 1.4.0,
-losing the server selection can open an empty embedded database beside it.
+A local `.beads/dolt/` can hold a current server database. In 1.4.0 and
+1.4.1, losing the server selection can open an empty embedded database beside it.
 **If issues seem to have disappeared, keep both directories.** Check for
 work written to `.beads/embeddeddolt/` before switching back.
 

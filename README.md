@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release.
+This README is from the 1.4 release line. The [documentation](https://beads.gascity.com/) and the generated CLI reference cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0); the [CHANGELOG](CHANGELOG.md) lists what Beads 1.4.1 changes.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -161,8 +161,11 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 ### Schema Version Guard
 
 `bd` refuses to open a newer schema: in embedded mode, over a direct Dolt
-connection, in a proxied-server workspace and at `bd serve` startup. Older
-proxied clients (bd 1.3.x) can still write to a migrated database.
+connection, in a proxied-server workspace and at `bd serve` startup. bd 1.3.x
+does not check a proxied-server workspace and can still write to a migrated
+database there, except where bd 1.4.1 has opened the workspace with a server
+root of its own: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x) fails with `Error 1045 (28000)`
+(see the [CHANGELOG](CHANGELOG.md)).
 
 Before migrating, stop all clients and `bd serve`, then back up with your
 current version of `bd`. Upgrade all clients and servers before resuming work.

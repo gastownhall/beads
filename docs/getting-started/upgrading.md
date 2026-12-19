@@ -58,7 +58,7 @@ Use the command that matches your install method.
 | go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
-| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.4.0](#from-source) |
+| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.4.1](#from-source) |
 
 ### Quick install script (macOS/Linux/FreeBSD)
 
@@ -105,7 +105,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 ```bash
 cd beads
 git fetch --tags
-git switch --detach v1.4.0
+git switch --detach v1.4.1
 make build
 sudo mv bd /usr/local/bin/
 ```
@@ -206,7 +206,6 @@ out of `bd ready` without any error
 Dolt server older than 2.4.0, and the embedded engine of `bd` releases that
 link Dolt older than 2.4.0 (every release through v1.3.x) is likely affected
 too.
-Once a database has migrated, run this once for that database on every clone:
 
 **Beads 1.4.0 and 1.4.1 require the same manual repair as v1.3.4 or earlier.**
 Run `bd recompute-blocked --json` once in each
@@ -230,8 +229,10 @@ migration's partial changes.
 
 #### Upgrade every client that shares a store, together
 
-Upgrade all clients before resuming work. Older proxied clients can still
-write to a migrated database. Check for a second binary earlier in your
+Upgrade all clients before resuming work. bd 1.3.x can still write to a
+migrated database through a proxied-server workspace, except one with a
+server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x) fails
+with `Error 1045 (28000)` from 1.4.1's first command on. Check for a second binary earlier in your
 `PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
 `bd --readonly serve` is now refused outright, so a server scripted with that
 flag will not come back up until you drop it.
@@ -646,7 +647,9 @@ step 1 still comes first either way.
 
 <Warning>
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
-and write a migrated database. Stop all clients first and verify step 1.
+and write a migrated database, except in a proxied-server workspace with a
+server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x)
+fails with `Error 1045 (28000)`. Stop all clients first and verify step 1.
 </Warning>
 
 A new client **joining** a server whose schema is behind is refused before its
@@ -685,7 +688,7 @@ server selection is not overridden by a stale `.beads/embeddeddolt/` repository.
 | Explicit server metadata plus `.beads/dolt/` and a witness that is present but unreadable | Normal current server-mode upgrade, with a warning |
 | Explicit server metadata without `.beads/dolt/`, and a missing, malformed, or non-historical witness | Normal current server-mode compatibility path |
 | `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a missing, pre-v1, or unreadable witness | Explicit legacy Dolt export/import, except for the configured shared-server compatibility path described below |
-| `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | May open an empty embedded database in 1.4.0: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
+| `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | May open an empty embedded database in 1.4.0 and 1.4.1: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
 | An empty `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a witness whose major version is 1 or newer | Direct current-era upgrade |
 | One `.beads/*.db` file, such as `beads.db` or `vc.db` | Sealed SQLite bridge |
 
@@ -769,7 +772,7 @@ A `.beads/dolt/` written by bd 1.0 or newer belongs to a Dolt sql-server: bd
 puts data there only for a server workspace. When nothing selects that server
 for a run, opening the workspace embedded would start an empty database in
 `.beads/embeddeddolt/` beside the root and report no issues. Beads 1.4.0
-can do this. Stop writes and preserve both directories.
+and 1.4.1 can do this. Stop writes and preserve both directories.
 
 Pick the remedy that matches how the workspace was used:
 
@@ -870,10 +873,12 @@ bd migrate schema
 
 ### Recovery after upgrade
 
-[Restore the pre-upgrade backup](/recovery/upgrade#restore-a-backup) before reinstalling the old binary. Stop all clients and preserve the migrated database separately. For a backup made with `bd backup sync` on an embedded or bd-managed database, verify the path and destination before overwriting the database with 1.4.0:
+[Restore the pre-upgrade backup](/recovery/upgrade#restore-a-backup) before reinstalling the old binary. Stop all clients and preserve the migrated database separately. For a backup made with `bd backup sync` on an embedded or bd-managed database, verify the path and destination before overwriting the database with 1.4.0 or 1.4.1:
 
 ```bash
 bd backup restore --force ../beads-backup
 ```
+
+In 1.4.1, an older bd cannot open a proxied-server workspace with a server root of its own until you remove the root password 1.4.1 set; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
 
 A Dolt remote may already contain the migrated schema. Coordinate recovery across clones before syncing.
