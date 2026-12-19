@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Block cp/mv/rm without -f flag to prevent interactive prompt hangs.
 #
 # Problem: macOS shell profiles often alias cp/mv/rm with -i (interactive),

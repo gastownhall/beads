@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Block commands that burn through GitHub API rate limits or violate workflow.
 # The GitHub API allows 5000 requests/hour. `gh run watch` polls every 3
 # seconds (1200 req/hr), and has repeatedly exhausted the quota during
