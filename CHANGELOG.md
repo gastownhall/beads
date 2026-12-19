@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.1-rc.2] - 2026-12-18
+## [1.4.1-rc.2] - 2026-12-19
 
 Second release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
 schema migration (the schema stays at v74, the ignored schema at v31), so
