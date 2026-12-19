@@ -1347,6 +1347,11 @@ func TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer(t *testing.T) {
 			section: strings.ReplaceAll(current, "v"+Version+" ---", "v0.0.1 ---"),
 		},
 		{
+			// A tracked hook checked out with core.autocrlf=true.
+			name:    "the section this bd writes, with CRLF line endings",
+			section: strings.ReplaceAll(current, "\n", "\r\n"),
+		},
+		{
 			name:         "other lines under this bd's markers",
 			section:      begin + "timeout 300 bd hooks run pre-commit \"$@\"\n" + end,
 			wantOutdated: true,

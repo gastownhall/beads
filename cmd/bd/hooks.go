@@ -102,9 +102,11 @@ func hookSectionBody(content string) (string, bool) {
 // bd writes for hookName, so that 'bd hooks install' would leave what the hook
 // does unchanged. The version in the marker lines is not compared: it names the
 // bd that wrote the section, and a section written by an older bd is current
-// for as long as its lines are the same. A broken section is not current.
+// for as long as its lines are the same. Line endings are not compared either:
+// a tracked hook checked out with core.autocrlf=true has CRLF lines, which sh
+// runs the same. A broken section is not current.
 func hookSectionIsCurrent(content, hookName string) bool {
-	installed, ok := hookSectionBody(content)
+	installed, ok := hookSectionBody(strings.ReplaceAll(content, "\r\n", "\n"))
 	if !ok {
 		return false
 	}
