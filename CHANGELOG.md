@@ -37,6 +37,8 @@ local Dolt database, `bd connect` records the server's issue prefix in
 together) and keeps the workspace gate lock out of `git status`. The
 `linux_amd64` release binary runs on baseline x86-64 CPUs again, which fixes
 the rc.1 known issue ([#8779](https://github.com/gastownhall/beads/issues/8779)).
+The proxied-server managed-local tests (`//cmd/bd:bd_managed_local_test`) ran
+green in public CI, in the dolt-race job.
 
 **Gas City:** Gas City's gates cannot be given `BEADS_HTTP_ALLOW_INSECURE`,
 and the gc supervisor passes it to bd only when it is listed in
