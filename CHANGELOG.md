@@ -21,9 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   section no longer probes for `timeout`, `gtimeout` or Perl, and no longer
   maps exit 124 or 142 to success (GH#7087). Installed sections keep the old
   timeout until you run `bd hooks install`; `bd doctor` does not report them
-  as outdated. The new section leaves the deadline to `bd`: a hook it is in
-  that runs an older `bd` (after a downgrade, or with a tracked hooks
-  directory on another machine) has no deadline at all.
+  as outdated. The new section leaves the deadline to `bd`: a hook that
+  carries it and runs an older `bd` (after a downgrade, or with a tracked
+  hooks directory on another machine) has no deadline at all.
 
 ### Fixed
 
