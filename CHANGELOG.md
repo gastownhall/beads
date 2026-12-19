@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   section no longer probes for `timeout`, `gtimeout` or Perl, and no longer
   maps exit 124 or 142 to success (GH#7087). Installed sections keep the old
   timeout until you run `bd hooks install`; `bd doctor` does not report them
-  as outdated.
+  as outdated. The new section leaves the deadline to `bd`: a hook it is in
+  that runs an older `bd` (after a downgrade, or with a tracked hooks
+  directory on another machine) has no deadline at all.
 
 ### Fixed
 
@@ -32,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it when it checked the hooks. A section is now outdated when the lines
   between its markers are not the ones this `bd` writes. The version in the
   markers is not compared, so a section stays current across releases that do
-  not change it. `bd doctor` still compares versions.
+  not change it, and neither are line endings, so a hook checked out with
+  `core.autocrlf=true` is not reported outdated. `bd doctor` still compares
+  versions.
 
 ## [1.4.0] - 2026-12-10
 

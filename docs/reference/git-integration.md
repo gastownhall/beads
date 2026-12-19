@@ -159,9 +159,13 @@ positive whole seconds. Invalid values and zero produce a warning and use the
 default.
 
 ```bash
-export BEADS_HOOK_TIMEOUT=60           # for every hook
+export BEADS_HOOK_TIMEOUT=60               # for every git command in this shell
 BEADS_HOOK_TIMEOUT=60 git commit -m "..."  # for one command
 ```
+
+The budget bounds each `bd export` or `bd import` on its own, not the hook as
+a whole: the rest of `bd hooks run` and your chained hook are not counted
+against it.
 
 The deadline does not apply to your own chained hook (the `.old` hook beads
 runs before its own work). A slow linter or build runs to completion, and its
@@ -174,6 +178,13 @@ by an older `bd` still wrap `bd hooks run` in a shell-side timeout that also
 covers the chained hook. `bd hooks list` marks such a section as outdated, and
 `bd info` and `bd config drift` report it. Run `bd hooks install` once to
 refresh them.
+
+The current section leaves the deadline to `bd`, so the `bd` that runs the
+hook must be one that enforces it. If the hook runs an older `bd` (after a
+downgrade, or on another machine when the hooks directory is tracked in the
+repository), that `bd` runs `bd export` and `bd import` with no deadline at
+all. Upgrade that `bd`, or run `bd hooks install` with it to put back the
+section it writes.
 
 ## Conflict Resolution
 
