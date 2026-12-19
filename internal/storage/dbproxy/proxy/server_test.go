@@ -193,6 +193,13 @@ func TestProxy_HappyPath_Echo(t *testing.T) {
 	assert.Equal(t, int64(5), s.BytesClientToBackend)
 	assert.Equal(t, int64(5), s.BytesBackendToClient)
 
+	// The fake backend counts BytesOut after its pipe write returns, in the
+	// handler goroutine, so the echo can reach the client before the count
+	// lands. A handler drops OpenConns only after it returns, so wait for
+	// that before reading the byte counters.
+	require.Eventually(t, func() bool {
+		return ts.Snapshot().OpenConns == 0
+	}, shutdownWait, 10*time.Millisecond, "backend handlers did not return")
 	bs := ts.Snapshot()
 	assert.Equal(t, int64(1), bs.StartCalls)
 	// readiness Dial + client Dial both go through the backend
