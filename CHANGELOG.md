@@ -115,8 +115,8 @@ later; gc v1.5.2 and v1.5.3 do not compare it.
   in place of `dolt-server-files` beside it, with the same checks at every
   start. When bd connects to a server it manages that reports no
   `secure_file_priv` (one an older bd started, including a long-lived proxied
-  server), it warns once per command with the restart to run, and `bd doctor`
-  reports it (server and shared modes).
+  server), it warns once per command with the restart to run, and
+  `bd doctor --server` reports it (server and shared modes).
 
 - **A managed server whose `dolt version` bd cannot read is launched from its
   generated config.** It used to be launched with command-line flags, without
