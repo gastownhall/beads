@@ -31,9 +31,14 @@ func signalHookWorkGroup(p *os.Process) error {
 
 // killHookWorkGroup sends SIGKILL to what is left of a reaped hook child's
 // process group: the processes it started that ignored SIGTERM, which the
-// kill of the child alone leaves running. The group ID stays reserved while
-// any member is alive, and an empty group answers ESRCH, which is the expected
-// outcome and is ignored.
+// kill of the child alone leaves running. An empty group answers ESRCH, the
+// usual outcome, which is ignored.
+//
+// The group ID stays reserved only while a member is alive. Once the last one
+// exits, the kernel may give the ID to a new process, and if that process
+// leads a group of its own before this call (the time between reaping the
+// child and this call), the SIGKILL reaches that unrelated group. That needs
+// the PID space to wrap within that window; it is accepted, not ruled out.
 func killHookWorkGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
