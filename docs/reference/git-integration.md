@@ -151,7 +151,7 @@ these steps a deadline. When it passes, `bd` stops the step and prints a
 warning, and the git operation continues:
 
 ```text
-beads: pre-commit hook: bd export did not finish within 300s — continuing without it (raise BEADS_HOOK_TIMEOUT to wait longer)
+beads: pre-commit export warning: did not finish within 300s and was stopped (raise BEADS_HOOK_TIMEOUT to wait longer)
 ```
 
 The default is **300 seconds**. Override it with `BEADS_HOOK_TIMEOUT`, in

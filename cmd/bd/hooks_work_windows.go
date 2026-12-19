@@ -9,13 +9,15 @@ import (
 )
 
 // hookWorkSysProcAttr leaves a hook child in bd's console process group:
-// Windows has no POSIX process groups to signal.
+// Windows has no POSIX process groups to signal, and the console delivers a
+// Ctrl-C or Ctrl-Break to the child as well as to bd.
 func hookWorkSysProcAttr() *syscall.SysProcAttr {
 	return nil
 }
 
-// signalHookWorkGroup kills the hook child. Windows has no SIGTERM, so the
-// deadline stops the child at once rather than after hookWorkKillAfter.
+// signalHookWorkGroup kills the hook child. Windows has no SIGTERM, so a
+// stop ends the child at once rather than hookWorkKillAfter later, and the
+// processes the child started are not reached.
 func signalHookWorkGroup(p *os.Process) error {
 	return p.Kill()
 }

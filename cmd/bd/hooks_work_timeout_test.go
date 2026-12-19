@@ -100,11 +100,8 @@ func TestImportJSONLForSync_StalledImportIsStopped(t *testing.T) {
 	if limit := time.Second + hookWorkKillAfter + 5*time.Second; elapsed > limit {
 		t.Errorf("stalled import held the hook for %s, want under %s", elapsed, limit)
 	}
-	if want := "beads: post-merge hook: bd import did not finish within 1s"; !strings.Contains(stderr, want) {
+	if want := "beads: post-merge import warning: did not finish within 1s and was stopped"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr missing %q:\n%s", want, stderr)
-	}
-	if strings.Contains(stderr, "import warning") {
-		t.Errorf("a timed-out import was also reported as an ordinary failure:\n%s", stderr)
 	}
 }
 
@@ -193,7 +190,7 @@ exec sleep 60
 	if limit := time.Second + hookWorkKillAfter + 5*time.Second; elapsed > limit {
 		t.Errorf("stalled export held the commit for %s, want under %s", elapsed, limit)
 	}
-	if want := "beads: pre-commit hook: bd export did not finish within 1s"; !strings.Contains(stderr, want) {
+	if want := "beads: pre-commit export warning: did not finish within 1s and was stopped"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr missing %q:\n%s", want, stderr)
 	}
 	if staged := stagedPathsForWorktreeTest(t, repo); slices.Contains(staged, ".beads/issues.jsonl") {

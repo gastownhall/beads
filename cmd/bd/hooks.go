@@ -2,18 +2,13 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/cmd/bd/doctor"
@@ -55,95 +50,6 @@ func hookSectionEndLine() string {
 	return fmt.Sprintf("%s v%s ---", hookSectionEndPrefix, Version)
 }
 
-// hookWorkTimeoutDefault bounds each child process beads itself starts from a
-// git hook: `bd export` in pre-commit and `bd import` in post-merge and
-// post-checkout. Those children open the store (embedded lock, server dial or
-// start) and are the only hook work that can stall. When the budget runs out
-// the child is stopped, a warning names it, and the git operation continues,
-// exactly as when the child fails (GH#2453).
-//
-// The budget does not cover the chained <hook>.old: that is the user's own
-// gate. Bounding it would let a slow linter's commit through as though it had
-// passed (GH#2732), and the 124/142 sentinels a shell-side helper used for that
-// were indistinguishable from bd's own exit codes (GH#7087). It also no longer
-// lives in the generated shell: each host's timeout helper behaved differently
-// (GH#5503, GH#5541, GH#7753), and Go's exec.CommandContext behaves the same on
-// every platform.
-//
-// BEADS_HOOK_TIMEOUT overrides it in positive whole seconds.
-const hookWorkTimeoutDefault = 300 * time.Second
-
-// hookWorkTimeoutEnv is the override hookWorkTimeout reads.
-const hookWorkTimeoutEnv = "BEADS_HOOK_TIMEOUT"
-
-// hookWorkKillAfter is how long a child gets to exit after the deadline's
-// SIGTERM before exec.Cmd.WaitDelay kills it. bd catches its first SIGTERM to
-// flush a pending batch commit (setupGracefulShutdown), so it needs a moment.
-const hookWorkKillAfter = 2 * time.Second
-
-// hookWorkTimeout resolves the budget for one child of a git hook. An unset or
-// empty BEADS_HOOK_TIMEOUT gives the default. Anything other than positive
-// whole seconds warns and gives the default, as the generated shell did before
-// the deadline moved into bd.
-func hookWorkTimeout() time.Duration {
-	raw := os.Getenv(hookWorkTimeoutEnv)
-	if raw == "" {
-		return hookWorkTimeoutDefault
-	}
-	seconds, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || seconds <= 0 || strings.Trim(raw, "0123456789") != "" ||
-		seconds > int64(math.MaxInt64/time.Second) {
-		fmt.Fprintf(os.Stderr, "beads: invalid %s; using %d seconds\n", hookWorkTimeoutEnv, int64(hookWorkTimeoutDefault/time.Second))
-		return hookWorkTimeoutDefault
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-// hookWorkContext is the budget for one hook child. It derives from bd's
-// signal-aware root context as well as the deadline: the child runs in its
-// own process group (hookWorkSysProcAttr), so a Ctrl-C at the terminal no
-// longer reaches it directly, and this is how it is passed on.
-func hookWorkContext(budget time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(getRootContext(), budget)
-}
-
-// hookWorkCommand builds a child of a git hook that ctx stops. On Unix the
-// child leads its own process group and the group gets SIGTERM, so the git
-// and dolt processes the child runs stop with it; on Windows the child is
-// killed. hookWorkKillAfter later the child is killed, and finishHookWork then
-// kills whatever is left of the group. A Dolt server the child auto-starts is
-// outside the group and keeps running, as it should.
-func hookWorkCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = hookWorkSysProcAttr()
-	cmd.Cancel = func() error { return signalHookWorkGroup(cmd.Process) }
-	cmd.WaitDelay = hookWorkKillAfter
-	return cmd
-}
-
-// finishHookWork settles a hook child that runErr came back from. Once ctx is
-// done it kills what is left of the child's process group. A child that exited
-// 0 succeeded, even when it did so only after the deadline's SIGTERM (Wait
-// then reports ctx's error) or while a descendant held its pipes open past
-// WaitDelay. timedOut is true when the budget ran out on a child that did not
-// succeed; err is the child's failure otherwise.
-func finishHookWork(ctx context.Context, cmd *exec.Cmd, runErr error) (timedOut bool, err error) {
-	if ctx.Err() != nil {
-		killHookWorkGroup(cmd)
-	}
-	if runErr == nil || (cmd.ProcessState != nil && cmd.ProcessState.Success()) {
-		return false, nil
-	}
-	return errors.Is(ctx.Err(), context.DeadlineExceeded), runErr
-}
-
-// warnHookWorkTimedOut says that the hook continues without a child whose
-// budget ran out.
-func warnHookWorkTimedOut(hookName, child string, budget time.Duration) {
-	fmt.Fprintf(os.Stderr, "beads: %s hook: %s did not finish within %ds — continuing without it (raise %s to wait longer)\n",
-		hookName, child, int64(budget/time.Second), hookWorkTimeoutEnv)
-}
-
 // generateHookSection returns the marked section content for a given hook name.
 // The section is self-contained: it checks for bd availability, runs the hook
 // via 'bd hooks run', and propagates exit codes — without preventing any user
@@ -151,7 +57,7 @@ func warnHookWorkTimedOut(hookName, child string, budget time.Duration) {
 //
 // The section is deliberately thin: bd's status passes through unchanged, so
 // the chained hook's verdict reaches git as it is. Bounding the work that can
-// stall is bd's job (hookWorkTimeoutDefault), not the shell's.
+// stall is bd's job (hookWork, in hooks_work.go), not the shell's.
 //
 // If the beads database is not initialized (exit code 3), the hook exits
 // successfully with a warning so that git operations are not blocked
@@ -1840,7 +1746,7 @@ func resetHooksPathAt(repoRoot, commonDir, storageHooksDir string, configEnv []s
 // If the hook doesn't exist, returns 0 (success).
 //
 // The chained hook is the user's own gate, so it runs without beads' work
-// budget (hookWorkTimeoutDefault) and its status reaches git unchanged: beads
+// budget (hookWork) and its status reaches git unchanged: beads
 // must neither cut a slow linter short nor report it as passed (GH#2732).
 func runChainedHook(hookName string, args []string) int {
 	// Get the hooks directory from common dir (hooks are shared across worktrees)
@@ -1984,21 +1890,11 @@ func exportJSONLForCommit() {
 	// Run from the project root, not .beads/. Embedded Dolt discovery starts
 	// from cwd, so cwd=.beads/ can make the export subprocess look for a
 	// nested .beads/.beads workspace and warn on every commit (GH#3454).
-	// The child runs under the hook's work budget: a stalled store open must
-	// not hold the commit (hookWorkTimeoutDefault). On expiry nothing is staged.
-	budget := hookWorkTimeout()
-	ctx, cancel := hookWorkContext(budget)
-	defer cancel()
-	cmd := hookWorkCommand(ctx, "bd", "export", "-o", fullPath)
-	cmd.Dir = exportSubprocessDir(beadsDir)
-	cmd.Env = hookSubprocessEnv(os.Environ())
-	cmd.Stderr = os.Stderr
-	timedOut, err := finishHookWork(ctx, cmd, cmd.Run())
-	if timedOut {
-		warnHookWorkTimedOut("pre-commit", "bd export", budget)
-		return
-	}
-	if err != nil {
+	// The child runs as hook work: a stalled store open must not hold the
+	// commit. When it fails or is stopped, nothing is staged.
+	export := bdHookWork(beadsDir, "export", "-o", fullPath)
+	export.stderr = os.Stderr
+	if _, err := export.run(); err != nil {
 		fmt.Fprintf(os.Stderr, "beads: pre-commit export warning: %v\n", err)
 		return
 	}
@@ -2373,21 +2269,8 @@ func importJSONLForSync(reason string) {
 	// first. Keeping the marker also suppresses the subprocess's auto-backup,
 	// matching the export lane (hookSubprocessEnv).
 	//
-	// Like the export lane, the child runs under the hook's work budget
-	// (hookWorkTimeoutDefault).
-	budget := hookWorkTimeout()
-	ctx, cancel := hookWorkContext(budget)
-	defer cancel()
-	cmd := hookWorkCommand(ctx, "bd", "import", "--quiet", fullPath)
-	cmd.Dir = exportSubprocessDir(beadsDir)
-	cmd.Env = hookSubprocessEnv(os.Environ())
-
-	out, runErr := cmd.CombinedOutput()
-	timedOut, err := finishHookWork(ctx, cmd, runErr)
-	if timedOut {
-		warnHookWorkTimedOut(reason, "bd import", budget)
-		return
-	}
+	// Like the export lane, the child runs as hook work.
+	out, err := bdHookWork(beadsDir, "import", "--quiet", fullPath).run()
 	if err == nil {
 		return
 	}
