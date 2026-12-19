@@ -164,7 +164,7 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 connection, in a proxied-server workspace and at `bd serve` startup. bd 1.3.x
 does not check a proxied-server workspace and can still write to a migrated
 database there, except where bd 1.4.1 has opened the workspace with a server
-root of its own: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x) fails with `Error 1045 (28000)`
+root of its own: there every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`
 (see the [CHANGELOG](CHANGELOG.md)).
 
 Before migrating, stop all clients and `bd serve`, then back up with your

@@ -231,7 +231,7 @@ migration's partial changes.
 
 Upgrade all clients before resuming work. bd 1.3.x can still write to a
 migrated database through a proxied-server workspace, except one with a
-server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x) fails
+server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails
 with `Error 1045 (28000)` from 1.4.1's first command on. Check for a second binary earlier in your
 `PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
 `bd --readonly serve` is now refused outright, so a server scripted with that
@@ -648,7 +648,7 @@ step 1 still comes first either way.
 <Warning>
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
 and write a migrated database, except in a proxied-server workspace with a
-server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0 and 1.3.x)
+server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier)
 fails with `Error 1045 (28000)`. Stop all clients first and verify step 1.
 </Warning>
 
