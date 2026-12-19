@@ -83,16 +83,59 @@ exit 97
 
 // hookProcessTERMIgnoringDescendantBDStub stands in for a bd that exits on the
 // deadline SIGTERM while a descendant in its process group ignores it, as a
-// chained hook's child can. The descendant writes markerPath three seconds
-// after it starts, two seconds after a one-second deadline, unless the group
-// SIGKILL ends it first (GH#8799). It ignores SIGTERM with an empty trap
-// rather than a handler, so the sleep it runs ignores the signal too. Its
+// chained hook's child can. The descendant writes markerPath five seconds
+// after it starts, four seconds after a one-second deadline and two after the
+// supervisor's hookTimeoutKillAfterSeconds wait for the group to empty, unless
+// the group SIGKILL ends it first (GH#8799). It ignores SIGTERM with an empty
+// trap rather than a handler, so the sleep it runs ignores the signal too. Its
 // stdio is detached, so it cannot hold the test's output pipe open, and its
 // sleep bounds it, so a failing run leaks nothing for long.
 func hookProcessTERMIgnoringDescendantBDStub(markerPath string) string {
 	return `#!/bin/sh
 printf 'descendant-bd-started\n'
-( trap '' TERM; "${HOOK_TEST_SLEEP:?}" 3; : > ` + hookProcessShellQuote(markerPath) + ` ) </dev/null >/dev/null 2>&1 &
+( trap '' TERM; "${HOOK_TEST_SLEEP:?}" 5; : > ` + hookProcessShellQuote(markerPath) + ` ) </dev/null >/dev/null 2>&1 &
+exec "${HOOK_TEST_SLEEP:?}" 10 </dev/null >/dev/null 2>&1
+`
+}
+
+// hookProcessTERMCleanupDescendantBDStub stands in for a bd that exits on the
+// deadline SIGTERM while a descendant in its process group, a chained hook's
+// tool, takes a second to clean up on it. The descendant writes markerPath
+// when its cleanup ends, so the marker exists only if the supervisor waited
+// for the group to empty instead of killing it at once. The cleanup takes one
+// second of the supervisor's hookTimeoutKillAfterSeconds window, which leaves
+// a second for process start-up on a loaded host. Its stdio is detached and
+// its sleep bounds it.
+func hookProcessTERMCleanupDescendantBDStub(markerPath string) string {
+	return `#!/bin/sh
+printf 'cleanup-bd-started\n'
+marker=` + hookProcessShellQuote(markerPath) + `
+( trap '"${HOOK_TEST_SLEEP:?}" 1; : > "$marker"; exit 0' TERM; "${HOOK_TEST_SLEEP:?}" 10 & wait ) </dev/null >/dev/null 2>&1 &
+exec "${HOOK_TEST_SLEEP:?}" 10 </dev/null >/dev/null 2>&1
+`
+}
+
+// hookProcessForwardDuringWaitBDStub stands in for a bd that exits on the
+// deadline SIGTERM while a descendant ignores it, until a hangup reaches the
+// hook during the supervisor's wait for the group to empty. The descendant
+// sends SIGHUP to the supervisor (bd's parent) a second after the deadline,
+// when bd has been reaped, and writes markerPath and exits only when that
+// SIGHUP comes back to it through the group. It uses SIGHUP because a
+// background subshell starts with SIGINT ignored and cannot trap it. Without forwarding during the
+// wait the group SIGKILL ends it first. Its stdio is detached and its loop
+// bounds it.
+func hookProcessForwardDuringWaitBDStub(markerPath string) string {
+	return `#!/bin/sh
+printf 'forward-wait-bd-started\n'
+marker=` + hookProcessShellQuote(markerPath) + `
+supervisor=$PPID
+( trap '"${HOOK_TEST_SLEEP:?}" 1; kill -HUP "$supervisor"' TERM
+  trap ': > "$marker"; exit 0' HUP
+  _bd_test_tick=0
+  while [ "$_bd_test_tick" -lt 10 ]; do
+    "${HOOK_TEST_SLEEP:?}" 1 & wait
+    _bd_test_tick=$((_bd_test_tick + 1))
+  done ) </dev/null >/dev/null 2>&1 &
 exec "${HOOK_TEST_SLEEP:?}" 10 </dev/null >/dev/null 2>&1
 `
 }
@@ -226,6 +269,8 @@ func TestGeneratedHookTimeoutProcessBoundary(t *testing.T) {
 	t.Run("real Perl supervisor stops bd and the child it waits on", testHookProcessRealPerlExpiry)
 	t.Run("real Perl supervisor kills a bd that survives TERM", testHookProcessRealPerlKillAfter)
 	t.Run("real Perl supervisor kills a TERM-ignoring descendant of a bd that exits on TERM", testHookProcessRealPerlKillsDescendant)
+	t.Run("real Perl supervisor lets a descendant finish its TERM cleanup", testHookProcessRealPerlWaitsForCleanup)
+	t.Run("real Perl supervisor forwards a signal during that wait", testHookProcessRealPerlForwardsDuringWait)
 	t.Run("real Perl supervisor forwards signals to bd's process group", testHookProcessRealPerlForwardsSignals)
 	t.Run("real Perl supervisor preserves argv and status", testHookProcessRealPerlStatuses)
 	t.Run("Windows checkout rejects System32 timeout", testHookProcessWindowsSystemTimeoutCheckout)
@@ -744,11 +789,65 @@ func testHookProcessRealPerlKillsDescendant(t *testing.T) {
 			t.Fatalf("real Perl did not stop and normalize the bd that exits on TERM: output missing %q\n%s", want, result.output)
 		}
 	}
-	// The descendant would write the marker 3s after it started; wait past that.
-	time.Sleep(5*time.Second - result.elapsed)
+	// The descendant would write the marker 5s after it started; wait past that.
+	time.Sleep(7*time.Second - result.elapsed)
 	if _, err := os.Stat(markerPath); err == nil {
 		t.Errorf("bd's TERM-ignoring descendant outlived the hook and wrote %s\n%s", markerPath, result.output)
 	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat marker: %v", err)
+	}
+}
+
+// testHookProcessRealPerlWaitsForCleanup drives the real Perl supervisor with
+// a bd that exits on the deadline SIGTERM and leaves behind a descendant that
+// needs a second to clean up on it. Once the supervisor reaps bd it must wait
+// for the group to empty, within hookTimeoutKillAfterSeconds, rather than
+// kill the descendant mid-cleanup.
+func testHookProcessRealPerlWaitsForCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(hookProcessPerlSignalSkip)
+	}
+	markerPath := filepath.Join(t.TempDir(), "cleanup-finished")
+	result := runHookProcessRealPerl(t, hookProcessTERMCleanupDescendantBDStub(markerPath), "1")
+	if result.exitCode != 0 {
+		t.Fatalf("generated hook exit = %d, want normalized Perl supervisor timeout success\n%s", result.exitCode, result.output)
+	}
+	for _, want := range []string{"cleanup-bd-started", "timed out after 1s"} {
+		if !strings.Contains(result.output, want) {
+			t.Fatalf("real Perl did not stop and normalize the bd that exits on TERM: output missing %q\n%s", want, result.output)
+		}
+	}
+	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+		t.Errorf("the supervisor killed bd's descendant before its TERM cleanup finished: %s missing when the hook returned after %s\n%s", markerPath, result.elapsed, result.output)
+	} else if err != nil {
+		t.Fatalf("stat marker: %v", err)
+	}
+	// Deadline at 1s, cleanup done about 1s later, window closed by 3s.
+	if result.elapsed > 9*time.Second {
+		t.Errorf("Perl cleanup wait took %s, want at most 9s", result.elapsed)
+	}
+}
+
+// testHookProcessRealPerlForwardsDuringWait sends SIGHUP to the real Perl
+// supervisor while it waits for bd's group to empty after the deadline: the
+// supervisor must still pass the signal on to the group.
+func testHookProcessRealPerlForwardsDuringWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(hookProcessPerlSignalSkip)
+	}
+	markerPath := filepath.Join(t.TempDir(), "hangup-forwarded")
+	result := runHookProcessRealPerl(t, hookProcessForwardDuringWaitBDStub(markerPath), "1")
+	if result.exitCode != 0 {
+		t.Fatalf("generated hook exit = %d, want normalized Perl supervisor timeout success\n%s", result.exitCode, result.output)
+	}
+	for _, want := range []string{"forward-wait-bd-started", "timed out after 1s"} {
+		if !strings.Contains(result.output, want) {
+			t.Fatalf("real Perl did not stop and normalize the bd that exits on TERM: output missing %q\n%s", want, result.output)
+		}
+	}
+	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+		t.Errorf("the supervisor did not pass a SIGHUP on to bd's group while it waited for the group to empty: %s missing\n%s", markerPath, result.output)
+	} else if err != nil {
 		t.Fatalf("stat marker: %v", err)
 	}
 }

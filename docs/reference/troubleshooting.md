@@ -734,10 +734,11 @@ deadline.
 Both helpers send `TERM` to `bd` and its process group, so the deadline also
 stops your chained hook. The Perl fallback runs `bd` in a process group of its
 own and sends the group `KILL` if `bd` is still running two seconds after the
-`TERM`. Once `bd` has exited after the deadline, the Perl fallback also sends
-the group `KILL`, so a process in that group that ignores `TERM` does not
-outlive the hook. Under coreutils `timeout` such a process can outlive the
-hook. On Git for Windows a coreutils `timeout` (GNU or uutils) is preferred.
+`TERM`. Once `bd` has exited after the deadline, the Perl fallback waits up to
+two seconds for the rest of the group to exit, so a tool that cleans up on
+`TERM` can finish, and then sends the group `KILL`. A process in that group
+that ignores `TERM` therefore does not outlive the hook. Under coreutils
+`timeout` such a process can outlive the hook. On Git for Windows a coreutils `timeout` (GNU or uutils) is preferred.
 Both helpers run `bd` outside the terminal's foreground process group, so a
 chained hook that reads from the terminal is stopped until the deadline ends
 it.
