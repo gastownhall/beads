@@ -160,8 +160,10 @@ configured deadline the coreutils helper sends `TERM` to `bd` and its process
 group, which holds the chained hook and the `bd export` or `bd import` that
 `bd` waits on. Without one, the Perl fallback runs `bd` in a process group of
 its own and does the same, then sends the group `KILL` if `bd` is still
-running two seconds later. A Ctrl-C, hangup, or `TERM` that reaches the hook
-is passed on to that group. On Git for Windows a coreutils `timeout` (GNU or
+running two seconds later. Once `bd` has exited after the deadline, it waits up
+to two seconds for the rest of the group to exit before it sends the group
+`KILL`. A Ctrl-C, hangup, or `TERM` that reaches the hook is passed on to that
+group. On Git for Windows a coreutils `timeout` (GNU or
 uutils) is the preferred deadline backend.
 
 The default deadline is **300 seconds** (5 minutes), which accommodates chained

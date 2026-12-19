@@ -3521,6 +3521,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bd inside the target dials, except that `bd create`'s remedy is the write
   inside the target for a target whose own `config.yaml` or
   `config.local.yaml` names `dolt.port` and that has no `listener.port`.
+- **The Perl hook timeout no longer lets a process that ignores `TERM`
+  outlive the hook** ([#8799](https://github.com/gastownhall/beads/issues/8799)).
+  At the deadline the Perl supervisor sends `bd`'s process group `TERM` and
+  arms a `KILL` two seconds later. When `bd` exited on the `TERM`, the
+  supervisor canceled that `KILL`, so a descendant in the group that ignores
+  `TERM` (a chained hook's child, say) kept running after the hook reported
+  the timeout. Once it has reaped `bd` after a deadline, the supervisor now
+  waits up to two seconds for the rest of the group to exit, so a tool that
+  cleans up on `TERM` can finish, and then sends the group `KILL`. A hook that
+  times out this way can return up to two seconds later than before. Exit
+  status and messages are unchanged. Run `bd hooks install` once to refresh
+  already-installed hook sections.
 - **`BEADS_HOOK_TIMEOUT` now stops a hung `bd hooks run` on the Perl backend**
   ([#7753](https://github.com/gastownhall/beads/issues/7753)). On hosts without
   a GNU or uutils coreutils `timeout` (stock macOS), the generated hook shims
