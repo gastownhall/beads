@@ -21,9 +21,15 @@ import (
 // The tests of hookWork.run start this test binary as the child, so they run
 // on every platform bd is tested on, Windows included. The hook lane tests in
 // hooks_work_timeout_test.go use POSIX shell stand-ins for bd and skip there.
+//
+// TestMain hands such a child to dispatchHookWorkHelper before testMainInner.
+// testMainInner builds a suite temp root and an isolated HOME and, in cgo
+// builds, brings up the shared Dolt test server: seconds of start-up a helper
+// does not need and that ate the budget of the stalled-child case on a loaded
+// host. A helper also ends with os.Exit, which would skip that cleanup.
 
 const (
-	// hookWorkHelperEnv tells TestHookWorkHelperProcess what to do.
+	// hookWorkHelperEnv tells dispatchHookWorkHelper what to do.
 	hookWorkHelperEnv = "BD_TEST_HOOK_WORK_HELPER"
 	// hookWorkHelperStartedEnv names the file the helper writes its PID to
 	// once it runs, so a test can prove the child ran and find it.
@@ -33,61 +39,97 @@ const (
 	hookWorkHelperChildStartedEnv = "BD_TEST_HOOK_WORK_HELPER_CHILD_STARTED"
 )
 
-// TestHookWorkHelperProcess is the child process the hookWork tests start. As
-// a test it does nothing.
-func TestHookWorkHelperProcess(t *testing.T) {
+// hookWorkHelperArgs are the arguments a helper child is started with. The
+// child never reaches the test runner; should the dispatch ever miss it, it
+// runs no test instead of the whole suite.
+var hookWorkHelperArgs = []string{"-test.run=^$"}
+
+// dispatchHookWorkHelper runs this process as the helper hookWorkHelperEnv
+// names and returns its exit status, or reports false when this process is not
+// a helper.
+func dispatchHookWorkHelper() (int, bool) {
 	mode := os.Getenv(hookWorkHelperEnv)
 	if mode == "" {
-		return
+		return 0, false
 	}
 	if started := os.Getenv(hookWorkHelperStartedEnv); started != "" {
 		if err := os.WriteFile(started, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(90)
+			return 90, true
 		}
 	}
 	switch mode {
 	case "print":
 		fmt.Fprintln(os.Stdout, "helper stdout")
 		fmt.Fprintln(os.Stderr, "helper stderr")
-		os.Exit(0)
+		return 0, true
 	case "fail":
 		fmt.Fprintln(os.Stderr, "helper failed")
-		os.Exit(3)
+		return 3, true
 	case "stall":
 		time.Sleep(time.Minute)
-		os.Exit(0)
+		return 0, true
 	case "stall-ignoring-stop":
 		signal.Ignore(syscall.SIGTERM)
 		time.Sleep(time.Minute)
-		os.Exit(0)
+		return 0, true
 	case "run-stalled-work":
 		// Stands in for bd: it runs hook work that stalls, as a hook lane
 		// would, until the test ends it.
-		_, err := helperHookWork(t, "stall-ignoring-stop", os.Getenv(hookWorkHelperChildStartedEnv)).run()
+		work, err := newHelperHookWork("stall-ignoring-stop", os.Getenv(hookWorkHelperChildStartedEnv))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 92, true
+		}
+		_, err = work.run()
 		fmt.Fprintf(os.Stderr, "run returned: %v\n", err)
-		os.Exit(0)
+		return 0, true
 	default:
 		fmt.Fprintf(os.Stderr, "unknown %s %q\n", hookWorkHelperEnv, mode)
-		os.Exit(91)
+		return 91, true
 	}
 }
 
-// helperHookWork is hook work whose child is this test binary acting as mode.
-// The child writes its PID to started when that is not empty.
-func helperHookWork(t *testing.T, mode, started string) hookWork {
-	t.Helper()
+// hookWorkHelperEnviron is the environment of a helper child: this process's
+// without Bazel's sharding variables and without TEST_TIMEOUT, plus extra.
+// rules_go's generated test main registers a no-op SIGTERM handler whenever
+// TEST_TIMEOUT is set, so a helper that inherited it would survive the stop
+// request, and under Bazel the stalled-child case would only ever see the
+// SIGKILL fallback.
+func hookWorkHelperEnviron(extra ...string) []string {
+	var env []string
+	for _, kv := range bazeltest.ShardFreeEnv(os.Environ()) {
+		if !strings.HasPrefix(kv, "TEST_TIMEOUT=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, extra...)
+}
+
+// newHelperHookWork is hook work whose child is this test binary acting as
+// mode. The child writes its PID to started when that is not empty.
+func newHelperHookWork(mode, started string) (hookWork, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		t.Fatalf("resolve test executable: %v", err)
+		return hookWork{}, fmt.Errorf("resolve test executable: %w", err)
 	}
 	return hookWork{
 		path: executable,
-		args: []string{"-test.run=^TestHookWorkHelperProcess$"},
-		env: append(bazeltest.ShardFreeEnv(os.Environ()),
+		args: hookWorkHelperArgs,
+		env: hookWorkHelperEnviron(
 			hookWorkHelperEnv+"="+mode,
 			hookWorkHelperStartedEnv+"="+started),
+	}, nil
+}
+
+// helperHookWork is newHelperHookWork for a test.
+func helperHookWork(t *testing.T, mode, started string) hookWork {
+	t.Helper()
+	work, err := newHelperHookWork(mode, started)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return work
 }
 
 func TestHookWorkRun(t *testing.T) {
@@ -162,8 +204,11 @@ func TestHookWorkRun(t *testing.T) {
 		if want := "did not finish within 3s and was stopped (raise BEADS_HOOK_TIMEOUT to wait longer)"; err.Error() != want {
 			t.Errorf("run() error = %q, want %q", err, want)
 		}
-		if limit := 3*time.Second + hookWorkKillAfter + 5*time.Second; elapsed > limit {
-			t.Errorf("the stalled child held run() for %s, want under %s", elapsed, limit)
+		// The child obeys SIGTERM, so it must end on the stop request, well
+		// before the SIGKILL fallback would fire; the TERM-ignoring child has
+		// its own tests.
+		if limit := 3*time.Second + hookWorkKillAfter; elapsed >= limit {
+			t.Errorf("the stalled child held run() for %s; one that obeys SIGTERM must end before the SIGKILL fallback at %s", elapsed, limit)
 		}
 	})
 }

@@ -15,8 +15,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 // A stalled hook child is stopped together with the processes it started: a
@@ -88,8 +86,8 @@ func TestHookWorkRun_SIGQUITStopsTheChildBeforeBdEnds(t *testing.T) {
 		t.Fatalf("resolve test executable: %v", err)
 	}
 	started := filepath.Join(t.TempDir(), "child-started")
-	bd := exec.Command(executable, "-test.run=^TestHookWorkHelperProcess$")
-	bd.Env = append(bazeltest.ShardFreeEnv(os.Environ()),
+	bd := exec.Command(executable, hookWorkHelperArgs...)
+	bd.Env = hookWorkHelperEnviron(
 		hookWorkHelperEnv+"=run-stalled-work",
 		hookWorkHelperChildStartedEnv+"="+started,
 		hookWorkTimeoutEnv+"=120")
