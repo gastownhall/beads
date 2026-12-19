@@ -13,16 +13,22 @@ Second release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
 schema migration (the schema stays at v74, the ignored schema at v31), so
 upgrading from 1.4.0 or 1.4.1-rc.1 is a binary swap with one exception: the
 root password bd now sets on the Dolt server of a proxied-server workspace is
-one-way for older bd. bd 1.4.1-rc.1, 1.4.0 and 1.3.x do not know it and fail
-with `Error 1045 (28000): Access denied for user 'root'` on a proxied-server
-workspace with a server root of its own once rc.2 has opened it, so upgrade Gas City to 1.5.2 or later before bd
-1.4.x, and upgrade every bd that uses the workspace first. To go back, follow
+one-way for older bd. Every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier)
+fails with `Error 1045 (28000): Access denied for user 'root'` on a
+proxied-server workspace with a server root of its own once rc.2 has opened
+it, so upgrade Gas City to 1.5.2 or later before bd 1.4.x, and upgrade every
+bd that uses the workspace first. To go back, follow
 **Going back to an older bd** under **Security**. Coming from 1.3.x, the
 [1.4.0] upgrade notes still apply. rc.2 also moves the `secure_file_priv`
 directory of every Dolt server bd manages to a private directory that bd
 creates and checks at every start, `~/.beads/secure-file-priv/<id>/files`, in
 place of rc.1's `dolt-server-files` beside the config; a proxied server gets
 it through a private launch copy of its config, which itself is not edited.
+A running server keeps its old setting until it restarts, and bd warns only
+about one with no `secure_file_priv` at all, not one that runs with rc.1's
+`dolt-server-files`: after upgrading, stop each Dolt server an older bd
+started once (`bd dolt stop`; in server and shared-server mode, then
+`bd dolt start`).
 A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
 `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`. Settings in
 `.beads/http_target.json` can no longer weaken the http backend's transport
@@ -41,8 +47,9 @@ the rc.1 known issue ([#8779](https://github.com/gastownhall/beads/issues/8779))
 **Gas City:** Gas City's gates cannot be given `BEADS_HTTP_ALLOW_INSECURE`,
 and the gc supervisor passes it to bd only when it is listed in
 `GC_SUPERVISOR_ENV`; connect a city's workspaces over `https://`, or to
-`127.0.0.1`, instead. Gas City main compares bd's help tree exactly, so gc
-main needs a bd inventory generated from rc.2 or later.
+`127.0.0.1`, instead. Gas City main and its `release/v1.6.0` branch compare
+bd's help tree exactly, so they need a bd inventory generated from rc.2 or
+later; gc v1.5.2 and v1.5.3 do not compare it.
 
 ### Security
 
@@ -140,12 +147,13 @@ main needs a bd inventory generated from rc.2 or later.
     `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`.** bd ignores
     them there with a warning; set them in your shell. A relative
     `BEADS_SHARED_SERVER_DIR` is ignored as well.
-  - **Upgrade every bd that uses the workspace first.** bd 1.4.0 and every
-    1.3.x release do not know the password and fail on a workspace this bd
-    has opened with `Error 1045 (28000): Access denied for user 'root'`.
-    This includes an open this bd then refuses because the store's schema is
-    behind, so it happens on the first command, and a bd 1.4.0 process still
-    using a server this bd adopted starts failing at once. Upgrade Gas City to
+  - **Upgrade every bd that uses the workspace first.** Every older bd
+    (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) does not know the password and
+    fails on a workspace this bd has opened with
+    `Error 1045 (28000): Access denied for user 'root'`. This includes an
+    open this bd then refuses because the store's schema is behind, so it
+    happens on the first command, and an older bd process still using a
+    server this bd adopted starts failing at once. Upgrade Gas City to
     1.5.2 or later before bd 1.4.x.
   - **Going back to an older bd.** Stop Gas City first if it runs the
     workspace (`gc stop`). With this bd still installed, stop the server
