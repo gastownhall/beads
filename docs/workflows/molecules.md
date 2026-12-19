@@ -293,10 +293,11 @@ before_step = "design"
 
 ### Hooks
 
-Step-completion hooks are not currently exposed as runnable formula
-actions. The historical `on_complete.run` example was invalid: `run` is
-not a formula field, and `on_complete` runtime expansion is tracked
-separately until it is wired end to end.
+Beads 1.4.0 and 1.4.1 do not run a step's `on_complete` actions. To fan out one
+molecule per item with bd, bond them yourself (see
+[Dynamic Bonding](#dynamic-bonding)). To run a command whenever an issue
+closes, molecule steps included, use an `on_close` script hook in
+`.beads/hooks/` (see [Events Journal](/reference/events-journal)).
 
 ### Assigning Molecules
 

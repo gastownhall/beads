@@ -3,10 +3,12 @@ title: JSON Output Schema Contract
 description: The stable JSON output contract for bd --json commands, covering the schema_version envelope, per-command fields, and consumer guidelines.
 ---
 
-Last reviewed: 2026-11-07
+{/*
+Last reviewed: 2026-11-08
 
 Freshness source: `cmd/bd/output.go`, `cmd/bd/errors.go`, and
 `cmd/bd/protocol/json_contract_test.go`.
+*/}
 
 All `bd` commands that support `--json` output can wrap their response in
 a uniform envelope by setting `BD_JSON_ENVELOPE=1`. This will become the
@@ -256,6 +258,13 @@ items, plus:
   hold: only the issue's own edges count, so a child of a gated parent, which
   `bd ready` also withholds because a blocked parent blocks its children,
   carries no `gated_by`
+
+Show's `dependency_count` and `dependent_count` share their names with the
+`bd list` / `bd ready` fields but not their meaning: show counts every edge
+type, list and ready count `blocks` edges only.
+
+`--comments-tail` affects text output only. With `--json --include-comments`,
+Beads returns the full thread.
 
 ### bd close --json
 

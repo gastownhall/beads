@@ -10,14 +10,17 @@ Advanced beads functionality.
 Rename issues while preserving references:
 
 ```bash
-bd rename bd-42 bd-new-id
-bd rename bd-42 bd-new-id --dry-run  # Preview
+bd rename bd-42 bd-auth
 ```
 
 Updates:
 - All dependencies pointing to old ID
-- All references in other issues
-- Comments and descriptions
+- Labels, comments and events, which move to the new ID
+- Mentions of the old ID in other issues' title, description, design, notes
+  and acceptance criteria
+
+Check comments, close reasons and the renamed issue's own text for old
+IDs. A failed reference update does not undo the rename.
 
 ## Prefix Rename
 
@@ -33,7 +36,8 @@ The rename updates all issue IDs and all text references across all fields.
 Prefixes are lowercase letters, numbers, and hyphens,
 must start with a letter, and must end with a hyphen. If a corrupted database
 contains issues with multiple prefixes, `bd rename-prefix <prefix> --repair`
-consolidates them. See [bd rename-prefix](/cli-reference/rename-prefix).
+consolidates them. Preview the changes with `--dry-run` first.
+See [bd rename-prefix](/cli-reference/rename-prefix).
 
 ## Duplicate Detection and Merge
 

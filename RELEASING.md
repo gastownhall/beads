@@ -159,8 +159,8 @@ Before starting a release:
 - [ ] **`cmd/bd/info.go` `versionChanges` entry added** for this version
 - [ ] **Breaking changes documented** with migration steps and recovery instructions
 - [ ] **Docs cutover planned** — `docs/cli-docs.pin` bump plus
-      `./scripts/generate-cli-docs.sh`, and the release line on the docs
-      homepage (`docs/index.md`). See
+      `./scripts/generate-cli-docs.sh`, and matching release labels in the
+      site banner, homepage and README. See
       [Documentation Site (Mintlify)](#documentation-site-mintlify).
 - [ ] `./scripts/check-versions.sh` passes
 - [ ] No uncommitted changes
@@ -523,7 +523,8 @@ sync`). Bump it as part of THIS release, not a follow-up:
 # generate-cli-docs.sh builds bd from the pinned tag, so the tag must exist.
 echo "v0.22.0" > docs/cli-docs.pin
 ./scripts/generate-cli-docs.sh
-git add docs/cli-docs.pin docs/CLI_REFERENCE.md docs/cli-reference docs/docs.json
+# Update the version labels and release links described below before staging.
+git add docs/cli-docs.pin docs/CLI_REFERENCE.md docs/cli-reference docs/docs.json docs/index.md README.md
 git commit -m "docs: bump CLI docs pin to v0.22.0"
 ```
 
@@ -536,14 +537,16 @@ against the *old* pin) until the next bump, at which point every command
 added across the skipped releases shows up at once as a pile of "missing
 from docs/CLI_REFERENCE.md" failures with no obvious release to blame.
 
-**The docs homepage names the release line, and it is hand-maintained.**
-`docs/index.md` carries a line of the form "These docs are for the X.Y.Z
-release of beads" with a link to that tag's release notes. Nothing generates
-or validates it, so it goes stale silently — it still said 1.1.0 when the pin
-had already moved to v1.2.2. Update it in the same commit as the pin:
+**Check the release readers see.** The documentation pin controls the
+generated CLI reference. The Mintlify banner (`docs/docs.json`), homepage
+(`docs/index.md`) and README name the release by hand. Update their version
+labels and release links in the same commit as the pin. Check GitHub's Latest
+designation before calling it the latest stable release.
 
 ```bash
-rg 'These docs are for the' docs/index.md
+gh api repos/gastownhall/beads/releases/latest --jq .tag_name
+grep -v '^#' docs/cli-docs.pin
+rg 'latest stable release|These docs are for the|releases/tag/' docs/docs.json docs/index.md README.md
 ```
 
 ## 6. npm Package Release
