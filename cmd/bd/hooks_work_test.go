@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +28,9 @@ const (
 	// hookWorkHelperStartedEnv names the file the helper writes its PID to
 	// once it runs, so a test can prove the child ran and find it.
 	hookWorkHelperStartedEnv = "BD_TEST_HOOK_WORK_HELPER_STARTED"
+	// hookWorkHelperChildStartedEnv is hookWorkHelperStartedEnv for the child
+	// of a helper that runs hook work itself.
+	hookWorkHelperChildStartedEnv = "BD_TEST_HOOK_WORK_HELPER_CHILD_STARTED"
 )
 
 // TestHookWorkHelperProcess is the child process the hookWork tests start. As
@@ -51,6 +56,16 @@ func TestHookWorkHelperProcess(t *testing.T) {
 		os.Exit(3)
 	case "stall":
 		time.Sleep(time.Minute)
+		os.Exit(0)
+	case "stall-ignoring-stop":
+		signal.Ignore(syscall.SIGTERM)
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	case "run-stalled-work":
+		// Stands in for bd: it runs hook work that stalls, as a hook lane
+		// would, until the test ends it.
+		_, err := helperHookWork(t, "stall-ignoring-stop", os.Getenv(hookWorkHelperChildStartedEnv)).run()
+		fmt.Fprintf(os.Stderr, "run returned: %v\n", err)
 		os.Exit(0)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown %s %q\n", hookWorkHelperEnv, mode)

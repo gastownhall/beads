@@ -101,10 +101,11 @@ func bdHookWork(beadsDir string, args ...string) hookWork {
 // caller to warn about and continue past: the child failed, could not start,
 // or was stopped, in which case nothing of it is left running.
 //
-// The child is stopped when the budget runs out and when bd is told to shut
-// down (the root context: SIGINT, SIGTERM, SIGHUP). It runs outside the
-// terminal's foreground process group (hookWorkSysProcAttr), so a Ctrl-C does
-// not reach it unless bd passes it on. Stopping is the same in each case: the child and the processes it started are asked to stop
+// The child is stopped when the budget runs out, when bd is told to shut down
+// (the root context: SIGINT, SIGTERM, SIGHUP), and on SIGQUIT. It runs
+// outside the terminal's foreground process group (hookWorkSysProcAttr), so
+// none of those reach it unless bd passes them on. Stopping is the same in
+// each case: the child and the processes it started are asked to stop
 // (signalHookWorkGroup), the child is killed hookWorkKillAfter later, and
 // whatever is left of its group is killed once it is reaped. A Dolt server
 // the child auto-started is outside the group and keeps running.
@@ -128,10 +129,12 @@ func (w hookWork) run() ([]byte, error) {
 
 	err := cmd.Start()
 	if err == nil {
+		endQuitWatch := watchHookWorkQuit(cancel)
 		err = cmd.Wait()
 		if ctx.Err() != nil {
 			killHookWorkGroup(cmd)
 		}
+		endQuitWatch()
 	}
 
 	switch {

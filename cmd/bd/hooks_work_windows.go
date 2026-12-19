@@ -25,3 +25,9 @@ func signalHookWorkGroup(p *os.Process) error {
 // killHookWorkGroup has nothing left to stop on Windows: the child was
 // killed outright, and it has no process group of descendants to reach.
 func killHookWorkGroup(*exec.Cmd) {}
+
+// watchHookWorkQuit has nothing to watch on Windows: there is no SIGQUIT, and
+// the child shares bd's console, so no console signal reaches bd alone.
+func watchHookWorkQuit(func()) (end func()) {
+	return func() {}
+}

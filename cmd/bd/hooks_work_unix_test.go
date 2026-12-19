@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -13,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 // A stalled hook child is stopped together with the processes it started: a
@@ -70,6 +74,71 @@ func TestImportJSONLForSync_ShutdownSignalStopsTheImport(t *testing.T) {
 	}
 	if strings.Contains(stderr, "did not finish") {
 		t.Errorf("a shutdown was reported as the budget running out:\n%s", stderr)
+	}
+}
+
+// Ctrl-\ ends bd through the Go runtime: bd does not handle SIGQUIT. The hook
+// child is outside the terminal's foreground process group, so the signal does
+// not reach it, and bd has to stop it before it goes. The stand-in for bd is
+// this test binary running hook work whose child ignores SIGTERM, under a
+// budget far longer than the test.
+func TestHookWorkRun_SIGQUITStopsTheChildBeforeBdEnds(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
+	}
+	started := filepath.Join(t.TempDir(), "child-started")
+	bd := exec.Command(executable, "-test.run=^TestHookWorkHelperProcess$")
+	bd.Env = append(bazeltest.ShardFreeEnv(os.Environ()),
+		hookWorkHelperEnv+"=run-stalled-work",
+		hookWorkHelperChildStartedEnv+"="+started,
+		hookWorkTimeoutEnv+"=120")
+	var stderr bytes.Buffer
+	bd.Stderr = &stderr
+	if err := bd.Start(); err != nil {
+		t.Fatalf("start the bd stand-in: %v", err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- bd.Wait() }()
+	t.Cleanup(func() { _ = bd.Process.Kill() })
+
+	child := waitForPIDFile(t, started, 30*time.Second)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	if err := bd.Process.Signal(syscall.SIGQUIT); err != nil {
+		t.Fatalf("signal the bd stand-in: %v", err)
+	}
+
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Errorf("the bd stand-in exited 0 after SIGQUIT:\n%s", stderr.String())
+		}
+	case <-time.After(hookWorkKillAfter + 15*time.Second):
+		t.Fatalf("the bd stand-in is still running after SIGQUIT:\n%s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "SIGQUIT: quit") {
+		t.Errorf("the bd stand-in did not end through the runtime's SIGQUIT handling:\n%s", stderr.String())
+	}
+	if !waitForProcessGone(child, 5*time.Second) {
+		t.Errorf("hook child %d is still running after bd ended on SIGQUIT", child)
+	}
+}
+
+// waitForPIDFile returns the PID a helper process wrote to path.
+func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		if raw, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no PID appeared in %s within %s", path, limit)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

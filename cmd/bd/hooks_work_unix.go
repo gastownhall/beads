@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
+	"time"
 )
 
 // hookWorkSysProcAttr starts a hook child as the leader of its own process
@@ -37,4 +39,47 @@ func killHookWorkGroup(cmd *exec.Cmd) {
 		return
 	}
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+}
+
+// watchHookWorkQuit calls stop when bd receives SIGQUIT (Ctrl-\) while a hook
+// child runs. bd does not handle SIGQUIT: the Go runtime prints the goroutine
+// stacks and exits. The child is outside the terminal's foreground process
+// group, so the terminal's SIGQUIT does not reach it, and it would be left
+// running with nothing to enforce its budget.
+//
+// The returned function ends the watch; call it once the child is stopped and
+// reaped. If SIGQUIT arrived, it does not return: it hands the signal back to
+// the runtime, which ends bd the way it ends on any SIGQUIT.
+func watchHookWorkQuit(stop func()) (end func()) {
+	quit := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	watched := make(chan bool)
+	signal.Notify(quit, syscall.SIGQUIT)
+	go func() {
+		select {
+		case <-quit:
+			stop()
+			watched <- true
+		case <-done:
+			watched <- false
+		}
+	}()
+	return func() {
+		signal.Stop(quit)
+		close(done)
+		arrived := <-watched
+		select {
+		case <-quit: // it arrived as the watch ended
+			arrived = true
+		default:
+		}
+		if !arrived {
+			return
+		}
+		_ = syscall.Kill(syscall.Getpid(), syscall.SIGQUIT)
+		// The runtime ends the process on that signal. Should it ever not,
+		// exit with the status a shell reports for SIGQUIT.
+		<-time.After(hookWorkKillAfter)
+		os.Exit(128 + int(syscall.SIGQUIT))
+	}
 }
