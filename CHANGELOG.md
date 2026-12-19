@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Git hooks bound only beads' own work, from inside `bd`.** `bd export`
+  (pre-commit) and `bd import` (post-merge, post-checkout) run under the
+  `BEADS_HOOK_TIMEOUT` budget (default 300 seconds): at the deadline the child
+  and the processes it started get SIGTERM, then a kill two seconds later, and
+  the hook warns and lets the git operation continue. A Dolt server the child
+  auto-started keeps running. The chained `<hook>.old` now runs without a beads
+  deadline and its status reaches git unchanged. Under the old shell-side
+  timeout, a user's lint or build gate that ran past the budget was killed and
+  the commit or push went ahead as though it had passed. The generated hook
+  section no longer probes for `timeout`, `gtimeout` or Perl, and no longer
+  maps exit 124 or 142 to success (GH#7087). Installed sections keep the old
+  timeout until you run `bd hooks install`; `bd doctor` does not report them
+  as outdated. The new section leaves the deadline to `bd`: a hook that
+  carries it and runs an older `bd` (after a downgrade, or with a tracked
+  hooks directory on another machine) has no deadline at all.
+
+### Fixed
+
+- **An outdated hook section is reported as outdated.** `bd hooks list`,
+  `bd info` and `bd config drift` treated every marker-managed hook as a shim
+  that is never outdated, so a section written by an older `bd` read as
+  current even when the section `bd` writes had changed, and `bd init` skipped
+  it when it checked the hooks. A section is now outdated when the lines
+  between its markers are not the ones this `bd` writes. The version in the
+  markers is not compared, so a section stays current across releases that do
+  not change it, and neither are line endings, so a hook checked out with
+  `core.autocrlf=true` is not reported outdated. `bd doctor` still compares
+  versions.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the

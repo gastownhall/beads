@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,167 +8,6 @@ import (
 
 	"github.com/steveyegge/beads/internal/git"
 )
-
-func TestDetectExistingHooks(t *testing.T) {
-	tmpDir := newGitRepo(t)
-	runInDir(t, tmpDir, func() {
-
-		gitDirPath, err := git.GetGitDir()
-		if err != nil {
-			t.Fatalf("git.GetGitDir() failed: %v", err)
-		}
-		hooksDir := filepath.Join(gitDirPath, "hooks")
-
-		tests := []struct {
-			name                     string
-			setupHook                string
-			hookContent              string
-			wantExists               bool
-			wantIsBdHook             bool
-			wantIsPreCommitFramework bool
-		}{
-			{
-				name:       "no hook",
-				setupHook:  "",
-				wantExists: false,
-			},
-			{
-				name:         "bd hook",
-				setupHook:    "pre-commit",
-				hookContent:  "#!/bin/sh\n# bd (beads) pre-commit hook\necho test",
-				wantExists:   true,
-				wantIsBdHook: true,
-			},
-			{
-				name:                     "pre-commit framework hook",
-				setupHook:                "pre-commit",
-				hookContent:              "#!/bin/sh\n# pre-commit framework\npre-commit run",
-				wantExists:               true,
-				wantIsPreCommitFramework: true,
-			},
-			{
-				name:        "custom hook",
-				setupHook:   "pre-commit",
-				hookContent: "#!/bin/sh\necho custom",
-				wantExists:  true,
-			},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				os.RemoveAll(hooksDir)
-				os.MkdirAll(hooksDir, 0750)
-
-				if tt.setupHook != "" {
-					hookPath := filepath.Join(hooksDir, tt.setupHook)
-					if err := os.WriteFile(hookPath, []byte(tt.hookContent), 0700); err != nil {
-						t.Fatal(err)
-					}
-				}
-
-				hooks := detectExistingHooks()
-
-				var found *hookInfo
-				for i := range hooks {
-					if hooks[i].name == "pre-commit" {
-						found = &hooks[i]
-						break
-					}
-				}
-
-				if found == nil {
-					t.Fatal("pre-commit hook not found in results")
-				}
-
-				if found.exists != tt.wantExists {
-					t.Errorf("exists = %v, want %v", found.exists, tt.wantExists)
-				}
-				if found.isBdHook != tt.wantIsBdHook {
-					t.Errorf("isBdHook = %v, want %v", found.isBdHook, tt.wantIsBdHook)
-				}
-				if found.isPreCommitFramework != tt.wantIsPreCommitFramework {
-					t.Errorf("isPreCommitFramework = %v, want %v", found.isPreCommitFramework, tt.wantIsPreCommitFramework)
-				}
-			})
-		}
-	})
-}
-
-func TestInstallGitHooks_NoExistingHooks(t *testing.T) {
-	tmpDir := newGitRepo(t)
-	runInDir(t, tmpDir, func() {
-
-		gitDirPath, err := git.GetGitDir()
-		if err != nil {
-			t.Fatalf("git.GetGitDir() failed: %v", err)
-		}
-		hooksDir := filepath.Join(gitDirPath, "hooks")
-
-		// Note: Can't fully test interactive prompt in automated tests
-		// This test verifies the logic works when no existing hooks present
-		// For full testing, we'd need to mock user input
-
-		// Check hooks were created
-		preCommitPath := filepath.Join(hooksDir, "pre-commit")
-		postMergePath := filepath.Join(hooksDir, "post-merge")
-
-		if _, err := os.Stat(preCommitPath); err == nil {
-			content, _ := os.ReadFile(preCommitPath)
-			if !strings.Contains(string(content), "bd (beads)") {
-				t.Error("pre-commit hook doesn't contain bd marker")
-			}
-			if strings.Contains(string(content), "chained") {
-				t.Error("pre-commit hook shouldn't be chained when no existing hooks")
-			}
-		}
-
-		if _, err := os.Stat(postMergePath); err == nil {
-			content, _ := os.ReadFile(postMergePath)
-			if !strings.Contains(string(content), "bd (beads)") {
-				t.Error("post-merge hook doesn't contain bd marker")
-			}
-		}
-	})
-}
-
-func TestInstallGitHooks_ExistingHookBackup(t *testing.T) {
-	tmpDir := newGitRepo(t)
-	runInDir(t, tmpDir, func() {
-
-		gitDirPath, err := git.GetGitDir()
-		if err != nil {
-			t.Fatalf("git.GetGitDir() failed: %v", err)
-		}
-		hooksDir := filepath.Join(gitDirPath, "hooks")
-
-		// Ensure hooks directory exists
-		if err := os.MkdirAll(hooksDir, 0750); err != nil {
-			t.Fatalf("Failed to create hooks directory: %v", err)
-		}
-
-		// Create an existing pre-commit hook
-		preCommitPath := filepath.Join(hooksDir, "pre-commit")
-		existingContent := "#!/bin/sh\necho existing hook"
-		if err := os.WriteFile(preCommitPath, []byte(existingContent), 0700); err != nil {
-			t.Fatal(err)
-		}
-
-		// Detect that hook exists
-		hooks := detectExistingHooks()
-
-		hasExisting := false
-		for _, hook := range hooks {
-			if hook.exists && !hook.isBdHook && hook.name == "pre-commit" {
-				hasExisting = true
-				break
-			}
-		}
-
-		if !hasExisting {
-			t.Error("should detect existing non-bd hook")
-		}
-	})
-}
 
 func TestGenerateHookSection(t *testing.T) {
 	section := generateHookSection("pre-commit")
@@ -194,68 +32,25 @@ func TestGenerateHookSection(t *testing.T) {
 	}
 }
 
-// TestGenerateHookSection_Timeout verifies the timeout wrapper around bd hooks run (GH#2453).
-func TestGenerateHookSection_Timeout(t *testing.T) {
-	section := generateHookSection("pre-push")
-
-	// The duration is configurable but must be validated before it reaches a
-	// helper command line.
-	if !strings.Contains(section, "BEADS_HOOK_TIMEOUT") {
-		t.Error("section missing BEADS_HOOK_TIMEOUT env var")
-	}
-	if !strings.Contains(section, fmt.Sprintf("%d", hookTimeoutSeconds)) {
-		t.Errorf("section missing default timeout %d", hookTimeoutSeconds)
-	}
-	if !strings.Contains(section, `*[^0-9]*`) && !strings.Contains(section, `*[!0-9]*`) {
-		t.Error("section missing positive-integer timeout validation")
-	}
-	if !strings.Contains(section, "invalid BEADS_HOOK_TIMEOUT") {
-		t.Error("section missing invalid-timeout warning")
-	}
-
-	// A name match is insufficient: native Windows has an incompatible
-	// timeout.exe. Require a successful GNU identity probe for timeout or
-	// gtimeout before invoking it.
-	if !strings.Contains(section, "for _bd_timeout_candidate in timeout gtimeout") {
-		t.Error("section missing ordered timeout/gtimeout capability probes")
-	}
-	if !strings.Contains(section, `if _bd_timeout_version="$("$_bd_timeout_candidate" --version 2>/dev/null)"; then`) {
-		t.Error("section does not require a successful version probe")
-	}
-	if !strings.Contains(section, `"timeout (GNU coreutils) "*`) {
-		t.Error("section missing GNU coreutils identity check")
-	}
-	if !strings.Contains(section, `"timeout (uutils coreutils) "*`) {
-		t.Error("section missing uutils coreutils identity check")
-	}
-	if !strings.Contains(section, `"$_bd_timeout_command" -- "$_bd_timeout"`) {
-		t.Error("section missing GNU timeout argv separator")
-	}
-	// The Perl fallback must supervise bd, not alarm+exec it: a pending alarm
-	// survives exec and the Go runtime ignores SIGALRM (GH#7753). It signals
-	// bd's own process group, because bd catches the first SIGTERM and keeps
-	// waiting on its children. TestGeneratedHookTimeoutProcessBoundary drives
-	// this program on a real Perl.
-	if strings.Contains(section, "alarm shift; exec @ARGV") {
-		t.Error("section still execs bd under a pending perl alarm")
-	}
-	for _, want := range []string{
-		"my $pid = fork;",
-		"setpgrp(0, 0); exec { $ARGV[0] } @ARGV",
-		"kill $sig, -$pid",
-		"for qw(HUP INT TERM)",
-		"exit 142 if $sent;",
-		`' -- "$_bd_timeout" bd hooks run pre-push "$@"; then`,
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("section missing perl supervisor fragment %q", want)
-		}
-	}
-	// The supervisor is one single-quoted shell word inside the managed
-	// section, so it must not end an orphaned section early (a blank line) or
-	// look like the shim's exec line.
+// TestGenerateHookSection_NoShellTimeout pins that the generated section runs
+// bd directly. The deadline lives in bd (hookWorkTimeoutDefault): the host's
+// timeout helpers behaved differently per platform (GH#5503, GH#5541,
+// GH#7753), and wrapping the whole run also bounded the user's chained hook
+// and let it through on expiry (GH#2732, GH#7087).
+func TestGenerateHookSection_NoShellTimeout(t *testing.T) {
 	for _, hookName := range managedHookNames {
-		for i, line := range strings.Split(strings.TrimSuffix(generateHookSection(hookName), "\n"), "\n") {
+		section := generateHookSection(hookName)
+		if want := `  if bd hooks run ` + hookName + ` "$@"; then`; !strings.Contains(section, want) {
+			t.Errorf("%s section does not run bd directly: missing %q\n%s", hookName, want, section)
+		}
+		for _, forbidden := range []string{"timeout", "perl", "_bd_timeout", "-eq 124", "-eq 142"} {
+			if strings.Contains(section, forbidden) {
+				t.Errorf("%s section still carries shell timeout code %q\n%s", hookName, forbidden, section)
+			}
+		}
+		// A blank line would end an orphaned section early, and an exec-prefixed
+		// line would look like the old shim's exec line.
+		for i, line := range strings.Split(strings.TrimSuffix(section, "\n"), "\n") {
 			if strings.TrimSpace(line) == "" {
 				t.Errorf("%s section line %d is blank", hookName, i+1)
 			}
@@ -263,26 +58,6 @@ func TestGenerateHookSection_Timeout(t *testing.T) {
 				t.Errorf("%s section line %d starts with exec: %q", hookName, i+1, line)
 			}
 		}
-	}
-	if !strings.Contains(section, "_bd_timeout_backend=perl") {
-		t.Error("section missing scoped perl backend marker")
-	}
-
-	// GNU deadline statuses and the Perl supervisor's 142 are scoped to the
-	// backend that can synthesize them. The direct fallback must not swallow a natural 124/142.
-	if !strings.Contains(section, `"$_bd_exit" -eq 124`) {
-		t.Error("section missing timeout exit code handling")
-	}
-	if !strings.Contains(section, `"$_bd_timeout_backend" = perl`) || !strings.Contains(section, `"$_bd_exit" -eq 142`) {
-		t.Error("section missing perl-scoped supervisor timeout exit code handling")
-	}
-	if !strings.Contains(section, "timed out") {
-		t.Error("section missing timeout warning message")
-	}
-
-	// Last-resort path is explicit when no timeout implementation is available.
-	if !strings.Contains(section, "running without timeout") {
-		t.Error("section missing clear fallback warning for systems without timeout support")
 	}
 }
 
@@ -367,7 +142,7 @@ func TestGenerateHookSection_DBNotInitialized(t *testing.T) {
 func TestGenerateHookSection_HookNameInMessages(t *testing.T) {
 	for _, hook := range managedHookNames {
 		section := generateHookSection(hook)
-		// Each hook's timeout and DB-missing messages should include the hook name
+		// Each hook's DB-missing message should include the hook name
 		if !strings.Contains(section, "hook '"+hook+"'") {
 			t.Errorf("section for %q missing hook name in warning messages", hook)
 		}
@@ -1149,11 +924,18 @@ func TestHooksNeedUpdate(t *testing.T) {
 			wantNeedUpdate: false,
 		},
 		{
-			name:           "section marker hooks older version (shim-like, not outdated)",
+			name:           "section marker hooks from an older bd, same lines (not outdated)",
+			setupHooks:     true,
+			preCommitBody:  "#!/bin/sh\n" + strings.ReplaceAll(generateHookSection("pre-commit"), "v"+Version+" ---", "v0.40.0 ---"),
+			postMergeBody:  "#!/bin/sh\n" + strings.ReplaceAll(generateHookSection("post-merge"), "v"+Version+" ---", "v0.40.0 ---"),
+			wantNeedUpdate: false, // the marker's version alone does not make a section outdated
+		},
+		{
+			name:           "section marker hooks with other lines (outdated)",
 			setupHooks:     true,
 			preCommitBody:  "#!/bin/sh\n# --- BEGIN BEADS INTEGRATION v0.40.0 ---\nbd hooks run pre-commit \"$@\"\n# --- END BEADS INTEGRATION ---\n",
 			postMergeBody:  "#!/bin/sh\n# --- BEGIN BEADS INTEGRATION v0.40.0 ---\nbd hooks run post-merge \"$@\"\n# --- END BEADS INTEGRATION ---\n",
-			wantNeedUpdate: false, // section-marker hooks delegate to bd hooks run, like shims
+			wantNeedUpdate: true, // not the section this bd writes, so bd hooks install would change it
 		},
 		{
 			name:           "section marker with user content preserved",
@@ -1476,8 +1258,9 @@ func TestCheckGitHooks_BeadsHookIsInstalled(t *testing.T) {
 	}{
 		{
 			name: "section-marker",
-			// Minimal hook with a BEGIN BEADS INTEGRATION section marker.
-			body:          "#!/bin/sh\n" + hookSectionBeginPrefix + " v" + Version + " ---\nbd hooks run pre-commit \"$@\"\n" + hookSectionEndPrefix + " v" + Version + " ---\n",
+			// The section this bd writes. Sections with other lines are covered
+			// by TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer.
+			body:          "#!/bin/sh\n" + generateHookSection("pre-commit"),
 			wantInstalled: true,
 		},
 		{
@@ -1540,6 +1323,110 @@ func TestCheckGitHooks_BeadsHookIsInstalled(t *testing.T) {
 					return
 				}
 				t.Error("pre-commit hook status not found in CheckGitHooks result")
+			})
+		})
+	}
+}
+
+// TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer covers the one kind of
+// hook whose text bd can compare with what it would write. The marker's version
+// decides nothing: a section an older bd wrote is current while its lines are
+// the same, and one that carries this bd's version is outdated when they are
+// not. Every command that reports hook status must agree, so each is checked.
+func TestCheckGitHooks_SectionIsOutdatedWhenItsLinesDiffer(t *testing.T) {
+	current := generateHookSection("pre-commit")
+	begin, end := hookSectionBeginLine()+"\n", hookSectionEndLine()+"\n"
+	cases := []struct {
+		name         string
+		section      string
+		wantOutdated bool
+	}{
+		{name: "the section this bd writes", section: current},
+		{
+			name:    "the same lines under an older bd's markers",
+			section: strings.ReplaceAll(current, "v"+Version+" ---", "v0.0.1 ---"),
+		},
+		{
+			// A tracked hook checked out with core.autocrlf=true.
+			name:    "the section this bd writes, with CRLF line endings",
+			section: strings.ReplaceAll(current, "\n", "\r\n"),
+		},
+		{
+			name:         "other lines under this bd's markers",
+			section:      begin + "timeout 300 bd hooks run pre-commit \"$@\"\n" + end,
+			wantOutdated: true,
+		},
+		{
+			name:         "a section with no END marker",
+			section:      strings.TrimSuffix(current, end),
+			wantOutdated: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := newGitRepo(t)
+			runInDir(t, tmpDir, func() {
+				hooksDir := filepath.Join(tmpDir, ".git", "hooks")
+				if err := os.MkdirAll(hooksDir, 0750); err != nil {
+					t.Fatalf("failed to create hooks dir: %v", err)
+				}
+				hook := "#!/bin/sh\necho mine\n" + tc.section
+				if err := os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte(hook), 0755); err != nil {
+					t.Fatalf("failed to write hook: %v", err)
+				}
+
+				statuses := CheckGitHooks()
+				var status HookStatus
+				for _, s := range statuses {
+					if s.Name == "pre-commit" {
+						status = s
+					}
+				}
+				if !status.Installed {
+					t.Fatalf("pre-commit: got Installed=false for a hook with a beads section")
+				}
+				if status.Outdated != tc.wantOutdated {
+					t.Errorf("CheckGitHooks: got Outdated=%v, want %v", status.Outdated, tc.wantOutdated)
+				}
+
+				// bd init
+				if got := hookStatusesNeedUpdate(statuses); got != tc.wantOutdated {
+					t.Errorf("bd init: hooks need update = %v, want %v", got, tc.wantOutdated)
+				}
+
+				// bd info
+				warnings := FormatHookWarnings(statuses)
+				if got := strings.Contains(warnings, "Git hooks are outdated (1 hooks)"); got != tc.wantOutdated {
+					t.Errorf("bd info: outdated warning shown = %v, want %v\n%s", got, tc.wantOutdated, warnings)
+				}
+
+				// bd config drift
+				var drift string
+				for _, item := range checkHooksDrift() {
+					if item.Check == "hooks.outdated" {
+						drift = item.Message
+					}
+				}
+				if got := strings.Contains(drift, "pre-commit (section is not the one bd "+Version+" writes)"); got != tc.wantOutdated {
+					t.Errorf("bd config drift: outdated section reported = %v, want %v\n%q", got, tc.wantOutdated, drift)
+				}
+
+				// bd hooks list
+				listed := captureStdout(t, func() error { return hooksListCmd.RunE(hooksListCmd, nil) })
+				var line string
+				for _, l := range strings.Split(listed, "\n") {
+					if strings.Contains(l, " pre-commit: ") {
+						line = l
+					}
+				}
+				wantMark, wantTail := "✓", ")"
+				if tc.wantOutdated {
+					wantMark, wantTail = "⚠", ") - outdated, run 'bd hooks install'"
+				}
+				if !strings.HasPrefix(line, "  "+wantMark+" pre-commit: installed (shim ") || !strings.HasSuffix(line, wantTail) {
+					t.Errorf("bd hooks list: got %q, want a %s line ending in %q", line, wantMark, wantTail)
+				}
 			})
 		})
 	}

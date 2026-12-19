@@ -99,6 +99,9 @@ func TestMain(m *testing.M) {
 	if code, ok := credentialcmd.Dispatch(); ok {
 		os.Exit(code)
 	}
+	if code, ok := dispatchHookWorkHelper(); ok {
+		os.Exit(code)
+	}
 	// Delegate to testMainInner so defers run before os.Exit.
 	code := testMainInner(m)
 	if testBDBuildDir != "" {

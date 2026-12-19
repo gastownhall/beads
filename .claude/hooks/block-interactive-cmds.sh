@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Block cp/mv/rm without -f flag to prevent interactive prompt hangs.
 #
 # Problem: macOS shell profiles often alias cp/mv/rm with -i (interactive),
@@ -8,7 +8,7 @@
 # Solution: Block these commands unless -f flag or alias-bypass is present.
 # The agent can easily retry with -f added.
 
-COMMAND=$(jq -r '.tool_input.command' < /dev/stdin)
+COMMAND=$(jq -r '.tool_input.command')
 
 for cmd in cp mv rm; do
   # Match: cmd at word boundary, followed by space and arguments

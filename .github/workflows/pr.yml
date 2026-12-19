@@ -658,12 +658,14 @@ jobs:
       # tests tools/bazel/equivalence_allowlist.txt lists as skipped under
       # Bazel. They were two steps; each go test of ./cmd/bd re-hashes its
       # ~1500 packages and relinks the test binary, which cost 5-9s on
-      # Windows for a fallback run of under one second.
+      # Windows for a fallback run of under one second. TestHookWorkRun rides
+      # along: it is the one place the Windows half of stopping a hook child
+      # (hooks_work_windows.go) runs.
       - name: Exercise generated Git hook timeout process boundary and go test's bd build fallback
         shell: bash
         env:
           GOCACHE: ${{ runner.temp }}/go-cache/non-race
-        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookTimeoutProcessBoundary|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd
+        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookProcessBoundary|TestHookWorkRun|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd
 
       # This step recompiles ./cmd/bd's test binary. It must share the restored
       # GOCACHE with the hook-timeout/bd-build-fallback step above (same tags, same platform

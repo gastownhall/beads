@@ -1,10 +1,10 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Block commands that burn through GitHub API rate limits or violate workflow.
 # The GitHub API allows 5000 requests/hour. `gh run watch` polls every 3
 # seconds (1200 req/hr), and has repeatedly exhausted the quota during
 # releases, blocking all crew members for up to an hour.
 
-COMMAND=$(jq -r '.tool_input.command' < /dev/stdin)
+COMMAND=$(jq -r '.tool_input.command')
 
 if echo "$COMMAND" | grep -qE 'gh run watch|gh run list.*--watch'; then
   jq -n '{

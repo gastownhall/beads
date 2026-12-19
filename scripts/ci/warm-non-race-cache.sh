@@ -13,7 +13,7 @@
 #
 # Package list mirrors exactly what pr.yml's check-doc-freshness-platforms and
 # pr-preflight-platforms legs compile on every OS:
-#   - ./cmd/bd (TestGeneratedHookTimeoutProcessBoundary)
+#   - ./cmd/bd (TestGeneratedHookProcessBoundary, TestHookWorkRun)
 #   - ./scripts, untagged (TestPRPreflight*, TestTestScriptPrebuiltBinaryContract)
 #   - ./scripts, integration+gms_pure_go (TestDocFreshness*, TestRequiredSuiteContract)
 #   - ./scripts/gitattributespolicy, integration+gms_pure_go

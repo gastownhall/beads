@@ -561,41 +561,25 @@ cat .git/hooks/pre-commit
 
 ### Hook timeout kills chained pre-commit hooks
 
-**Symptom:** After `bd hooks install`, chained pre-commit hooks (eslint,
-prettier, ruff, etc.) stop running, with:
-`beads: hook 'pre-commit' timed out after 300s -- continuing without beads`.
+**Symptom:** chained pre-commit hooks (eslint, prettier, ruff, and so on) are
+cut short, with:
+`beads: hook 'pre-commit' timed out after 300s — continuing without beads`.
 
-**Cause:** The beads hook shim wraps `bd hooks run` with an OS-level timeout.
-Since `bd hooks run` chains to your original hook internally, the timeout
-covers both beads' own work and your entire hook pipeline.
+**Cause:** the hook section was installed by an older `bd`. That section
+wrapped `bd hooks run` in a shell-side timeout, which also covered your
+chained hook. On expiry the hook reported success, so the commit went ahead
+without your checks.
 
-**Fix:** Increase the timeout (default 300 seconds):
+**Fix:** refresh the installed sections:
 
 ```bash
-# Add to ~/.bashrc or ~/.zshrc
-export BEADS_HOOK_TIMEOUT=600  # 10 minutes (in seconds)
+bd hooks install
 ```
 
-The value must be a positive whole number of seconds. Invalid values and zero
-warn and fall back to 300 seconds. Beads accepts `timeout` or `gtimeout` only
-when a successful version probe identifies GNU coreutils or uutils coreutils;
-native Windows `timeout.exe` is not compatible. If neither a coreutils timeout
-nor Perl is available, the hook warns that it is running directly without a
-deadline.
-
-Both helpers send `TERM` to `bd` and its process group, so the deadline also
-stops your chained hook. The Perl fallback runs `bd` in a process group of its
-own and sends the group `KILL` if `bd` is still running two seconds after the
-`TERM`. On Git for Windows a coreutils `timeout` (GNU or uutils) is preferred.
-A process that ignores `TERM` can outlive the hook. Both helpers run `bd`
-outside the terminal's foreground process group, so a chained hook that reads
-from the terminal is stopped until the deadline ends it.
-
-Already-installed hook sections are not refreshed automatically. After upgrading
-to a version that changed the timeout probe — the name-only check, the uutils
-coreutils banner, or the Perl fallback that could not stop `bd`
-([#7753](https://github.com/gastownhall/beads/issues/7753)) — run
-`bd hooks install` once to refresh existing canonical sections.
+Current sections run your chained hook without a beads deadline. Only beads'
+own `bd export` and `bd import` steps are bounded by `BEADS_HOOK_TIMEOUT`
+(default 300 seconds); see
+[Hook Timeout](/reference/git-integration#hook-timeout).
 
 ### Permission denied on git hooks
 

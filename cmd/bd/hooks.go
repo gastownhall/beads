@@ -50,121 +50,27 @@ func hookSectionEndLine() string {
 	return fmt.Sprintf("%s v%s ---", hookSectionEndPrefix, Version)
 }
 
-// hookTimeoutSeconds is the soft deadline for a beads hook. Both backends send
-// SIGTERM at the deadline to bd and its process group. The group matters: bd
-// catches its first SIGTERM and keeps waiting (setupGracefulShutdown), and the
-// work it waits on, the chained .old hook and the bd export/import children,
-// runs in child processes that only a group signal reaches. The Perl backend
-// must supervise bd rather than alarm+exec it, because the Go runtime catches
-// SIGALRM and takes no action (GH#7753). Only the Perl backend follows up with
-// SIGKILL (hookTimeoutKillAfterSeconds); under coreutils timeout a bd that
-// outlives the SIGTERM keeps the hook waiting. A process that ignores SIGTERM
-// can outlive the hook under either backend. When neither helper is available,
-// the generated hook warns that it is unbounded.
-// The default is 300 seconds (5 minutes) to accommodate chained hooks — e.g.
-// pre-commit framework pipelines that run linters, type-checkers, and builds
-// inside `bd hooks run` via the `.old` hook chain (GH#2732).
-// The value can be overridden via the BEADS_HOOK_TIMEOUT environment variable.
-const hookTimeoutSeconds = 300
-
-// hookTimeoutKillAfterSeconds is how long the Perl backend waits after the
-// deadline SIGTERM before it sends SIGKILL to a bd that is still running, and
-// to its process group.
-const hookTimeoutKillAfterSeconds = 2
-
 // generateHookSection returns the marked section content for a given hook name.
 // The section is self-contained: it checks for bd availability, runs the hook
 // via 'bd hooks run', and propagates exit codes — without preventing any user
 // content after the section from executing on success.
 //
-// Resilience (GH#2453, GH#2449):
-//   - A compatible timeout helper applies a best-effort soft deadline.
-//   - BEADS_HOOK_TIMEOUT accepts positive whole seconds only.
-//   - Helper argv is separated with -- so user input cannot become an option.
-//   - If no compatible helper exists, the direct fallback is explicitly
-//     unbounded rather than silently pretending to enforce a deadline.
-//   - Only GNU coreutils timeout and uutils coreutils timeout (same command
-//     line, same exit 124; GH#5541) are selected, by --version banner; Windows
-//     timeout.exe has the same name but an incompatible command line (GH#5503).
-//     The banner match holds under the gtimeout candidate too: GNU prints a
-//     fixed program name (Homebrew's gtimeout reports "timeout (GNU
-//     coreutils) ..."), and the uutils multicall dispatches on the argv[0]
-//     suffix and then prints the canonical name ("timeout (uutils coreutils)
-//     ..." when invoked as gtimeout). checks.nix runs that case.
-//   - The Perl fallback forks bd into a process group of its own and arms the
-//     alarm in the parent only; alarm+exec would hand SIGALRM to bd, which
-//     ignores it (GH#7753). On expiry it sends the group SIGTERM, then SIGKILL
-//     hookTimeoutKillAfterSeconds later if bd is still running, and exits 142
-//     once bd is reaped. A bd that exits before the deadline keeps its own
-//     status. SIGHUP, SIGINT and SIGTERM that reach the supervisor are passed
-//     on to the group: a Ctrl-C signals the terminal's process group, which no
-//     longer holds bd.
-//   - If the beads database is not initialized (exit code 3), the hook exits
-//     successfully with a warning so that git operations are not blocked.
+// The section is deliberately thin: bd's status passes through unchanged, so
+// the chained hook's verdict reaches git as it is. Bounding the work that can
+// stall is bd's job (hookWork, in hooks_work.go), not the shell's.
+//
+// If the beads database is not initialized (exit code 3), the hook exits
+// successfully with a warning so that git operations are not blocked
+// (GH#2449).
 func generateHookSection(hookName string) string {
 	return hookSectionBeginLine() + "\n" +
 		"# This section is managed by beads. Do not remove these markers.\n" +
 		"if command -v bd >/dev/null 2>&1; then\n" +
 		"  export BD_GIT_HOOK=1\n" +
-		"  _bd_timeout=${BEADS_HOOK_TIMEOUT:-" + fmt.Sprintf("%d", hookTimeoutSeconds) + "}\n" +
-		"  case \"$_bd_timeout\" in\n" +
-		"    *[!0-9]*|'') _bd_timeout_invalid=1 ;;\n" +
-		"    *[1-9]*) _bd_timeout_invalid=0 ;;\n" +
-		"    *) _bd_timeout_invalid=1 ;;\n" +
-		"  esac\n" +
-		"  if [ \"$_bd_timeout_invalid\" -eq 1 ]; then\n" +
-		"    echo >&2 \"beads: invalid BEADS_HOOK_TIMEOUT; using " + fmt.Sprintf("%d", hookTimeoutSeconds) + " seconds\"\n" +
-		"    _bd_timeout=" + fmt.Sprintf("%d", hookTimeoutSeconds) + "\n" +
-		"  fi\n" +
-		"  _bd_timeout_backend=none\n" +
-		"  _bd_timeout_command=\n" +
-		"  for _bd_timeout_candidate in timeout gtimeout; do\n" +
-		"    if command -v \"$_bd_timeout_candidate\" >/dev/null 2>&1; then\n" +
-		"      if _bd_timeout_version=\"$(\"$_bd_timeout_candidate\" --version 2>/dev/null)\"; then\n" +
-		"        case \"$_bd_timeout_version\" in\n" +
-		"          \"timeout (GNU coreutils) \"*|\"timeout (uutils coreutils) \"*) _bd_timeout_command=$_bd_timeout_candidate; break ;;\n" +
-		"        esac\n" +
-		"      fi\n" +
-		"    fi\n" +
-		"  done\n" +
-		"  if [ -n \"$_bd_timeout_command\" ]; then\n" +
-		"    _bd_timeout_backend=coreutils\n" +
-		"    if \"$_bd_timeout_command\" -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +
-		"      _bd_exit=0\n" +
-		"    else\n" +
-		"      _bd_exit=$?\n" +
-		"    fi\n" +
-		"  elif command -v perl >/dev/null 2>&1; then\n" +
-		"    _bd_timeout_backend=perl\n" +
-		"    if perl -e '\n" +
-		"      my $t = shift;\n" +
-		"      my $pid = fork;\n" +
-		"      defined $pid or die \"beads: fork failed: $!\\n\";\n" +
-		"      if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; warn \"beads: cannot run $ARGV[0]: $!\\n\"; exit 127 }\n" +
-		"      my ($sig, $sent, $done) = (\"TERM\", 0, 0);\n" +
-		"      $SIG{ALRM} = sub { return if $done; kill $sig, -$pid; ($sig, $sent) = (\"KILL\", 1); alarm " + fmt.Sprintf("%d", hookTimeoutKillAfterSeconds) + " };\n" +
-		"      $SIG{$_} = sub { kill $_[0], -$pid unless $done } for qw(HUP INT TERM);\n" +
-		"      alarm $t;\n" +
-		"      $done = waitpid $pid, 0;\n" +
-		"      alarm 0;\n" +
-		"      exit 142 if $sent;\n" +
-		"      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);\n" +
-		"    ' -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +
-		"      _bd_exit=0\n" +
-		"    else\n" +
-		"      _bd_exit=$?\n" +
-		"    fi\n" +
-		"  else\n" +
-		"    echo >&2 \"beads: hook '" + hookName + "' running without timeout; install coreutils or perl to enable BEADS_HOOK_TIMEOUT\"\n" +
-		"    if bd hooks run " + hookName + " \"$@\"; then\n" +
-		"      _bd_exit=0\n" +
-		"    else\n" +
-		"      _bd_exit=$?\n" +
-		"    fi\n" +
-		"  fi\n" +
-		"  if { [ \"$_bd_timeout_backend\" = coreutils ] && [ \"$_bd_exit\" -eq 124 ]; } || { [ \"$_bd_timeout_backend\" = perl ] && [ \"$_bd_exit\" -eq 142 ]; }; then\n" +
-		"    echo >&2 \"beads: hook '" + hookName + "' timed out after ${_bd_timeout}s — continuing without beads\"\n" +
+		"  if bd hooks run " + hookName + " \"$@\"; then\n" +
 		"    _bd_exit=0\n" +
+		"  else\n" +
+		"    _bd_exit=$?\n" +
 		"  fi\n" +
 		"  if [ \"$_bd_exit\" -eq 3 ]; then\n" +
 		"    echo >&2 \"beads: database not initialized — skipping hook '" + hookName + "'\"\n" +
@@ -173,6 +79,47 @@ func generateHookSection(hookName string) string {
 		"  if [ \"$_bd_exit\" -ne 0 ]; then exit \"$_bd_exit\"; fi\n" +
 		"fi\n" +
 		hookSectionEndLine() + "\n"
+}
+
+// hookSectionBody returns the lines between the section's two marker lines. It
+// reports false when content holds no well-formed section: a marker is missing
+// or the END marker comes first.
+func hookSectionBody(content string) (string, bool) {
+	beginIdx := strings.Index(content, hookSectionBeginPrefix)
+	endIdx := strings.Index(content, hookSectionEndPrefix)
+	if beginIdx == -1 || endIdx == -1 || endIdx < beginIdx {
+		return "", false
+	}
+	beginLineEnd := strings.Index(content[beginIdx:endIdx], "\n")
+	if beginLineEnd == -1 {
+		return "", false
+	}
+	endLineStart := strings.LastIndex(content[:endIdx], "\n") + 1
+	return content[beginIdx+beginLineEnd+1 : endLineStart], true
+}
+
+// hookSectionIsCurrent reports whether the section in content is the one this
+// bd writes for hookName, so that 'bd hooks install' would leave what the hook
+// does unchanged. The version in the marker lines is not compared: it names the
+// bd that wrote the section, and a section written by an older bd is current
+// for as long as its lines are the same. Line endings are not compared either:
+// a tracked hook checked out with core.autocrlf=true has CRLF lines, which sh
+// runs the same. A broken section is not current.
+func hookSectionIsCurrent(content, hookName string) bool {
+	installed, ok := hookSectionBody(strings.ReplaceAll(content, "\r\n", "\n"))
+	if !ok {
+		return false
+	}
+	current, _ := hookSectionBody(generateHookSection(hookName))
+	return installed == current
+}
+
+// installedHookSectionIsCurrent is hookSectionIsCurrent for the hook file at
+// hookPath. A file that cannot be read is not current.
+func installedHookSectionIsCurrent(hookPath, hookName string) bool {
+	// #nosec G304 -- hook path constrained to the hooks directory
+	content, err := os.ReadFile(hookPath)
+	return err == nil && hookSectionIsCurrent(string(content), hookName)
 }
 
 // injectHookSection merges the beads section into existing hook file content.
@@ -592,9 +539,15 @@ func checkGitHooksAt(hooksDir string) []HookStatus {
 			status.Version = versionInfo.Version
 			status.IsShim = versionInfo.IsShim
 
-			// Thin shims are never outdated (they delegate to bd)
-			// bd hooks are outdated if version is missing (legacy inline) or differs
-			if !versionInfo.IsShim && versionInfo.Version != Version {
+			// A marker-managed hook is outdated when its section is not the one
+			// this bd writes. Its marker version cannot say: a section can
+			// change between two builds of one version, and stay the same
+			// across many releases.
+			// Other thin shims are never outdated (they delegate to bd).
+			// Other bd hooks are outdated if version is missing (legacy inline) or differs.
+			if versionInfo.IsSection {
+				status.Outdated = !installedHookSectionIsCurrent(hookPath, hookName)
+			} else if !versionInfo.IsShim && versionInfo.Version != Version {
 				status.Outdated = true
 			}
 		}
@@ -610,6 +563,9 @@ type hookVersionInfo struct {
 	Version  string // bd version (for legacy hooks) or shim version
 	IsShim   bool   // true if this is a thin shim
 	IsBdHook bool   // true if bd owns the file: bd wrote it and may rewrite or remove it
+	// IsSection is true for a hook that carries bd's marker-managed section,
+	// the one kind of shim whose text bd can compare with what it would write.
+	IsSection bool
 	// IsExternalIntegration is true for a hook bd did NOT write that delegates to
 	// bd anyway — the "bd hooks run" shape beads prescribes for external managers
 	// like lefthook and husky (GH#946). Such a file is a working beads
@@ -644,7 +600,7 @@ func getHookVersion(path string) (hookVersionInfo, error) {
 			after = strings.TrimPrefix(after, "v")
 			after = strings.TrimSuffix(after, "---")
 			version := strings.TrimSpace(after)
-			return hookVersionInfo{Version: version, IsShim: true, IsBdHook: true}, nil
+			return hookVersionInfo{Version: version, IsShim: true, IsBdHook: true, IsSection: true}, nil
 		}
 		// Check for thin shim marker first
 		if strings.HasPrefix(line, shimVersionPrefix) {
@@ -881,10 +837,14 @@ var hooksListCmd = &cobra.Command{
 					// dangling "(shim )" — the same confusing empty-parens shape
 					// GH#6084 reported. Only the rendered string changes;
 					// HookStatus is marshaled verbatim by --json.
-					if status.Version == "" {
-						fmt.Printf("  ✓ %s: installed (shim)\n", status.Name)
+					shim := "shim"
+					if status.Version != "" {
+						shim = "shim " + status.Version
+					}
+					if status.Outdated {
+						fmt.Printf("  ⚠ %s: installed (%s) - outdated, run 'bd hooks install'\n", status.Name, shim)
 					} else {
-						fmt.Printf("  ✓ %s: installed (shim %s)\n", status.Name, status.Version)
+						fmt.Printf("  ✓ %s: installed (%s)\n", status.Name, shim)
 					}
 				} else if status.Outdated {
 					fmt.Printf("  ⚠ %s: installed (version %s, current: %s) - outdated\n",
@@ -1838,6 +1798,10 @@ func resetHooksPathAt(repoRoot, commonDir, storageHooksDir string, configEnv []s
 
 // runChainedHook runs a .old hook if it exists. Returns the exit code.
 // If the hook doesn't exist, returns 0 (success).
+//
+// The chained hook is the user's own gate, so it runs without beads' work
+// budget (hookWork) and its status reaches git unchanged: beads
+// must neither cut a slow linter short nor report it as passed (GH#2732).
 func runChainedHook(hookName string, args []string) int {
 	// Get the hooks directory from common dir (hooks are shared across worktrees)
 	hooksDir, err := git.GetGitHooksDir()
@@ -1980,11 +1944,11 @@ func exportJSONLForCommit() {
 	// Run from the project root, not .beads/. Embedded Dolt discovery starts
 	// from cwd, so cwd=.beads/ can make the export subprocess look for a
 	// nested .beads/.beads workspace and warn on every commit (GH#3454).
-	cmd := exec.Command("bd", "export", "-o", fullPath)
-	cmd.Dir = exportSubprocessDir(beadsDir)
-	cmd.Env = hookSubprocessEnv(os.Environ())
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	// The child runs as hook work: a stalled store open must not hold the
+	// commit. When it fails or is stopped, nothing is staged.
+	export := bdHookWork(beadsDir, "export", "-o", fullPath)
+	export.stderr = os.Stderr
+	if _, err := export.run(); err != nil {
 		fmt.Fprintf(os.Stderr, "beads: pre-commit export warning: %v\n", err)
 		return
 	}
@@ -2358,11 +2322,9 @@ func importJSONLForSync(reason string) {
 	// checkout's tracked file: GH#6680's second symptom, from the fix for its
 	// first. Keeping the marker also suppresses the subprocess's auto-backup,
 	// matching the export lane (hookSubprocessEnv).
-	cmd := exec.Command("bd", "import", "--quiet", fullPath)
-	cmd.Dir = exportSubprocessDir(beadsDir)
-	cmd.Env = hookSubprocessEnv(os.Environ())
-
-	out, err := cmd.CombinedOutput()
+	//
+	// Like the export lane, the child runs as hook work.
+	out, err := bdHookWork(beadsDir, "import", "--quiet", fullPath).run()
 	if err == nil {
 		return
 	}

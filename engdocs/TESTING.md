@@ -15,7 +15,12 @@ ready when its Bazel lanes pass.
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk) as `bazel`; it
 reads `.bazelversion`. The pre-commit hook (nogo on staged packages) and the
-pre-push hook (the test lane) both need it.
+pre-push hook (the test lane) both need it. The flake's dev shell
+(`nix develop`) provides it. On NixOS, run Bazel through
+`nix develop .#bazel --command beads-fhs <command>` (for example
+`beads-fhs make test`): the pinned LLVM toolchain is prebuilt for a standard
+Linux layout, and without it every cgo action that misses the cache fails to
+build.
 
 Where actions run is per machine, never committed:
 
@@ -139,7 +144,7 @@ a unit test: use the real boundary when the defect could live there.
 | Final gate | `make test` | Once after focused work on Go code is green: the whole test lane, mostly cache hits. |
 | Another lane's risk | that lane's command from the table above | When the change touches what that lane covers (integration-tagged files, the Dolt server path, embedded Dolt, pure-Go builds). |
 | Named CI wrapper | `make ci-pr-lint`, or `make ci-pr-core` (plain `go test`, so not for agents: `make test` runs PR Core's selection) | Run the wrapper whose risk or surface is affected, or use it to reproduce that CI check. Do not run them routinely for every edit. |
-| Hook shims against real timeout implementations | `bazel test //tests/hook_timeout_backends:hook_timeout_backends_test` | After changing the hook generator in `cmd/bd/hooks.go` (then `make githooks-regen`) or anything under `.githooks/`. Runs the tracked managed sections against GNU coreutils, uutils, busybox and toybox `timeout` — the multicalls also installed as `gtimeout` alone — with and without Perl, under dash, bash and busybox ash (240 cases). About one deadline of wall time; needs no Go build. The PR-core lane runs it on every PR. |
+| Generated git hook sections | `bazel test //cmd/bd:bd_test --config=ci --test_filter='^(TestGeneratedHookProcessBoundary\|TestTrackedManagedHookSectionsMatchGenerator)$' --test_output=all` | After changing the hook generator in `cmd/bd/hooks.go` (then `make githooks-regen`) or anything under `.githooks/`. Runs the managed section in bash and POSIX `sh` with a stand-in bd and checks the tracked copies against the generator. |
 
 Do not replace the focused loop with repeated full-suite runs. Run the final
 `make test` once the affected tests are green. For docs-only changes, use
