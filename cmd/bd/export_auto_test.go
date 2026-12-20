@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -708,6 +709,10 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 			if err := os.WriteFile(path, []byte(older), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// WriteFile reuses the original mode when the file exists.
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
 
 			for _, next := range []struct{ hash, id, title string }{
 				{"hash-2", "mem-3", "Three"}, {"hash-3", "mem-4", "Four"},
@@ -729,6 +734,15 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 					}
 				}
 				got := readFile(t, path)
+				if runtime.GOOS != "windows" {
+					info, err := os.Stat(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if perm := info.Mode().Perm(); perm != 0o600 {
+						t.Errorf("%s: mixed export permissions = %o, want 0600", next.id, perm)
+					}
+				}
 				for _, line := range []string{memory, event, template} {
 					if strings.Count(got, line) != 1 {
 						t.Errorf("expected one unchanged %q in %q", line, got)
@@ -744,28 +758,96 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 	}
 }
 
-func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
+// No memory line is needed to make an export private. A preserved wisp
+// must stay out of the index during both repair and the next diff patch.
+func TestMaybeAutoExportLeavesPreservedWispUnstaged(t *testing.T) {
 	isolateBeadsDirForTest(t)
-	fake := newWedgeHealTestStore(t, wedgeHealIssue("mem-only", "Last issue"))
-	beadsDir, path := setupWedgeHealTest(t, fake)
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.git-add", true)
+	config.Set("no-git-ops", false)
+	config.Set("export.interval", "1ns")
+	saveAndRestoreGlobals(t)
+	dir := autoExportTestDir(t)
+	initGitRepoAt(t, dir)
+	path := filepath.Join(dir, ".beads", "issues.jsonl")
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{issues: []*types.Issue{wedgeHealIssue("w-1", "One")}},
+		stateHash:         "hash-1",
+	}
+	store = fake
 	if err := maybeAutoExport(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
+	indexBlob := func() string {
+		t.Helper()
+		cmd := gitCommand("rev-parse", ":.beads/issues.jsonl")
+		cmd.Dir = dir
+		cmd.Env = testutil.WithoutGitRepoLocationEnv(os.Environ())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected an initially staged issue-only export: %v: %s", err, out)
+		}
+		return string(out)
+	}
+	before := indexBlob()
+	const wisp = `{"_type":"issue","id":"w-secret","ephemeral":true}` + "\n"
+	if err := os.WriteFile(path, []byte(readFile(t, path)+wisp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"w-2", "w-3"} {
+		fake.issues = append(fake.issues, wedgeHealIssue(id, id))
+		fake.stateHash = id
+		fake.changedResult = storage.ChangedIssueIDs{Upserted: []string{id}}
+		if err := maybeAutoExport(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		if loadIssueTitles(t, path)[id] != id || strings.Count(readFile(t, path), wisp) != 1 {
+			t.Fatalf("%s: missing new issue or preserved wisp", id)
+		}
+		if indexBlob() != before {
+			t.Fatalf("%s: auto-export staged an existing wisp", id)
+		}
+	}
+	if fake.changedIssueIDsCalls != 1 {
+		t.Fatalf("expected a full repair then one incremental patch, got %d diffs", fake.changedIssueIDsCalls)
+	}
+}
+
+func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
 	const event = `{"_type":"event","id":"mem-only","value":"unrelated"}` + "\n"
-	if err := os.WriteFile(path, []byte(readFile(t, path)+event), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fake.deleteFromStore("mem-only")
-	fake.headCommit = "head-2"
-	if err := maybeAutoExport(t.Context(), false); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, path); got != event {
-		t.Fatalf("want only the event after proven deletion, got %q", got)
-	}
-	state := loadExportAutoState(beadsDir)
-	if match, _ := exportFileMatchesState(path, state); !match || state.LastDoltCommit != fake.headCommit {
-		t.Fatalf("state did not track the remaining record: %+v", state)
+	const template = `{"_type":"issue","id":"tpl","is_template":true}` + "\n"
+	const infra = `{"_type":"issue","id":"agent-1","issue_type":"agent"}` + "\n"
+	for _, tc := range []struct {
+		name, preserved string
+		count           int
+	}{
+		{"event-only", event, 0},
+		{"template-and-infra", template + infra, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateBeadsDirForTest(t)
+			fake := newWedgeHealTestStore(t, wedgeHealIssue("mem-only", "Last issue"))
+			beadsDir, path := setupWedgeHealTest(t, fake)
+			if err := maybeAutoExport(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(readFile(t, path)+tc.preserved), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake.deleteFromStore("mem-only")
+			fake.headCommit = "head-2"
+			if err := maybeAutoExport(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, path); got != tc.preserved {
+				t.Fatalf("want only %q after proven deletion, got %q", tc.preserved, got)
+			}
+			state := loadExportAutoState(beadsDir)
+			if match, _ := exportFileMatchesState(path, state); !match || state.LastDoltCommit != fake.headCommit || state.Issues != tc.count {
+				t.Fatalf("state did not track the remaining record: %+v", state)
+			}
+		})
 	}
 }
 

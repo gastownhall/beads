@@ -164,6 +164,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// fires first, so without a shared verdict `bd delete <last issue>`
 	// wedges there before the orphan guard ever gets to prove anything
 	// (GH#5896).
+	preserveExisting := !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "")
 	var provenDeleted []string
 	if !allowEmptyOverwrite {
 		rec, err := reconcileAutoExportJSONL(ctx, fullPath, state.LastDiffAnchor)
@@ -173,7 +174,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 		}
 		provenDeleted = rec.provenDeleted
 
-		if skip, existingCount, err := shouldSkipEmptyAutoExport(ctx, rec); err != nil {
+		if skip, existingCount, err := shouldSkipEmptyAutoExport(ctx, rec, preserveExisting); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: auto-export skipped: failed to check existing JSONL: %v\n", err)
 			return nil
 		} else if skip {
@@ -232,7 +233,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	if !didIncremental {
 		// Repair only after reconciliation. Keep doing so on later full
 		// writes (notably embedded mode), or the next write wedges again.
-		if !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "") {
+		if preserveExisting {
 			issueCount, memoryCount, err = writeFullAutoExport(ctx, fullPath, fullAutoExportOptions{preserveExisting: true})
 		} else {
 			issueCount, memoryCount, err = exportToFile(ctx, fullPath, false)
@@ -296,7 +297,16 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// Optional git add — skip when no-git-ops is set (GH#3314), when not in a
 	// git repo (standalone BEADS_DIR flow), or when export.git-add is false.
 	if config.GetBool("export.git-add") && !config.GetBool("no-git-ops") && isGitRepo() {
-		if err := gitAddFile(fullPath); err != nil {
+		// Git stages the entire file. Check the actual output on every
+		// write, including incremental writes after a repair. Staging
+		// carried-over memories or wisps would publish private context.
+		mixed, err := mixedAutoExport(ctx, fullPath)
+		if err != nil {
+			return fmt.Errorf("auto-export: check scope before git add: %w", err)
+		}
+		if mixed {
+			debug.Logf("auto-export: leaving mixed JSONL unstaged\n")
+		} else if err := gitAddFile(fullPath); err != nil {
 			return fmt.Errorf("auto-export: git add failed: %w", err)
 		}
 	}
@@ -415,8 +425,13 @@ func shouldExport(state *exportAutoState, interval time.Duration) bool {
 // records worth protecting — deleting the last exported issue is the shape
 // that used to wedge here, one guard earlier than the orphan guard everyone
 // blamed (GH#5896).
-func shouldSkipEmptyAutoExport(ctx context.Context, rec *autoExportReconciliation) (bool, int, error) {
+func shouldSkipEmptyAutoExport(ctx context.Context, rec *autoExportReconciliation, preserveExisting bool) (bool, int, error) {
 	existingCount := rec.jsonlIssueCount - len(rec.provenDeleted)
+	if preserveExisting {
+		// These rows will be copied, so they cannot be lost when the
+		// last in-scope issue has a proven deletion.
+		existingCount -= rec.filteredIssueCount
+	}
 	if existingCount <= 0 {
 		return false, 0, nil
 	}
@@ -439,9 +454,11 @@ const historyProofMaxCandidates = 100
 // autoExportReconciliation is the single comparison of the existing JSONL
 // against the live store that both pre-export guards read.
 type autoExportReconciliation struct {
-	// jsonlIssueCount is every issue record in the file, in auto-export
-	// scope or not — the number the empty-overwrite guard reports.
+	// jsonlIssueCount includes all issue records, even those outside
+	// auto-export scope. The empty-overwrite guard starts with this count.
 	jsonlIssueCount int
+	// filteredIssueCount counts the rows that a repair carries forward.
+	filteredIssueCount int
 	// provenDeleted are in-scope JSONL ids absent from the store that some
 	// proof source accounted for as real deletions. The export must drop
 	// their lines; neither guard may refuse over them.
@@ -493,6 +510,7 @@ func reconcileAutoExportJSONL(ctx context.Context, path, fromCommit string) (*au
 	candidates := make([]string, 0)
 	for _, record := range existing {
 		if record.Ephemeral || record.IsTemplate || infraTypeSet[string(record.IssueType)] {
+			rec.filteredIssueCount++
 			continue
 		}
 		if _, ok := localIDs[record.ID]; !ok {
@@ -842,8 +860,20 @@ type fullAutoExportOptions struct {
 	preserveExisting bool // keep out-of-scope records from a reconciled file
 }
 
+// Atomic replacement creates a new inode. Both writers must respect any
+// tighter permissions on an existing export before renaming it into place.
+func newAutoExportWriter(path string) (*atomicfile.Writer, error) {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode &= info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	return atomicfile.Create(path, mode)
+}
+
 func writeFullAutoExport(ctx context.Context, path string, opts fullAutoExportOptions) (issueCount, memoryCount int, err error) {
-	w, err := atomicfile.Create(path, 0o644)
+	w, err := newAutoExportWriter(path)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to create export file: %w", err)
 	}
@@ -1053,6 +1083,18 @@ func scanExistingExport(path string, visit func(existingExportRecord, []byte) er
 		return fmt.Errorf("auto-export shrink guard: inspect existing JSONL: %w", err)
 	}
 	return nil
+}
+
+func mixedAutoExport(ctx context.Context, path string) (bool, error) {
+	_, infraTypes := buildAutoExportFilter(ctx)
+	mixed := false
+	err := scanExistingExport(path, func(record existingExportRecord, _ []byte) error {
+		if !record.isIssue() || record.filteredIssue(infraTypes) {
+			mixed = true
+		}
+		return nil
+	})
+	return mixed, err
 }
 
 func copyOtherExportRecords(path string, dst io.Writer, infraTypes map[string]bool, issues []*types.Issue) (keptIssues, memories int, err error) {
@@ -1660,7 +1702,7 @@ func rewriteExportFile(path string, upserts map[string][]byte, removed map[strin
 		lines.remove(id)
 	}
 
-	w, err := atomicfile.Create(path, 0o644)
+	w, err := newAutoExportWriter(path)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to create export file: %w", err)
 	}

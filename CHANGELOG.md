@@ -1811,9 +1811,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command that changes state skips the `export.interval` throttle and the
   incremental patch and refreshes the issues from the store. Both embedded
   and server mode keep existing memory lines and other records outside the
-  export scope. Auto-export never adds memories from the database. If an
-  in-scope issue exists only in the file and bd cannot prove a deletion, bd
-  warns and leaves the file alone. For issues in the store, the store's copy
+  export scope. Auto-export never adds memories from the database. A mixed
+  file keeps its permission restrictions. Even with `export.git-add` enabled,
+  bd leaves the Git index alone for mixed files. If an in-scope issue exists
+  only in the file and bd cannot prove a deletion, bd warns and leaves the
+  file alone. For issues in the store, the store's copy
   replaces any local edits. A state file written by an earlier bd has no
   digest. On upgrade, bd follows the usual export path and then
   records the digest. In server mode that is the incremental patch, so the

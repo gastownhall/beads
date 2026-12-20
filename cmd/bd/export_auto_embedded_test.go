@@ -202,6 +202,7 @@ func TestEmbeddedAutoExportRepairsRewoundJSONLAfterGitStash(t *testing.T) {
 	// export on embedded Dolt and must keep working too.
 	bdCommand(t, bd, dir, "config", "set", "export.interval", "1ms")
 	bdCommand(t, bd, dir, "remember", "a note for the export", "--key", "stash-note")
+	before := runGit("rev-parse", ":.beads/issues.jsonl")
 	bdCommand(t, bd, dir, "export", "--include-memories", "-o", exportPath)
 	var memory string
 	for line := range strings.SplitSeq(readFile(t, exportPath), "\n") {
@@ -217,6 +218,9 @@ func TestEmbeddedAutoExportRepairsRewoundJSONLAfterGitStash(t *testing.T) {
 		id := bdCreateSilent(t, bd, dir, title)
 		if !jsonlHasIssueID(t, exportPath, id) || strings.Count(readFile(t, exportPath), memory) != 1 {
 			t.Fatalf("expected issue %s and one unchanged memory after %q", id, title)
+		}
+		if after := runGit("rev-parse", ":.beads/issues.jsonl"); after != before {
+			t.Fatalf("private memory reached the index after %q: staged blob changed from %s to %s", title, before, after)
 		}
 	}
 }
