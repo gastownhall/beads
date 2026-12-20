@@ -253,6 +253,12 @@ commands:
   - command: bd ado sync
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Azure DevOps project and its network API, which no test lane has, so its behavior over bd connect is unexercised'
+  - command: bd antigravity-hook
+    cases:
+      - id: antigravity-hook-session-start
+        class: works
+        stdin: '{}'
+        args: [antigravity-hook, SessionStart]
   - command: bd asbuilt
     cases:
       - id: asbuilt

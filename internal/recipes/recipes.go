@@ -49,6 +49,14 @@ type Recipe struct {
 // BuiltinRecipes contains the default recipe definitions.
 // These are compiled into the binary.
 var BuiltinRecipes = map[string]Recipe{
+	"antigravity": {
+		Name:        "Antigravity",
+		Path:        ".agents/rules/beads.md",
+		Type:        TypeHooks,
+		Description: "Antigravity rules + skill + SessionStart hook (.agents/ or ~/.gemini/config/plugins/beads/)",
+		GlobalPath:  "~/.gemini/config/plugins/beads/hooks.json",
+		ProjectPath: ".agents/hooks.json",
+	},
 	"cursor": {
 		Name:        "Cursor IDE",
 		Path:        ".cursor/rules/beads.mdc",

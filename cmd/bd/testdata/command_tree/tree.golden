@@ -264,6 +264,12 @@ bd ado sync
   flag --states type=string default="" usage="Filter to ADO states, comma-separated (e.g., \"New,Active,Resolved\")"
   flag --types type=string default="" usage="Filter to work item types, comma-separated (e.g., \"Bug,Task,User Story\")"
 
+bd antigravity-hook
+  use: "antigravity-hook <event>"
+  short: "Run an internal Antigravity agent lifecycle hook"
+  hidden: true
+  runnable: true
+
 bd asbuilt
   use: "asbuilt [<operation>...] [args] [--<parameter> <value>...]"
   short: "Experimental: bd's as-built v0 operations, as commands built from the service's reflection"
@@ -7390,9 +7396,11 @@ bd setup
     | Setup integration files for AI editors and coding assistants.
     |
     | Recipes define where beads workflow instructions are written. Built-in recipes
-    | include cursor, claude, copilot, gemini, aider, factory, codex, mux, opencode, junie, kiro, windsurf, cody, and kilocode.
+    | include antigravity, cursor, claude, copilot, gemini, aider, factory, codex, mux, opencode, junie, kiro, windsurf, cody, and kilocode.
     |
     | Examples:
+    |   bd setup antigravity          # Install Antigravity rules + skill + SessionStart hook (.agents/)
+    |   bd setup antigravity --global # Install global Antigravity plugin (~/.gemini/config/plugins/beads/)
     |   bd setup cursor          # Install Cursor IDE integration (rules + agent hooks)
     |   bd setup cursor --global # Install global Cursor hooks (~/.cursor/hooks.json)
     |   bd setup kiro            # Install Kiro steering guidance
@@ -7411,7 +7419,7 @@ bd setup
     | Use 'bd setup <recipe> --remove' to uninstall.
   flag --add type=string default="" usage="Add a custom recipe with given name"
   flag --check type=bool default="false" usage="Check if integration is installed"
-  flag --global type=bool default="false" usage="Install globally (claude/codex/cursor/mux; writes to ~/.claude/settings.json and ~/.claude/CLAUDE.md, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md, ~/.cursor/hooks.json, or ~/.mux/AGENTS.md)"
+  flag --global type=bool default="false" usage="Install globally (antigravity/claude/codex/cursor/mux; writes to ~/.gemini/config/plugins/beads/, ~/.claude/settings.json and ~/.claude/CLAUDE.md, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md, ~/.cursor/hooks.json, or ~/.mux/AGENTS.md)"
   flag --list type=bool default="false" usage="List all available recipes"
   flag --output -o type=string default="" usage="Write template to custom path"
   flag --print type=bool default="false" usage="Print the template to stdout"

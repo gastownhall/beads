@@ -1554,6 +1554,7 @@ var rootCmd = &cobra.Command{
 		noDbCommands := []string{
 			"__complete",       // Cobra's internal completion command (shell completions work without db)
 			"__completeNoDesc", // Cobra's completion without descriptions (used by fish)
+			"antigravity-hook", // shells out to `bd prime`; never opens the store itself
 			"bash",
 			"bootstrap",
 			"completion",
