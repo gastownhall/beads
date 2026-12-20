@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -256,8 +257,17 @@ func (f *fakeHeadOnlyStore) GetConfig(_ context.Context, _ string) (string, erro
 	return "", nil
 }
 
-func (f *fakeHeadOnlyStore) SearchIssues(_ context.Context, _ string, _ types.IssueFilter) ([]*types.Issue, error) {
-	return f.issues, nil
+func (f *fakeHeadOnlyStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
+	return autoExportTestIssues(f.issues, filter), nil
+}
+
+// The unfiltered presence check must see rows that the export sweep omits.
+func autoExportTestIssues(issues []*types.Issue, filter types.IssueFilter) []*types.Issue {
+	return slices.DeleteFunc(slices.Clone(issues), func(iss *types.Issue) bool {
+		return filter.IsTemplate != nil && iss.IsTemplate != *filter.IsTemplate ||
+			filter.Ephemeral != nil && iss.Ephemeral != *filter.Ephemeral ||
+			slices.Contains(filter.ExcludeTypes, iss.IssueType)
+	})
 }
 
 // The four bulk-relation loaders below let exportToFile's full-export path
@@ -674,8 +684,12 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 			initConfigForTest(t)
 			config.Set("export.auto", true)
 			config.Set("export.interval", "1h")
+			config.Set("export.git-add", true)
+			config.Set("no-git-ops", false)
 			saveAndRestoreGlobals(t)
-			beadsDir := filepath.Join(autoExportTestDir(t), ".beads")
+			dir := autoExportTestDir(t)
+			initGitRepoAt(t, dir)
+			beadsDir := filepath.Join(dir, ".beads")
 			path := filepath.Join(beadsDir, "issues.jsonl")
 			// A full repair can't depend on all the live IDs fitting in a diff.
 			limit := incrementalExportThreshold
@@ -684,7 +698,7 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 
 			issues := []*types.Issue{wedgeHealIssue("mem-1", "One"), wedgeHealIssue("mem-2", "Two")}
 			advance := func(hash, newest string) {
-				base := fakeHeadOnlyStore{issues: issues}
+				base := fakeHeadOnlyStore{issues: append(slices.Clone(issues), &types.Issue{ID: "mem-tpl", IsTemplate: true})}
 				if mode == "with-diff" {
 					store = &fakeRewindDiffStateStore{
 						fakeHeadOnlyStore: base, stateHash: hash,
@@ -726,6 +740,9 @@ func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T)
 				})
 				if strings.Contains(stderr, "refusing to overwrite") {
 					t.Fatalf("%s: mixed export refused: %s", next.id, stderr)
+				}
+				if !strings.Contains(stderr, "Warning: auto-export left mixed JSONL unstaged") || strings.Contains(stderr, "a note") {
+					t.Errorf("%s: expected staging warning without memory contents, got %q", next.id, stderr)
 				}
 				titles := loadIssueTitles(t, path)
 				for _, issue := range issues {
@@ -772,8 +789,10 @@ func TestMaybeAutoExportLeavesPreservedWispUnstaged(t *testing.T) {
 	initGitRepoAt(t, dir)
 	path := filepath.Join(dir, ".beads", "issues.jsonl")
 	fake := &fakeRewindDiffStateStore{
-		fakeHeadOnlyStore: fakeHeadOnlyStore{issues: []*types.Issue{wedgeHealIssue("w-1", "One")}},
-		stateHash:         "hash-1",
+		fakeHeadOnlyStore: fakeHeadOnlyStore{issues: []*types.Issue{
+			wedgeHealIssue("w-1", "One"), {ID: "w-secret", Ephemeral: true},
+		}},
+		stateHash: "hash-1",
 	}
 	store = fake
 	if err := maybeAutoExport(t.Context(), false); err != nil {
@@ -812,6 +831,18 @@ func TestMaybeAutoExportLeavesPreservedWispUnstaged(t *testing.T) {
 	if fake.changedIssueIDsCalls != 1 {
 		t.Fatalf("expected a full repair then one incremental patch, got %d diffs", fake.changedIssueIDsCalls)
 	}
+
+	// A later compaction can remove a wisp without changing the file or
+	// returning it in the issues-table diff. Staging must resume here too.
+	fake.issues = slices.DeleteFunc(fake.issues, func(iss *types.Issue) bool { return iss.ID == "w-secret" })
+	fake.stateHash = "compacted"
+	fake.changedResult = storage.ChangedIssueIDs{}
+	if err := maybeAutoExport(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readFile(t, path), "w-secret") || indexBlob() == before {
+		t.Fatal("compaction must remove the stale wisp and resume staging")
+	}
 }
 
 func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
@@ -827,7 +858,8 @@ func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateBeadsDirForTest(t)
-			fake := newWedgeHealTestStore(t, wedgeHealIssue("mem-only", "Last issue"))
+			fake := newWedgeHealTestStore(t, wedgeHealIssue("mem-only", "Last issue"),
+				&types.Issue{ID: "tpl", IsTemplate: true}, &types.Issue{ID: "agent-1", IssueType: "agent"})
 			beadsDir, path := setupWedgeHealTest(t, fake)
 			if err := maybeAutoExport(t.Context(), false); err != nil {
 				t.Fatal(err)
@@ -992,6 +1024,51 @@ func TestGuardAutoExportOverwriteAllowsStaleEphemeralWisp(t *testing.T) {
 
 	if err := guardAutoExportOverwrite(path, map[string]bool{"agent": true}, false, storeIDs); err != nil {
 		t.Fatalf("stale ephemeral-only richer JSONL should be rewritable: %v", err)
+	}
+}
+
+// A checkout can restore a wisp that has since been compacted (#4988).
+// With no other private records the repaired file should be staged again.
+func TestMaybeAutoExportDropsStaleFilteredIssuesAndStagesRepair(t *testing.T) {
+	isolateBeadsDirForTest(t)
+	fake := newWedgeHealTestStore(t, wedgeHealIssue("bd-1", "One"), wedgeHealIssue("bd-2", "Two"))
+	beadsDir, path := setupWedgeHealTest(t, fake)
+	dir := filepath.Dir(beadsDir)
+	initGitRepoAt(t, dir)
+	config.Set("export.git-add", true)
+	config.Set("no-git-ops", false)
+	if err := maybeAutoExport(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	const stale = `{"_type":"issue","id":"gone-wisp","ephemeral":true}
+{"_type":"issue","id":"gone-template","is_template":true}
+{"_type":"issue","id":"gone-agent","issue_type":"agent"}
+`
+	if err := os.WriteFile(path, []byte(readFile(t, path)+stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"bd-3", "bd-4"} {
+		fake.issues = append(fake.issues, wedgeHealIssue(id, id))
+		fake.headCommit = id
+		stderr := captureStderr(t, func() {
+			if err := maybeAutoExport(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if strings.Contains(stderr, "unstaged") {
+			t.Fatalf("issue-only repair still reported a staging skip: %s", stderr)
+		}
+		got := readFile(t, path)
+		if strings.Contains(got, "gone-") || !jsonlHasIssueID(t, path, id) {
+			t.Fatalf("expected %s without stale filtered rows: %s", id, got)
+		}
+		cmd := gitCommand("show", ":.beads/issues.jsonl")
+		cmd.Dir = dir
+		cmd.Env = testutil.WithoutGitRepoLocationEnv(os.Environ())
+		staged, err := cmd.Output()
+		if err != nil || string(staged) != got {
+			t.Fatalf("%s: staged export does not match repaired file: %v\n%s", id, err, staged)
+		}
 	}
 }
 

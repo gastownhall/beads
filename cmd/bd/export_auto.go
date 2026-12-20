@@ -165,15 +165,13 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// wedges there before the orphan guard ever gets to prove anything
 	// (GH#5896).
 	preserveExisting := !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "")
-	var provenDeleted []string
+	rec := &autoExportReconciliation{}
 	if !allowEmptyOverwrite {
-		rec, err := reconcileAutoExportJSONL(ctx, fullPath, state.LastDiffAnchor)
+		rec, err = reconcileAutoExportJSONL(ctx, fullPath, state.LastDiffAnchor)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: auto-export skipped: failed to compare existing JSONL against local store: %v\n", err)
 			return nil
 		}
-		provenDeleted = rec.provenDeleted
-
 		if skip, existingCount, err := shouldSkipEmptyAutoExport(ctx, rec, preserveExisting); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: auto-export skipped: failed to check existing JSONL: %v\n", err)
 			return nil
@@ -212,8 +210,8 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// in-process handoff or by store history is invisible to
 	// dolt_diff(anchor, WORKING), so an incremental patch would faithfully
 	// preserve its stale JSONL line forever even though the guard just
-	// cleared the export to run. A full export needs nothing — it rewrites
-	// from the store.
+	// cleared the export to run. Compacted wisps can also disappear
+	// without showing up in the issues-table diff.
 	var (
 		issueCount     int
 		memoryCount    int
@@ -221,8 +219,9 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 		didIncremental bool
 	)
 	if !fileDrifted {
+		forcedRemovals := append(rec.provenDeleted, rec.staleFiltered...)
 		issueCount, memoryCount, dirtyIDs, didIncremental, err = tryIncrementalExport(
-			ctx, fullPath, state.LastDiffAnchor, doltWorkingRef, state.LastDirtyIDs, provenDeleted,
+			ctx, fullPath, state.LastDiffAnchor, doltWorkingRef, state.LastDirtyIDs, forcedRemovals,
 		)
 		if err != nil {
 			debug.Logf("auto-export: incremental failed (%v); falling back to full\n", err)
@@ -234,7 +233,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 		// Repair only after reconciliation. Keep doing so on later full
 		// writes (notably embedded mode), or the next write wedges again.
 		if preserveExisting {
-			issueCount, memoryCount, err = writeFullAutoExport(ctx, fullPath, fullAutoExportOptions{preserveExisting: true})
+			issueCount, memoryCount, err = writeFullAutoExport(ctx, fullPath, fullAutoExportOptions{reconciled: rec})
 		} else {
 			issueCount, memoryCount, err = exportToFile(ctx, fullPath, false)
 		}
@@ -247,9 +246,9 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 
 	// Never heal silently. The user asked for a delete and is getting a line
 	// removed from a git-tracked file; say so, and name what went.
-	if len(provenDeleted) > 0 {
+	if len(rec.provenDeleted) > 0 {
 		fmt.Fprintf(os.Stderr, "auto-export: reconciled %d deleted issue(s) out of %s (deleted from store: %s)\n",
-			len(provenDeleted), fullPath, strings.Join(sampleStrings(provenDeleted, 5), ", "))
+			len(rec.provenDeleted), fullPath, strings.Join(sampleStrings(rec.provenDeleted, 5), ", "))
 	}
 
 	if dur := time.Since(exportStart); dur > slowExportWarnThreshold && !didIncremental {
@@ -305,7 +304,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 			return fmt.Errorf("auto-export: check scope before git add: %w", err)
 		}
 		if mixed {
-			debug.Logf("auto-export: leaving mixed JSONL unstaged\n")
+			fmt.Fprintf(os.Stderr, "Warning: auto-export left mixed JSONL unstaged (%s). export.git-add skips files containing records outside auto-export scope.\n", fullPath)
 		} else if err := gitAddFile(fullPath); err != nil {
 			return fmt.Errorf("auto-export: git add failed: %w", err)
 		}
@@ -428,9 +427,9 @@ func shouldExport(state *exportAutoState, interval time.Duration) bool {
 func shouldSkipEmptyAutoExport(ctx context.Context, rec *autoExportReconciliation, preserveExisting bool) (bool, int, error) {
 	existingCount := rec.jsonlIssueCount - len(rec.provenDeleted)
 	if preserveExisting {
-		// These rows will be copied, so they cannot be lost when the
-		// last in-scope issue has a proven deletion.
-		existingCount -= rec.filteredIssueCount
+		// Live filtered rows are copied. Compacted rows no longer need
+		// protection. Neither blocks deletion of the last in-scope issue.
+		existingCount -= len(rec.liveFiltered) + len(rec.staleFiltered)
 	}
 	if existingCount <= 0 {
 		return false, 0, nil
@@ -457,8 +456,10 @@ type autoExportReconciliation struct {
 	// jsonlIssueCount includes all issue records, even those outside
 	// auto-export scope. The empty-overwrite guard starts with this count.
 	jsonlIssueCount int
-	// filteredIssueCount counts the rows that a repair carries forward.
-	filteredIssueCount int
+	// Keep filtered rows still present in the store (#4069), but remove
+	// ones that disappeared through compaction (#4988).
+	liveFiltered  map[string]bool
+	staleFiltered []string
 	// provenDeleted are in-scope JSONL ids absent from the store that some
 	// proof source accounted for as real deletions. The export must drop
 	// their lines; neither guard may refuse over them.
@@ -498,19 +499,22 @@ func reconcileAutoExportJSONL(ctx context.Context, path, fromCommit string) (*au
 	// buildAutoExportFilter is still consulted for infraTypeSet, which
 	// classifies the JSONL-side records below.
 	_, infraTypeSet := buildAutoExportFilter(ctx)
-	issues, err := store.SearchIssues(ctx, "", types.IssueFilter{Limit: 0, MaxRows: 0})
+	localIDs, err := storeKnownIssueIDs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to search issues: %w", err)
-	}
-	localIDs := make(map[string]struct{}, len(issues))
-	for _, issue := range issues {
-		localIDs[issue.ID] = struct{}{}
+		return nil, err
 	}
 
 	candidates := make([]string, 0)
 	for _, record := range existing {
 		if record.Ephemeral || record.IsTemplate || infraTypeSet[string(record.IssueType)] {
-			rec.filteredIssueCount++
+			if _, present := localIDs[record.ID]; present {
+				if rec.liveFiltered == nil {
+					rec.liveFiltered = make(map[string]bool)
+				}
+				rec.liveFiltered[record.ID] = true
+			} else {
+				rec.staleFiltered = append(rec.staleFiltered, record.ID)
+			}
 			continue
 		}
 		if _, ok := localIDs[record.ID]; !ok {
@@ -856,8 +860,8 @@ func exportToFile(ctx context.Context, path string, includeMemories bool) (issue
 }
 
 type fullAutoExportOptions struct {
-	includeMemories  bool // regenerate memories from the store
-	preserveExisting bool // keep out-of-scope records from a reconciled file
+	includeMemories bool                      // regenerate memories from the store
+	reconciled      *autoExportReconciliation // preserve records using this cycle's presence check
 }
 
 // Atomic replacement creates a new inode. Both writers must respect any
@@ -899,7 +903,7 @@ func writeFullAutoExport(ctx context.Context, path string, opts fullAutoExportOp
 		issues = filterOutOwners(issues, ownerExcludes)
 	}
 
-	if !opts.preserveExisting {
+	if opts.reconciled == nil {
 		storeIDs, err := storeKnownIssueIDs(ctx)
 		if err != nil {
 			return 0, 0, err
@@ -953,10 +957,10 @@ func writeFullAutoExport(ctx context.Context, path string, opts fullAutoExportOp
 		}
 	}
 
-	if opts.preserveExisting {
+	if opts.reconciled != nil {
 		// Append only records outside the sweep, straight from disk. Never
 		// fetch live memories or feed every store ID through dolt_diff.
-		keptIssues, keptMemories, err := copyOtherExportRecords(path, w, infraTypeSet, issues)
+		keptIssues, keptMemories, err := copyOtherExportRecords(path, w, infraTypeSet, issues, opts.reconciled.liveFiltered)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -1097,14 +1101,14 @@ func mixedAutoExport(ctx context.Context, path string) (bool, error) {
 	return mixed, err
 }
 
-func copyOtherExportRecords(path string, dst io.Writer, infraTypes map[string]bool, issues []*types.Issue) (keptIssues, memories int, err error) {
+func copyOtherExportRecords(path string, dst io.Writer, infraTypes map[string]bool, issues []*types.Issue, liveFiltered map[string]bool) (keptIssues, memories int, err error) {
 	var exported map[string]bool
 	err = scanExistingExport(path, func(record existingExportRecord, line []byte) error {
 		switch {
 		case record.Type == "memory":
 			memories++
 		case record.isIssue():
-			if !record.filteredIssue(infraTypes) {
+			if !record.filteredIssue(infraTypes) || !liveFiltered[record.ID] {
 				return nil
 			}
 			// A former template or wisp can now be a regular issue. Its
@@ -1523,9 +1527,9 @@ func pathInsideDir(path, dir string) bool {
 // didIncremental=false when any precondition fails so the caller can fall
 // back to a full export.
 //
-// forcedRemovals are ids the caller has already proven deleted by some means
-// the diff cannot see (the in-process delete handoff, or the store's committed
-// history — see proveDeletedIssueIDs). They are unioned into the diff's own
+// forcedRemovals are compacted filtered rows and ids the caller has proven
+// deleted by means the diff cannot see (see proveDeletedIssueIDs).
+// They are unioned into the diff's own
 // removals, because a proven-deleted id is by definition absent at BOTH diff
 // endpoints in the cases that matter, so the patch would otherwise carry its
 // stale line forward forever.
