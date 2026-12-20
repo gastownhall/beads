@@ -29,7 +29,7 @@ import (
 // secureRootOlderBdNotice is what the command says about older bd, every
 // time it leaves the root secured.
 const secureRootOlderBdNotice = "Every bd that uses this workspace must be 1.4.1 or later. " +
-	"Older bd (1.4.0, 1.3.x and earlier) fails on it with Error 1045 (Access denied for user 'root'); " +
+	"Older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails on it with Error 1045 (Access denied for user 'root'); " +
 	"bd 1.3.x first reports \"timeout waiting for proxy\" while a 1.4.x proxy runs. " +
 	"Gas City must be 1.5.2 or later."
 
@@ -121,6 +121,24 @@ root is the shared server's data directory.`,
 			return HandleErrorRespectJSON("cannot secure the root account while other bd activity holds this workspace: %v; wait for running bd commands to finish, then retry", err)
 		}
 		defer func() { _ = gates.Release() }()
+
+		// A root that already has bd's password needs nothing, not even a
+		// stop of its running server.
+		if server.RootAlreadySecured(rootDir, configPath) {
+			out := doltSecureRootResult{
+				Root:           rootDir,
+				Secured:        true,
+				AlreadySecured: true,
+				PasswordFile:   server.RootPasswordPath(rootDir),
+				Notice:         secureRootOlderBdNotice,
+				WayBack:        secureRootWayBack,
+			}
+			if jsonOutput {
+				return outputJSON(out)
+			}
+			renderDoltSecureRoot(out)
+			return nil
+		}
 
 		stopped := false
 		if running, _ := proxy.IsRunning(rootDir); running {

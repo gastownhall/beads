@@ -21,15 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Existing workspaces keep their passwordless root** across every start,
     open and adoption, including one migrated into proxied-server mode with
     `bd migrate from-server-to-proxied-server`. bd creates no `root_password`
-    and does not edit the privileges file, so bd 1.4.0, 1.3.x and earlier keep
-    working on it. The first command that shows advisories (not with `--json`
-    or `--quiet`) says once per workspace that the root account has no
-    password and how to set one. `bd doctor` is not supported in
+    and does not edit the privileges file, so every older bd (1.4.1-rc.1,
+    1.4.0, 1.3.x and earlier) keeps working on it. The first command that
+    shows notices (not with `--json` or `--quiet`) prints a one-time notice
+    for the workspace that the root account has no password and how to set
+    one, and each server start records a Note in the server log. A
+    privileges file bd cannot read leaves the root as it is. `bd doctor` is not supported in
     proxied-server mode.
   - **`bd dolt secure-root`** sets it on an existing workspace: it stops the
     workspace's server if it runs, creates the password in `root_password`,
     sets it on every passwordless root account in the privileges file with the
-    server stopped, and prints the way back. Running it again changes nothing;
+    server stopped, and prints the way back. Running it again changes nothing,
+    and does not stop a running server;
     `--json` reports what it did. It refuses embedded, server and
     shared-server mode, a proxied workspace with an external Dolt server, and
     one whose root is the shared server's data directory. Run it only once

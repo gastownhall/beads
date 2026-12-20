@@ -221,10 +221,12 @@ func TestSecureRootOptsAnExistingRootIn(t *testing.T) {
 	ctx := context.Background()
 	rootDir := t.TempDir()
 	olderStore(t, bin, rootDir)
+	assert.False(t, RootAlreadySecured(rootDir, ""), "an older store is not secured")
 
 	res, err := SecureRoot(ctx, rootDir, "")
 	require.NoError(t, err)
 	assert.Equal(t, SecureRootResult{CreatedPassword: true, SetOnAccount: true}, res)
+	assert.True(t, RootAlreadySecured(rootDir, ""), "secure-root's check before it stops a server")
 	stored, err := managedroot.Stored(rootDir)
 	require.NoError(t, err)
 	require.NotEmpty(t, stored)
@@ -282,6 +284,33 @@ func TestSecureRootLeavesARootWithAnotherPasswordAlone(t *testing.T) {
 	assert.NoFileExists(t, managedroot.Path(rootDir))
 }
 
+// TestSecureRootRefusesAPrivilegesFileWithNoRootAccount: with no root
+// account there is nothing to give the password to; SecureRoot says so in
+// its own words and leaves no root_password behind.
+func TestSecureRootRefusesAPrivilegesFileWithNoRootAccount(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BEADS_SHARED_SERVER_DIR", filepath.Join(t.TempDir(), "unrelated-shared"))
+	ctx := context.Background()
+	rootDir := t.TempDir()
+	older := newRealServer(t, bin, rootDir)
+	startLikeAnOlderBD(t, older)
+	db, err := sql.Open("mysql", older.DSN(ctx, "", RootUser, ""))
+	require.NoError(t, err)
+	for _, stmt := range []string{"CREATE USER 'admin'@'%'", "GRANT ALL ON *.* TO 'admin'@'%' WITH GRANT OPTION", "DROP USER 'root'@'localhost'"} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	require.NoError(t, db.Close())
+	require.NoError(t, older.Stop(ctx))
+
+	_, err = SecureRoot(ctx, rootDir, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has no root account")
+	assert.NotContains(t, err.Error(), "already has a password")
+	assert.NoFileExists(t, managedroot.Path(rootDir))
+}
+
 // TestSecureRootOnARootNoServerRanOn: with no privileges file yet,
 // SecureRoot creates the password and the next start creates the root
 // account with it.
@@ -328,4 +357,35 @@ func TestWarnRootPasswordlessPrintsOnce(t *testing.T) {
 	passwordlessNoticed.Delete(root) // a later bd process
 	WarnRootPasswordless(&third, root)
 	assert.Empty(t, third.String(), "once per workspace, across processes")
+}
+
+// TestDoltServerLeavesAnExistingRootWithAnUnreadablePrivilegesFileAlone: an existing passwordless
+// store whose privileges file bd cannot read (here a symlink, which Dolt
+// follows) keeps its passwordless root: no root_password is created, the
+// start serves it, and once the file is a regular file again a later start
+// still does not secure it without bd dolt secure-root.
+func TestDoltServerLeavesAnExistingRootWithAnUnreadablePrivilegesFileAlone(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BEADS_SHARED_SERVER_DIR", filepath.Join(t.TempDir(), "unrelated-shared"))
+	ctx := context.Background()
+	rootDir := t.TempDir()
+	olderStore(t, bin, rootDir)
+	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
+	real := privFile + ".real"
+	require.NoError(t, os.Rename(privFile, real))
+	require.NoError(t, os.Symlink(filepath.Base(real), privFile))
+
+	assert.False(t, ManagesRootPassword(rootDir, ""), "a privileges file bd cannot read does not make bd manage an existing root")
+	s := newRealServer(t, bin, rootDir)
+	require.NoError(t, s.Start(ctx))
+	requirePasswordlessUntouched(t, s, rootDir)
+	require.NoError(t, s.Stop(ctx))
+
+	require.NoError(t, os.Remove(privFile))
+	require.NoError(t, os.Rename(real, privFile))
+	next := newRealServer(t, bin, rootDir)
+	require.NoError(t, next.Start(ctx))
+	requirePasswordlessUntouched(t, next, rootDir)
+	assert.NoFileExists(t, managedroot.SecuredMarkerPath(rootDir))
 }

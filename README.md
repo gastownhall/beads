@@ -165,8 +165,8 @@ connection, in a proxied-server workspace and at `bd serve` startup. bd 1.3.x
 does not check a proxied-server workspace and can still write to a migrated
 database there, except in a workspace with a server root of its own whose
 Dolt root account has a password: one bd 1.4.1 created, or one secured with
-`bd dolt secure-root`. There every older bd (1.4.0, 1.3.x and earlier) fails
-with `Error 1045 (28000)`, and bd 1.3.x first with `timeout waiting for proxy`
+`bd dolt secure-root`. There every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+earlier) fails with `Error 1045 (28000)`, and bd 1.3.x first with `timeout waiting for proxy`
 while a 1.4.x proxy runs (see the [CHANGELOG](CHANGELOG.md)). bd 1.4.1 leaves
 an existing workspace's passwordless root as it is.
 

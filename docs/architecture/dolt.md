@@ -1106,8 +1106,9 @@ warned about.
 ### Root password (proxied-server mode)
 
 The Dolt server bd runs for a proxied-server workspace with a server root of
-its own has a root password when bd created that server root, and only then.
-bd keeps it in `root_password` in the server root (`.beads/dolt/` by default,
+its own has a root password when bd created that server root, when the
+workspace opted in with `bd dolt secure-root`, or when a 1.4.1 release
+candidate secured it; otherwise its root account keeps no password. bd keeps it in `root_password` in the server root (`.beads/dolt/` by default,
 mode `0600`) and presents it only to its own server.
 
 - **New workspaces.** A server root is new when no server has run on it yet:
@@ -1120,8 +1121,9 @@ mode `0600`) and presents it only to its own server.
   passwordless root (one an older bd created, or one migrated into
   proxied-server mode) keeps it across every start, open and adoption, so
   older bd keeps working on it. bd creates no `root_password` and does not
-  edit the privileges file. The first command that shows advisories (not
-  with `--json` or `--quiet`) says so once per workspace. To give it a
+  edit the privileges file. The first command that shows notices (not
+  with `--json` or `--quiet`) prints a one-time notice for the workspace,
+  and every server start records a Note in the server log. To give it a
   password, run `bd dolt secure-root` once every bd that uses the workspace
   (and Gas City, if it runs it: 1.5.2 or later) is 1.4.1 or later. The
   command stops the workspace's server if it runs, creates the password, sets
@@ -1137,8 +1139,8 @@ mode `0600`) and presents it only to its own server.
   root account still has the password is refused at start, with the way to
   recover.
 
-Once a workspace has the password, every older bd (1.4.0, 1.3.x and earlier)
-fails on it with `Error 1045 (28000): Access denied for user 'root'`; bd 1.3.x
+Once a workspace has the password, every older bd (1.4.1-rc.1, 1.4.0, 1.3.x
+and earlier) fails on it with `Error 1045 (28000): Access denied for user 'root'`; bd 1.3.x
 first fails with `timeout waiting for proxy` while a 1.4.x proxy runs (it
 cannot use any 1.4.x proxy). To go back, stop the server with the newer bd
 (`bd dolt stop`), move aside the privileges file the config names (it also
@@ -1147,7 +1149,8 @@ holds every other SQL account and grant on that server) and delete
 `bd dolt secure-root` runs again. `bd migrate from-proxied-server-to-server`
 and `bd migrate from-proxied-server-to-shared-server` take the password off
 and remove `root_password` before they switch. `bd doctor` is not supported
-in proxied-server mode, so the advisory is the only notice.
+in proxied-server mode, so the one-time notice and the server-log Note are
+the only notices.
 
 ### Data Location (Orchestrator)
 
