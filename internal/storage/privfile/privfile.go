@@ -181,3 +181,25 @@ func RootHoldsPassword(privFile, password string) bool {
 	}
 	return false
 }
+
+// HasPasswordlessRoot reports whether a root account in privFile has no
+// password: the account an older bd's server left, which accepts root with an
+// empty password. It is false for a privileges file whose root accounts all
+// have a password, or that has none, and for one it cannot read.
+func HasPasswordlessRoot(privFile string) bool {
+	if privFile == "" {
+		return false
+	}
+	db, err := loadPrivileges(privFile)
+	if err != nil {
+		return false
+	}
+	rd := db.Editor()
+	defer rd.Close()
+	for _, u := range rd.GetUsersByUsername(managedroot.RootUser) {
+		if u.AuthString == "" {
+			return true
+		}
+	}
+	return false
+}
