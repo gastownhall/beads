@@ -211,42 +211,66 @@ func checkMigrateConsent(ctx context.Context, db DBConn) error {
 	return migrateConsentDecision(current, len(pending))
 }
 
-// migrateConsentDecision is checkMigrateConsent's pure decision core: nil when
-// nothing is pending or consent was given (programmatic or env), a typed
-// *MigrateConsentError otherwise. current is known to be > 0 here except when
-// callers short-circuit earlier; a zero current is still treated as consent
-// (fresh database).
-func migrateConsentDecision(current, pending int) error {
-	if current == 0 || pending == 0 {
-		return nil
-	}
+type migrationConsentState struct {
+	allowed         bool
+	source          string
+	unrecognizedEnv string
+}
+
+// currentMigrationConsent reads the consent state without emitting the
+// progress notice used by migrateConsentDecision. The remote smart gate needs
+// this side-effect-free preflight so it can refuse before claiming that a
+// migration will run.
+func currentMigrationConsent() migrationConsentState {
 	if localMigrateConsent || forceAllowRemoteMigrate {
-		return nil
+		return migrationConsentState{allowed: true}
 	}
-	unrecognized := ""
+
+	state := migrationConsentState{}
 	for _, env := range []string{AllowMigrateEnv, AllowRemoteMigrateEnv} {
 		v := os.Getenv(env)
 		if v == "" {
 			continue
 		}
-		allowed, perr := strconv.ParseBool(v)
-		if perr != nil {
+		allowed, err := strconv.ParseBool(v)
+		if err != nil {
 			if env == AllowMigrateEnv {
-				unrecognized = v
+				state.unrecognizedEnv = v
 			}
 			continue
 		}
 		if allowed {
-			fmt.Fprintf(defaultStderr(),
-				"Applying %d pending schema migration(s) (%s=%s): v%d -> v%d\n",
-				pending, env, v, current, LatestVersion())
-			return nil
+			state.allowed = true
+			state.source = env + "=" + v
+			return state
 		}
+	}
+	return state
+}
+
+// migrateConsentDecision is checkMigrateConsent's decision core: nil when
+// nothing is pending or consent was given (programmatic or env), a typed
+// *MigrateConsentError otherwise. It emits the existing progress notice when
+// consent comes from an environment variable. current is known to be > 0 here
+// except when callers short-circuit earlier; a zero current is still treated as
+// consent (fresh database).
+func migrateConsentDecision(current, pending int) error {
+	if current == 0 || pending == 0 {
+		return nil
+	}
+	consent := currentMigrationConsent()
+	if consent.allowed {
+		if consent.source != "" {
+			fmt.Fprintf(defaultStderr(),
+				"Applying %d pending schema migration(s) (%s): v%d -> v%d\n",
+				pending, consent.source, current, LatestVersion())
+		}
+		return nil
 	}
 	return &MigrateConsentError{
 		CurrentVersion:  current,
 		LatestVersion:   LatestVersion(),
 		Pending:         pending,
-		UnrecognizedEnv: unrecognized,
+		UnrecognizedEnv: consent.unrecognizedEnv,
 	}
 }
