@@ -163,18 +163,37 @@ func TestProxiedServerRootPasswordOptInOnAnOlderStore(t *testing.T) {
 	if strings.Contains(out+stderr, stored) {
 		t.Fatalf("secure-root must not print the password")
 	}
-	human, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root")
-	if err != nil || !strings.Contains(human, "already has bd's root password") {
-		t.Fatalf("a second secure-root must change nothing (err %v):\n%s\n%s", err, human, stderr)
-	}
-	if again, _ := storedRootPasswordForTest(p.proxyRoot); again != stored {
-		t.Fatalf("a second secure-root replaced the password")
-	}
-
 	// Secured from now on, whatever the schema outcome of the open.
 	stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "count", "--json")
 	if !strings.Contains(strings.ToLower(stdout+stderr), "pending schema migration") {
 		t.Fatalf("bd count after secure-root did not report the pending migrations (err %v)\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	before, rerr := pidfile.Read(p.proxyRoot, server.PIDFileName)
+	if rerr != nil || before == nil {
+		t.Fatalf("no backend record after the open: %v", rerr)
+	}
+	// A second run, with the server running, changes nothing: it does not
+	// even stop the server.
+	again, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root", "--json")
+	if err != nil {
+		t.Fatalf("a second secure-root: %v\n%s\n%s", err, again, stderr)
+	}
+	var res2 struct {
+		AlreadySecured bool `json:"already_secured"`
+		StoppedServer  bool `json:"stopped_server"`
+	}
+	if err := json.Unmarshal([]byte(again), &res2); err != nil || !res2.AlreadySecured || res2.StoppedServer {
+		t.Fatalf("a second secure-root must report already_secured and stop nothing (%v): %s", err, again)
+	}
+	if after, _ := pidfile.Read(p.proxyRoot, server.PIDFileName); after == nil || after.Pid != before.Pid {
+		t.Fatalf("a second secure-root stopped or replaced the running server: before %+v, after %+v", before, after)
+	}
+	human, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root")
+	if err != nil || !strings.Contains(human, "already has bd's root password") {
+		t.Fatalf("a third secure-root must change nothing (err %v):\n%s\n%s", err, human, stderr)
+	}
+	if still, _ := storedRootPasswordForTest(p.proxyRoot); still != stored {
+		t.Fatalf("a second secure-root replaced the password")
 	}
 	loginErr, running := proxiedBackendEmptyRootLogin(t, p)
 	if !running {

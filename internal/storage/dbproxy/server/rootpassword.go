@@ -92,8 +92,14 @@ func ManagesRootPassword(rootDir, configPath string) bool {
 	// password, as when root_password was lost after bd set it, or there is
 	// no root account): bd manages it as before, and the start fails closed
 	// and says how to recover rather than serve it.
-	if _, err := os.Lstat(privFile); privFile != "" && err == nil && !privfile.HasPasswordlessRoot(privFile) {
-		return true
+	// A privileges file bd cannot read (a symlink, another user's file) says
+	// nothing either way: leave the root as it is, as for an unreadable
+	// config, rather than create a root_password that a later start would
+	// set on its passwordless root without the opt-in.
+	if _, err := os.Lstat(privFile); privFile != "" && err == nil {
+		if passwordless, ok := privfile.PasswordlessRoot(privFile); ok && !passwordless {
+			return true
+		}
 	}
 	return false
 }
@@ -352,6 +358,28 @@ func ClearRootPassword(ctx context.Context, doltBin, rootDir, configPath string)
 	return nil
 }
 
+// RootAlreadySecured reports whether the managed proxied server rooted at
+// rootDir already has bd's root password everywhere SecureRoot would set it:
+// a root_password bound to rootDir, held by a root account in the privileges
+// file, and no passwordless root account. bd dolt secure-root checks it
+// before it stops a running server, so a second run changes nothing. It
+// only reads; a server may be running.
+func RootAlreadySecured(rootDir, configPath string) bool {
+	if !SecuresRootPassword(rootDir) {
+		return false
+	}
+	pw, err := managedroot.Stored(rootDir)
+	if err != nil || pw == "" {
+		return false
+	}
+	privFile := PrivilegeFile(rootDir, configPath)
+	if privFile == "" || !privfile.RootHoldsPassword(privFile, pw) {
+		return false
+	}
+	passwordless, ok := privfile.PasswordlessRoot(privFile)
+	return ok && !passwordless
+}
+
 // SecureRootResult is what SecureRoot did.
 type SecureRootResult struct {
 	// AlreadySecured: the root already had bd's password and bd changed
@@ -420,6 +448,11 @@ func SecureRoot(ctx context.Context, rootDir, configPath string) (SecureRootResu
 		// The file was rewritten but its check failed: the password stays,
 		// so a start does not find an account it half set.
 		return res, err
+	}
+	if !holds(pw) && !privfile.HasRootAccount(privFile) {
+		return undo(fmt.Errorf("root password: the privileges file %s has no root account, so bd has no account to give the password to "+
+			"(no bd can log in to this server as root). To start over, stop the server and move that privileges file aside "+
+			"(it also holds any other SQL accounts and grants); the next start creates root again", privFile))
 	}
 	if !holds(pw) {
 		return undo(fmt.Errorf("root password: the root account in %s already has a password that is not the one bd keeps; bd does not replace it. "+

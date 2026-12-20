@@ -164,7 +164,7 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 Dolt connection. Older proxied clients can still write to a migrated database,
 except in a proxied-server workspace with a server root of its own whose Dolt
 root account has a password: one bd 1.4.1 or later created, or one secured
-with `bd dolt secure-root`. There every older bd (1.4.0, 1.3.x and earlier)
+with `bd dolt secure-root`. There every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier)
 fails with `Error 1045 (28000)`, and bd 1.3.x first with
 `timeout waiting for proxy` while a 1.4.x or later proxy runs (see the
 [CHANGELOG](CHANGELOG.md)). bd leaves an existing workspace's passwordless
