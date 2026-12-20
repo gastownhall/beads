@@ -191,11 +191,14 @@ BEADS_HOOK_TIMEOUT=600 git commit -m "..."
 The value must be a positive whole number of seconds. Invalid values and zero
 produce a warning and use the 300-second default. These are soft process
 deadlines, not process-tree containment: a process that ignores `TERM` can
-outlive them. Both helpers run `bd` outside the terminal's foreground process
-group, so a chained hook that reads from the terminal is stopped until the
-deadline ends it. If neither a coreutils timeout nor Perl is available, the hook
-warns and runs directly without a deadline; that last-resort path can hang until
-the hook itself returns.
+outlive them. Coreutils `timeout` sends only `TERM`, with no follow-up `KILL`,
+and `bd` keeps waiting for the chained hook after its first `TERM`, so a
+chained hook that ignores `TERM` holds the git operation until that hook exits,
+and the hook reports the timeout only then. Both helpers run `bd` outside the
+terminal's foreground process group, so a chained hook that reads from the
+terminal is stopped until the deadline ends it. If neither a coreutils timeout
+nor Perl is available, the hook warns and runs directly without a deadline;
+that last-resort path can hang until the hook itself returns.
 
 Already-installed hook sections are not refreshed automatically. After upgrading
 to a release that changed the generated timeout probe — the name-only check,
