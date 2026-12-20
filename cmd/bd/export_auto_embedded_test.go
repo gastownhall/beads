@@ -196,4 +196,27 @@ func TestEmbeddedAutoExportRepairsRewoundJSONLAfterGitStash(t *testing.T) {
 	if doc.Status != "ok" || doc.Missing != 0 {
 		t.Fatalf("doctor --check=export = %+v, want status=ok missing=0", doc)
 	}
+
+	// A manual export can also change the file after a digest was saved.
+	// The first create repairs the drift. The second is a normal full
+	// export on embedded Dolt and must keep working too.
+	bdCommand(t, bd, dir, "config", "set", "export.interval", "1ms")
+	bdCommand(t, bd, dir, "remember", "a note for the export", "--key", "stash-note")
+	bdCommand(t, bd, dir, "export", "--include-memories", "-o", exportPath)
+	var memory string
+	for line := range strings.SplitSeq(readFile(t, exportPath), "\n") {
+		if strings.Contains(line, "stash-note") {
+			memory = line
+			break
+		}
+	}
+	if memory == "" {
+		t.Fatal("manual export did not write the memory")
+	}
+	for _, title := range []string{"After manual export", "After repair"} {
+		id := bdCreateSilent(t, bd, dir, title)
+		if !jsonlHasIssueID(t, exportPath, id) || strings.Count(readFile(t, exportPath), memory) != 1 {
+			t.Fatalf("expected issue %s and one unchanged memory after %q", id, title)
+		}
+	}
 }

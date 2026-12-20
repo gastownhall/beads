@@ -594,7 +594,9 @@ func TestMaybeAutoExportPreservesJSONLOnlyRecordOnRewoundJSONL(t *testing.T) {
 	writeJSONLLines(t, exportPath,
 		map[string]any{"_type": "issue", "id": "rw-1", "issue_type": "task", "title": "Store issue"},
 		map[string]any{"_type": "issue", "id": "foreign-only", "issue_type": "task", "title": "Only in rewound JSONL"},
+		map[string]any{"_type": "memory", "key": "keep-me", "value": "private context"},
 	)
+	before := readFile(t, exportPath)
 
 	stderr := captureStderr(t, func() {
 		if err := maybeAutoExport(context.Background(), false); err != nil {
@@ -604,9 +606,8 @@ func TestMaybeAutoExportPreservesJSONLOnlyRecordOnRewoundJSONL(t *testing.T) {
 	if !strings.Contains(stderr, "refusing to overwrite") || !strings.Contains(stderr, "foreign-only") {
 		t.Fatalf("expected refusal warning naming foreign-only, got %q", stderr)
 	}
-	titles := loadIssueTitles(t, exportPath)
-	if titles["foreign-only"] != "Only in rewound JSONL" {
-		t.Fatalf("JSONL-only record was lost: %v", titles)
+	if got := readFile(t, exportPath); got != before {
+		t.Fatalf("refusal modified the mixed JSONL: %q", got)
 	}
 	if after := loadExportAutoState(beadsDir); after.LastExportSHA256 != savedState.LastExportSHA256 {
 		t.Fatalf("refusal must not advance LastExportSHA256: got %q, want %q", after.LastExportSHA256, savedState.LastExportSHA256)
@@ -659,6 +660,112 @@ func TestMaybeAutoExportForcesFullExportWhenDiffStoreFileRewound(t *testing.T) {
 		if _, ok := titles[id]; !ok {
 			t.Fatalf("expected %s in repaired export, got %v", id, titles)
 		}
+	}
+}
+
+// A manual export with memories can be restored by Git after the digest was
+// saved. The diff only knows about the newest issue, not the rewind. The next
+// ordinary write must still work when the store has no diff support at all.
+func TestMaybeAutoExportDriftedFileWithMemoryLineIsBroughtUpToDate(t *testing.T) {
+	for _, mode := range []string{"with-diff", "no-diff"} {
+		t.Run(mode, func(t *testing.T) {
+			isolateBeadsDirForTest(t)
+			initConfigForTest(t)
+			config.Set("export.auto", true)
+			config.Set("export.interval", "1h")
+			saveAndRestoreGlobals(t)
+			beadsDir := filepath.Join(autoExportTestDir(t), ".beads")
+			path := filepath.Join(beadsDir, "issues.jsonl")
+			// A full repair can't depend on all the live IDs fitting in a diff.
+			limit := incrementalExportThreshold
+			incrementalExportThreshold = 1
+			t.Cleanup(func() { incrementalExportThreshold = limit })
+
+			issues := []*types.Issue{wedgeHealIssue("mem-1", "One"), wedgeHealIssue("mem-2", "Two")}
+			advance := func(hash, newest string) {
+				base := fakeHeadOnlyStore{issues: issues}
+				if mode == "with-diff" {
+					store = &fakeRewindDiffStateStore{
+						fakeHeadOnlyStore: base, stateHash: hash,
+						changedResult: storage.ChangedIssueIDs{Upserted: []string{newest}},
+					}
+				} else {
+					store = &fakeMovingStateStore{fakeHeadOnlyStore: base, stateHash: hash}
+				}
+			}
+			advance("hash-1", "mem-2")
+			if err := maybeAutoExport(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			if loadExportAutoState(beadsDir).LastExportSHA256 == "" {
+				t.Fatal("fixture needs a recorded digest")
+			}
+
+			const memory = "  " + `{"_type":"memory", "key":"n1", "value":"a note"}` + " \r\n"
+			const event = `{"_type":"event", "value":42}` + "\n"
+			const template = `{"_type":"issue","id":"mem-tpl","is_template":true}` + "\n"
+			older := `{"_type":"issue","id":"mem-1","title":"Old one"}` + "\n" + memory + event + template
+			if err := os.WriteFile(path, []byte(older), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, next := range []struct{ hash, id, title string }{
+				{"hash-2", "mem-3", "Three"}, {"hash-3", "mem-4", "Four"},
+			} {
+				issues = append(issues, wedgeHealIssue(next.id, next.title))
+				advance(next.hash, next.id)
+				stderr := captureStderr(t, func() {
+					if err := maybeAutoExport(t.Context(), false); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if strings.Contains(stderr, "refusing to overwrite") {
+					t.Fatalf("%s: mixed export refused: %s", next.id, stderr)
+				}
+				titles := loadIssueTitles(t, path)
+				for _, issue := range issues {
+					if got := titles[issue.ID]; got != issue.Title {
+						t.Errorf("%s: title %q, want %q", issue.ID, got, issue.Title)
+					}
+				}
+				got := readFile(t, path)
+				for _, line := range []string{memory, event, template} {
+					if strings.Count(got, line) != 1 {
+						t.Errorf("expected one unchanged %q in %q", line, got)
+					}
+				}
+				state := loadExportAutoState(beadsDir)
+				if match, _ := exportFileMatchesState(path, state); !match || state.LastDoltCommit != next.hash || state.Memories != 1 {
+					t.Fatalf("saved state did not track the mixed export: %+v", state)
+				}
+				config.Set("export.interval", "1ns")
+			}
+		})
+	}
+}
+
+func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
+	isolateBeadsDirForTest(t)
+	fake := newWedgeHealTestStore(t, wedgeHealIssue("mem-only", "Last issue"))
+	beadsDir, path := setupWedgeHealTest(t, fake)
+	if err := maybeAutoExport(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	const event = `{"_type":"event","id":"mem-only","value":"unrelated"}` + "\n"
+	if err := os.WriteFile(path, []byte(readFile(t, path)+event), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.deleteFromStore("mem-only")
+	fake.headCommit = "head-2"
+	if err := maybeAutoExport(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != event {
+		t.Fatalf("want only the event after proven deletion, got %q", got)
+	}
+	state := loadExportAutoState(beadsDir)
+	if match, _ := exportFileMatchesState(path, state); !match || state.LastDoltCommit != fake.headCommit {
+		t.Fatalf("state did not track the remaining record: %+v", state)
 	}
 }
 
@@ -1756,17 +1863,17 @@ func TestLoadExistingIssueLines_ParsesIssuesPreservesMemories(t *testing.T) {
 	// has no issue "id" to key on), but they also must not be silently
 	// dropped: an incremental rewrite that never regenerates memories from
 	// live config depends on loadExistingIssueLines carrying pre-existing
-	// memory lines forward verbatim via memoryLines.
+	// memory lines forward verbatim along with any other unknown records.
 	lines.each(func(_ string, line []byte) {
 		if strings.Contains(string(line), `"_type":"memory"`) {
 			t.Errorf("memory record leaked into issue lines: %s", line)
 		}
 	})
-	if len(lines.memoryLines) != 1 {
-		t.Fatalf("got %d preserved memory lines, want 1: %v", len(lines.memoryLines), lines.memoryLines)
+	if lines.memories != 1 || len(lines.preserved) != 2 {
+		t.Fatalf("want one memory and one unknown record: %q", lines.preserved)
 	}
-	if !strings.Contains(string(lines.memoryLines[0]), `"key":"k"`) {
-		t.Errorf("preserved memory line = %s, want the original memory record verbatim", lines.memoryLines[0])
+	if !strings.Contains(string(lines.preserved[0]), `"key":"k"`) {
+		t.Errorf("preserved memory line = %s, want the original memory record verbatim", lines.preserved[0])
 	}
 
 	// Comment records have an "id" field too — confirm we grabbed the
@@ -2604,7 +2711,7 @@ func TestTryIncrementalExport_PatchedLinesIncludeTypeField(t *testing.T) {
 		}
 		found = true
 		if rec.Type != "issue" {
-			t.Errorf(`patched line for typ-a has _type=%q, want "issue" — every issue record, including incrementally-patched ones, must carry a _type field so readers (and the auto-export shrink guard's own classifyExistingAutoExportRecord) can distinguish it from a memory or unknown record`, rec.Type)
+			t.Errorf(`patched line for typ-a has _type=%q, want "issue" so the shrink guard can distinguish it from a memory or unknown record`, rec.Type)
 		}
 	}
 	if !found {

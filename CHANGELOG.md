@@ -1809,12 +1809,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stale file until the next write. The export state now records a SHA-256
   of the file it wrote; when the file no longer matches (or is gone), the next
   command that changes state skips the `export.interval` throttle and the
-  incremental patch and rewrites the file from the store. A record that is in
-  the file but not in the store is still never overwritten: the existing
-  refusal warns and leaves the file alone. The repair covers missing and extra
-  issue ids; an edit to a record the store already has is replaced by the
-  store's copy. A state file written by an earlier bd has no digest, and a
-  missing digest is not treated as drift: that run exports as before and then
+  incremental patch and refreshes the issues from the store. Both embedded
+  and server mode keep existing memory lines and other records outside the
+  export scope. Auto-export never adds memories from the database. If an
+  in-scope issue exists only in the file and bd cannot prove a deletion, bd
+  warns and leaves the file alone. For issues in the store, the store's copy
+  replaces any local edits. A state file written by an earlier bd has no
+  digest. On upgrade, bd follows the usual export path and then
   records the digest. In server mode that is the incremental patch, so the
   upgrade cannot trip the shrink guard on a workspace whose JSONL holds a
   memory line. A store with no incremental path writes one full export on that

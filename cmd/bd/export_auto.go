@@ -230,7 +230,13 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 		debug.Logf("auto-export: export file %s differs from saved state; forcing full export\n", fullPath)
 	}
 	if !didIncremental {
-		issueCount, memoryCount, err = exportToFile(ctx, fullPath, false)
+		// Repair only after reconciliation. Keep doing so on later full
+		// writes (notably embedded mode), or the next write wedges again.
+		if !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "") {
+			issueCount, memoryCount, err = writeFullAutoExport(ctx, fullPath, fullAutoExportOptions{preserveExisting: true})
+		} else {
+			issueCount, memoryCount, err = exportToFile(ctx, fullPath, false)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: auto-export failed: %v\n", err)
 			return nil
@@ -273,7 +279,7 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// unchanged empty store takes the no-change return. Remove the empty file
 	// too so users don't see a stale 0-byte issues.jsonl before any issues
 	// exist.
-	if issueCount == 0 && memoryCount == 0 {
+	if issueCount == 0 && memoryCount == 0 && emptyAutoExportFile(fullPath) {
 		_ = os.Remove(fullPath)
 		saveExportAutoState(beadsDir, &exportAutoState{
 			LastDoltCommit: currentCommit,
@@ -312,6 +318,13 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	}
 	saveExportAutoState(beadsDir, &newState)
 	return nil
+}
+
+// An unfamiliar record can survive the last issue's deletion. The issue
+// and memory counts alone cannot tell us whether the file is empty.
+func emptyAutoExportFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Size() == 0
 }
 
 // exportFileSHA256 computes the lowercase hex SHA-256 digest of path without
@@ -821,6 +834,15 @@ func buildAutoExportFilter(ctx context.Context) (types.IssueFilter, map[string]b
 // a partial or truncated export. This is the full auto-export writer;
 // `bd export -o` goes through runExport and its exportSource instead.
 func exportToFile(ctx context.Context, path string, includeMemories bool) (issueCount, memoryCount int, err error) {
+	return writeFullAutoExport(ctx, path, fullAutoExportOptions{includeMemories: includeMemories})
+}
+
+type fullAutoExportOptions struct {
+	includeMemories  bool // regenerate memories from the store
+	preserveExisting bool // keep out-of-scope records from a reconciled file
+}
+
+func writeFullAutoExport(ctx context.Context, path string, opts fullAutoExportOptions) (issueCount, memoryCount int, err error) {
 	w, err := atomicfile.Create(path, 0o644)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to create export file: %w", err)
@@ -847,19 +869,14 @@ func exportToFile(ctx context.Context, path string, includeMemories bool) (issue
 		issues = filterOutOwners(issues, ownerExcludes)
 	}
 
-	// Store-presence set for the shrink guard (#4069 vs #4988): an
-	// out-of-scope row already in the JSONL only blocks the rewrite when its
-	// id is STILL in the store. Computed unfiltered here — not from the
-	// in-scope `issues` above — because the guard needs to see infra/
-	// template/ephemeral ids too, to tell "still in Dolt" apart from
-	// "compacted away".
-	storeIDs, err := storeKnownIssueIDs(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	if err := guardAutoExportOverwrite(path, infraTypeSet, includeMemories, storeIDs); err != nil {
-		return 0, 0, err
+	if !opts.preserveExisting {
+		storeIDs, err := storeKnownIssueIDs(ctx)
+		if err != nil {
+			return 0, 0, err
+		}
+		if err := guardAutoExportOverwrite(path, infraTypeSet, opts.includeMemories, storeIDs); err != nil {
+			return 0, 0, err
+		}
 	}
 
 	// Bulk-load relational data
@@ -906,8 +923,16 @@ func exportToFile(ctx context.Context, path string, includeMemories bool) (issue
 		}
 	}
 
-	// Write memories
-	if includeMemories {
+	if opts.preserveExisting {
+		// Append only records outside the sweep, straight from disk. Never
+		// fetch live memories or feed every store ID through dolt_diff.
+		keptIssues, keptMemories, err := copyOtherExportRecords(path, w, infraTypeSet, issues)
+		if err != nil {
+			return 0, 0, err
+		}
+		issueCount += keptIssues
+		memoryCount += keptMemories
+	} else if opts.includeMemories {
 		allConfig, err := store.GetAllConfig(ctx)
 		if err == nil {
 			fullPrefix := kvPrefix + memoryPrefix
@@ -970,8 +995,26 @@ func storeKnownIssueIDs(ctx context.Context) (map[string]struct{}, error) {
 	return ids, nil
 }
 
-func guardAutoExportOverwrite(path string, infraTypes map[string]bool, includeMemories bool, storeIDs map[string]struct{}) error {
-	f, err := os.Open(path) //nolint:gosec
+type existingExportRecord struct {
+	Type       string          `json:"_type"`
+	IssueType  types.IssueType `json:"issue_type"`
+	IsTemplate bool            `json:"is_template"`
+	Ephemeral  bool            `json:"ephemeral"`
+	ID         string          `json:"id"`
+}
+
+func (r existingExportRecord) isIssue() bool {
+	return (r.Type == "" || r.Type == "issue") && r.ID != ""
+}
+
+func (r existingExportRecord) filteredIssue(infraTypes map[string]bool) bool {
+	return r.Ephemeral || r.IsTemplate || infraTypes[string(r.IssueType)]
+}
+
+// Scan the same bounded, validated input for the shrink guard and repair.
+// Keep the original line ending, even CRLF or a missing final newline.
+func scanExistingExport(path string, visit func(existingExportRecord, []byte) error) error {
+	f, err := os.Open(path) //nolint:gosec // path is the user-configured export path
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -980,22 +1023,88 @@ func guardAutoExportOverwrite(path string, infraTypes map[string]bool, includeMe
 	}
 	defer func() { _ = f.Close() }()
 
-	var stats autoExportOverwriteStats
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i+1], nil
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
 	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		if err := classifyExistingAutoExportRecord([]byte(line), infraTypes, includeMemories, storeIDs, &stats); err != nil {
+		var record existingExportRecord
+		if err := json.Unmarshal(line, &record); err != nil {
 			return fmt.Errorf("auto-export shrink guard: inspect existing JSONL line %d: %w", lineNo, err)
+		}
+		if err := visit(record, line); err != nil {
+			return err
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("auto-export shrink guard: inspect existing JSONL: %w", err)
+	}
+	return nil
+}
+
+func copyOtherExportRecords(path string, dst io.Writer, infraTypes map[string]bool, issues []*types.Issue) (keptIssues, memories int, err error) {
+	var exported map[string]bool
+	err = scanExistingExport(path, func(record existingExportRecord, line []byte) error {
+		switch {
+		case record.Type == "memory":
+			memories++
+		case record.isIssue():
+			if !record.filteredIssue(infraTypes) {
+				return nil
+			}
+			// A former template or wisp can now be a regular issue. Its
+			// fresh record already won, so never append a stale duplicate.
+			if exported == nil {
+				exported = make(map[string]bool, len(issues))
+				for _, issue := range issues {
+					exported[issue.ID] = true
+				}
+			}
+			if exported[record.ID] {
+				return nil
+			}
+			keptIssues++
+		}
+		if _, err := dst.Write(line); err != nil {
+			return fmt.Errorf("failed to preserve existing export record: %w", err)
+		}
+		return nil
+	})
+	return keptIssues, memories, err
+}
+
+func guardAutoExportOverwrite(path string, infraTypes map[string]bool, includeMemories bool, storeIDs map[string]struct{}) error {
+	var memories, filteredIssues, unknown int
+	err := scanExistingExport(path, func(record existingExportRecord, _ []byte) error {
+		switch {
+		case record.Type == "memory":
+			if !includeMemories {
+				memories++
+			}
+		case !record.isIssue():
+			unknown++
+		case record.filteredIssue(infraTypes):
+			if _, present := storeIDs[record.ID]; present {
+				filteredIssues++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	// Store-presence rule (#4069 vs #4988): block on memories (when
@@ -1003,60 +1112,11 @@ func guardAutoExportOverwrite(path string, infraTypes map[string]bool, includeMe
 	// is STILL present in the store — those are exactly what #4069 says we
 	// must not silently drop. An out-of-scope row absent from the store
 	// (e.g. a TTL-compacted wisp) is safe to drop and does not block.
-	if stats.FilteredRecords == 0 {
+	total := memories + filteredIssues + unknown
+	if total == 0 {
 		return nil
 	}
-	return fmt.Errorf("auto-export shrink guard: refusing to overwrite %s because it contains %d record(s) outside auto-export scope (%d memories, %d infra/template/ephemeral issues, %d unknown); run an explicit export if you want to replace it", path, stats.FilteredRecords, stats.Memories, stats.FilteredIssues, stats.UnknownRecords)
-}
-
-type autoExportOverwriteStats struct {
-	FilteredRecords int // blocking total: Memories + FilteredIssues + UnknownRecords
-	Memories        int
-	FilteredIssues  int // infra/template/ephemeral issues still present in the store — blocking (restores GH#4069)
-	UnknownRecords  int
-}
-
-func classifyExistingAutoExportRecord(line []byte, infraTypes map[string]bool, includeMemories bool, storeIDs map[string]struct{}, stats *autoExportOverwriteStats) error {
-	var record struct {
-		Type       string          `json:"_type"`
-		IssueType  types.IssueType `json:"issue_type"`
-		IsTemplate bool            `json:"is_template"`
-		Ephemeral  bool            `json:"ephemeral"`
-		ID         string          `json:"id"`
-	}
-	if err := json.Unmarshal(line, &record); err != nil {
-		return err
-	}
-
-	switch record.Type {
-	case "memory":
-		if !includeMemories {
-			stats.FilteredRecords++
-			stats.Memories++
-		}
-		return nil
-	case "", "issue":
-		if record.ID == "" {
-			stats.FilteredRecords++
-			stats.UnknownRecords++
-			return nil
-		}
-		if infraTypes[string(record.IssueType)] || record.IsTemplate || record.Ephemeral {
-			// Store-presence rule: only block when the row still exists in
-			// Dolt (#4069's exact scenario). A row that's gone from the
-			// store (TTL-compacted wisp — GH#4988) is safe to drop; the
-			// rewrite doesn't lose anything the store didn't already lose.
-			if _, present := storeIDs[record.ID]; present {
-				stats.FilteredRecords++
-				stats.FilteredIssues++
-			}
-		}
-		return nil
-	default:
-		stats.FilteredRecords++
-		stats.UnknownRecords++
-		return nil
-	}
+	return fmt.Errorf("auto-export shrink guard: refusing to overwrite %s because it contains %d record(s) outside auto-export scope (%d memories, %d infra/template/ephemeral issues, %d unknown); run an explicit export if you want to replace it", path, total, memories, filteredIssues, unknown)
 }
 
 func loadExportAutoState(beadsDir string) *exportAutoState {
@@ -1628,21 +1688,14 @@ func rewriteExportFile(path string, upserts map[string][]byte, removed map[strin
 		return 0, 0, fmt.Errorf("failed to write issue line: %w", err)
 	}
 
-	// Re-emit whatever memory lines were already in the file, verbatim and
-	// unchanged — auto-export never reads live config for memories (that
-	// would leak private agent context into git history, GH#3650). A file
-	// with no prior memory section (the auto-export-only common case) stays
-	// that way; a file seeded by a manual `bd export --include-memories`
-	// keeps its memories across every subsequent incremental patch.
-	for _, memLine := range lines.memoryLines {
-		if _, werr := w.Write(memLine); werr != nil {
-			return 0, 0, fmt.Errorf("failed to write memory line: %w", werr)
+	// A later patch must preserve the same records as the full repair.
+	// Memories come only from the file, never live config (GH#3650).
+	for _, line := range lines.preserved {
+		if _, werr := w.Write(line); werr != nil {
+			return 0, 0, fmt.Errorf("failed to preserve existing export record: %w", werr)
 		}
-		if _, werr := w.Write([]byte{'\n'}); werr != nil {
-			return 0, 0, fmt.Errorf("failed to write newline: %w", werr)
-		}
-		memoryCount++
 	}
+	memoryCount = lines.memories
 
 	if err := w.Close(); err != nil {
 		return 0, 0, fmt.Errorf("failed to finalize export: %w", err)
@@ -1655,15 +1708,13 @@ func rewriteExportFile(path string, upserts map[string][]byte, removed map[strin
 // slice may contain IDs that have since been removed, which the iterator
 // skips.
 //
-// memoryLines carries forward any pre-existing memory records verbatim.
-// Auto-export never regenerates memories from live config (GH#3650 — that
-// would leak private agent context into git history), so a file seeded by a
-// manual `bd export --include-memories` must have its memory lines preserved
-// byte-for-byte across every subsequent incremental patch.
+// preserved carries memory and unknown records verbatim, including line
+// endings. An event sharing an ID with an issue must not be keyed by it.
 type orderedIssueLines struct {
-	order       []string
-	lines       map[string][]byte
-	memoryLines [][]byte
+	order     []string
+	lines     map[string][]byte
+	preserved [][]byte
+	memories  int
 }
 
 func newOrderedIssueLines() *orderedIssueLines {
@@ -1690,9 +1741,8 @@ func (o *orderedIssueLines) each(fn func(id string, line []byte)) {
 }
 
 // loadExistingIssueLines parses a JSONL export file and returns an
-// orderedIssueLines with issue records keyed by id and any memory records
-// captured verbatim into memoryLines (see the type doc — they are carried
-// forward, never regenerated). Missing file returns an empty set so
+// orderedIssueLines with issue records keyed by id and non-issue records
+// captured verbatim. Missing file returns an empty set so
 // first-incremental callers behave like a fresh write.
 func loadExistingIssueLines(path string) (*orderedIssueLines, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // path is the user-configured export path
@@ -1703,34 +1753,25 @@ func loadExistingIssueLines(path string) (*orderedIssueLines, error) {
 		return nil, err
 	}
 	out := newOrderedIssueLines()
-	for _, raw := range bytes.Split(data, []byte{'\n'}) {
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 {
+	for raw := range bytes.SplitAfterSeq(data, []byte{'\n'}) {
+		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		// Struct-decode _type (mirroring classifyExistingAutoExportRecord)
-		// rather than substring-matching: robust to key order/spacing and
-		// unaffected by nested "id"/"_type" keys inside comments etc., since
-		// Go's decoder only ever populates the outer struct's fields.
-		var probe struct {
-			Type string `json:"_type"`
-			ID   string `json:"id"`
-		}
+		var probe existingExportRecord
 		if err := json.Unmarshal(raw, &probe); err != nil {
+			if json.Valid(raw) {
+				return nil, fmt.Errorf("cannot classify existing export record: %w", err)
+			}
 			continue
 		}
-		// bytes.Split shares the backing buffer; copy so later appends
-		// can't silently overwrite our captured line.
-		cpy := make([]byte, len(raw))
-		copy(cpy, raw)
-		if probe.Type == "memory" {
-			out.memoryLines = append(out.memoryLines, cpy)
+		if !probe.isIssue() {
+			out.preserved = append(out.preserved, raw)
+			if probe.Type == "memory" {
+				out.memories++
+			}
 			continue
 		}
-		if probe.ID == "" {
-			continue
-		}
-		out.set(probe.ID, cpy)
+		out.set(probe.ID, bytes.TrimSuffix(raw, []byte{'\n'}))
 	}
 	return out, nil
 }
