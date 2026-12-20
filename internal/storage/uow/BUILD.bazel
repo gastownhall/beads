@@ -212,6 +212,7 @@ go_test(
         "//internal/doltversion",
         "//internal/hooks",
         "//internal/lockfile",
+        "//internal/managedroot",
         "//internal/procid",
         "//internal/remedy",
         "//internal/storage",

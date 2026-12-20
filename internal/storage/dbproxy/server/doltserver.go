@@ -148,12 +148,17 @@ type DoltServer struct {
 	pid              int
 	// rootPassword is the password of the server's root account, kept in
 	// RootPasswordFileName under rootDir. Start sets it; it stays "" for a
-	// server that does not secure its root (securesRoot).
+	// server that does not manage its root password (managesRoot).
 	rootPassword string
 	// securesRoot is SecuresRootPassword(rootDir): false for the shared
 	// server's data directory, whose root account Start leaves as Dolt
 	// creates it, as shared-server mode does.
 	securesRoot bool
+	// managesRoot is ManagesRootPassword, decided when the server is made,
+	// before Start's dolt init: false for the shared data and for an
+	// existing root an older bd left passwordless, whose root account Start
+	// leaves as it is.
+	managesRoot bool
 	// applyRootPassword is managedroot.Apply, the step Start runs once the
 	// server is ready; tests whose stand-in dolt speaks no MySQL replace it.
 	applyRootPassword func(ctx context.Context, dsnFor func(password string) string, password string) (bool, error)
@@ -225,6 +230,7 @@ func NewDoltServer(doltBinExec, rootDir, configPath, logFilePath string, keepAli
 		applyRootPassword: managedroot.Apply,
 		secureOffline:     privfile.SecureOffline,
 		securesRoot:       SecuresRootPassword(absRootDir),
+		managesRoot:       ManagesRootPassword(absRootDir, absConfigPath),
 	}, nil
 }
 
@@ -700,7 +706,7 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 	rootEnv := doltserver.ServerSpawnEnv()
 	rootPassword := ""
 	securedOffline := false
-	if s.securesRoot {
+	if s.managesRoot {
 		pw, err := EnsureRootPassword(s.rootDir, s.resolvePath(s.config.PrivilegeFilePath()))
 		if err != nil {
 			lock.Unlock()
@@ -741,6 +747,12 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 			}
 			securedOffline = changed
 		}
+	} else if s.securesRoot {
+		// An existing root an older bd left passwordless
+		// (ManagesRootPassword): the server starts as an older bd starts
+		// it, and its root account is left as it is until the workspace
+		// opts in (bd dolt secure-root).
+		s.logf("Note: %s has no managed root password (an existing workspace); its root account is left as it is. Run bd dolt secure-root to set one", s.rootDir)
 	} else {
 		// Record the shared-root fact (when this process itself sees the
 		// shared data here) so a later bd in any environment agrees and never
@@ -893,7 +905,7 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 		}
 		return fmt.Errorf("server: DoltServer.Start: %w", err)
 	}
-	if s.securesRoot {
+	if s.managesRoot {
 		// Fail closed: a server whose root account cannot be given the
 		// stored password (and refuse the empty one) is not handed to any
 		// client. This attempt still owns the root lock here, so it

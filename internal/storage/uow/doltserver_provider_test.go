@@ -19,6 +19,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
@@ -401,6 +402,94 @@ func TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy(t *testin
 	require.NoError(t, ping(stored), "root must accept the stored password")
 	err = ping("")
 	require.True(t, server.IsAccessDenied(err), "root must refuse the empty password after the open, got %v", err)
+}
+
+// TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone: a
+// store whose root an older bd left passwordless (no root_password, a
+// database, a passwordless root in privileges.db) keeps it: an open that
+// adopts the running proxy sets no password through it, and an open after a
+// restart (a fresh proxy child) creates no root_password and leaves the
+// account as it is, so older bd keeps working.
+func TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone(t *testing.T) {
+	testutil.RequireDoltBinary(t)
+	bin, err := exec.LookPath("dolt")
+	require.NoError(t, err)
+
+	bdBin := buildBDBinary(t)
+	prev := proxy.ResolveExecutable
+	proxy.ResolveExecutable = func() (string, error) { return bdBin, nil }
+	t.Cleanup(func() { proxy.ResolveExecutable = prev })
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+
+	port, err := proxy.PickFreePort()
+	require.NoError(t, err)
+	storeRootDir := t.TempDir()
+	shutdownOnInterrupt(t, storeRootDir)
+	verifiedShutdownCleanup(t, storeRootDir)
+	cfgPath := writeServerConfig(t, port)
+	logPath := filepath.Join(t.TempDir(), "server.log")
+	ctx := context.Background()
+	open := func() UnitOfWorkProvider {
+		t.Helper()
+		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+		require.NoError(t, err)
+		require.NotNil(t, p)
+		return p
+	}
+
+	first := open()
+	require.NoError(t, first.Close(ctx))
+	stored, err := server.EnsureRootPassword(storeRootDir, "")
+	require.NoError(t, err)
+	backend, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, backend)
+	backendDSN := func(password string) string {
+		return util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: backend.Port, User: "root", Password: password}.String()
+	}
+	ping := func(password string) error {
+		db, err := sql.Open("mysql", backendDSN(password))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return db.PingContext(ctx)
+	}
+	// Make the store the one an older bd leaves: passwordless root, no
+	// root_password, no secured marker.
+	db, err := sql.Open("mysql", backendDSN(stored))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "ALTER USER 'root'@'localhost' IDENTIFIED BY ''")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Remove(server.RootPasswordPath(storeRootDir)))
+	_ = os.Remove(managedroot.SecuredMarkerPath(storeRootDir))
+	require.NoError(t, ping(""), "precondition: root is passwordless behind the running proxy")
+	require.False(t, server.ManagesRootPassword(storeRootDir, cfgPath), "precondition: an existing passwordless store")
+
+	second := open()
+	after, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, backend.Pid, after.Pid, "the second open must adopt the running proxy and its server")
+	require.NoError(t, ping(""), "an adopting open must not set a password on an existing passwordless root")
+	assert.NoFileExists(t, server.RootPasswordPath(storeRootDir))
+	require.NoError(t, second.Close(ctx))
+
+	require.NoError(t, proxy.Shutdown(storeRootDir))
+	third := open()
+	t.Cleanup(func() { _ = third.Close(ctx) })
+	restarted, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, restarted)
+	require.NotEqual(t, backend.Pid, restarted.Pid, "precondition: a fresh server after the restart")
+	backend = restarted
+	require.NoError(t, ping(""), "a restart must leave the existing passwordless root as it is")
+	assert.NoFileExists(t, server.RootPasswordPath(storeRootDir))
+	assert.NoFileExists(t, managedroot.SecuredMarkerPath(storeRootDir))
 }
 
 var (

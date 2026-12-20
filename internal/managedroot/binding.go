@@ -234,3 +234,24 @@ func noteRebindOnce(rootDir, path string) {
 	_ = WritePrivateFile(marker, []byte("bd has said it re-bound this root's password\n"))
 	fmt.Fprintf(os.Stderr, "Note: bd kept the root password in %s, which the server's privileges file already uses, and bound it to this directory (bd did not create it here, or created it with another user configuration: a restored, copied or moved root, or another HOME).\n", path)
 }
+
+// InUse reports whether rootDir holds a root password file bd uses for the
+// server rooted there: one bd bound to rootDir (EnsureBound uses it, or says
+// what to fix, such as its mode), or one bound elsewhere whose password the
+// server's privileges file already gives a root account (holds: a restored,
+// copied or moved root, or another HOME's bd), which EnsureBound re-binds.
+// A missing file is not in use, and neither is any other file (one a
+// checkout or another user put there): it does not make bd give an existing
+// passwordless server a password (internal/storage/dbproxy/server
+// ManagesRootPassword).
+func InUse(rootDir string, holds func(password string) bool) bool {
+	path := Path(rootDir)
+	if _, err := os.Lstat(path); err != nil {
+		return false
+	}
+	pw, line, ok := readCandidateLines(path)
+	if isBound(purposeRootPassword, rootDir, path, line) {
+		return true
+	}
+	return ok && holds != nil && holds(pw)
+}

@@ -225,6 +225,10 @@ func newManagedProxiedServerUOWProvider(ctx context.Context, beadsDir string, to
 	// caller takes advisories (never into machine-readable output).
 	if advisory != nil && !server.SecuresRootPassword(rootPath) {
 		server.WarnSharedRootUnprotected(advisory, rootPath, false)
+	} else if advisory != nil && !server.ManagesRootPassword(rootPath, configPath) {
+		// An existing workspace an older bd created keeps its passwordless
+		// root account; say so once, with the way to opt in.
+		server.WarnRootPasswordless(advisory, rootPath)
 	}
 	if advisory != nil {
 		opts = append(append([]uow.ProviderOption{}, opts...), uow.WithAdvisory(advisory))

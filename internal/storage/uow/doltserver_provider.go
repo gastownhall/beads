@@ -67,11 +67,14 @@ func NewDoltServerUOWProvider(
 	// connect to its loopback port, so the password, not the loopback
 	// listener, is what keeps them out. The proxy child that runs the server
 	// reads the same file (server.DoltServer). A root that is the shared
-	// server's data directory gets no password in this release
-	// (server.SecuresRootPassword): this open neither creates one nor sets
-	// one through the proxy, and connects as root with no password, as the
-	// proxy child leaves the account.
-	managedRoot := backend == proxy.BackendLocalServer && server.SecuresRootPassword(absServerRootDir)
+	// server's data directory gets no password in this release, and an
+	// existing root an older bd left passwordless keeps its passwordless
+	// account until the workspace opts in with bd dolt secure-root
+	// (server.ManagesRootPassword, decided the same way by the proxy
+	// child): this open neither creates one nor sets one through the proxy,
+	// and connects as root with no password, as the proxy child leaves the
+	// account.
+	managedRoot := backend == proxy.BackendLocalServer && server.ManagesRootPassword(absServerRootDir, serverConfigFilePath)
 	createdPassword := false
 	if managedRoot {
 		if rootUser != server.RootUser {
