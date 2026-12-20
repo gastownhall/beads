@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -242,6 +243,7 @@ func CheckEndpointTrust(beadsDir string, fileCfg *configfile.Config, host string
 	if err := validateCredentialDialTarget(host, socket); err != nil {
 		return err
 	}
+	privateHost := config.PrivateConfigValue("dolt_server_host")
 	fromPrivate := config.PrivateGetenv("BEADS_DOLT_SERVER_HOST") != "" ||
 		(fileCfg.DoltServerHost == "" && !config.IsFromProjectConfig("dolt.host"))
 	if beadsDir == "" {
@@ -260,7 +262,45 @@ func CheckEndpointTrust(beadsDir string, fileCfg *configfile.Config, host string
 		return nil
 	}
 	endpoint = "mysql://" + net.JoinHostPort(configfile.UnbracketHost(host), strconv.Itoa(port))
-	return endpointtrust.Check(beadsDir, "dolt-server", endpoint, fromPrivate)
+	return endpointtrust.Check(
+		beadsDir,
+		"dolt-server",
+		endpoint,
+		fromPrivate || privateDoltServerHostMatches(privateHost, host, port),
+	)
+}
+
+func privateDoltServerHostMatches(configured, host string, port int) bool {
+	configured = strings.TrimSpace(configured)
+	if configured == "" || host == "" {
+		return false
+	}
+	configuredHost := configured
+	configuredPort := ""
+	if strings.Contains(configured, "://") {
+		parsed, err := url.Parse(configured)
+		if err != nil ||
+			parsed.Scheme != "mysql" ||
+			parsed.Hostname() == "" ||
+			parsed.User != nil ||
+			(parsed.Path != "" && parsed.Path != "/") ||
+			parsed.RawQuery != "" ||
+			parsed.Fragment != "" {
+			return false
+		}
+		configuredHost = parsed.Hostname()
+		configuredPort = parsed.Port()
+	} else if parsedHost, parsedPort, err := net.SplitHostPort(configured); err == nil {
+		configuredHost, configuredPort = parsedHost, parsedPort
+	}
+	if !strings.EqualFold(configfile.UnbracketHost(configuredHost), configfile.UnbracketHost(host)) {
+		return false
+	}
+	if configuredPort == "" {
+		return true
+	}
+	configuredPortNumber, err := strconv.Atoi(configuredPort)
+	return err == nil && configuredPortNumber == port
 }
 
 // validateCredentialDialTarget refuses a Dolt host or socket that the trust
