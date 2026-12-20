@@ -315,10 +315,17 @@ func TestMigrateDoltModeFrontDoorLeftoverRootPassword(t *testing.T) {
 	require.NoError(t, err, "forward migration: %s", out)
 	out, err = runBDExecWithBinary(t, bd, dir, env, "list", "--json")
 	require.NoError(t, err, "proxied list: %s", out)
+	// The migrated store existed before proxied-server mode, so it keeps its
+	// passwordless root until it opts in.
+	none, err := storedRootPasswordForTest(rootDir)
+	require.NoError(t, err)
+	require.Empty(t, none, "an existing store migrated to proxied-server mode keeps its passwordless root")
+	out, err = runBDExecWithBinary(t, bd, dir, env, "dolt", "secure-root")
+	require.NoError(t, err, "bd dolt secure-root: %s", out)
 	stopAll()
 	stored, err := storedRootPasswordForTest(rootDir)
 	require.NoError(t, err)
-	require.NotEmpty(t, stored, "precondition: proxied-server mode secured the server")
+	require.NotEmpty(t, stored, "precondition: bd dolt secure-root secured the server")
 
 	// Leave proxied-server mode by hand, without clearing the password.
 	cfg, err := configfile.Load(beadsDir)
@@ -355,7 +362,8 @@ func TestMigrateDoltModeFrontDoorLeftoverRootPassword(t *testing.T) {
 // password, so the sibling shared-server workspace keeps logging in as root.
 // The migration and the first proxied open say so (the open once, across bd
 // processes); the migration back to shared-server mode has nothing to clear.
-// A workspace whose proxied server has a root of its own is still secured.
+// A workspace migrated onto a proxied root of its own keeps its passwordless
+// root, gets the opt-in advisory, and is secured by bd dolt secure-root.
 func TestMigrateDoltModeFrontDoorSharedRootStaysOpenToSiblings(t *testing.T) {
 	requireRootPasswordFrontDoor(t)
 	bd := migrationFrontDoorBinary(t)
@@ -415,6 +423,7 @@ func TestMigrateDoltModeFrontDoorSharedRootStaysOpenToSiblings(t *testing.T) {
 	stdout, stderr = bdOK(proxiedDir, sharedEnv, "show", proxiedID)
 	require.Contains(t, stdout, "proxied-on-shared sentinel")
 	require.Contains(t, stderr, notice, "the first proxied open says it")
+	require.NotContains(t, stderr, "bd dolt secure-root", "the shared data gets the shared-root notice, not the opt-in advisory")
 	_, stderr = bdOK(proxiedDir, sharedEnv, "show", proxiedID)
 	require.NotContains(t, stderr, notice, "a later bd process does not repeat it")
 	list, _ := bdOK(proxiedDir, sharedEnv, "list", "--json")
@@ -439,17 +448,25 @@ func TestMigrateDoltModeFrontDoorSharedRootStaysOpenToSiblings(t *testing.T) {
 	require.Contains(t, stdout, "proxied-on-shared sentinel")
 	stopAll(proxiedDir, sharedEnv)
 
-	// A proxied-server workspace with a root of its own is still secured.
+	// A proxied-server workspace with a root of its own, migrated from server
+	// mode, keeps its existing passwordless root and gets the opt-in advisory
+	// instead; bd dolt secure-root secures it.
 	bdOK(ownDir, ownEnv, "init", "--backend", "dolt", "--server", "--prefix", "sc", "--quiet")
 	createID(ownDir, ownEnv, "own-root sentinel")
 	stopAll(ownDir, ownEnv)
 	bdOK(ownDir, ownEnv, "migrate", "from-server-to-proxied-server")
 	_, stderr = bdOK(ownDir, ownEnv, "list")
 	require.NotContains(t, stderr, notice, "a root of its own gets no shared-root notice")
+	require.Contains(t, stderr, "bd dolt secure-root", "an existing passwordless root of its own gets the opt-in advisory")
 	ownRoot := filepath.Join(ownDir, ".beads", "dolt")
+	none, err := storedRootPasswordForTest(ownRoot)
+	require.NoError(t, err)
+	require.Empty(t, none, "an existing store migrated to proxied-server mode keeps its passwordless root")
+	bdOK(ownDir, ownEnv, "dolt", "secure-root")
+	bdOK(ownDir, ownEnv, "list")
 	stored, err := storedRootPasswordForTest(ownRoot)
 	require.NoError(t, err)
-	require.NotEmpty(t, stored, "a proxied-server root of its own gets a managed root password")
+	require.NotEmpty(t, stored, "bd dolt secure-root gives a proxied-server root of its own a managed root password")
 	backend, err := pidfile.Read(ownRoot, server.PIDFileName)
 	require.NoError(t, err)
 	require.NotNil(t, backend, "no backend record in %s", ownRoot)

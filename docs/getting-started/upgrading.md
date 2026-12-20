@@ -231,8 +231,12 @@ migration's partial changes.
 
 Upgrade all clients before resuming work. bd 1.3.x can still write to a
 migrated database through a proxied-server workspace, except one with a
-server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails
-with `Error 1045 (28000)` from 1.4.1's first command on. Check for a second binary earlier in your
+server root of its own whose Dolt root account has a password: a workspace
+bd 1.4.1 created, or one secured with `bd dolt secure-root`. There every older
+bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x
+first with `timeout waiting for proxy` while a 1.4.x proxy runs. bd 1.4.1
+leaves an existing workspace's passwordless root as it is; secure it with
+`bd dolt secure-root` once every client is 1.4.1 or later. Check for a second binary earlier in your
 `PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
 `bd --readonly serve` is now refused outright, so a server scripted with that
 flag will not come back up until you drop it.
@@ -648,8 +652,11 @@ step 1 still comes first either way.
 <Warning>
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
 and write a migrated database, except in a proxied-server workspace with a
-server root of its own that bd 1.4.1 has opened: there every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier)
-fails with `Error 1045 (28000)`. Stop all clients first and verify step 1.
+server root of its own whose Dolt root account has a password (one bd 1.4.1
+created, or one secured with `bd dolt secure-root`): there every older bd
+(1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x first
+with `timeout waiting for proxy` while a 1.4.x proxy runs. Stop all clients
+first and verify step 1.
 </Warning>
 
 A new client **joining** a server whose schema is behind is refused before its
@@ -879,6 +886,6 @@ bd migrate schema
 bd backup restore --force ../beads-backup
 ```
 
-In 1.4.1, an older bd cannot open a proxied-server workspace with a server root of its own until you remove the root password 1.4.1 set; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
 
 A Dolt remote may already contain the migrated schema. Coordinate recovery across clones before syncing.

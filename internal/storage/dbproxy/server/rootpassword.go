@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
 	"github.com/dolthub/dolt/go/libraries/utils/filesys"
@@ -28,7 +29,9 @@ import (
 const RootPasswordFileName = managedroot.FileName
 
 // SecuresRootPassword reports whether the managed Dolt server rooted at
-// rootDir gets a managed root password. It does unless rootDir is the shared
+// rootDir can get a managed root password. Whether it has one is
+// ManagesRootPassword's decision, which also leaves an existing
+// passwordless server alone. It can unless rootDir is the shared
 // server's data directory (doltserver.IsSharedDoltRoot), where a proxied-server
 // workspace lands after bd migrate from-shared-server-to-proxied-server:
 // shared-server mode serves the same data and does not present a password in
@@ -49,6 +52,110 @@ func SecuresRootPassword(rootDir string) bool {
 	// The record is honored only for the very directory it was written for
 	// (sharedRootMarked).
 	return !sharedRootMarked(rootDir)
+}
+
+// ManagesRootPassword reports whether bd keeps and sets a root password for
+// the managed proxied server rooted at rootDir, whose sql-server config is
+// configPath ("" for bd's generated config, whose files are the defaults
+// under rootDir). Every start, open and adoption decides by it, so the
+// proxy child (DoltServer) and the opening process agree. It does when the
+// root can get one (SecuresRootPassword) and either:
+//
+//   - the root already has a password bd uses (managedroot.InUse): a
+//     workspace bd created with one, a workspace secured with
+//     bd dolt secure-root (SecureRoot), or one a 1.4.1 release candidate
+//     secured, including the restored, copied and moved roots EnsureBound
+//     re-binds; or
+//   - the root is new (ServerRootIsNew): no server has run on it yet, so no
+//     bd of any version has used it.
+//
+// It also does for an existing root whose privileges file has no
+// passwordless root account, which no older bd can use either.
+//
+// Otherwise the root belongs to an existing workspace whose server an older
+// bd created without a password, and it keeps that passwordless root: no
+// root_password is created and the privileges file is not edited, so every
+// older bd keeps working on it. It never takes a password off.
+func ManagesRootPassword(rootDir, configPath string) bool {
+	if !SecuresRootPassword(rootDir) {
+		return false
+	}
+	privFile := PrivilegeFile(rootDir, configPath)
+	if managedroot.InUse(rootDir, func(pw string) bool { return privfile.RootHoldsPassword(privFile, pw) }) {
+		return true
+	}
+	if ServerRootIsNew(rootDir, configPath) {
+		return true
+	}
+	// An existing root whose privileges file has no passwordless root
+	// account is not one an older bd can use either (its root has a
+	// password, as when root_password was lost after bd set it, or there is
+	// no root account): bd manages it as before, and the start fails closed
+	// and says how to recover rather than serve it.
+	// A privileges file bd cannot read (a symlink, another user's file) says
+	// nothing either way: leave the root as it is, as for an unreadable
+	// config, rather than create a root_password that a later start would
+	// set on its passwordless root without the opt-in.
+	if _, err := os.Lstat(privFile); privFile != "" && err == nil {
+		if passwordless, ok := privfile.PasswordlessRoot(privFile); ok && !passwordless {
+			return true
+		}
+	}
+	return false
+}
+
+// ServerRootIsNew reports whether rootDir, the root of a managed proxied
+// server whose sql-server config is configPath ("" for bd's generated
+// config), holds no server state yet. A root is new when both:
+//
+//   - the privileges file the config names (.doltcfg/privileges.db under the
+//     data directory by default) does not exist: every dolt sql-server writes
+//     it the first time it starts, with or without a root password; and
+//   - the data directory the config names (rootDir by default) holds no
+//     database, that is no subdirectory with a .dolt directory in it (bd's
+//     database is one). The data directory's own .dolt does not count: bd
+//     runs dolt init there before the first server starts.
+//
+// The second test keeps a workspace whose privileges file was moved aside
+// (the way back to an older bd) from counting as new. A config bd cannot
+// read, or a directory it cannot list, is not new.
+func ServerRootIsNew(rootDir, configPath string) bool {
+	var cfg servercfg.ServerConfig = &servercfg.YAMLConfig{}
+	if configPath != "" {
+		parsed, err := servercfg.YamlConfigFromFile(filesys.LocalFS, configPath)
+		if err != nil {
+			return false
+		}
+		cfg = parsed
+	}
+	return rootIsNew(rootDir, cfg)
+}
+
+// rootIsNew is ServerRootIsNew for a parsed config.
+func rootIsNew(rootDir string, cfg servercfg.ServerConfig) bool {
+	if _, err := os.Lstat(resolveIn(rootDir, cfg.PrivilegeFilePath())); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	entries, err := os.ReadDir(resolveIn(rootDir, cfg.DataDir()))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == ".dolt" {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(resolveIn(rootDir, cfg.DataDir()), e.Name(), ".dolt"))
+		if err == nil && st.IsDir() {
+			return false
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+	}
+	return true
 }
 
 // sharedRootMarkerFile is the shared-root record (doltserver).
@@ -249,4 +356,145 @@ func ClearRootPassword(ctx context.Context, doltBin, rootDir, configPath string)
 	}
 	_ = managedroot.RemoveSecuredMarker(managedroot.SecuredMarkerPath(rootDir))
 	return nil
+}
+
+// RootAlreadySecured reports whether the managed proxied server rooted at
+// rootDir already has bd's root password everywhere SecureRoot would set it:
+// a root_password bound to rootDir, held by a root account in the privileges
+// file, and no passwordless root account. bd dolt secure-root checks it
+// before it stops a running server, so a second run changes nothing. It
+// only reads; a server may be running.
+func RootAlreadySecured(rootDir, configPath string) bool {
+	if !SecuresRootPassword(rootDir) {
+		return false
+	}
+	pw, err := managedroot.Stored(rootDir)
+	if err != nil || pw == "" {
+		return false
+	}
+	privFile := PrivilegeFile(rootDir, configPath)
+	if privFile == "" || !privfile.RootHoldsPassword(privFile, pw) {
+		return false
+	}
+	passwordless, ok := privfile.PasswordlessRoot(privFile)
+	return ok && !passwordless
+}
+
+// SecureRootResult is what SecureRoot did.
+type SecureRootResult struct {
+	// AlreadySecured: the root already had bd's password and bd changed
+	// nothing.
+	AlreadySecured bool
+	// CreatedPassword: SecureRoot created root_password.
+	CreatedPassword bool
+	// SetOnAccount: SecureRoot set the password on a passwordless root
+	// account in the privileges file.
+	SetOnAccount bool
+	// PendingStart: no server has written a privileges file yet, so the
+	// next start creates the root account with the password.
+	PendingStart bool
+}
+
+// SecureRoot gives the root account of the managed proxied server rooted at
+// rootDir, whose sql-server config is configPath ("" for bd's generated
+// config), the root password bd keeps in RootPasswordFileName: the opt-in
+// for an existing workspace that ManagesRootPassword leaves passwordless
+// (bd dolt secure-root). It creates the password (EnsureBound; an existing
+// one bd uses is kept) and sets it offline, in the privileges file, on
+// every root account with no password (privfile.SecureOffline), as a start
+// does for an older bd's privileges file, then records the secured state.
+// From then on ManagesRootPassword holds for the root. Running it again
+// changes nothing.
+//
+// It must run with no server serving rootDir: the caller holds the proxy's
+// and the server's locks. It refuses the shared server's data directory
+// (SecuresRootPassword). When the account cannot be given the password (a
+// root account that has another password, a privileges file it cannot
+// edit), it fails and removes a root_password it created, so the
+// workspace stays as it was.
+func SecureRoot(ctx context.Context, rootDir, configPath string) (SecureRootResult, error) {
+	var res SecureRootResult
+	if !SecuresRootPassword(rootDir) {
+		return res, fmt.Errorf("root password: %s is the shared server's data directory, which gets no managed root password in this release", rootDir)
+	}
+	privFile := PrivilegeFile(rootDir, configPath)
+	if privFile == "" {
+		return res, fmt.Errorf("root password: cannot read the server config %s", configPath)
+	}
+	holds := func(pw string) bool { return privfile.RootHoldsPassword(privFile, pw) }
+	pw, created, err := managedroot.EnsureBound(rootDir, holds)
+	if err != nil {
+		return res, err
+	}
+	res.CreatedPassword = created
+	managedroot.SweepStaleTemps(rootDir)
+	undo := func(cause error) (SecureRootResult, error) {
+		if created {
+			_ = managedroot.Remove(rootDir)
+		}
+		return SecureRootResult{}, cause
+	}
+	if _, err := os.Lstat(privFile); errors.Is(err, os.ErrNotExist) {
+		res.PendingStart = true
+		return res, nil
+	} else if err != nil {
+		return undo(fmt.Errorf("root password: %w", err))
+	}
+	changed, err := privfile.SecureOffline(ctx, managedroot.OfflineCommand{PrivFile: privFile}, pw)
+	if err != nil && !changed {
+		return undo(err)
+	}
+	if err != nil {
+		// The file was rewritten but its check failed: the password stays,
+		// so a start does not find an account it half set.
+		return res, err
+	}
+	if !holds(pw) && !privfile.HasRootAccount(privFile) {
+		return undo(fmt.Errorf("root password: the privileges file %s has no root account, so bd has no account to give the password to "+
+			"(no bd can log in to this server as root). To start over, stop the server and move that privileges file aside "+
+			"(it also holds any other SQL accounts and grants); the next start creates root again", privFile))
+	}
+	if !holds(pw) {
+		return undo(fmt.Errorf("root password: the root account in %s already has a password that is not the one bd keeps; bd does not replace it. "+
+			"To let bd manage it, stop the server and move that privileges file aside (it also holds any other SQL accounts and grants), then run this again", privFile))
+	}
+	// Not fatal when it fails: the next start's offline check runs again
+	// and finds nothing to change.
+	_ = managedroot.WriteSecuredMarker(privFile, managedroot.SecuredMarkerPath(rootDir))
+	res.SetOnAccount = changed
+	res.AlreadySecured = !created && !changed
+	return res, nil
+}
+
+// passwordlessNoticeRecord records, in a root ManagesRootPassword leaves
+// passwordless, that bd has given WarnRootPasswordless's notice there, so
+// later processes do not repeat it. It decides nothing else.
+const passwordlessNoticeRecord = ".bd_root_passwordless_noticed" //nolint:gosec // G101: a file name, not a credential
+
+// passwordlessNoticed holds the roots this process has given the notice for.
+var passwordlessNoticed sync.Map
+
+// WarnRootPasswordless tells w, once per directory across bd processes
+// (passwordlessNoticeRecord), that the existing proxied-server workspace
+// rooted at rootDir keeps a passwordless root account, and how to give it a
+// password. w is where the caller takes advisories: nil (machine-readable
+// output, --quiet) prints and records nothing, so a later run that shows
+// advisories still says it.
+func WarnRootPasswordless(w io.Writer, rootDir string) {
+	if w == nil {
+		return
+	}
+	if _, seen := passwordlessNoticed.LoadOrStore(rootDir, struct{}{}); seen {
+		return
+	}
+	record := filepath.Join(rootDir, passwordlessNoticeRecord)
+	if _, err := managedroot.ReadPrivateFile(record, sharedRootMarkerMax); err == nil {
+		return
+	}
+	_ = managedroot.WritePrivateFile(record, []byte("bd has said that this proxied-server root has no root password\n"))
+	_, _ = fmt.Fprintf(w, "Note: the Dolt server of this proxied-server workspace (%s) has a root account with no password: "+
+		"any local user who can reach its loopback port can connect as root. "+
+		"bd sets a root password only on workspaces it creates, so older bd keeps working here. "+
+		"To set one, run 'bd dolt secure-root' once every bd that uses this workspace (and Gas City, if it runs it) is 1.4.1 or later; "+
+		"older bd cannot open the workspace after that.\n", rootDir)
 }

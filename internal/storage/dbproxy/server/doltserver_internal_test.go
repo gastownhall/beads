@@ -1188,18 +1188,31 @@ func TestStartFailsClosedWhenOfflineStepFails(t *testing.T) {
 // creates it. securesRoot=false is the shared-root path, which records the
 // shared-root decision only for the real shared data, so nothing is left in
 // this root.
+// optIn gives rootDir the root_password bd keeps, bound to it, without
+// touching its privileges file: the state bd dolt secure-root (or a 1.4.1
+// release candidate) leaves before the account has the password, in which
+// every start secures a passwordless root offline. Without it an existing
+// root keeps its passwordless root (ManagesRootPassword).
+func optIn(t *testing.T, rootDir string) string {
+	t.Helper()
+	pw, _, err := managedroot.EnsureBound(rootDir, nil)
+	require.NoError(t, err)
+	return pw
+}
+
 func startLikeAnOlderBD(t *testing.T, s *DoltServer) {
 	t.Helper()
 	s.securesRoot = false
+	s.managesRoot = false
 	require.NoError(t, s.Start(context.Background()))
 	if !doltserver.IsSharedDoltRoot(s.rootDir) {
 		assert.NoFileExists(t, filepath.Join(s.rootDir, sharedRootMarkerFile), "no shared-root record for a root that is not the shared data")
 	}
 }
 
-// TestStartLeavesNoEmptyLoginWindow pins that a root whose privileges
-// file holds a passwordless root (as an older bd's server leaves it) is
-// secured offline before the server launches, so a client that dials the
+// TestStartLeavesNoEmptyLoginWindow pins that an opted-in root (optIn)
+// whose privileges file holds a passwordless root (as an older bd's server
+// leaves it) is secured offline before the server launches, so a client that dials the
 // backend port with an empty root password for the whole start is never let
 // in, and the secured-root marker is written.
 func TestStartLeavesNoEmptyLoginWindow(t *testing.T) {
@@ -1219,6 +1232,7 @@ func TestStartLeavesNoEmptyLoginWindow(t *testing.T) {
 	_ = os.Remove(managedroot.SecuredMarkerPath(rootDir))
 	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
 	require.FileExists(t, privFile)
+	optIn(t, rootDir)
 
 	port := freeTestPort(t)
 	s, err := NewDoltServer(bin, rootDir, internalConfig(t, port), filepath.Join(t.TempDir(), "server.log"), 0, "")
@@ -1366,7 +1380,7 @@ func TestManualWayBackRestoresAPasswordlessRoot(t *testing.T) {
 }
 
 // TestStartSecuresStoresWithoutRootAtLocalhost extends the passwordless-store
-// matrix to stores whose root account is not root@localhost: created by an
+// matrix, opted in (optIn), to stores whose root account is not root@localhost: created by an
 // older bd under DOLT_ROOT_HOST=% or =127.0.0.1 (the server inherits the
 // user's environment), or with root@localhost dropped for root@%. Each is
 // secured offline and starts, every time; the empty root login is refused
@@ -1397,6 +1411,7 @@ func TestStartSecuresStoresWithoutRootAtLocalhost(t *testing.T) {
 		exec1(t, s, then...)
 		require.NoError(t, s.Stop(ctx))
 		require.NoError(t, os.Unsetenv("DOLT_ROOT_HOST"))
+		optIn(t, rootDir)
 	}
 	cases := map[string]struct {
 		host string

@@ -5,9 +5,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,23 +52,14 @@ func requireAccessDenied1045(t *testing.T, err error) {
 	}
 }
 
-// TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations: a proxied store whose schema is behind this bd (a store an older bd
-// wrote, with a passwordless root and no root_password) is secured by the
-// first open of this bd, whatever that open's schema outcome: gc's read-only
-// `bd count` probe is told about the pending migrations, a write is refused
-// for the schema, and by then the password file exists, the secured-root
-// marker matches privileges.db, and the running backend refuses an empty root
-// login. gc's downgrade text depends on this: once this bd has opened a
-// store, bd 1.3.x and 1.4.0 get Error 1045 on it.
-func TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations(t *testing.T) {
-	requireProxiedServerEnv(t)
-	bd := buildEmbeddedBD(t)
-	p := bdProxiedInit(t, bd, "rpsch")
-	bdProxiedCreate(t, bd, p.dir, "before the rewind", "--type", "task")
-
+// makeOlderProxiedStore turns p into the store an older bd (1.4.0, 1.3.x)
+// leaves: its schema cursor rewound to bd 1.3.x's, so every migration since
+// is pending, the server stopped, the privileges file moved aside (the next
+// server creates a passwordless root, as an older bd's did) and no
+// root_password or secured marker.
+func makeOlderProxiedStore(t *testing.T, bd string, p proxiedProject) {
+	t.Helper()
 	db := openProxiedDB(t, p)
-	// Rewind the cursor to bd 1.3.x's schema, so every migration since is
-	// pending.
 	if _, err := db.ExecContext(context.Background(), "DELETE FROM schema_migrations WHERE version > ?", bd13SchemaVersion); err != nil {
 		t.Fatalf("rewind the schema cursor: %v", err)
 	}
@@ -74,7 +67,6 @@ func TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations(t *testing.
 	if _, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "stop"); err != nil {
 		t.Fatalf("bd dolt stop: %v\n%s", err, stderr)
 	}
-	// Make the root the way an older bd leaves it: passwordless, no file.
 	privFile := filepath.Join(p.proxyRoot, ".doltcfg", "privileges.db")
 	if err := os.Rename(privFile, privFile+".aside"); err != nil {
 		t.Fatalf("move privileges.db aside: %v", err)
@@ -84,35 +76,174 @@ func TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations(t *testing.
 			t.Fatalf("remove %s: %v", name, err)
 		}
 	}
+}
 
-	// gc's own probe of a stopped proxied store.
+// TestProxiedServerRootPasswordOptInOnAnOlderStore: a proxied store an
+// older bd wrote (a passwordless root, no root_password, its schema behind)
+// keeps its passwordless root across this bd's opens, adoptions and
+// restarts, so bd 1.3.x and 1.4.0 keep working on it; this bd says so once,
+// where advisories go (never with --json or --quiet). bd dolt secure-root
+// then secures it, idempotently, after which the backend refuses an empty
+// root login and the open still reports the pending migrations.
+func TestProxiedServerRootPasswordOptInOnAnOlderStore(t *testing.T) {
+	requireProxiedServerEnv(t)
+	bd := buildEmbeddedBD(t)
+	p := bdProxiedInit(t, bd, "rpopt")
+	if got, err := storedRootPasswordForTest(p.proxyRoot); err != nil || got == "" {
+		t.Fatalf("a new proxied workspace must get root_password: %q, %v", got, err)
+	}
+	bdProxiedCreate(t, bd, p.dir, "before the rewind", "--type", "task")
+	makeOlderProxiedStore(t, bd, p)
+
+	const advisory = "bd dolt secure-root"
+	requireUntouched := func(when string) {
+		t.Helper()
+		if _, err := os.Lstat(managedroot.Path(p.proxyRoot)); !os.IsNotExist(err) {
+			t.Fatalf("%s: root_password must not be created for an existing store (stat: %v)", when, err)
+		}
+		if loginErr, running := proxiedBackendEmptyRootLogin(t, p); running && loginErr != nil {
+			t.Fatalf("%s: the backend must keep accepting root with no password, as older bd needs: %v", when, loginErr)
+		}
+	}
+	// gc's own probe of a stopped proxied store (a fresh spawn), then an
+	// open that adopts the running proxy: machine-readable, so no advisory.
+	for _, when := range []string{"fresh spawn", "adopted proxy"} {
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "count", "--json")
+		if !strings.Contains(strings.ToLower(stdout+stderr), "pending schema migration") {
+			t.Fatalf("%s: bd count did not report the pending migrations (err %v)\nstdout:\n%s\nstderr:\n%s", when, err, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, advisory) {
+			t.Fatalf("%s: the advisory must not appear with --json:\n%s\n%s", when, stdout, stderr)
+		}
+		requireUntouched(when)
+	}
+	if _, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "--quiet", "count"); strings.Contains(stderr, advisory) {
+		t.Fatalf("the advisory must not appear with --quiet (err %v):\n%s", err, stderr)
+	}
+	// The first open that shows advisories says it, once per workspace.
+	_, first, _ := bdProxiedRunBuffers(t, bd, p.dir, "count")
+	if !strings.Contains(first, advisory) || !strings.Contains(first, "1.4.1 or later") {
+		t.Fatalf("the first open that shows advisories must say how to secure the root:\n%s", first)
+	}
+	if _, second, _ := bdProxiedRunBuffers(t, bd, p.dir, "count"); strings.Contains(second, advisory) {
+		t.Fatalf("the advisory is shown once per workspace:\n%s", second)
+	}
+	if _, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "stop"); err != nil {
+		t.Fatalf("bd dolt stop: %v\n%s", err, stderr)
+	}
+	_, _, _ = bdProxiedRunBuffers(t, bd, p.dir, "count", "--json")
+	requireUntouched("restart")
+
+	// Opt in, with the server running: the command stops it.
+	out, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root", "--json")
+	if err != nil {
+		t.Fatalf("bd dolt secure-root: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr)
+	}
+	var res struct {
+		Secured         bool   `json:"secured"`
+		AlreadySecured  bool   `json:"already_secured"`
+		CreatedPassword bool   `json:"created_password"`
+		StoppedServer   bool   `json:"stopped_server"`
+		Notice          string `json:"notice"`
+		WayBack         string `json:"way_back"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("secure-root --json: %v\n%s", err, out)
+	}
+	if !res.Secured || res.AlreadySecured || !res.CreatedPassword || !res.StoppedServer {
+		t.Fatalf("secure-root result = %+v", res)
+	}
+	if !strings.Contains(res.Notice, "1.4.1 or later") || !strings.Contains(res.Notice, "timeout waiting for proxy") || !strings.Contains(res.WayBack, "privileges.db") {
+		t.Fatalf("secure-root must say what older bd does and the way back: %+v", res)
+	}
+	stored, serr := storedRootPasswordForTest(p.proxyRoot)
+	if serr != nil || stored == "" {
+		t.Fatalf("root_password after secure-root: %q, %v", stored, serr)
+	}
+	if strings.Contains(out+stderr, stored) {
+		t.Fatalf("secure-root must not print the password")
+	}
+	// Secured from now on, whatever the schema outcome of the open.
 	stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "count", "--json")
 	if !strings.Contains(strings.ToLower(stdout+stderr), "pending schema migration") {
-		t.Fatalf("bd count on a store behind this bd's schema did not report the pending migrations (err %v)\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		t.Fatalf("bd count after secure-root did not report the pending migrations (err %v)\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 	}
-	if got, serr := storedRootPasswordForTest(p.proxyRoot); serr != nil || got == "" {
-		t.Fatalf("the probe's open must have created root_password in %s: %q, %v", p.proxyRoot, got, serr)
+	before, rerr := pidfile.Read(p.proxyRoot, server.PIDFileName)
+	if rerr != nil || before == nil {
+		t.Fatalf("no backend record after the open: %v", rerr)
 	}
-	if _, serr := os.Stat(privFile); serr != nil {
-		t.Fatalf("privileges.db after the open: %v", serr)
+	// A second run, with the server running, changes nothing: it does not
+	// even stop the server.
+	again, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root", "--json")
+	if err != nil {
+		t.Fatalf("a second secure-root: %v\n%s\n%s", err, again, stderr)
 	}
-	if managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(p.proxyRoot)) {
-		t.Fatalf("privileges.db does not match the secured-root marker after the open")
+	var res2 struct {
+		AlreadySecured bool `json:"already_secured"`
+		StoppedServer  bool `json:"stopped_server"`
+	}
+	if err := json.Unmarshal([]byte(again), &res2); err != nil || !res2.AlreadySecured || res2.StoppedServer {
+		t.Fatalf("a second secure-root must report already_secured and stop nothing (%v): %s", err, again)
+	}
+	if after, _ := pidfile.Read(p.proxyRoot, server.PIDFileName); after == nil || after.Pid != before.Pid {
+		t.Fatalf("a second secure-root stopped or replaced the running server: before %+v, after %+v", before, after)
+	}
+	human, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "dolt", "secure-root")
+	if err != nil || !strings.Contains(human, "already has bd's root password") {
+		t.Fatalf("a third secure-root must change nothing (err %v):\n%s\n%s", err, human, stderr)
+	}
+	if still, _ := storedRootPasswordForTest(p.proxyRoot); still != stored {
+		t.Fatalf("a second secure-root replaced the password")
 	}
 	loginErr, running := proxiedBackendEmptyRootLogin(t, p)
 	if !running {
-		t.Fatalf("no backend running after the probe")
+		t.Fatalf("no backend running after the open")
 	}
 	requireAccessDenied1045(t, loginErr)
+	privFile := filepath.Join(p.proxyRoot, ".doltcfg", "privileges.db")
+	if managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(p.proxyRoot)) {
+		t.Fatalf("privileges.db does not match the secured-root marker after the open")
+	}
+}
 
-	// A write is refused for the schema, on the secured root.
-	out, werr := bdProxiedRun(t, bd, p.dir, "create", "after the rewind", "--type", "task")
-	if werr == nil {
-		t.Fatalf("bd create on a store behind this bd's schema succeeded; want a schema refusal:\n%s", out)
+// TestProxiedServerSecureRootRefusesOtherModes: bd dolt secure-root refuses
+// a workspace it does not apply to, here an embedded one, in text and in
+// --json, and changes nothing.
+func TestProxiedServerSecureRootRefusesOtherModes(t *testing.T) {
+	requireProxiedServerEnv(t)
+	bd := buildEmbeddedBD(t)
+	dir := t.TempDir()
+	initGitRepoAt(t, dir)
+	var env []string
+	for _, e := range bdProxiedEnv(dir) {
+		if !strings.HasPrefix(e, "BEADS_DOLT_PROXIED_SERVER=") {
+			env = append(env, e)
+		}
 	}
-	if !strings.Contains(strings.ToLower(string(out)), "schema") {
-		t.Fatalf("bd create failed, but not for the schema: %v\n%s", werr, out)
+	run := func(args ...string) (string, string, error) {
+		cmd := exec.Command(bd, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		return stdout.String(), stderr.String(), err
 	}
+	if stdout, stderr, err := run("init", "--prefix", "rpemb", "--quiet"); err != nil {
+		t.Fatalf("bd init (embedded): %v\n%s\n%s", err, stdout, stderr)
+	}
+	stdout, stderr, err := run("dolt", "secure-root")
+	if err == nil || !strings.Contains(stdout+stderr, "proxied-server workspaces only") {
+		t.Fatalf("secure-root on an embedded workspace must refuse (err %v):\n%s\n%s", err, stdout, stderr)
+	}
+	stdout, stderr, err = run("--json", "dolt", "secure-root")
+	if err == nil || !json.Valid([]byte(strings.TrimSpace(stdout))) || !strings.Contains(stdout, "proxied-server workspaces only") {
+		t.Fatalf("secure-root --json on an embedded workspace must refuse in JSON (err %v):\n%s\n%s", err, stdout, stderr)
+	}
+	_ = filepath.Walk(filepath.Join(dir, ".beads"), func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.Name() == managedroot.FileName {
+			t.Errorf("a refused secure-root created %s", path)
+		}
+		return nil
+	})
 }
 
 // TestProxiedServerRootPasswordIgnoresEnvCredentials pins that the

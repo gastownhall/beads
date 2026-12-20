@@ -43,10 +43,10 @@ func newRealServer(t *testing.T, bin, rootDir string) *DoltServer {
 
 // TestRootPasswordFileBdDidNotCreateIsNotUsed: a root_password that bd did
 // not create in this root (one a clone or a checkout put there, in any mode)
-// never becomes the root account's password: a fresh root, an older bd's
-// passwordless store, and a 0644 file (also after the chmod bd's error
-// for a loose file asks for) all get a password of bd's own, and the file
-// found there is moved aside.
+// never becomes the root account's password: a fresh root and a 0644 file
+// (also after the chmod bd's error for a loose file asks for) get a password
+// of bd's own, and the file found there is moved aside; an older bd's
+// passwordless store is not opted in by it and keeps its passwordless root.
 func TestRootPasswordFileBdDidNotCreateIsNotUsed(t *testing.T) {
 	bin := realDoltBin(t)
 	ctx := context.Background()
@@ -76,6 +76,17 @@ func TestRootPasswordFileBdDidNotCreateIsNotUsed(t *testing.T) {
 
 			s := newRealServer(t, bin, rootDir)
 			require.NoError(t, s.Start(ctx))
+			if tc.older {
+				// An existing passwordless store: a file bd did not create
+				// does not opt it in, and is neither used nor moved.
+				assert.Empty(t, s.RootPassword())
+				requireAccessDeniedInternal(t, internalPing(ctx, s, known))
+				require.NoError(t, internalPing(ctx, s, ""))
+				got, err := os.ReadFile(p)
+				require.NoError(t, err)
+				assert.Equal(t, known+"\n", string(got))
+				return
+			}
 			assert.NotEqual(t, known, s.RootPassword())
 			requireAccessDeniedInternal(t, internalPing(ctx, s, known))
 			requireAccessDeniedInternal(t, internalPing(ctx, s, ""))
@@ -155,6 +166,7 @@ func TestOfflineStepUsesNoServer(t *testing.T) {
 	startLikeAnOlderBD(t, older)
 	require.NoError(t, older.Stop(ctx))
 	_ = os.Remove(managedroot.SecuredMarkerPath(vRoot))
+	optIn(t, vRoot)
 
 	aRoot := t.TempDir()
 	aPort := freeTestPort(t)
@@ -206,6 +218,7 @@ func TestSharedDataStaysServedAfterAnOpenFromAnotherEnvironment(t *testing.T) {
 			t.Setenv("BEADS_SHARED_SERVER_DIR", shared)
 			older := newRealServer(t, bin, root)
 			older.securesRoot = false
+			older.managesRoot = false
 			require.NoError(t, older.Start(ctx))
 			require.NoError(t, older.Stop(ctx))
 			_ = os.Remove(filepath.Join(root, sharedRootMarkerFile))
@@ -295,6 +308,7 @@ func TestAccountAuditCarriesNoControlCharacters(t *testing.T) {
 	_ = db.Close()
 	require.NoError(t, older.Stop(ctx))
 	_ = os.Remove(managedroot.SecuredMarkerPath(rootDir))
+	optIn(t, rootDir)
 
 	s := newRealServer(t, bin, rootDir)
 	require.NoError(t, s.Start(ctx))
@@ -364,18 +378,15 @@ func TestRootPasswordWithAWrittenBindingLineIsNotUsed(t *testing.T) {
 
 // TestSharedRecordWrittenByHandIsNotHonored: a .bd_shared_root naming the
 // directory's device and inode (anyone who can stat it can write that) has
-// no MAC under this user's key, so an older passwordless store and a secured
-// store are both secured.
+// no MAC under this user's key, so a new root is secured all the same. (An
+// existing passwordless store keeps its passwordless root whatever the
+// record says: ManagesRootPassword.)
 func TestSharedRecordWrittenByHandIsNotHonored(t *testing.T) {
 	bin := realDoltBin(t)
 	ctx := context.Background()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BEADS_SHARED_SERVER_DIR", filepath.Join(t.TempDir(), "unrelated-shared"))
 	root := t.TempDir()
-	older := newRealServer(t, bin, root)
-	startLikeAnOlderBD(t, older)
-	require.NoError(t, older.Stop(ctx))
-	_ = os.Remove(managedroot.SecuredMarkerPath(root))
 	dev, ino := dirIdentity(t, root)
 	for _, body := range []string{
 		fmt.Sprintf("bd shared-root marker v3\ndir=%d:%d\n", dev, ino),
