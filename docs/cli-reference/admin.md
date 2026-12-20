@@ -1,6 +1,6 @@
 ---
 title: "bd admin"
-description: "Administrative commands for beads database maintenance."
+description: "Administrative commands for database maintenance"
 ---
 
 {/* AUTO-GENERATED: do not edit manually */}
@@ -18,7 +18,7 @@ For routine maintenance, prefer 'bd doctor --fix' which handles common repairs
 automatically. Use these admin commands for targeted database operations.
 
 ```
-bd admin [flags]
+bd admin [command]
 ```
 
 ## bd admin cleanup
@@ -41,7 +41,12 @@ EXAMPLES:
 
 SAFETY:
 - Requires --force flag to actually delete (unless --dry-run)
-- Supports --cascade to delete dependents
+- Skips pinned issues, and issues of a type the workspace's types.retained
+  setting names (their ids are idempotency keys; only bd prune/purge
+  --retain-ids deletes them); --json reports the latter as retention_required
+- Supports --cascade, which also deletes
+  parent-child descendants; other dependents survive (refused while
+  types.retained names a type, since a cascade could reach a retained issue)
 - Shows preview of what will be deleted
 - Use --json for programmatic output
 
@@ -56,7 +61,7 @@ bd admin cleanup [flags]
 **Flags:**
 
 ```
-      --cascade          Recursively delete all dependent issues
+      --cascade          Also delete parent-child descendants; other dependents survive
       --dry-run          Preview what would be deleted without making changes
       --ephemeral        Only delete closed wisps (transient molecules)
   -f, --force            Actually delete (without this flag, shows error)
@@ -73,7 +78,7 @@ actively referenced. This is permanent graceful decay - original content is disc
 Modes:
   - Analyze: Export candidates for agent review (no API key needed)
   - Apply: Accept agent-provided summary (no API key needed)
-  - Auto: AI-powered compaction (requires ANTHROPIC_API_KEY or ai.api_key, legacy)
+  - Auto: AI-powered compaction (requires ANTHROPIC_API_KEY, MINIMAX_API_KEY, or ai.api_key)
   - Dolt: Run Dolt garbage collection (for Dolt-backend repositories)
 
 Tiers:
@@ -84,7 +89,7 @@ Dolt Garbage Collection:
   With auto-commit per mutation, Dolt commit history grows over time. Use
   --dolt to run Dolt garbage collection and reclaim disk space.
 
-  --dolt: Run Dolt GC on .beads/dolt directory to free disk space.
+  --dolt: Run Dolt GC on the active database to free disk space.
           This removes unreachable commits and compacts storage.
 
 Examples:
@@ -97,10 +102,11 @@ Examples:
   bd compact --apply --id bd-42 --summary summary.txt
   bd compact --apply --id bd-42 --summary - &lt; summary.txt
 
-  # Legacy AI-powered workflow
+  # AI-powered workflow
   bd compact --auto --dry-run              # Preview candidates
   bd compact --auto --all                  # Compact all eligible issues
   bd compact --auto --id bd-42             # Compact specific issue
+  MINIMAX_API_KEY=... bd compact --auto --all
 
   # Statistics
   bd compact --stats                       # Show statistics
@@ -117,13 +123,12 @@ bd admin compact [flags]
       --all              Process all candidates
       --analyze          Analyze mode: export candidates for agent review
       --apply            Apply mode: accept agent-provided summary
-      --auto             Auto mode: AI-powered compaction (legacy)
+      --auto             Auto mode: AI-powered compaction
       --batch-size int   Issues per batch (default 10)
-      --dolt             Dolt mode: run Dolt garbage collection on .beads/dolt
+      --dolt             Dolt mode: run Dolt garbage collection on the active database
       --dry-run          Preview without compacting
       --force            Force compact (bypass checks, requires --id)
       --id string        Compact specific issue
-      --json             Output JSON format
       --limit int        Limit number of candidates (0 = no limit)
       --stats            Show compaction statistics
       --summary string   Path to summary file (use '-' for stdin)

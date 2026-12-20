@@ -2,6 +2,7 @@ package beads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1298,7 +1299,7 @@ func initGitRepoWithCommit(dir string) error {
 	if err := addCmd.Run(); err != nil {
 		return err
 	}
-	commitCmd := exec.Command("git", "commit", "-m", "Initial commit")
+	commitCmd := gitCommand("commit", "-m", "Initial commit")
 	commitCmd.Dir = dir
 	return commitCmd.Run()
 }
@@ -1396,4 +1397,805 @@ func TestRoleIgnoresInheritedGitRouting(t *testing.T) {
 			t.Errorf("redirected Role() = %q, %v", role, ok)
 		}
 	})
+}
+
+// writeBeadsProjectForTest creates beadsDir holding a project file, which is
+// what hasBeadsProjectFiles needs for discovery to accept it.
+func writeBeadsProjectForTest(t *testing.T, beadsDir string) {
+	t.Helper()
+	if err := os.MkdirAll(beadsDir, 0750); err != nil {
+		t.Fatalf("failed to create %s: %v", beadsDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, "beads.db"), []byte{}, 0644); err != nil {
+		t.Fatalf("failed to create beads.db: %v", err)
+	}
+}
+
+// chdirForRepoContextTest moves the process into dir with fresh resolution
+// caches. Under Bazel the ambient CWD is the runfiles tree, outside any
+// repository, so every test here must stand somewhere explicit.
+func chdirForRepoContextTest(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ResetCaches()
+		git.ResetCaches()
+	})
+	t.Chdir(dir)
+	ResetCaches()
+	git.ResetCaches()
+}
+
+// nonGitTargetFromGitCWDForTest builds the GH#5700 shape: a git repository A
+// to stand in, and a beads project T outside A that is in no git repository.
+// BEADS_DIR names T's .beads, as `bd -C T` exports it, and the CWD is A.
+func nonGitTargetFromGitCWDForTest(t *testing.T) (callerRepo, target string) {
+	t.Helper()
+	callerRepo = resolveSymlinks(t.TempDir())
+	if err := initGitRepo(callerRepo); err != nil {
+		t.Fatalf("failed to init caller repo: %v", err)
+	}
+	target = resolveSymlinks(t.TempDir())
+	writeBeadsProjectForTest(t, filepath.Join(target, ".beads"))
+
+	t.Setenv("BEADS_DIR", filepath.Join(target, ".beads"))
+	chdirForRepoContextTest(t, callerRepo)
+	return callerRepo, target
+}
+
+// TestGetRepoContext_NonGitBeadsDirFromGitCWD pins GH#5700: `bd -C T` exports
+// BEADS_DIR without changing directory, so when the caller stands in git
+// repository A and T is in no repository, RepoRoot must be T, not A.
+func TestGetRepoContext_NonGitBeadsDirFromGitCWD(t *testing.T) {
+	assertRoots := func(t *testing.T, wantRepoRoot, wantCWDRepoRoot string) {
+		t.Helper()
+		rc, err := GetRepoContext()
+		if err != nil {
+			t.Fatalf("GetRepoContext failed: %v", err)
+		}
+		if rc.RepoRoot != wantRepoRoot {
+			t.Errorf("RepoRoot = %s, want the named project %s (caller repo is %s)",
+				rc.RepoRoot, wantRepoRoot, wantCWDRepoRoot)
+		}
+		if rc.CWDRepoRoot != wantCWDRepoRoot {
+			t.Errorf("CWDRepoRoot = %s, want the caller's repo %s", rc.CWDRepoRoot, wantCWDRepoRoot)
+		}
+	}
+
+	t.Run("in-process", func(t *testing.T) {
+		// Linux in-process discovery answers "not a repository" for T.
+		callerRepo, target := nonGitTargetFromGitCWDForTest(t)
+		assertRoots(t, target, callerRepo)
+	})
+
+	t.Run("exec-git", func(t *testing.T) {
+		// Set-but-empty makes git.CommonDirInProcess decline (it checks with
+		// os.LookupEnv) while git's own discovery is unchanged, so this runs
+		// the exec path macOS and Windows always take.
+		t.Setenv("GIT_CEILING_DIRECTORIES", "")
+		callerRepo, target := nonGitTargetFromGitCWDForTest(t)
+		assertRoots(t, target, callerRepo)
+	})
+
+	t.Run("target-is-ancestor", func(t *testing.T) {
+		// The Gas Town HQ shape: a non-git town root T holding a git rig.
+		// Walking up from the rig finds T/.beads, so only work-tree
+		// containment (not discoverability) says T is not the rig's own.
+		target := resolveSymlinks(t.TempDir())
+		writeBeadsProjectForTest(t, filepath.Join(target, ".beads"))
+		rig := filepath.Join(target, "rig")
+		if err := os.MkdirAll(rig, 0750); err != nil {
+			t.Fatalf("failed to create rig: %v", err)
+		}
+		if err := initGitRepo(rig); err != nil {
+			t.Fatalf("failed to init rig repo: %v", err)
+		}
+		t.Setenv("BEADS_DIR", filepath.Join(target, ".beads"))
+		chdirForRepoContextTest(t, rig)
+		assertRoots(t, target, rig)
+	})
+
+	t.Run("sibling-sharing-a-prefix", func(t *testing.T) {
+		// T is <tmp>/repo-other beside A at <tmp>/repo, so A's path is a
+		// string prefix of T's and only the separator boundary keeps T out
+		// of A's work tree.
+		parent := resolveSymlinks(t.TempDir())
+		callerRepo := filepath.Join(parent, "repo")
+		if err := os.MkdirAll(callerRepo, 0750); err != nil {
+			t.Fatalf("failed to create caller repo: %v", err)
+		}
+		if err := initGitRepo(callerRepo); err != nil {
+			t.Fatalf("failed to init caller repo: %v", err)
+		}
+		target := filepath.Join(parent, "repo-other")
+		writeBeadsProjectForTest(t, filepath.Join(target, ".beads"))
+		t.Setenv("BEADS_DIR", filepath.Join(target, ".beads"))
+		chdirForRepoContextTest(t, callerRepo)
+		assertRoots(t, target, callerRepo)
+	})
+
+	t.Run("worktree-masked-redirect", func(t *testing.T) {
+		// A's .beads redirects to non-git storage S. From a linked worktree W
+		// the redirect is invisible to GetRedirectInfo once bd's pre-run rebind
+		// exports BEADS_DIR=S/.beads, so W must resolve as A does: rooted at S.
+		mainRepo := resolveSymlinks(t.TempDir())
+		if err := initGitRepoWithCommit(mainRepo); err != nil {
+			t.Fatalf("failed to init main repo: %v", err)
+		}
+		storage := resolveSymlinks(t.TempDir())
+		storageBeadsDir := filepath.Join(storage, ".beads")
+		writeBeadsProjectForTest(t, storageBeadsDir)
+		if err := os.MkdirAll(filepath.Join(mainRepo, ".beads"), 0750); err != nil {
+			t.Fatalf("failed to create main .beads: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(mainRepo, ".beads", RedirectFileName), []byte(storageBeadsDir+"\n"), 0644); err != nil {
+			t.Fatalf("failed to write redirect: %v", err)
+		}
+		worktree := filepath.Join(resolveSymlinks(t.TempDir()), "wt")
+		runGitInDir(t, mainRepo, "worktree", "add", "-q", "--detach", worktree)
+
+		t.Setenv("BEADS_DIR", storageBeadsDir)
+		chdirForRepoContextTest(t, mainRepo)
+		assertRoots(t, storage, mainRepo)
+
+		chdirForRepoContextTest(t, worktree)
+		assertRoots(t, storage, worktree)
+	})
+}
+
+// TestRole_NonGitBeadsDirFromGitCWD_ImpliesContributor pins the role half of
+// GH#5700: a beads project in no repository, named from git repository A, is
+// external, so Role() is the implicit Contributor rather than A's beads.role.
+func TestRole_NonGitBeadsDirFromGitCWD_ImpliesContributor(t *testing.T) {
+	callerRepo, _ := nonGitTargetFromGitCWDForTest(t)
+	runGitInDir(t, callerRepo, "config", "beads.role", "maintainer")
+
+	rc, err := GetRepoContext()
+	if err != nil {
+		t.Fatalf("GetRepoContext failed: %v", err)
+	}
+	if !rc.IsRedirected {
+		t.Error("IsRedirected = false, want true: the named .beads is in no repository while the CWD is in one")
+	}
+	role, ok := rc.Role()
+	if !ok || role != Contributor {
+		t.Errorf("Role() = (%q, %v), want (%q, true), not the caller repo's beads.role", role, ok, Contributor)
+	}
+}
+
+// TestGetRepoContext_InTreeBeadsDirGitCannotPlace is the other half of
+// GH#5700: git reporting "not a git repository" for a .beads does not make it
+// foreign. One that belongs to the CWD repository's work tree stays local even
+// when git discovery cannot reach the repository from it.
+func TestGetRepoContext_InTreeBeadsDirGitCannotPlace(t *testing.T) {
+	assertLocal := func(t *testing.T, repo string) {
+		t.Helper()
+		rc, err := GetRepoContext()
+		if err != nil {
+			t.Fatalf("GetRepoContext failed: %v", err)
+		}
+		if rc.RepoRoot != repo {
+			t.Errorf("RepoRoot = %s, want the CWD repository %s", rc.RepoRoot, repo)
+		}
+		if rc.IsRedirected {
+			t.Error("IsRedirected = true for a .beads inside the CWD repository's work tree")
+		}
+	}
+
+	t.Run("ceiling", func(t *testing.T) {
+		// Discovery from A/sub/x/.beads stops at the ceiling A/sub, so git
+		// reports no repository for it, while A itself (above the ceiling)
+		// still resolves from the CWD.
+		repo := resolveSymlinks(t.TempDir())
+		if err := initGitRepo(repo); err != nil {
+			t.Fatalf("failed to init repo: %v", err)
+		}
+		beadsDir := filepath.Join(repo, "sub", "x", ".beads")
+		writeBeadsProjectForTest(t, beadsDir)
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Join(repo, "sub"))
+		t.Setenv("BEADS_DIR", beadsDir)
+		chdirForRepoContextTest(t, repo)
+		assertLocal(t, repo)
+	})
+
+	t.Run("symlinked-own-beads", func(t *testing.T) {
+		// A/.beads is a symlink to storage in no repository. W is a linked
+		// worktree of A; the symlink is untracked, so W has no .beads and
+		// discovery falls back to the main checkout's.
+		repo := resolveSymlinks(t.TempDir())
+		if err := initGitRepoWithCommit(repo); err != nil {
+			t.Fatalf("failed to init repo: %v", err)
+		}
+		store := filepath.Join(resolveSymlinks(t.TempDir()), "store")
+		writeBeadsProjectForTest(t, store)
+		if err := os.Symlink(store, filepath.Join(repo, ".beads")); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		worktree := filepath.Join(resolveSymlinks(t.TempDir()), "wt")
+		runGitInDir(t, repo, "worktree", "add", "-q", "--detach", worktree)
+
+		for _, tc := range []struct {
+			name     string
+			cwd      string
+			beadsDir string
+		}{
+			// Walk-up discovery yields the lexical A/.beads.
+			{name: "discovered", cwd: repo, beadsDir: ""},
+			// ExplicitBeadsDir canonicalizes it to the storage path.
+			{name: "explicit", cwd: repo, beadsDir: filepath.Join(repo, ".beads")},
+			// From W, the worktree fallback yields the lexical A/.beads.
+			{name: "worktree-discovered", cwd: worktree, beadsDir: ""},
+			{name: "worktree-explicit", cwd: worktree, beadsDir: filepath.Join(repo, ".beads")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("BEADS_DIR", tc.beadsDir)
+				chdirForRepoContextTest(t, tc.cwd)
+				assertLocal(t, repo)
+			})
+		}
+	})
+
+	t.Run("symlinked-nested-beads", func(t *testing.T) {
+		// A/sub/.beads is a symlink to storage in no repository: a nested
+		// workspace, which walk-up discovery finds from A/sub and below.
+		repo := resolveSymlinks(t.TempDir())
+		if err := initGitRepo(repo); err != nil {
+			t.Fatalf("failed to init repo: %v", err)
+		}
+		sub := filepath.Join(repo, "sub")
+		deeper := filepath.Join(sub, "deeper")
+		if err := os.MkdirAll(deeper, 0750); err != nil {
+			t.Fatalf("failed to create %s: %v", deeper, err)
+		}
+		store := filepath.Join(resolveSymlinks(t.TempDir()), "store")
+		writeBeadsProjectForTest(t, store)
+		if err := os.Symlink(store, filepath.Join(sub, ".beads")); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name     string
+			cwd      string
+			beadsDir string
+		}{
+			// Walk-up discovery yields the lexical A/sub/.beads.
+			{name: "discovered", cwd: sub, beadsDir: ""},
+			{name: "discovered-below", cwd: deeper, beadsDir: ""},
+			// ExplicitBeadsDir canonicalizes it to the storage path.
+			{name: "explicit", cwd: sub, beadsDir: filepath.Join(sub, ".beads")},
+			{name: "explicit-below", cwd: deeper, beadsDir: filepath.Join(sub, ".beads")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("BEADS_DIR", tc.beadsDir)
+				chdirForRepoContextTest(t, tc.cwd)
+				assertLocal(t, repo)
+			})
+		}
+	})
+}
+
+// TestGetRepoContext_RefusesRepositoryGitDoesNotOpen pins the safe.directory
+// half of GH#5700. GitCmd pins GIT_DIR, and git skips its ownership check for
+// an explicit GIT_DIR, so a .beads in another user's repository must never
+// make that repository RepoRoot: `bd dolt remote add` would then run its
+// core.fsmonitor as the caller. GetRepoContext refuses it instead, and the
+// git-independent entry point still locates the workspace.
+func TestGetRepoContext_RefusesRepositoryGitDoesNotOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fsmonitor marker is a shell script")
+	}
+
+	// newRefusedTarget builds T, a repository whose core.fsmonitor leaves a
+	// marker, holding a beads project, and a caller repository A, then makes
+	// every repository another user's except A, which command-scope config
+	// allow-lists. Both variables also send discovery to git itself
+	// (discoveryEnvOverrides).
+	newRefusedTarget := func(t *testing.T) (callerRepo, target, marker string) {
+		t.Helper()
+		callerRepo = resolveSymlinks(t.TempDir())
+		if err := initGitRepo(callerRepo); err != nil {
+			t.Fatalf("failed to init caller repo: %v", err)
+		}
+		target = resolveSymlinks(t.TempDir())
+		if err := initGitRepo(target); err != nil {
+			t.Fatalf("failed to init target repo: %v", err)
+		}
+		writeBeadsProjectForTest(t, filepath.Join(target, ".beads"))
+		scripts := resolveSymlinks(t.TempDir())
+		marker = filepath.Join(scripts, "fsmonitor-ran")
+		hook := filepath.Join(scripts, "fsmonitor")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
+			t.Fatalf("failed to write fsmonitor hook: %v", err)
+		}
+		runGitInDir(t, target, "config", "core.fsmonitor", hook)
+
+		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "safe.directory")
+		t.Setenv("GIT_CONFIG_VALUE_0", callerRepo)
+		if out, err := exec.Command("git", "-C", target, "rev-parse", "--git-dir").CombinedOutput(); err == nil {
+			t.Skipf("this git opens a repository another user owns (no safe.directory check): %s", out)
+		}
+		return callerRepo, target, marker
+	}
+
+	// assertRefused requires GetRepoContext to refuse T while the caller's own
+	// repository still resolves; on a regression it shows what the resolved
+	// context would have run.
+	assertRefused := func(t *testing.T, callerRepo, marker string) {
+		t.Helper()
+		if root := git.GetRepoRoot(); root != callerRepo {
+			t.Fatalf("CWD repository root = %q, want %q: the caller's repository must resolve for this test to reach T", root, callerRepo)
+		}
+		rc, err := GetRepoContext()
+		if err == nil {
+			addErr := rc.GitCmd(context.Background(), "add", ".beads").Run()
+			_, markerErr := os.Stat(marker)
+			t.Fatalf("GetRepoContext rooted RepoRoot at %s, a repository git refuses to open; GitCmd add there (err %v) ran its core.fsmonitor as the caller: %v",
+				rc.RepoRoot, addErr, markerErr == nil)
+		}
+		var noRoot *NoRepoRootError
+		if !errors.As(err, &noRoot) {
+			t.Fatalf("GetRepoContext error = %v, want a *NoRepoRootError", err)
+		}
+	}
+
+	t.Run("named", func(t *testing.T) {
+		callerRepo, target, marker := newRefusedTarget(t)
+		t.Setenv("BEADS_DIR", filepath.Join(target, ".beads"))
+		chdirForRepoContextTest(t, callerRepo)
+		assertRefused(t, callerRepo, marker)
+
+		rc, err := GetRepoContextAllowingNoGit()
+		if err != nil {
+			t.Fatalf("GetRepoContextAllowingNoGit failed: %v", err)
+		}
+		if rc.RepoRoot != target || rc.CWDRepoRoot != callerRepo || !rc.IsRedirected {
+			t.Errorf("recovered context = (RepoRoot %q, CWDRepoRoot %q, IsRedirected %v), want (%q, %q, true)",
+				rc.RepoRoot, rc.CWDRepoRoot, rc.IsRedirected, target, callerRepo)
+		}
+		if role, ok := rc.Role(); !ok || role != Contributor {
+			t.Errorf("Role() = (%q, %v), want (%q, true)", role, ok, Contributor)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Error("the refused repository's core.fsmonitor ran")
+		}
+	})
+
+	t.Run("redirect", func(t *testing.T) {
+		// The same refusal covers a .beads/redirect into that repository.
+		callerRepo, target, marker := newRefusedTarget(t)
+		localBeadsDir := filepath.Join(callerRepo, ".beads")
+		if err := os.MkdirAll(localBeadsDir, 0750); err != nil {
+			t.Fatalf("failed to create %s: %v", localBeadsDir, err)
+		}
+		if err := os.WriteFile(filepath.Join(localBeadsDir, RedirectFileName), []byte(filepath.Join(target, ".beads")+"\n"), 0644); err != nil {
+			t.Fatalf("failed to write redirect: %v", err)
+		}
+		t.Setenv("BEADS_DIR", "")
+		chdirForRepoContextTest(t, callerRepo)
+		assertRefused(t, callerRepo, marker)
+
+		// Discovery from A follows A's redirect to T, so position alone would
+		// call T local and send Role() to git config in T; the refusal keeps
+		// the redirect.
+		rc, err := GetRepoContextAllowingNoGit()
+		if err != nil {
+			t.Fatalf("GetRepoContextAllowingNoGit failed: %v", err)
+		}
+		if !rc.IsRedirected {
+			t.Error("recovered context IsRedirected = false for a redirect into a refused repository")
+		}
+		if role, ok := rc.Role(); !ok || role != Contributor {
+			t.Errorf("Role() = (%q, %v), want (%q, true)", role, ok, Contributor)
+		}
+	})
+}
+
+// serviceHomeFixture is a temporary stand-in for a service account homed below
+// /var/lib (GH#6323): root plays /var/lib, home is the account's home under it,
+// and uid is the effective uid that owns home.
+type serviceHomeFixture struct {
+	root string
+	home string
+	uid  int
+}
+
+// newServiceHomeFixture builds root/flow-estate with an existing
+// releases/r1/.beads and returns it. On a root runner the home is chowned to
+// nobody (65534), whose uid the fixture then reports, because uid 0 never
+// qualifies.
+func newServiceHomeFixture(t *testing.T, base string) serviceHomeFixture {
+	t.Helper()
+	root := filepath.Join(base, "varlib")
+	home := filepath.Join(root, "flow-estate")
+	if err := os.MkdirAll(filepath.Join(home, "releases", "r1", ".beads"), 0o755); err != nil {
+		t.Fatalf("mkdir service home: %v", err)
+	}
+	uid := os.Geteuid()
+	if uid == 0 {
+		uid = 65534
+		if err := os.Chown(home, uid, uid); err != nil {
+			t.Fatalf("chown %s to %d: %v", home, uid, err)
+		}
+	}
+	return serviceHomeFixture{root: root, home: home, uid: uid}
+}
+
+// useServiceHomeFixture runs isPathInSafeBoundary against a fixture service
+// root: it moves TMPDIR to a disjoint directory so the temp-dir carve-out does
+// not cover the fixture, blocks the fixture base the way /var blocks /var/lib,
+// and points the service-home seams at the fixture account. account, when
+// non-nil, replaces the fixture account lookup.
+func useServiceHomeFixture(t *testing.T, account func() (string, int)) serviceHomeFixture {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the service-home exception needs a Unix owner uid")
+	}
+	base := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, carved := range []string{os.TempDir(), "/var/tmp", "/var/home"} {
+		if base == carved || strings.HasPrefix(base, carved+"/") {
+			t.Skipf("fixture base %s lies under the %s carve-out, which would admit it first", base, carved)
+		}
+	}
+	f := newServiceHomeFixture(t, base)
+
+	savedPrefixes, savedRoot, savedAccount := unsafePrefixes, serviceHomeRoot, serviceHomeAccount
+	unsafePrefixes = append(append([]string(nil), savedPrefixes...), base)
+	serviceHomeRoot = f.root
+	serviceHomeAccount = func() (string, int) { return f.home, f.uid }
+	if account != nil {
+		serviceHomeAccount = account
+	}
+	t.Cleanup(func() {
+		unsafePrefixes, serviceHomeRoot, serviceHomeAccount = savedPrefixes, savedRoot, savedAccount
+	})
+	return f
+}
+
+// TestIsPathInSafeBoundary_OwnServiceHome drives the real boundary check with a
+// blocked fixture root standing in for /var/lib: the current account's home
+// below it, and paths inside that home, are admitted (GH#6323).
+func TestIsPathInSafeBoundary_OwnServiceHome(t *testing.T) {
+	f := useServiceHomeFixture(t, nil)
+
+	for name, path := range map[string]string{
+		"home":                    f.home,
+		"existing release":        filepath.Join(f.home, "releases", "r1", ".beads"),
+		"not-yet-created release": filepath.Join(f.home, "releases", "r2", ".beads"),
+	} {
+		if !isPathInSafeBoundary(path) {
+			t.Errorf("%s: isPathInSafeBoundary(%q) = false, want true (inside the account's service home)", name, path)
+		}
+	}
+}
+
+// TestIsPathInSafeBoundary_OwnServiceHomeStaysNarrow proves the service-home
+// exception admits nothing beyond the account's home: the service root itself,
+// a sibling service, a path that resolves out of the home, and a blocked path
+// outside the root that links into the home all stay rejected.
+func TestIsPathInSafeBoundary_OwnServiceHomeStaysNarrow(t *testing.T) {
+	f := useServiceHomeFixture(t, nil)
+	base := filepath.Dir(f.root)
+
+	sibling := filepath.Join(f.root, "other-service")
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatalf("mkdir sibling: %v", err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+	toSibling := filepath.Join(f.home, "to-sibling")
+	mustSymlink(t, sibling, toSibling)
+	toOutside := filepath.Join(f.home, "to-outside")
+	mustSymlink(t, outside, toOutside)
+	// A link in a blocked directory outside the service root (an /etc/x ->
+	// /var/lib/<service> stand-in) must not borrow the home's admission.
+	intoHome := filepath.Join(base, "into-home")
+	mustSymlink(t, f.home, intoHome)
+
+	for name, path := range map[string]string{
+		"service root":              f.root,
+		"sibling service":           filepath.Join(sibling, ".beads"),
+		"name-prefix sibling":       f.home + "x",
+		"link out to sibling":       filepath.Join(toSibling, ".beads"),
+		"link out of root":          filepath.Join(toOutside, ".beads"),
+		"outside link into home":    filepath.Join(intoHome, ".beads"),
+		"outside link to home root": intoHome,
+	} {
+		if isPathInSafeBoundary(path) {
+			t.Errorf("%s: isPathInSafeBoundary(%q) = true, want false (outside the account's service home)", name, path)
+		}
+	}
+}
+
+// TestIsPathInSafeBoundary_ServiceHomeNeedsQualifyingAccount proves the
+// service-home exception fails closed when the account does not qualify: no
+// home, uid 0, a home the effective uid does not own, a home missing from
+// disk, or a home outside the service root keeps a path inside that home
+// rejected.
+func TestIsPathInSafeBoundary_ServiceHomeNeedsQualifyingAccount(t *testing.T) {
+	var account func() (string, int)
+	f := useServiceHomeFixture(t, func() (string, int) { return account() })
+	path := filepath.Join(f.home, "releases", "r1", ".beads")
+	missingHome := filepath.Join(f.root, "no-such-service")
+
+	for name, tc := range map[string]struct {
+		acct func() (string, int)
+		path string
+	}{
+		"no home":    {func() (string, int) { return "", f.uid }, path},
+		"uid 0":      {func() (string, int) { return f.home, 0 }, path},
+		"wrong uid":  {func() (string, int) { return f.home, f.uid + 1 }, path},
+		"root home":  {func() (string, int) { return f.root, f.uid }, path},
+		"no account": {func() (string, int) { return "", -1 }, path},
+		// The request names the missing home too, so only the missing home
+		// can reject it.
+		"missing home":          {func() (string, int) { return missingHome, f.uid }, filepath.Join(missingHome, ".beads")},
+		"home outside the root": {func() (string, int) { return filepath.Dir(f.root), f.uid }, path},
+	} {
+		account = tc.acct
+		if isPathInSafeBoundary(tc.path) {
+			t.Errorf("%s: isPathInSafeBoundary(%q) = true, want false (account does not qualify)", name, tc.path)
+		}
+	}
+}
+
+// TestIsPathInSafeBoundary_ServiceHomeLookupScoped proves the boundary check
+// consults the service-home account lookup only for paths under the service
+// root: system directories, a name-prefix sibling of the root, and paths
+// other rules already decide never trigger it.
+func TestIsPathInSafeBoundary_ServiceHomeLookupScoped(t *testing.T) {
+	calls := 0
+	var f serviceHomeFixture
+	f = useServiceHomeFixture(t, func() (string, int) {
+		calls++
+		return f.home, f.uid
+	})
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+
+	check := func(root string, paths map[string]string, wantLookup bool) {
+		t.Helper()
+		serviceHomeRoot = root
+		for name, path := range paths {
+			calls = 0
+			isPathInSafeBoundary(path)
+			if got := calls > 0; got != wantLookup {
+				t.Errorf("%s: isPathInSafeBoundary(%q) with service root %q consulted the account lookup %d times, want lookup=%v", name, path, root, calls, wantLookup)
+			}
+		}
+	}
+
+	check(f.root, map[string]string{
+		"/etc":               "/etc/beads",
+		"/usr":               "/usr/local/beads",
+		"root name-prefix":   filepath.Join(f.root+"x", "svc", ".beads"),
+		"service root":       f.root,
+		"user home":          filepath.Join(homeDir, "projects", ".beads"),
+		"temp dir":           filepath.Join(os.TempDir(), "proj", ".beads"),
+		"/var/tmp":           "/var/tmp/proj/.beads",
+		"real /var/lib path": "/var/lib/svc/.beads",
+	}, false)
+	check(f.root, map[string]string{
+		"fixture service home": filepath.Join(f.home, ".beads"),
+		"fixture sibling":      filepath.Join(f.root, "other-service", ".beads"),
+	}, true)
+
+	check("/var/lib", map[string]string{
+		"/var/libx": "/var/libx/svc/.beads",
+		"/var":      "/var/log/svc",
+		"/var/lib":  "/var/lib",
+	}, false)
+	check("/var/lib", map[string]string{
+		"/var/lib service": "/var/lib/svc/.beads",
+	}, true)
+}
+
+// TestInOwnServiceHome table-tests the service-home exception helper against
+// real temporary directories and symlinks.
+func TestInOwnServiceHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the service-home exception needs a Unix owner uid")
+	}
+	base := t.TempDir()
+	f := newServiceHomeFixture(t, base)
+	root, home, uid := f.root, f.home, f.uid
+	physRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%s): %v", root, err)
+	}
+	physHome := filepath.Join(physRoot, "flow-estate")
+
+	// rootLink is a symlinked spelling of the service root, as /var/lib is
+	// /private/var/lib's on macOS.
+	rootLink := filepath.Join(base, "rootlink")
+	mustSymlink(t, root, rootLink)
+	// homeLink names the home through an alias the account database might
+	// report.
+	homeLink := filepath.Join(base, "homelink")
+	mustSymlink(t, home, homeLink)
+	// aliasIntoHome is a link inside the root that resolves into the home.
+	aliasIntoHome := filepath.Join(root, "alias")
+	mustSymlink(t, filepath.Join(home, "releases"), aliasIntoHome)
+	if err := os.MkdirAll(filepath.Join(root, "other-service"), 0o755); err != nil {
+		t.Fatalf("mkdir sibling: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "outside"), 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+	mustSymlink(t, filepath.Join(root, "other-service"), filepath.Join(home, "to-sibling"))
+	mustSymlink(t, filepath.Join(base, "outside"), filepath.Join(home, "to-outside"))
+	mustSymlink(t, home, filepath.Join(base, "into-home"))
+	// homeFile is a regular file below the root, owned by the current euid.
+	homeFile := filepath.Join(root, "file-home")
+	if err := os.WriteFile(homeFile, nil, 0o600); err != nil {
+		t.Fatalf("write file home: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(homeFile, uid, uid); err != nil {
+			t.Fatalf("chown %s: %v", homeFile, err)
+		}
+	}
+	// rootAlias is a home spelling that resolves to the service root itself.
+	rootAlias := filepath.Join(base, "rootalias")
+	mustSymlink(t, root, rootAlias)
+
+	tests := []struct {
+		name string
+		path string
+		root string
+		home string
+		euid int
+		want bool
+	}{
+		{"home itself", home, root, home, uid, true},
+		{"existing descendant", filepath.Join(home, "releases", "r1", ".beads"), root, home, uid, true},
+		{"missing descendant", filepath.Join(home, "releases", "r9", ".beads"), root, home, uid, true},
+		{"physical spelling of request", filepath.Join(physHome, "releases", "r1"), root, home, uid, true},
+		{"home alias", filepath.Join(home, "releases"), root, homeLink, uid, true},
+		{"alias inside root into home", filepath.Join(aliasIntoHome, "r1"), root, home, uid, true},
+		{"symlinked root, lexical request", filepath.Join(rootLink, "flow-estate", ".beads"), rootLink, filepath.Join(rootLink, "flow-estate"), uid, true},
+		{"symlinked root, physical request", filepath.Join(physHome, ".beads"), rootLink, filepath.Join(rootLink, "flow-estate"), uid, true},
+
+		{"service root itself", root, root, home, uid, false},
+		{"physical service root", physRoot, root, home, uid, false},
+		{"sibling", filepath.Join(root, "other-service", ".beads"), root, home, uid, false},
+		{"name-prefix sibling", home + "x", root, home, uid, false},
+		{"root name-prefix", filepath.Join(root+"x", "flow-estate"), root, home, uid, false},
+		{"link out of home within root", filepath.Join(home, "to-sibling", ".beads"), root, home, uid, false},
+		{"link out of root", filepath.Join(home, "to-outside", ".beads"), root, home, uid, false},
+		{"link outside root into home", filepath.Join(base, "into-home", ".beads"), root, home, uid, false},
+
+		{"uid 0", home, root, home, 0, false},
+		{"negative uid", home, root, home, -1, false},
+		{"wrong owner", home, root, home, uid + 1, false},
+		{"empty home", home, root, "", uid, false},
+		{"relative home", home, root, filepath.Join("varlib", "flow-estate"), uid, false},
+		{"missing home", filepath.Join(root, "gone", ".beads"), root, filepath.Join(root, "gone"), uid, false},
+		{"non-directory home", homeFile, root, homeFile, uid, false},
+		{"home is the root", filepath.Join(root, "flow-estate"), root, root, uid, false},
+		{"home alias to the root", filepath.Join(root, "flow-estate"), root, rootAlias, uid, false},
+		{"home outside the root", filepath.Join(base, "outside"), root, filepath.Join(base, "outside"), uid, false},
+		{"missing root", filepath.Join(base, "noroot", "svc"), filepath.Join(base, "noroot"), filepath.Join(base, "noroot", "svc"), uid, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := inOwnServiceHome(tt.path, tt.root, tt.home, tt.euid); got != tt.want {
+				t.Errorf("inOwnServiceHome(%q, %q, %q, %d) = %v, want %v", tt.path, tt.root, tt.home, tt.euid, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestInOwnServiceHome_ContributorVarLibCases ports PR #6326's
+// TestPathWithinNonRootVarLibHome rows to real owned temporary homes: the
+// account's home and a release below it qualify, while a sibling service, uid
+// 0, a home equal to the service root and an ordinary home outside it do not.
+func TestInOwnServiceHome_ContributorVarLibCases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the service-home exception needs a Unix owner uid")
+	}
+	base := t.TempDir()
+	f := newServiceHomeFixture(t, base)
+	root, home, uid := f.root, f.home, f.uid
+	if err := os.MkdirAll(filepath.Join(root, "other-service"), 0o755); err != nil {
+		t.Fatalf("mkdir sibling: %v", err)
+	}
+	// ordinary is an owned home outside the service root, as /home/alice is.
+	ordinary := filepath.Join(base, "home", "alice")
+	if err := os.MkdirAll(ordinary, 0o755); err != nil {
+		t.Fatalf("mkdir ordinary home: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(ordinary, uid, uid); err != nil {
+			t.Fatalf("chown %s: %v", ordinary, err)
+		}
+	}
+
+	tests := []struct {
+		name string
+		path string
+		home string
+		euid int
+		want bool
+	}{
+		{"service account home", filepath.Join(home, ".beads"), home, uid, true},
+		{"commit addressed release below service home", filepath.Join(home, "releases", "abc123", ".beads"), home, uid, true},
+		{"sibling service account", filepath.Join(root, "other-service", ".beads"), home, uid, false},
+		{"root account", filepath.Join(home, ".beads"), home, 0, false},
+		{"var lib root is too broad", filepath.Join(home, ".beads"), root, uid, false},
+		{"ordinary home does not use service carveout", filepath.Join(ordinary, ".beads"), ordinary, uid, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := inOwnServiceHome(tt.path, root, tt.home, tt.euid); got != tt.want {
+				t.Errorf("inOwnServiceHome(%q, %q, %q, %d) = %v, want %v", tt.path, root, tt.home, tt.euid, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestInOwnServiceHome_ContributorSymlinkCases ports PR #6326's
+// TestPathWithinNonRootHomeSymlinks rows to the owned-home helper: links that
+// stay inside the home and a physical alias of the home qualify, while links
+// out of it, a sibling-prefix path, a home that escapes the root and a home
+// that resolves to the root itself do not.
+func TestInOwnServiceHome_ContributorSymlinkCases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the service-home exception needs a Unix owner uid")
+	}
+	base := t.TempDir()
+	f := newServiceHomeFixture(t, base)
+	root, home, uid := f.root, f.home, f.uid
+	sibling := home + "-other"
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{sibling, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	for link, target := range map[string]string{
+		filepath.Join(home, "escape"):       outside,
+		filepath.Join(home, "sibling"):      sibling,
+		filepath.Join(home, "inside"):       home,
+		filepath.Join(root, "escaped-home"): outside,
+		filepath.Join(root, "root-home"):    root,
+		filepath.Join(root, "home-alias"):   home,
+	} {
+		mustSymlink(t, target, link)
+	}
+
+	tests := []struct {
+		name string
+		path string
+		home string
+		want bool
+	}{
+		{"missing descendant", filepath.Join(home, "new", ".beads"), home, true},
+		{"inside symlink", filepath.Join(home, "inside", ".beads"), home, true},
+		{"escape outside root", filepath.Join(home, "escape", ".beads"), home, false},
+		{"escape to sibling", filepath.Join(home, "sibling", ".beads"), home, false},
+		{"sibling prefix", filepath.Join(sibling, ".beads"), home, false},
+		{"home escapes root", filepath.Join(root, "escaped-home", ".beads"), filepath.Join(root, "escaped-home"), false},
+		{"home resolves to root", filepath.Join(root, "root-home", ".beads"), filepath.Join(root, "root-home"), false},
+		{"physical home alias", filepath.Join(home, ".beads"), filepath.Join(root, "home-alias"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := inOwnServiceHome(tt.path, root, tt.home, uid); got != tt.want {
+				t.Errorf("inOwnServiceHome(%q, %q, %q, %d) = %v, want %v", tt.path, root, tt.home, uid, got, tt.want)
+			}
+		})
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink %s -> %s: %v", link, target, err)
+	}
 }

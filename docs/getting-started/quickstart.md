@@ -3,7 +3,7 @@ title: Quick Start
 description: Initialize beads, create issues with dependencies, find ready work, and sync with your team in a few minutes
 ---
 
-Get up and running with Beads in a few minutes.
+Get up and running with Beads in a few minutes. For your first run, follow the steps through [Work the queue](#work-the-queue).
 
 ## Why Beads?
 
@@ -13,28 +13,28 @@ Beads tracks **dependencies between issues** and computes a **ready queue** — 
 
 **Flat tracker (GitHub Issues):**
 ```
-Open issues: Set up database, Create API, Add authentication
-→ An agent picks "Add authentication" and gets stuck immediately
+Open issues: Draft the README, Review the README
+→ An agent picks "Review the README" and gets stuck immediately
 ```
 
 **Beads:**
-```bash
+```text
 $ bd ready
-1. [P1] [task] bd-1: Set up database
+○ beads-demo-331 P2 Draft the README
 
 $ bd ready --explain --json | jq '.blocked[0]'
 {
-  "id": "bd-3",
-  "title": "Add authentication",
-  "blocked_by": [{"id": "bd-2", "title": "Create API", "status": "open"}]
+  "id": "beads-demo-998",
+  "title": "Review the README",
+  "blocked_by": [{"id": "beads-demo-331", "title": "Draft the README", "status": "open"}]
 }
 ```
 
-The agent picks the right task every time. No wasted cycles.
+The review waits until the draft is closed. JSON output is abbreviated.
 
 ## Installation
 
-Install `bd` using [the full installation guide](/getting-started/installation) (Homebrew, install script, npm, or `go install`).
+On macOS or Linux with Homebrew, run `brew install beads`. See [the full installation guide](/getting-started/installation) for other options. If you already use Beads, [back up before upgrading](/getting-started/upgrading).
 
 **Developing in a clone of this repository:** use `make install` so the binary gets correct build metadata and a consistent install path. Avoid ad-hoc `go build` / `go install` without the Makefile unless you know what you are doing — see the repository `README` and `AGENTS.md`.
 
@@ -44,30 +44,27 @@ bd --help
 
 ## Initialize
 
-First time in a repository:
+For this example, start in a new Git repository. `bd init` can commit hooks and agent instructions.
 
 ```bash
-# Basic setup (prompts for contributor mode)
+git init beads-demo
+cd beads-demo
 bd init
-
-# For AI agents (non-interactive)
-bd init --quiet
-
-# OSS contributor (fork workflow with separate planning repo)
-bd init --contributor
-
-# Team member (branch workflow for collaboration)
-bd init --team
-
-# Protected main branch (GitHub/GitLab)
-# Note: Dolt stores data under refs/dolt/data, separate from
-# Git refs, so no --branch flag is needed.
 ```
+
+Press **Enter** for both defaults in this demo.
+
+```text
+Contributing to someone else's repo? [y/N]:
+Enable auto-export? [y/N]:
+```
+
+Look for `✓ bd initialized successfully!` and `Mode: embedded`. Dolt is a database that keeps a history of changes. “No Dolt remote configured” means your work stays on this computer.
 
 The wizard will:
 - Create `.beads/` directory and embedded Dolt database
 - **Prompt for your role** (maintainer or contributor) unless a flag is provided
-- Import existing issues from git (if any)
+- Install agent instructions (skip with `--skip-agents`)
 - Install git hooks (skip with `--skip-hooks`)
 
 Notes:
@@ -75,6 +72,8 @@ Notes:
 - By default, Dolt runs in **embedded mode** (in-process, no server needed).
 - For multi-writer setups, use `bd init --server` to connect to a `dolt sql-server` instead.
 - To import issues from an older installation, run `bd init --from-jsonl`.
+
+For other setups, `bd init --contributor` starts the fork wizard and `bd init --team` starts the team wizard. Use `bd init --non-interactive` for automation.
 
 ### Role configuration
 
@@ -90,7 +89,7 @@ This sets `git config beads.role` which determines how beads routes issues:
 | `maintainer` | Repo owner, team with push access | In-repo `.beads/` |
 | `contributor` | Fork contributor, OSS contributor | Separate planning repo |
 
-You can also configure manually:
+You can also configure the role manually. Skip these alternatives for the demo.
 
 ```bash
 # Set as contributor
@@ -103,79 +102,81 @@ git config beads.role maintainer
 git config --get beads.role
 ```
 
-**Note:** If `beads.role` is not configured, beads falls back to URL-based detection (deprecated). Run `bd doctor` to check configuration status.
+**Note:** If `beads.role` is not configured, beads falls back to URL-based detection (deprecated).
 
 ## Your first issues
 
 ```bash
-# Create a few issues
-bd create "Set up database" -p 1 -t task
-bd create "Create API" -p 2 -t feature
-bd create "Add authentication" -p 2 -t feature
-
-# List them
-bd list
+bd create "Draft the README"
+bd create "Review the README"
 ```
 
-**Note:** Issue IDs are hash-based (e.g., `bd-a1b2`, `bd-f14c`) to prevent collisions when multiple agents/branches work concurrently.
+```text
+✓ Created issue: beads-demo-331 — Draft the README
+✓ Created issue: beads-demo-998 — Review the README
+```
+
+[Hash IDs](/core-concepts/hash-ids) let people create issues independently in different clones.
 
 ## Hierarchical issues (epics)
+
+**Optional:** Try this in a separate project to keep the demo queue unchanged, or skip to [Add dependencies](#add-dependencies).
 
 For large features, use hierarchical IDs to organize work:
 
 ```bash
 # Create epic (generates parent hash ID)
 bd create "Auth System" -t epic -p 1
-# Returns: bd-a3f8e9
+```
 
-# Create child tasks (use --parent to attach to the epic)
-bd create "Design login UI" -p 1 --parent bd-a3f8e9       # bd-a3f8e9.1
-bd create "Backend validation" -p 1 --parent bd-a3f8e9    # bd-a3f8e9.2
-bd create "Integration tests" -p 1 --parent bd-a3f8e9     # bd-a3f8e9.3
+```text
+✓ Created issue: beads-demo-aop — Auth System
+```
+
+```bash
+bd create "Design login UI" -p 1 --parent beads-demo-aop
+bd create "Backend validation" -p 1 --parent beads-demo-aop
+bd create "Integration tests" -p 1 --parent beads-demo-aop
 
 # View hierarchy
-bd dep tree bd-a3f8e9
+bd children beads-demo-aop
 ```
 
 Output:
-```
-Dependency tree for bd-a3f8e9:
-
-> bd-a3f8e9: Auth System [epic] [P1] (open)
-  > bd-a3f8e9.1: Design login UI [P1] (open)
-  > bd-a3f8e9.2: Backend validation [P1] (open)
-  > bd-a3f8e9.3: Integration tests [P1] (open)
+```text
+○ beads-demo-aop P1 [epic] Auth System
+├── ○ beads-demo-aop.1 P1 Design login UI
+├── ○ beads-demo-aop.2 P1 Backend validation
+└── ○ beads-demo-aop.3 P1 Integration tests
 ```
 
 Children inherit the epic's labels by default — if the epic carries a size/effort label, see [Labels](/core-concepts/labels) for how to keep it off the children.
 
 ## Add dependencies
 
-```bash
-# API depends on database
-bd dep add bd-2 bd-1
+`bd dep add` takes the blocked issue first and its blocker second.
 
-# Auth depends on API
-bd dep add bd-3 bd-2
+```bash
+# The review depends on the draft
+bd dep add beads-demo-998 beads-demo-331
 
 # View the tree
-bd dep tree bd-3
+bd dep tree beads-demo-998
 ```
 
 Output:
-```
-Dependency tree for bd-3:
-
-> bd-3: Add authentication [P2] (open)
-  > bd-2: Create API [P2] (open)
-    > bd-1: Set up database [P1] (open)
+```text
+beads-demo-998: Review the README [P2] (open) [BLOCKED]
+    └── beads-demo-331: Draft the README [P2] (open) [blocks]
 ```
 
-**Dependency visibility:** `bd list` shows blocking dependencies inline:
+```bash
+bd list
 ```
-○ bd-a1b2 [P1] [task] - Set up database
-○ bd-f14c [P2] [feature] - Create API (blocked by: bd-a1b2)
-○ bd-g25d [P2] [feature] - Add authentication (blocked by: bd-f14c)
+
+```text
+○ beads-demo-998 P2 Review the README
+○ beads-demo-331 P2 Draft the README
 ```
 
 ## Find ready work
@@ -186,12 +187,10 @@ bd ready
 
 Output:
 ```
-Ready work (1 issues with no active blockers):
-
-1. [P1] bd-1: Set up database
+○ beads-demo-331 P2 Draft the README
 ```
 
-Only bd-1 is ready because bd-2 and bd-3 are blocked.
+Only the draft is ready because the review is blocked.
 
 **Understanding why:** Use `--explain` to see the full graph reasoning:
 
@@ -201,23 +200,18 @@ bd ready --explain
 
 Output:
 ```
-Ready Work Explanation
-
 ● Ready (1 issues):
 
-  bd-1 [P1] Set up database
+  beads-demo-331 [P2] Draft the README
     Reason: no blocking dependencies
     Unblocks: 1 issue(s)
 
-● Blocked (2 issues):
+● Blocked (1 issues):
 
-  bd-2 [P2] Create API
-    ← blocked by bd-1: Set up database [open]
+  beads-demo-998 [P2] Review the README
+    ← blocked by beads-demo-331: Draft the README [open]
 
-  bd-3 [P2] Add authentication
-    ← blocked by bd-2: Create API [open]
-
-─ Summary: 1 ready, 2 blocked
+─ Summary: 1 ready, 1 blocked
 ```
 
 **Note:** `bd ready` is not the same as `bd list --status open`. The `list` command shows all open issues regardless of blockers. The `ready` command computes the dependency graph and only shows truly unblocked work.
@@ -225,17 +219,23 @@ Ready Work Explanation
 ## Work the queue
 
 ```bash
-# Start working on bd-1
-bd update bd-1 --claim
+# Claim the draft to assign it to yourself and mark it in progress
+bd update beads-demo-331 --claim
 
 # Complete it
-bd close bd-1 --reason "Database setup complete"
+bd close beads-demo-331 --reason "Draft complete"
 
 # Check ready work again
 bd ready
 ```
 
-Now bd-2 is ready.
+```text
+✓ Updated issue: beads-demo-331 — Draft the README
+✓ Closed beads-demo-331 — Draft the README: Draft complete
+○ beads-demo-998 P2 Review the README
+```
+
+Now the review is ready. Keep this project for [A Tour of Beads](/getting-started/tour) or [practice an agent handoff](/getting-started/agents). The remaining sections are optional.
 
 ## Track progress
 
@@ -251,11 +251,15 @@ bd stats
 
 Share issues with your team using Dolt remotes. Dolt stores data under `refs/dolt/data` on the same Git remote, separate from standard Git refs. In repos with `origin`, `bd init` configures that Dolt remote automatically.
 
+The demo has no remote. In a shared project, [check the destination](/getting-started/sync-setup) before publishing issue history.
+
 ```bash
 # Verify the remote, or add one if the repo had no origin during init
 bd dolt remote list
-bd dolt remote add origin git+ssh://git@github.com/org/repo.git  # if needed
+# bd dolt remote add origin git+ssh://git@github.com/org/repo.git
+```
 
+```bash
 # Push your issues
 bd dolt push
 
@@ -267,44 +271,6 @@ When a teammate clones the repo, `bd bootstrap` auto-detects the existing databa
 
 See [`bd dolt`](/cli-reference/dolt) for CLI details. For remote configuration, see [Dolt architecture](/architecture/dolt); for federation, see [federation](/multi-agent/federation).
 
-## Optional: Notion sync
-
-If you keep project issues in Notion, supply an integration token first:
-
-```bash
-export NOTION_TOKEN=<your-token>
-# or, if .beads/config.yaml is not tracked by git:
-bd config set notion.token <your-token>
-```
-
-`bd config set` never writes the token to the Dolt database, so `bd dolt push` does not send it to a remote. It writes the token to `.beads/config.yaml` instead, and refuses when that file is tracked by git, as it is after `bd init` in a git repository.
-
-Then either create a new Beads database under a parent page or connect to an existing target:
-
-```bash
-bd notion init --parent <page-id>
-# or
-bd notion connect --url <notion-database-or-data-source-url>
-```
-
-Directly setting `notion.data_source_id` remains available as an escape hatch for advanced setups.
-
-Check which auth source is active and whether the target schema is ready:
-
-```bash
-bd notion status
-bd notion status --json
-```
-
-Preview or run sync:
-
-```bash
-bd notion sync --dry-run
-bd notion sync
-bd notion sync --pull
-bd notion sync --push
-```
-
 ## Database location
 
 By default (embedded mode), data is stored in `.beads/embeddeddolt/` within your repository.
@@ -312,7 +278,7 @@ In server mode, data is managed by the external `dolt sql-server`.
 
 ## Migrating databases
 
-After upgrading bd, use `bd migrate` to check for and migrate old database files:
+[Back up before upgrading](/getting-started/upgrading). In Beads 1.4.0, `bd migrate schema` grants consent for a one-way migration. Only the designated operator should run it.
 
 ```bash
 # Inspect migration plan (AI agents)
@@ -323,15 +289,9 @@ bd info --schema --json
 
 # Preview migration changes
 bd migrate --dry-run
-
-# Migrate old databases to beads.db
-bd migrate
-
-# Migrate and clean up old files
-bd migrate --yes
 ```
 
-**AI agents:** Use `--inspect` to analyze migration safety before running. The system verifies required config keys and data integrity invariants.
+**AI agents:** Stop at a migration refusal and show the options to the operator.
 
 ## Database maintenance
 
@@ -346,10 +306,9 @@ bd admin compact --analyze --json
 
 # Apply agent-generated summary
 bd admin compact --apply --id bd-42 --summary summary.txt
-
-# Immediately delete closed issues (CAUTION: permanent!)
-bd admin cleanup --force
 ```
+
+In server mode, [back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) and preview permanent deletions with `bd admin cleanup --dry-run`. Embedded mode does not support `bd admin cleanup` in 1.4.0.
 
 **When to compact:**
 - Database file > 10MB with many old closed issues
@@ -367,6 +326,7 @@ bd admin cleanup --force
 - Search issues: `bd list --status open`
 - Detect cycles: `bd dep cycles`
 - Gates for PR/CI sync: [`bd gate`](/cli-reference/gate)
+- [Sync with Notion](/integrations/notion)
 - More sync scenarios: [`bd dolt`](/cli-reference/dolt)
 - Full command list: [CLI Reference](/cli-reference/index)
 

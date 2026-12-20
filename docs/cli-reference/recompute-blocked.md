@@ -1,6 +1,6 @@
 ---
 title: "bd recompute-blocked"
-description: "Recompute the denormalized is_blocked flag for every issue and wisp."
+description: "Recompute is_blocked for all issues (repairs stale flags after a pull)"
 ---
 
 {/* AUTO-GENERATED: do not edit manually */}
@@ -18,8 +18,14 @@ trusts the flag, so stale values silently hide ready work or surface blocked
 work.
 
 This command runs the full recompute unconditionally and commits the result.
-It is idempotent: on a consistent database it changes nothing. Works in both
-embedded and server mode (unlike 'bd doctor', which is server-mode only).
+It is idempotent: on a consistent database it changes nothing. Works in every
+storage mode — embedded, server, and proxied-server (unlike 'bd doctor', which
+is server-mode only).
+
+On a workspace connected to a bd serve backend ('bd connect') it is a no-op
+that exits 0: the server maintains is_blocked on every write, and the column
+lives in the server's database, so the repair is run there, by the server's
+operator. --json then reports &#123;"rows_corrected": 0, "maintained_by": "server"&#125;.
 
 Examples:
   bd recompute-blocked          # Repair stale is_blocked flags

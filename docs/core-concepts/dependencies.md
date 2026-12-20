@@ -24,6 +24,24 @@ bd dep add issue-2 --depends-on issue-1
 When issue-1 is open, issue-2 won't appear in `bd ready`. Once issue-1
 is closed, issue-2 unblocks automatically.
 
+To add dependencies while creating an issue, `bd create --deps` and the
+`### Dependencies` (or `### Deps`) section of a `bd create --file` batch take
+the same entries:
+
+- a bare id, `depends-on:id` or `blocked-by:id`: the new issue depends on id
+- `blocks:id`: id depends on the new issue
+- any other type from the table below, written `type:id`
+
+In a file, entries are separated by commas, spaces or newlines, so write no
+space after the colon:
+
+```markdown
+## Ship the parser
+
+### Deps
+issue-1, depends-on:issue-2, blocks:issue-3, discovered-from:issue-4
+```
+
 ## Removing Dependencies
 
 ```bash
@@ -72,9 +90,7 @@ bd ready
 
 Output:
 ```
-📋 Ready work (1 issues with no blockers):
-
-1. [P1] bd-a1b2: Set up database
+○ bd-a1b2 P1 Set up database
 ```
 
 An issue is ready when ALL of its blocking dependencies are closed.
@@ -161,6 +177,22 @@ with that label is closed. `bd ready`, `bd blocked`, and `bd dep tree` resolve
 the capability at query time; an unconfigured or unavailable project remains
 blocking.
 
+A bare ID whose prefix names another rig (`bd dep add bd-abc gt-123`) is
+stored even when bd cannot find it in this database or through routes. `bd dep
+add` then warns on stderr that the ID was not found, or says why it could not
+be verified (the lookup itself failed, or the routed rig matches it only to
+other IDs), and prints the `bd dep remove` command that deletes the edge if the
+ID was a typo (`--quiet` silences the warning). Prefix routing cannot open a
+rig in proxied-server mode yet
+([#5861](https://github.com/gastownhall/beads/issues/5861)), so bd cannot check
+an ID routed to such a rig and stores it without a warning.
+
+`bd doctor` cannot check such an edge either: it counts it as a
+cross-repository edge not verifiable here instead of reporting it as an
+orphaned dependency, and `bd doctor --fix` keeps it. An edge whose target is
+under this database's own `issue_prefix` or `allowed_prefixes` and is gone is
+still reported and removed.
+
 ## Gates
 
 Gates are special issues that block dependent work until an external
@@ -176,13 +208,10 @@ may still be on a feature branch, waiting for PR review:
 ```
 issue-1: closed in beads     (work done)
 PR #42:  open on GitHub      (code not yet on main)
-issue-2: blocked by issue-1  (should it start?)
+issue-2: ready              (should it start?)
 ```
 
-With file-based storage (JSONL), issue updates land atomically with
-code in the same commit. With Dolt, they don't. Gates solve this by
-making the dependency wait for the external condition — not just the
-beads issue status.
+A gate keeps issue-2 blocked until the PR merges, even after issue-1 closes.
 
 ### Gate Types
 
@@ -191,35 +220,30 @@ beads issue status.
 | `gh:pr` | PR merged | `gh pr view` returns MERGED |
 | `gh:run` | CI passes | `gh run view` returns completed + success |
 | `timer` | Time elapsed | Current time exceeds timeout |
-| `bead` | Cross-rig issue closed | Remote bead status checked |
+| `bead` | Another issue closes | Local IDs only. [Resolve cross-rig gates manually](/workflows/gates#known-limitations-multi-rig-and-proxied-server-topologies). |
 | `human` | Manual approval | `bd gate resolve <id>` |
 
 ### Creating Gates
 
+Choose the condition that should block `issue-2`:
+
 ```bash
 # Wait for PR #42 to merge
-bd create --type=gate --title="Wait for PR #42" \
-  --await-type=gh:pr --await-id=42
+bd gate create --type=gh:pr --blocks issue-2 --await-id=42
 
-# Wait for CI run
-bd create --type=gate --title="Wait for CI" \
-  --await-type=gh:run --await-id=12345
+# Wait for a CI run
+bd gate create --type=gh:run --blocks issue-2 --await-id=12345
 
 # Wait 30 minutes
-bd create --type=gate --title="Cooldown" \
-  --await-type=timer --await-id=30m
-
-# Wait for a cross-rig bead to close
-bd create --type=gate --title="Wait for upstream fix" \
-  --await-type=bead --await-id=other-rig:issue-id
+bd gate create --type=timer --blocks issue-2 --timeout=30m
 
 # Manual approval gate
-bd create --type=gate --title="Deploy approval"
+bd gate create --type=human --blocks issue-2 --title="Deploy approval"
 ```
 
 ### Wiring Gates into Dependencies
 
-A gate is an issue. Wire it into the dependency graph like any other:
+`--blocks` adds the dependency when you create the gate. For an existing gate, use `bd dep add`:
 
 ```bash
 # issue-2 waits for the gate (which waits for PR #42)
@@ -288,9 +312,7 @@ Agent A finishes work, opens PR, creates a gate so Agent B waits for merge:
 # Agent A
 bd update issue-1 --status=in_progress
 # ... write code, open PR #42 ...
-bd create --type=gate --title="Wait for PR #42" \
-  --await-type=gh:pr --await-id=42
-bd dep add issue-2 <gate-id>
+bd gate create --type=gh:pr --blocks issue-2 --await-id=42
 bd close issue-1
 
 # Agent B
@@ -303,9 +325,7 @@ bd ready                         # issue-2 appears
 ### CI Gate Before Deploy
 
 ```bash
-bd create --type=gate --title="CI green on main" \
-  --await-type=gh:run --await-id=<run-id>
-bd dep add deploy-task <gate-id>
+bd gate create --type=gh:run --blocks deploy-task --await-id=12345
 ```
 
 ### Epic with Ordered Phases

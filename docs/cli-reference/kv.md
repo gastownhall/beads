@@ -1,6 +1,6 @@
 ---
 title: "bd kv"
-description: "Commands for working with the beads key-value store."
+description: "Key-value store commands"
 ---
 
 {/* AUTO-GENERATED: do not edit manually */}
@@ -19,7 +19,7 @@ Examples:
   bd kv list                 # List all key-value pairs
 
 ```
-bd kv [flags]
+bd kv [command]
 ```
 
 ## bd kv clear
@@ -50,12 +50,23 @@ bd kv get <key> [flags]
 
 List all key-value pairs in the beads key-value store.
 
+With --prefix, list only the keys starting with that prefix. The filter is
+pushed into SQL on stores that support it, so a scoped read of a large kv
+store does not serialize the whole table.
+
 Examples:
   bd kv list
   bd kv list --json
+  bd kv list --prefix mail.dog. --json
 
 ```
 bd kv list [flags]
+```
+
+**Flags:**
+
+```
+      --prefix string   list only keys starting with this prefix (filtered in SQL where supported)
 ```
 
 ## bd kv set

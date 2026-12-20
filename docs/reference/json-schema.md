@@ -3,10 +3,12 @@ title: JSON Output Schema Contract
 description: The stable JSON output contract for bd --json commands, covering the schema_version envelope, per-command fields, and consumer guidelines.
 ---
 
-Last reviewed: 2026-08-07
+{/*
+Last reviewed: 2026-11-08
 
 Freshness source: `cmd/bd/output.go`, `cmd/bd/errors.go`, and
 `cmd/bd/protocol/json_contract_test.go`.
+*/}
 
 All `bd` commands that support `--json` output can wrap their response in
 a uniform envelope by setting `BD_JSON_ENVELOPE=1`. This will become the
@@ -139,8 +141,9 @@ Array output carries no top-level `schema_version` field:
 
 ### Error output
 
-Errors with `--json` active emit JSON — most error paths write it to stderr,
-though some command-result error paths emit the same shape to stdout:
+With `--json` active, a failing command reports its error either as JSON or
+as plain text, depending on the command and the failure. JSON errors go to
+stderr from some commands and to stdout from others, in this shape:
 
 ```json
 {
@@ -154,7 +157,40 @@ though some command-result error paths emit the same shape to stdout:
 `error` and `schema_version` are always present. In envelope mode
 (`BD_JSON_ENVELOPE=1`) the error payload moves inside the envelope:
 `{"schema_version": 1, "data": {"error": ..., "code": ..., "hint": ...}}`.
-JSON-mode errors exit with code 1.
+
+Many failures stay plain text on stderr even with `--json`, usually as
+`Error: <message>`. Flag-parsing errors, `--readonly` refusals and the
+migration freeze (below) are examples. A failure exits with code 1 unless its
+command documents another code; for example, `bd update` exits 13 when every
+failure is a stale `--if-assignee`/`--if-status` guard. Branch on the exit
+code, not on whether JSON appeared.
+
+A command refused by the proxied-server capability gate (for example
+`bd branch` on a proxied-server workspace) emits a typed refusal on stdout
+instead, also exiting 1, whose `{code, error, mutates}` members are a frozen
+contract:
+
+```json
+{
+  "schema_version": 1,
+  "code": "proxy.branch.unsupported",
+  "error": "...",
+  "mutates": false,
+  "reason": "design"
+}
+```
+
+`code` is stable and safe to branch on; `error` is informative prose.
+`mutates` is always `false` on a refusal. `reason` (`design` for a deliberate
+refusal, `unimplemented` for one not routed yet) is additive: every refusal
+from the capability registry carries it, as do `proxy.store.unrouted` and
+`proxy.migrate.external_endpoint`, while runtime-state refusals such as
+`proxy.migrate.invalid_state` omit it. Envelope mode moves the same members
+under `data`.
+
+A write refused because a migration freeze marker is active exits with code
+**14** and prints a plain-text refusal (naming the marker's path) to stderr,
+even with `--json`. Treat exit 14 as "retry later", not as a generic failure.
 
 ## Field Contracts by Command
 
@@ -163,23 +199,41 @@ JSON-mode errors exit with code 1.
 Required fields per item:
 - `id` (string): Issue ID (e.g., "beads-abc")
 - `title` (string): Issue title
-- `status` (string): open, in_progress, closed, deferred
+- `status` (string): open, in_progress, blocked, deferred, closed, pinned,
+  hooked, or a configured custom status (`status.custom`)
 - `priority` (number): 0-4
-- `issue_type` (string): bug, feature, task, epic, chore
+- `issue_type` (string): bug, feature, task, epic, chore, decision, message,
+  molecule, gate, spike, story, milestone, the internal `event` type, or a
+  type configured in `types.custom`
 - `created_at` (string): RFC3339 timestamp
+- `dependency_count` (number): How many outgoing `blocks` edges the issue
+  has (the issues it is blocked by), whatever their status
+- `dependent_count` (number): How many incoming `blocks` edges point at the
+  issue (the issues it blocks), whatever their status
+- `comment_count` (number): Comments on the issue
 
 Optional fields:
 - `description`, `owner`, `updated_at`, `closed_at`
 - `labels` (string[]): Attached labels
-- `dependencies` (object[]): Dependency records
-- `dependency_count`, `dependent_count`, `comment_count` (number)
+- `dependencies` (object[]): Dependency records of every type
 - `parent` (string|null): Parent issue ID
+
+The two dependency counts are **blocks-only**. Edges of every other type
+(parent-child, discovered-from, related, ...) are not counted: an epic whose
+dependents are all parent-child children reports `dependent_count: 0`, and the
+`dependencies` array can hold more records than `dependency_count` because it
+carries every type. `bd show --json` reuses both names for every edge type, so
+the two commands can report different numbers for the same issue by design.
+Neither command's count is the number of *open* dependents; see the Consumer
+Guidelines below before gating automation on one.
 
 ### bd ready --json
 
 Same schema as `bd list --json`. Items are filtered to unblocked issues only.
 Each item includes `dependency_count`, `dependent_count`, `comment_count`,
-and optional `parent` fields. In envelope mode a `--limit`-truncated result
+and optional `parent` fields. The dependency counts are the same blocks-only
+cardinalities as list's: outgoing and incoming `blocks` edges, whatever their
+status. In envelope mode a `--limit`-truncated result
 adds the envelope-level `pagination` key (see the envelope section above).
 
 ### bd blocked --json
@@ -201,28 +255,80 @@ items, plus:
   decimal string compared by equality and echoed back verbatim; always present,
   including a legacy `"0"`
 - `dependencies` (object[]): Full dependency records
+- `dependency_count` (number): How many issues this one depends on over
+  every edge type, whatever their status: one per distinct far end, so an edge
+  held in both dependency planes counts once. Edges whose far end has no local
+  row are counted and reported in `unresolvable_dependencies`
+- `dependent_count` (number): How many issues depend on this one over every
+  edge type, whatever their status, counted the same way. Use
+  `--include-dependents` for the records themselves
 - `comments` (object[]): Comment thread — present only with `--include-comments`;
   the default response returns `comment_count` only (count-only, be-ijck6q)
 - `comments_omitted` (boolean, optional): `true` only when `comment_count` is
   nonzero and `comments` was left out of the response (no `--include-comments`).
   Absent when comments were included or when there are none to omit (ga-clgh)
+- `gated_by` (object[], optional): The gates actively blocking this issue, each
+  `{id, type, reason}` — the gate bead to resolve, its await condition (`human`,
+  `timer`, `gh:run`, `gh:pr`, `bead`, or `gate` when it carries none), and the
+  reason recorded at creation. A gate counts when it is reached over a `blocks`
+  or `conditional-blocks` edge, is itself neither closed nor pinned, and the
+  issue is neither closed nor pinned; a `waits-for` edge onto a gate does not
+  count, because that leg of the readiness rule is a fanout over the gate's
+  children rather than a status test. Absent when nothing gates the issue.
+  DERIVED, not stored: `status` is unaffected, and a nonempty list means
+  `bd ready` withholds the issue on a gate's account. The converse does not
+  hold: only the issue's own edges count, so a child of a gated parent, which
+  `bd ready` also withholds because a blocked parent blocks its children,
+  carries no `gated_by`
+
+Show's `dependency_count` and `dependent_count` share their names with the
+`bd list` / `bd ready` fields but not their meaning: show counts every edge
+type, list and ready count `blocks` edges only.
+
+`--comments-tail` affects text output only. With `--json --include-comments`,
+Beads returns the full thread.
+
+### bd close --json
+
+Returns a top-level JSON array with one entry per closed issue, in the order
+the IDs were given; an issue that was already closed is reported too. Each
+entry is the closed issue (`status` is `closed`, with `closed_at` and
+`close_reason`) without its `dependencies`, plus two optional members present
+only when that close completed a molecule (see
+[Molecules](/workflows/molecules)):
+- `auto_closed_molecule` (object, optional): The molecule root the close also
+  closed, as an issue object whose `close_reason` is `all steps complete`
+- `molecule_auto_close_refusal` (string, optional): Why the molecule root
+  stayed open — for example an open blocker on the root, or a root someone
+  else has claimed. Human-readable prose; the step's close itself succeeded
+
+When one command closes several steps of the same molecule, only the first
+of their entries carries these members.
+
+With `--suggest-next`, `--continue`, or `--claim-next`, the output is an
+object instead: the array moves under `closed`, beside `unblocked` (issue
+array), `continue` (`closed_step`, `next_step`, `auto_advanced`,
+`molecule_complete`, `molecule_id`), or `claimed` (issue) respectively. When
+the flag has nothing to report, the plain array is returned.
 
 ### `import --json`
 
-Returns a summary object when `--json` is active:
+Returns a summary object when `--json` is active. `source`, `created` and
+`skipped` are always present; every other member is omitted when it is zero,
+empty or false:
 - `source` (string): File path or "stdin"
 - `created` (number): Issues created
-- `updated` (number): Existing issues updated
+- `updated` (number, optional): Existing issues updated
 - `unchanged` (number, optional): Rows identical to local state, untouched
 - `skipped` (number): Issues skipped (stale rows + dedup)
-- `dedup_skipped` (number): Issues skipped by `--dedup` title match
-- `memories` (number): Memory records imported
-- `ids` (string[]): IDs of created issues
-- `updated_issues` (object[]): Per-issue summary of what an update changed
-- `tie_kept_local_ids` (string[]): Equal-`updated_at` rows where local state won
-- `stale_skipped_ids` (string[]): Rows older than the local issue, skipped
-- `skipped_dependencies` (string[]): Dependency edges whose target id was absent
-- `dry_run` (boolean): Whether `--dry-run` was active
+- `dedup_skipped` (number, optional): Issues skipped by `--dedup` title match
+- `memories` (number, optional): Memory records imported
+- `ids` (string[], optional): IDs of created issues
+- `updated_issues` (object[], optional): Per-issue summary of what an update changed
+- `tie_kept_local_ids` (string[], optional): Equal-`updated_at` rows where local state won
+- `stale_skipped_ids` (string[], optional): Rows older than the local issue, skipped
+- `skipped_dependencies` (string[], optional): Dependency edges whose target id was absent
+- `dry_run` (boolean, optional): Present (`true`) only when `--dry-run` was active
 
 ### bd export --json
 
@@ -233,6 +339,10 @@ Each line is a self-contained issue or memory record, discriminated by
 not to the interchange stream. The interchange's own version marker is the
 optional `_schema` header record (`{"_schema":"beads-jsonl/1"}`), which
 readers skip.
+
+Issue records carry `dependency_count` and `dependent_count` with the
+`bd list --json` meaning: outgoing and incoming `blocks` edges, summed over
+both dependency planes, not every edge type.
 
 Issue records carry an optional `wisp_plane` boolean: the explicit
 wisps-plane marker. Export stamps it on rows that live in the wisps table
@@ -259,3 +369,32 @@ as a read-side legacy alias.
 
 4. **Use `--json` flag**, not `--format json`. The `--json` flag is
    the stable contract; `--format` is for human-readable variants.
+
+5. **Pick the dependency count that answers your question.** No `--json`
+   count is a number of open dependents: each is an unfiltered cardinality
+   across every status.
+   - `bd list`, `bd ready` and `bd export` rows count `blocks` edges only.
+   - `bd show <ids...> --json` counts every edge type, all statuses.
+   - For the dependents that are not closed, list them and filter by status:
+
+     ```bash
+     deps=$(bd dep list "$id" --direction=up --json) || exit
+     printf '%s\n' "$deps" | jq '[.[] | select(.status != "closed")] | length'
+     ```
+
+     Each record carries the dependent's `status` and its `dependency_type`.
+     The predicate means non-closed: `open`, `in_progress`, `blocked`,
+     `deferred`, `pinned`, `hooked` and custom statuses all count, so compare
+     against the exact statuses you mean if "open" is literal. Keep the
+     `|| exit`: without it a failed command reads as an empty list and the
+     count as 0. The listing omits a dependent that has no local issue row
+     (an edge recorded from another database), so it is not a count of edge
+     rows, and it is not an atomic check: a dependent added or reopened after
+     the read is not seen by a sweep that acts on it.
+   - Over HTTP, `GET /v0/beads/dependencies:count` (`countDependencyEdges`)
+     with `direction=in` and explicit `status` filters counts dependents per
+     issue; omit `type` to count every edge type. It takes at most 100
+     `issue_id` values per call, and reports an unknown id as `missing: true`
+     with `count: 0`: treat that as no answer for the id, not a usable zero.
+     It sums edge rows across both dependency planes rather than
+     deduplicating them, so it can exceed `bd show`'s count.

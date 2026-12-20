@@ -1,0 +1,24 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: countReadyWork
+POST /sys/packages/asbuilt/countReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "assignee",
+      "value": "alice"
+    },
+    {
+      "name": "label",
+      "value": [
+        "a"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,12 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/steveyegge/beads/internal/execenv"
 	"github.com/steveyegge/beads/internal/githooksenv"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
 // Credential storage and encryption for federation peers.
@@ -607,11 +610,19 @@ func withRemoteOperationEnv(creds *remoteCredentials, s3Checksum bool, fn func()
 
 // withEnvCredentials executes fn with credentials set as process-wide env vars,
 // protected by federationEnvMutex. This is required for SQL-path operations
-// (CALL DOLT_PUSH/PULL) where the in-process Dolt server reads credentials
-// from the process environment. CLI operations should NOT use this — use
+// (CALL DOLT_PUSH/PULL) in embedded mode, where the in-process Dolt engine
+// reads credentials from this process's environment. In server mode the CALL
+// runs in the Dolt server's process, which reads its own environment and
+// never sees these (serverEnvNote). CLI operations should NOT use this — use
 // remoteCredentials.applyToCmd instead for race-free subprocess isolation.
 func withEnvCredentials(creds *remoteCredentials, fn func() error) error {
 	return withRemoteOperationEnv(creds, false, fn)
+}
+
+// isMissingFederationPeer reports whether err means no federation_peers row
+// exists for the name (credential-free remote). Other errors remain fatal.
+func isMissingFederationPeer(err error) bool {
+	return err != nil && errors.Is(err, storage.ErrNotFound)
 }
 
 // withPeerCredentials looks up credentials for a federation peer and passes
@@ -619,9 +630,25 @@ func withEnvCredentials(creds *remoteCredentials, fn func() error) error {
 // applying them appropriately: CLI operations use creds.applyToCmd for
 // subprocess isolation; SQL operations use withEnvCredentials for mutex-protected
 // process env access.
+//
+// A missing federation_peers row (storage.ErrNotFound) is treated as empty
+// credentials, not a hard failure. Credential-free Dolt remotes (add-peer
+// without --user, or bootstrap via sync.remote) never create a peer row, but
+// still need status/fetch/pull/push via normal Dolt credential discovery
+// (GH#4837). Malformed, decryption, and database errors remain fatal.
+//
+// An unknown peer name (a mistyped --peer) is therefore passed through too:
+// without a row it looks the same as a credential-free remote, so Dolt rejects
+// it with its own remote error. A name check added in front of this must
+// consult PersistedRemoteInfos as well as ListRemotes, or it rejects a remote
+// persisted on disk that a cold sql-server does not list yet (GH#2118).
 func (s *DoltStore) withPeerCredentials(ctx context.Context, peerName string, fn func(creds *remoteCredentials) error) error {
 	peer, err := s.GetFederationPeer(ctx, peerName)
 	if err != nil {
+		if isMissingFederationPeer(err) {
+			// No peer-specific SQL credentials stored — proceed without them.
+			return fn(nil)
+		}
 		return fmt.Errorf("failed to get peer credentials: %w", err)
 	}
 
@@ -677,7 +704,10 @@ func (s *DoltStore) shouldUseCLIForPeerCredentialsWithError(ctx context.Context,
 //
 // When true, callers should route through doltCLIPush/Pull instead of
 // CALL DOLT_PUSH/PULL, because withEnvCredentials() sets env vars on the
-// bd client process — the external server process cannot see them.
+// bd client process — the external server process cannot see them. The CLI
+// sends the user with --user, but it hands the transfer to the server serving
+// its directory, which still reads DOLT_REMOTE_PASSWORD from its own
+// environment (serverEnvNote).
 //
 // Returns true when ALL conditions are met:
 //  1. Credentials exist (remoteUser or remotePassword non-empty)
@@ -746,9 +776,11 @@ func (s *DoltStore) shouldUseCLIForLocalRemoteWithError(ctx context.Context, rem
 // relevant to the remote's scheme are checked, preventing misrouting when
 // multiple remotes use different cloud providers (e.g., DoltHub + Azure).
 //
-// The CLI subprocess inherits the current process env, so these env vars
-// reach the dolt binary. The SQL server process may not have them if it was
-// started in a different context (GH#6).
+// In server mode neither route hands these env vars to the transfer: CALL
+// DOLT_* runs in the Dolt server's process, and the dolt CLI runs only in a
+// directory that server serves, which hands the transfer to the server too.
+// The server reads them from the environment it started with (GH#6); a
+// failed transfer names the ones bd holds (serverEnvNote).
 var cloudAuthSchemeMap = map[string][]string{
 	"az://":      {"AZURE_STORAGE_"},  // Azure Blob Storage
 	"aws://":     {"AWS_"},            // Dolt AWS remotes (S3 + DynamoDB)
@@ -802,12 +834,12 @@ func envPrefixesForRemoteURL(url string) []string {
 // present, bd materializes the same remote into the local CLI directory before
 // routing to the CLI subprocess.
 //
-// When bd connects to an external dolt-sql-server (server mode), CALL
-// DOLT_PUSH/PULL executes inside the server process. That process only has
-// the env vars it inherited at startup. If cloud credentials were set (or
-// changed) after the server started, the SQL path silently fails to
-// authenticate. Routing through a CLI subprocess (dolt push/pull) ensures
-// the child process inherits the current environment (GH#6).
+// The CLI route does not refresh the server's credentials (GH#6): CALL
+// DOLT_PUSH/FETCH runs inside the server process, and so does the dolt CLI,
+// since bd runs it only in a directory that server serves. Both read the
+// env vars the server inherited at startup, so credentials set (or changed)
+// after it started reach neither until the server is restarted from an
+// environment that has them; a failed transfer says so (serverEnvNote).
 func (s *DoltStore) shouldUseCLIForCloudAuth(ctx context.Context, remote string) bool {
 	ok, err := s.prepareCLIRouteForCloudAuth(ctx, remote)
 	if err != nil {
@@ -854,4 +886,126 @@ func (s *DoltStore) prepareCLIRouteForCloudAuth(ctx context.Context, remote stri
 
 func (s *DoltStore) shouldUseCLIForCloudAuthWithError(ctx context.Context, remote string) (bool, error) {
 	return s.prepareCLIRouteForCloudAuth(ctx, remote)
+}
+
+// remoteTransferError marks the failure of a remote transfer itself: the CALL
+// DOLT_PUSH/FETCH statement, or the dolt CLI push/fetch subprocess. A pull
+// transfers with its fetch and then merges the fetched tracking ref locally
+// (bd-e2q8zs). Failures before the transfer (routing, fsck, binary checks, CLI
+// remote setup) and after it (the pull's merge, including one that stops on
+// conflicts, and recompute) are not marked, so only a transfer failure gets
+// the server-environment note (withServerEnvNote).
+type remoteTransferError struct {
+	err   error
+	noted bool
+}
+
+func (e *remoteTransferError) Error() string { return e.err.Error() }
+func (e *remoteTransferError) Unwrap() error { return e.err }
+
+// remoteTransferFailure marks err as a transfer failure; nil stays nil.
+func remoteTransferFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &remoteTransferError{err: err}
+}
+
+// withServerEnvNote completes the error of a failed server-mode transfer to
+// remote with serverEnvNote. In server mode the transfer runs in the Dolt
+// server's process on both routes: CALL DOLT_* directly, and the dolt CLI
+// because bd runs it only in a directory that server serves, which hands the
+// operation to it. sent is what the operation passed with --user, and
+// environ is bd's environment, snapshotted before withRemoteOperationEnv set
+// anything process-wide. The error is returned unchanged when it is not a
+// transfer failure, already carries the note, carries merge conflicts, or the
+// remote's URL cannot be read, and in embedded mode, where the transfer runs
+// in this process.
+func (s *DoltStore) withServerEnvNote(ctx context.Context, procedure, remote string, sent *remoteCredentials, environ []string, err error) error {
+	if err == nil || !s.serverMode {
+		return err
+	}
+	var transfer *remoteTransferError
+	if !errors.As(err, &transfer) || transfer.noted {
+		return err
+	}
+	var mce *versioncontrolops.MergeConflictsError
+	if errors.As(err, &mce) {
+		return err
+	}
+	remotes, listErr := s.ListRemotes(ctx)
+	if listErr != nil {
+		return err
+	}
+	var remoteURL string
+	for _, r := range remotes {
+		if r.Name == remote {
+			remoteURL = r.URL
+			break
+		}
+	}
+	note := serverEnvNote(procedure, remoteURL, sent, environ)
+	if note == "" {
+		return err
+	}
+	transfer.noted = true
+	return fmt.Errorf("%w%s", err, note)
+}
+
+// WithBackupSyncServerEnvNote completes the error of a failed CALL
+// DOLT_BACKUP('sync', name) run on a Dolt server through db, a connection to
+// that server, with serverEnvNote for the destination the server has
+// registered for name (dolt_backups). The sync runs in the server's process
+// and sends no user. The error is returned unchanged when the destination
+// cannot be read or the note does not apply.
+func WithBackupSyncServerEnvNote(ctx context.Context, db versioncontrolops.DBConn, name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var backupURL string
+	if lookupErr := db.QueryRowContext(ctx, "SELECT url FROM dolt_backups WHERE name = ?", name).Scan(&backupURL); lookupErr != nil {
+		return err
+	}
+	note := serverEnvNote("DOLT_BACKUP", backupURL, nil, os.Environ())
+	if note == "" {
+		return err
+	}
+	return fmt.Errorf("%w%s", err, note)
+}
+
+// serverEnvNote is the note for a failed CALL procedure to remoteURL that ran
+// in the Dolt server's process: it names the credential variables bd holds
+// that the server takes from its own environment instead, and the remedy. bd
+// sets them only in its own process (withRemoteOperationEnv, applyToCmd),
+// which the server never sees. The cloud families are those of the URL's
+// scheme (cloudAuthSchemeMap) present in environ; DOLT_REMOTE_PASSWORD is
+// named only for a remotesapi URL (dolthub, http, https) when the operation
+// sent a user (sent) and holds its password. The note carries no URL or
+// value. It is empty when bd holds none of them.
+func serverEnvNote(procedure, remoteURL string, sent *remoteCredentials, environ []string) string {
+	prefixes := envPrefixesForRemoteURL(remoteURL)
+	// bd sets AWS_RESPONSE_CHECKSUM_VALIDATION itself; it is not a credential.
+	env := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if !strings.HasPrefix(kv, awsResponseChecksumValidationEnv+"=") {
+			env = append(env, kv)
+		}
+	}
+	var held []string
+	if sent != nil && sent.username != "" && sent.password != "" && slices.Contains(prefixes, "DOLT_REMOTE_") {
+		held = append(held, "DOLT_REMOTE_PASSWORD")
+	}
+	for _, prefix := range prefixes {
+		// DOLT_REMOTE_ is the credential pair itself, named above when the
+		// operation sends its user.
+		if prefix != "DOLT_REMOTE_" && execenv.ContainsKeyWithPrefix(env, prefix) {
+			held = append(held, prefix+"*")
+		}
+	}
+	if len(held) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; CALL %s runs in the Dolt server's process, which takes %s from its own environment, not from bd's; "+
+		"if the server lacks current credentials, set them in the environment the server starts from and restart it",
+		procedure, strings.Join(held, " and "))
 }

@@ -113,6 +113,10 @@ type ReaderFixture struct {
 	AddDependency func(context.Context, *types.Dependency, string) error
 	// AddComment puts one comment on a durable issue.
 	AddComment func(ctx context.Context, issueID, author, text string) error
+	// PromoteWisp moves a seeded wisp into the durable plane. It is the only
+	// way to seed a DURABLE row of an infra type: creating one routes it to the
+	// wisps plane on every backend.
+	PromoteWisp func(ctx context.Context, id, actor string) error
 }
 
 // RunReaderReadyDefaultTypeExclusionsYieldToAnExplicitType pins
@@ -784,6 +788,112 @@ func RunReaderListReadyFlagRefusesAFilterItCannotCarry(t *testing.T, ctx context
 		t.Fatalf("List --id without --ready: %v", err)
 	}
 	assertReaderPageIDs(t, "List --id without --ready", page, []string{one})
+}
+
+// RunReaderListQueryMatchesTheTitleOrTheID pins ListRequest.Query: `bd
+// search`'s text, which matches a row whose title OR id contains it, case
+// insensitively, and which narrows without lifting a default exclusion — and
+// issueops.SearchListRequest, the request every `bd search` route sends, which
+// does lift them.
+//
+// EVERY KIND OF ROW the search scope promises is seeded with the text, because
+// a scope that silently loses one kind answers every other row correctly: a
+// template, a gate, a wisp of an infra type, and a DURABLE row of that type —
+// a promoted wisp, which a type filter that narrows an infra type to its
+// ephemeral rows drops with no error. Each must come back under the bare scope
+// and under its own type.
+//
+// It scopes itself with a label rather than an id set, so the served leg runs
+// it as written: listIssues publishes no id parameter.
+func RunReaderListQueryMatchesTheTitleOrTheID(t *testing.T, ctx context.Context, fixture ReaderFixture) {
+	t.Helper()
+	if fixture.PromoteWisp == nil {
+		t.Fatal("fixture has no PromoteWisp: a durable row of an infra type cannot be seeded, and it is the row a narrowed type filter drops")
+	}
+	scope := readerLabel(fixture, "lsquery")
+	needle := strings.ToLower(fixture.IssuePrefix) + "qneedle"
+	titleHit := readerID(fixture, "lsquery", "title")
+	idHit := readerID(fixture, "lsquery", "idhit")
+	closedHit := readerID(fixture, "lsquery", "closed")
+	miss := readerID(fixture, "lsquery", "miss")
+	template := readerID(fixture, "lsquery", "template")
+	gate := readerID(fixture, "lsquery", "gate")
+	wispMessage := readerID(fixture, "lsquery", "wispmsg")
+	promotedMessage := readerID(fixture, "lsquery", "promotedmsg")
+
+	// The title carries the needle in UPPER case and the request asks in lower,
+	// so a case-sensitive match finds nothing.
+	titleIssue := readerIssue(titleHit, types.TypeTask, scope)
+	titleIssue.Title = "fix the " + strings.ToUpper(needle) + " path"
+	// The id-hit's title says nothing about it: only its id can match.
+	idIssue := readerIssue(idHit, types.TypeTask, scope)
+	idIssue.Title = "unrelated words"
+	closedIssue := readerIssue(closedHit, types.TypeTask, scope)
+	closedIssue.Title = "old " + needle
+	closedIssue.Status = types.StatusClosed
+	missIssue := readerIssue(miss, types.TypeTask, scope)
+	missIssue.Title = "nothing to see"
+	templateIssue := readerIssue(template, types.TypeTask, scope)
+	templateIssue.Title = needle + " template"
+	templateIssue.IsTemplate = true
+	gateIssue := readerIssue(gate, types.TypeGate, scope)
+	gateIssue.Title = needle + " gate"
+	for _, issue := range []*types.Issue{titleIssue, idIssue, closedIssue, missIssue, templateIssue, gateIssue} {
+		seedReaderIssue(t, ctx, fixture, issue)
+	}
+	// Two rows of the same infra type, one per plane. `message` is built in,
+	// so the type is valid on every backend without configuration.
+	for _, id := range []string{wispMessage, promotedMessage} {
+		message := readerIssue(id, types.TypeMessage, scope)
+		message.Title = needle + " message"
+		message.Ephemeral = true
+		seedReaderWisp(t, ctx, fixture, message)
+	}
+	if err := fixture.PromoteWisp(ctx, promotedMessage, "seed"); err != nil {
+		t.Fatalf("promote wisp %s: %v", promotedMessage, err)
+	}
+
+	searchType := func(issueType types.IssueType) publicops.ListRequest {
+		req := searchScoped(needle, scope)
+		req.IssueType = string(issueType)
+		return req
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  publicops.ListRequest
+		want []string
+	}{
+		{"a title match, case-insensitively, under the default exclusions", publicops.ListRequest{Labels: []string{scope}, Query: needle}, []string{titleHit}},
+		{"AllFlag takes the closed match back", publicops.ListRequest{Labels: []string{scope}, Query: needle, AllFlag: true}, []string{titleHit, closedHit}},
+		{"an id match whose title does not contain the text", publicops.ListRequest{Labels: []string{scope}, Query: idHit, AllFlag: true}, []string{idHit}},
+		{"text nothing contains", publicops.ListRequest{Labels: []string{scope}, Query: needle + "-absent", AllFlag: true}, nil},
+		{"no text narrows nothing", publicops.ListRequest{Labels: []string{scope}}, []string{titleHit, idHit, miss}},
+		{"SearchListRequest, `bd search`'s scope, takes every status and every kind of row back", searchScoped(needle, scope), []string{titleHit, closedHit, template, gate, wispMessage, promotedMessage}},
+		{"SearchListRequest under an infra type keeps both planes' rows of it", searchType(types.TypeMessage), []string{wispMessage, promotedMessage}},
+		{"SearchListRequest under the gate type", searchType(types.TypeGate), []string{gate}},
+		{"SearchListRequest under a plain type keeps its templates", searchType(types.TypeTask), []string{titleHit, closedHit, template}},
+		// Outside the search scope an infra type alone reads only its
+		// ephemeral rows, which is where creating one puts it; IncludeEphemeral
+		// is what lifts that narrowing to the durable rows as well.
+		{"an infra type alone reads only its ephemeral rows", publicops.ListRequest{Labels: []string{scope}, Query: needle, IssueType: string(types.TypeMessage)}, []string{wispMessage}},
+		{"IncludeEphemeral lifts that narrowing", publicops.ListRequest{Labels: []string{scope}, Query: needle, IssueType: string(types.TypeMessage), IncludeEphemeral: true}, []string{wispMessage, promotedMessage}},
+	} {
+		page, err := fixture.Reader.List(ctx, tc.req)
+		if err != nil {
+			t.Errorf("List %s: %v", tc.name, err)
+			continue
+		}
+		assertReaderPageIDSet(t, "List "+tc.name, page, tc.want)
+	}
+}
+
+// searchScoped is the library's search request narrowed to one case's label,
+// the request every `bd search` route sends.
+func searchScoped(query, label string) publicops.ListRequest {
+	req := publicops.SearchListRequest(query)
+	req.Labels = []string{label}
+	return req
 }
 
 // RunReaderListEmptyPageIsWellFormed pins the page shape when nothing matches
@@ -2071,6 +2181,249 @@ func RunReaderReadyPageWiderThanTheHydrationBatchIsStillThatPrefix(t *testing.T,
 	}
 }
 
+// seedReaderListBatch seeds sqlbuild.QueryBatchSize+5 rows under one scoping
+// label for the two List cases below, and returns the label and the ids in
+// the "created" display order (created_at DESC): row j is created j seconds
+// before row 0. The two rows that straddle the batch boundary carry distinct
+// nonzero cardinalities — the last row of the first batch one comment and one
+// reverse blocker, the first row of the second batch one blocks edge — so a
+// page that hydrated the wrong ids, or put them back out of order, fails on a
+// row rather than on a length. The blocker and the dependent sit outside the
+// label, so neither is a member of the listing.
+func seedReaderListBatch(t *testing.T, ctx context.Context, fixture ReaderFixture, caseTag string) (string, []string) {
+	t.Helper()
+	scope := readerLabel(fixture, caseTag)
+	total := sqlbuild.QueryBatchSize + 5
+	lastOfFirst, firstOfSecond := sqlbuild.QueryBatchSize-1, sqlbuild.QueryBatchSize
+	top := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)
+	order := make([]string, 0, total)
+	for j := range total {
+		member := readerID(fixture, caseTag, fmt.Sprintf("%04d", j))
+		order = append(order, member)
+		issue := readerIssue(member, types.TypeTask, scope)
+		at := top.Add(-time.Duration(j) * time.Second)
+		issue.CreatedAt, issue.UpdatedAt = at, at
+		seedReaderIssue(t, ctx, fixture, issue)
+	}
+	blocker := readerIssue(readerID(fixture, caseTag, "blocker"), types.TypeTask, "")
+	blocker.Status = types.StatusClosed
+	seedReaderIssue(t, ctx, fixture, blocker)
+	dependent := readerIssue(readerID(fixture, caseTag, "dependent"), types.TypeTask, "")
+	seedReaderIssue(t, ctx, fixture, dependent)
+	for _, edge := range []*types.Dependency{
+		{IssueID: order[firstOfSecond], DependsOnID: blocker.ID, Type: types.DepBlocks},
+		{IssueID: dependent.ID, DependsOnID: order[lastOfFirst], Type: types.DepBlocks},
+	} {
+		if err := fixture.AddDependency(ctx, edge, "seed"); err != nil {
+			t.Fatalf("seed the edge %s -> %s: %v", edge.IssueID, edge.DependsOnID, err)
+		}
+	}
+	if err := fixture.AddComment(ctx, order[lastOfFirst], "seed", "the last row of the first batch"); err != nil {
+		t.Fatalf("seed the comment on the last row of the first batch: %v", err)
+	}
+	return scope, order
+}
+
+// readListBatchReference reads the unlimited "created" listing of a
+// seedReaderListBatch fixture and pins it: every seeded row in the seeded
+// order, no has-more, and the boundary rows' exact cardinalities. Every
+// window the cases below drive is compared against this page.
+func readListBatchReference(t *testing.T, ctx context.Context, fixture ReaderFixture, scope string, order []string) publicops.IssuePage {
+	t.Helper()
+	unbounded, err := fixture.Reader.List(ctx, publicops.ListRequest{
+		Labels: []string{scope}, SortBy: "created", Limit: readerLimit(0),
+	})
+	if err != nil {
+		t.Fatalf("List unlimited over %d rows: %v", len(order), err)
+	}
+	assertReaderPageIDs(t, "List unlimited", unbounded, order)
+	if unbounded.HasMore {
+		t.Errorf("List unlimited reported HasMore over the whole result set")
+	}
+	lastOfFirst, firstOfSecond := order[sqlbuild.QueryBatchSize-1], order[sqlbuild.QueryBatchSize]
+	assertReaderRowCounts(t, "List unlimited", unbounded, readerCounts{id: lastOfFirst, dependents: 1, comments: 1})
+	assertReaderRowCounts(t, "List unlimited", unbounded, readerCounts{id: firstOfSecond, dependencies: 1})
+	return unbounded
+}
+
+// assertReaderWindowWithItsCounts compares page against the n rows of
+// unbounded that start at from, ids and cardinalities both, and the has-more
+// verdict against whether any row lies past the window.
+func assertReaderWindowWithItsCounts(t *testing.T, what string, page, unbounded publicops.IssuePage, from, n int) {
+	t.Helper()
+	want := readerPageIDs(unbounded)[from : from+n]
+	assertReaderPageIDs(t, what, page, want)
+	if len(page.Items) != n {
+		return
+	}
+	for i, item := range page.Items {
+		if got, ref := readerCountsOf(item), readerCountsOf(unbounded.Items[from+i]); !got.equal(ref) {
+			t.Errorf("%s at position %d returned %s, want %s", what, i, got, ref)
+		}
+	}
+	if wantMore := from+n < len(unbounded.Items); page.HasMore != wantMore {
+		t.Errorf("%s reported HasMore = %v, want %v", what, page.HasMore, wantMore)
+	}
+}
+
+// RunReaderListWiderThanTheHydrationBatchKeepsItsPageContracts drives a List
+// result set wider than one by-IDs hydration batch (GH#4370). Both seams
+// answer a counted page that reaches no deeper than one batch
+// (sqlbuild.QueryBatchSize rows, its probe row included) ids-first: they
+// select the page's ordered ids and hydrate exactly those ids. A deeper page,
+// and an unbounded read whose matches overflow that bound, keep the predicate
+// form, which counts the whole plane (#7635). None of that may show: bounded,
+// keyset, capped and unlimited requests on either side of the switch answer
+// the same items, has-more verdicts and cap refusals.
+//
+// WHAT THIS FIXTURE MAKES OBSERVABLE: seedReaderListBatch's boundary rows
+// carry distinct counts, the 201-row bound lands one row into the second
+// batch, and the keyset page starts two rows before the boundary and ends one
+// row past it, so a page whose rows or counts came from the wrong ids fails on
+// a row.
+//
+// Offset, and a bounded request under a cap (whose boundary is Limit+Offset),
+// are their own case below, because the served wire publishes no list offset
+// (E-ListRequest.Offset) and this one must run there too.
+func RunReaderListWiderThanTheHydrationBatchKeepsItsPageContracts(t *testing.T, ctx context.Context, fixture ReaderFixture) {
+	t.Helper()
+	scope, order := seedReaderListBatch(t, ctx, fixture, "lsbatch")
+	total := len(order)
+	firstOfSecond := sqlbuild.QueryBatchSize
+	unbounded := readListBatchReference(t, ctx, fixture, scope, order)
+	request := func(limit int) publicops.ListRequest {
+		return publicops.ListRequest{Labels: []string{scope}, SortBy: "created", Limit: readerLimit(limit)}
+	}
+
+	// Bounded: the first row, one row into the second batch, every row.
+	for _, limit := range []int{1, firstOfSecond + 1, total} {
+		what := fmt.Sprintf("List --limit %d", limit)
+		page, err := fixture.Reader.List(ctx, request(limit))
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+			continue
+		}
+		assertReaderWindowWithItsCounts(t, what, page, unbounded, 0, limit)
+	}
+
+	// Keyset: one bounded page across the boundary, and an unlimited walk
+	// from near the top that runs past it.
+	for _, test := range []struct {
+		after, limit int
+	}{
+		{firstOfSecond - 3, 3},
+		{1, 0},
+	} {
+		what := fmt.Sprintf("List after row %d --limit %d", test.after, test.limit)
+		position := unbounded.Items[test.after]
+		at := position.CreatedAt.UTC()
+		req := request(test.limit)
+		req.AfterCreatedAt, req.AfterID = &at, position.ID
+		page, err := fixture.Reader.List(ctx, req)
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+			continue
+		}
+		from := test.after + 1
+		n := total - from
+		if test.limit > 0 {
+			n = min(n, test.limit)
+		}
+		assertReaderWindowWithItsCounts(t, what, page, unbounded, from, n)
+	}
+
+	// Capped, unlimited: the cap fires one row below the result set and
+	// answers the whole set at it. A bounded request under a cap is
+	// RunReaderListOffsetPastTheHydrationBatchKeepsItsWindow's, whose cap
+	// boundary is Limit+Offset.
+	for _, test := range []struct {
+		maxRows int
+		fires   bool
+	}{
+		{total - 1, true},
+		{total, false},
+	} {
+		what := fmt.Sprintf("List unlimited under MaxRows=%d", test.maxRows)
+		req := request(0)
+		req.MaxRows, req.MaxRowsSource = test.maxRows, "--max-rows"
+		page, err := fixture.Reader.List(ctx, req)
+		if !test.fires {
+			if err != nil {
+				t.Errorf("%s: %v; the result set fits the cap, so it must not fire", what, err)
+				continue
+			}
+			assertReaderWindowWithItsCounts(t, what, page, unbounded, 0, total)
+			continue
+		}
+		var tooMany *storageops.ErrTooManyRows
+		if !errors.As(err, &tooMany) {
+			t.Errorf("%s returned %v (page %d rows), want *ErrTooManyRows", what, err, len(page.Items))
+			continue
+		}
+		if tooMany.Cap != test.maxRows || tooMany.Found <= tooMany.Cap || tooMany.Source != "--max-rows" {
+			t.Errorf("%s: the cap error reports Cap=%d Found=%d Source=%q, want Cap=%d, Found past it and the request's source",
+				what, tooMany.Cap, tooMany.Found, tooMany.Source, test.maxRows)
+		}
+	}
+}
+
+// RunReaderListOffsetPastTheHydrationBatchKeepsItsWindow is the Offset half
+// of RunReaderListWiderThanTheHydrationBatchKeepsItsPageContracts (GH#4370):
+// the rows an offset skips are skipped once, whichever counts form answers the
+// page; an offset counts toward the depth that decides it. The windows start
+// inside the first batch and end inside the second, start past the last row,
+// and run unlimited behind an offset; the cap still counts the skipped rows
+// (Limit+Offset), on both sides of that boundary, and with no offset a page
+// exactly at the cap is a page with more behind it while one row more fires.
+func RunReaderListOffsetPastTheHydrationBatchKeepsItsWindow(t *testing.T, ctx context.Context, fixture ReaderFixture) {
+	t.Helper()
+	scope, order := seedReaderListBatch(t, ctx, fixture, "lsbatchoff")
+	total := len(order)
+	firstOfSecond := sqlbuild.QueryBatchSize
+	unbounded := readListBatchReference(t, ctx, fixture, scope, order)
+
+	for _, test := range []struct {
+		offset, limit, maxRows int
+		fires                  bool
+	}{
+		{firstOfSecond - 2, 3, 0, false},
+		{2, 0, 0, false},
+		{total - 1, 5, 0, false},
+		{total, 2, 0, false},
+		{firstOfSecond - 1, 2, firstOfSecond + 1, false},
+		{firstOfSecond, 2, firstOfSecond + 1, true},
+		{0, firstOfSecond + 1, firstOfSecond + 1, false},
+		{0, firstOfSecond + 2, firstOfSecond + 1, true},
+	} {
+		what := fmt.Sprintf("List --offset %d --limit %d under MaxRows=%d", test.offset, test.limit, test.maxRows)
+		req := publicops.ListRequest{
+			Labels: []string{scope}, SortBy: "created", Limit: readerLimit(test.limit), Offset: test.offset,
+		}
+		if test.maxRows > 0 {
+			req.MaxRows, req.MaxRowsSource = test.maxRows, "--max-rows"
+		}
+		page, err := fixture.Reader.List(ctx, req)
+		if test.fires {
+			var tooMany *storageops.ErrTooManyRows
+			if !errors.As(err, &tooMany) {
+				t.Errorf("%s returned %v (page %d rows), want *ErrTooManyRows: a skipped row is a row the query touched", what, err, len(page.Items))
+			} else if tooMany.Cap != test.maxRows {
+				t.Errorf("%s: the cap error reports Cap = %d, want %d", what, tooMany.Cap, test.maxRows)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+			continue
+		}
+		n := max(0, total-test.offset)
+		if test.limit > 0 {
+			n = min(n, test.limit)
+		}
+		assertReaderWindowWithItsCounts(t, what, page, unbounded, min(test.offset, total), n)
+	}
+}
+
 // RunReaderListCountsAreBlocksOnlyWhereGetCountsEveryEdge pins the exact
 // cardinalities on BOTH read planes at once, and with them the fact that the
 // two planes count different things.
@@ -3063,6 +3416,335 @@ func assertReaderBriefRow(t *testing.T, what string, brief, full *types.Issue) {
 	if brief.Priority != full.Priority {
 		t.Errorf("%s returned Priority = %d, want %d", what, brief.Priority, full.Priority)
 	}
+}
+
+// RunReaderListTimeBoundsAreStrictAndWholeSecond pins the eight time bounds
+// ListRequest carries beside the created pair — UpdatedAfter/Before,
+// ClosedAfter/Before, DeferAfter/Before and DueAfter/Before — at their exact
+// boundaries (reader.go: each is a strict bound on its column).
+//
+// THE BOUNDARY IS THE ASSERTION. Three rows sit one second apart around an
+// instant T, so a body that compared inclusively, swapped the two ends, or
+// bound the wrong column fails on a row rather than on nothing:
+//
+//   - after=T selects exactly the T+1s row and before=T exactly the T-1s row,
+//     so the row AT T is excluded by both;
+//   - a bound carrying a sub-second remainder (T+900ms) behaves as T on both
+//     ends, because the bound is compared at whole-second precision (the
+//     storage builder formats it as RFC 3339 without a fraction);
+//   - a row whose column is NULL — an open row's closed_at, an unset
+//     defer_until or due_at — never matches either bound;
+//   - a bound spelled in a non-UTC zone selects exactly what the same instant
+//     spelled in UTC does. An offset is part of the instant, not decoration,
+//     and a body that dropped it would move the bound by the offset.
+//
+// Every family scopes itself by id and seeds no labels, so no write after the
+// insert can move updated_at off the instant it was seeded at; AllFlag keeps
+// the closed rows in view.
+func RunReaderListTimeBoundsAreStrictAndWholeSecond(t *testing.T, ctx context.Context, fixture ReaderFixture) {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
+	created := at.Add(-time.Hour)
+	instants := []struct {
+		tag string
+		at  time.Time
+	}{
+		{"early", at.Add(-time.Second)},
+		{"exact", at},
+		{"late", at.Add(time.Second)},
+	}
+
+	for _, family := range []struct {
+		name string
+		// set stamps the family's column onto a seed.
+		set func(issue *types.Issue, v time.Time)
+		// nullable seeds a fourth row with the column NULL.
+		nullable bool
+		after    func(*publicops.ListRequest, *time.Time)
+		before   func(*publicops.ListRequest, *time.Time)
+	}{
+		{
+			name:   "updated",
+			set:    func(issue *types.Issue, v time.Time) { issue.UpdatedAt = v },
+			after:  func(r *publicops.ListRequest, v *time.Time) { r.UpdatedAfter = v },
+			before: func(r *publicops.ListRequest, v *time.Time) { r.UpdatedBefore = v },
+		},
+		{
+			name: "closed",
+			set: func(issue *types.Issue, v time.Time) {
+				issue.Status = types.StatusClosed
+				issue.UpdatedAt = v
+				issue.ClosedAt = &v
+			},
+			nullable: true,
+			after:    func(r *publicops.ListRequest, v *time.Time) { r.ClosedAfter = v },
+			before:   func(r *publicops.ListRequest, v *time.Time) { r.ClosedBefore = v },
+		},
+		{
+			name:     "defer",
+			set:      func(issue *types.Issue, v time.Time) { issue.DeferUntil = &v },
+			nullable: true,
+			after:    func(r *publicops.ListRequest, v *time.Time) { r.DeferAfter = v },
+			before:   func(r *publicops.ListRequest, v *time.Time) { r.DeferBefore = v },
+		},
+		{
+			name:     "due",
+			set:      func(issue *types.Issue, v time.Time) { issue.DueAt = &v },
+			nullable: true,
+			after:    func(r *publicops.ListRequest, v *time.Time) { r.DueAfter = v },
+			before:   func(r *publicops.ListRequest, v *time.Time) { r.DueBefore = v },
+		},
+	} {
+		caseTag := "ltb" + family.name
+		ids := map[string]string{}
+		var scope []string
+		for _, inst := range instants {
+			id := readerID(fixture, caseTag, inst.tag)
+			ids[inst.tag] = id
+			scope = append(scope, id)
+			issue := readerIssue(id, types.TypeTask, "")
+			issue.CreatedAt, issue.UpdatedAt = created, created
+			family.set(issue, inst.at)
+			seedReaderIssue(t, ctx, fixture, issue)
+		}
+		if family.nullable {
+			id := readerID(fixture, caseTag, "null")
+			scope = append(scope, id)
+			issue := readerIssue(id, types.TypeTask, "")
+			issue.CreatedAt, issue.UpdatedAt = created, created
+			seedReaderIssue(t, ctx, fixture, issue)
+		}
+		idScope := readerIDFilter(scope...)
+
+		list := func(what string, apply func(*publicops.ListRequest, *time.Time), bound time.Time) []string {
+			t.Helper()
+			req := publicops.ListRequest{IDFilter: idScope, AllFlag: true}
+			apply(&req, &bound)
+			page, err := fixture.Reader.List(ctx, req)
+			if err != nil {
+				t.Fatalf("List (%s %s): %v", family.name, what, err)
+			}
+			assertReaderPageNotNil(t, "List ("+family.name+" "+what+")", page)
+			got := readerPageIDs(page)
+			slices.Sort(got)
+			return got
+		}
+		expect := func(what string, apply func(*publicops.ListRequest, *time.Time), bound time.Time, want string) {
+			t.Helper()
+			if got := list(what, apply, bound); !slices.Equal(got, []string{want}) {
+				t.Errorf("List (%s %s %s) = %v, want exactly [%s]", family.name, what, bound.Format(time.RFC3339Nano), got, want)
+			}
+		}
+
+		plus2 := time.FixedZone("UTC+2", 2*60*60)
+		for _, bound := range []struct {
+			what string
+			v    time.Time
+		}{
+			{"at T", at},
+			{"at T with a sub-second remainder", at.Add(900 * time.Millisecond)},
+			{"at T spelled in a +02:00 zone", at.In(plus2)},
+		} {
+			expect("after "+bound.what, family.after, bound.v, ids["late"])
+			expect("before "+bound.what, family.before, bound.v, ids["early"])
+		}
+
+		// The NULL row is outside even the widest bounds on both ends.
+		if family.nullable {
+			wide := at.Add(-24 * time.Hour)
+			if got, want := list("after a day earlier", family.after, wide), sortedCopy(ids["early"], ids["exact"], ids["late"]); !slices.Equal(got, want) {
+				t.Errorf("List (%s after a day earlier) = %v, want %v — a NULL column never matches", family.name, got, want)
+			}
+			if got, want := list("before a day later", family.before, at.Add(24*time.Hour)), sortedCopy(ids["early"], ids["exact"], ids["late"]); !slices.Equal(got, want) {
+				t.Errorf("List (%s before a day later) = %v, want %v — a NULL column never matches", family.name, got, want)
+			}
+		}
+	}
+}
+
+// RunReaderListFilterFamiliesNarrowToTheirRows pins one included and one
+// excluded row for each remaining ListRequest filter family that `bd list`
+// publishes beyond the scope filters: the priority trio, the three text
+// substrings, the empty-description and no-labels predicates, the top-level
+// predicate, the type exclusion, the spec prefix, the label pattern and
+// regex, the external-ref pair, the pinned-flag pair, the deferred and
+// overdue predicates, the status exclusion and the molecule type.
+//
+// Each row is scoped by id and every arm asks AllFlag (the pinned arms
+// excepted, which are about that interplay), so an arm whose filter the body
+// dropped answers its whole scope and fails, and one whose filter the body
+// inverted answers the other row.
+//
+// PinnedFlag with NoPinnedFlag is a contradiction, and the role refuses it as
+// a validation error rather than letting one of the two silently win.
+// ParentID with NoParent is refused the same way, as CountRequest refuses it.
+func RunReaderListFilterFamiliesNarrowToTheirRows(t *testing.T, ctx context.Context, fixture ReaderFixture) {
+	t.Helper()
+	id := func(name string) string { return readerID(fixture, "lff", name) }
+	seed := func(name string, mutate func(*types.Issue)) string {
+		t.Helper()
+		issue := readerIssue(id(name), types.TypeTask, "")
+		if mutate != nil {
+			mutate(issue)
+		}
+		seedReaderIssue(t, ctx, fixture, issue)
+		return issue.ID
+	}
+	intp := func(v int) *int { return &v }
+	past := time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)
+	future := time.Now().UTC().Truncate(time.Second).Add(48 * time.Hour)
+	label := readerLabel(fixture, "lffpat")
+	external := fixture.IssuePrefix + "-LFF-ext-17"
+	spec := "docs/" + fixture.IssuePrefix + "-lff/"
+
+	p0 := seed("p0", func(i *types.Issue) { i.Priority = 0 })
+	p2 := seed("p2", func(i *types.Issue) { i.Priority = 2 })
+	p4 := seed("p4", func(i *types.Issue) { i.Priority = 4 })
+
+	textT := seed("text-t", func(i *types.Issue) { i.Title = "a title carrying ttok-lff" })
+	textD := seed("text-d", func(i *types.Issue) { i.Description = "a description carrying dtok-lff" })
+	textN := seed("text-n", func(i *types.Issue) { i.Notes = "notes carrying ntok-lff" })
+
+	labeled := seed("labeled", func(i *types.Issue) { i.Labels = []string{label} })
+	unlabeled := seed("unlabeled", nil)
+
+	parent := seed("parent", func(i *types.Issue) { i.IssueType = types.TypeEpic })
+	child := seed("child", nil)
+	if err := fixture.AddDependency(ctx, &types.Dependency{IssueID: child, DependsOnID: parent, Type: types.DepParentChild}, "seed"); err != nil {
+		t.Fatalf("seed edge %s -> %s: %v", child, parent, err)
+	}
+	loose := seed("loose", nil)
+
+	typeTask := seed("type-task", nil)
+	typeBug := seed("type-bug", func(i *types.Issue) { i.IssueType = types.TypeBug })
+	typeChore := seed("type-chore", func(i *types.Issue) { i.IssueType = types.TypeChore })
+
+	specced := seed("specced", func(i *types.Issue) { i.SpecID = spec + "design.md" })
+	unspecced := seed("unspecced", nil)
+
+	extRow := seed("ext", func(i *types.Issue) { i.ExternalRef = &external })
+	extOther := seed("ext-other", func(i *types.Issue) {
+		other := fixture.IssuePrefix + "-other-99"
+		i.ExternalRef = &other
+	})
+
+	pinned := seed("pinned", func(i *types.Issue) { i.Pinned = true })
+	unpinned := seed("unpinned", nil)
+
+	deferred := seed("deferred", func(i *types.Issue) { i.DeferUntil = &future })
+	undeferred := seed("undeferred", nil)
+
+	overdue := seed("overdue", func(i *types.Issue) { i.DueAt = &past })
+	dueLater := seed("due-later", func(i *types.Issue) { i.DueAt = &future })
+	closedOverdue := seed("closed-overdue", func(i *types.Issue) {
+		i.Status = types.StatusClosed
+		closedAt := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		i.ClosedAt = &closedAt
+		i.DueAt = &past
+	})
+	noDue := seed("no-due", nil)
+
+	swarm := seed("mol-swarm", func(i *types.Issue) { i.MolType = types.MolTypeSwarm })
+	patrol := seed("mol-patrol", func(i *types.Issue) { i.MolType = types.MolTypePatrol })
+
+	stOpen := seed("st-open", nil)
+	stProgress := seed("st-progress", func(i *types.Issue) { i.Status = types.StatusInProgress })
+	stBlocked := seed("st-blocked", func(i *types.Issue) { i.Status = types.StatusBlocked })
+	stClosed := seed("st-closed", func(i *types.Issue) {
+		i.Status = types.StatusClosed
+		closedAt := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		i.ClosedAt = &closedAt
+	})
+	statusScope := readerIDFilter(stOpen, stProgress, stBlocked, stClosed)
+
+	molType := func(m types.MolType) *publicops.MolType { return &m }
+	scoped := func(ids ...string) publicops.ListRequest {
+		return publicops.ListRequest{IDFilter: readerIDFilter(ids...), AllFlag: true}
+	}
+	with := func(req publicops.ListRequest, mutate func(*publicops.ListRequest)) publicops.ListRequest {
+		mutate(&req)
+		return req
+	}
+
+	for _, test := range []struct {
+		name string
+		req  publicops.ListRequest
+		want []string
+	}{
+		{"Priority is exact", with(scoped(p0, p2, p4), func(r *publicops.ListRequest) { r.Priority = intp(2) }), []string{p2}},
+		{"Priority 0 is a value, not unset", with(scoped(p0, p2, p4), func(r *publicops.ListRequest) { r.Priority = intp(0) }), []string{p0}},
+		{"PriorityMin is inclusive", with(scoped(p0, p2, p4), func(r *publicops.ListRequest) { r.PriorityMin = intp(2) }), []string{p2, p4}},
+		{"PriorityMax is inclusive", with(scoped(p0, p2, p4), func(r *publicops.ListRequest) { r.PriorityMax = intp(2) }), []string{p0, p2}},
+		{"PriorityMin and PriorityMax compose", with(scoped(p0, p2, p4), func(r *publicops.ListRequest) { r.PriorityMin, r.PriorityMax = intp(1), intp(3) }), []string{p2}},
+
+		{"TitleContains is a case-insensitive substring", with(scoped(textT, textD, textN), func(r *publicops.ListRequest) { r.TitleContains = "TTOK-LFF" }), []string{textT}},
+		{"DescContains reads the description only", with(scoped(textT, textD, textN), func(r *publicops.ListRequest) { r.DescContains = "dtok-lff" }), []string{textD}},
+		{"NotesContains reads the notes only", with(scoped(textT, textD, textN), func(r *publicops.ListRequest) { r.NotesContains = "ntok-lff" }), []string{textN}},
+		{"EmptyDesc keeps the rows with no description", with(scoped(textT, textD, textN), func(r *publicops.ListRequest) { r.EmptyDesc = true }), []string{textT, textN}},
+
+		{"NoLabels keeps the unlabeled row", with(scoped(labeled, unlabeled), func(r *publicops.ListRequest) { r.NoLabels = true }), []string{unlabeled}},
+		{"LabelPattern is a glob", with(scoped(labeled, unlabeled), func(r *publicops.ListRequest) { r.LabelPattern = fixture.IssuePrefix + "-scope-lff*" }), []string{labeled}},
+		{"LabelRegex is a regular expression", with(scoped(labeled, unlabeled), func(r *publicops.ListRequest) { r.LabelRegex = "-scope-lffp.t$" }), []string{labeled}},
+
+		{"NoParent keeps the top-level rows", with(scoped(parent, child, loose), func(r *publicops.ListRequest) { r.NoParent = true }), []string{parent, loose}},
+
+		{"ExcludeTypes drops the named type", with(scoped(typeTask, typeBug, typeChore), func(r *publicops.ListRequest) { r.ExcludeTypes = []string{"bug"} }), []string{typeTask, typeChore}},
+		{"ExcludeTypes takes a comma-separated value", with(scoped(typeTask, typeBug, typeChore), func(r *publicops.ListRequest) { r.ExcludeTypes = []string{"bug,chore"} }), []string{typeTask}},
+
+		{"SpecPrefix is a prefix", with(scoped(specced, unspecced), func(r *publicops.ListRequest) { r.SpecPrefix = spec }), []string{specced}},
+
+		{"ExternalContains is a case-insensitive substring", with(scoped(extRow, extOther), func(r *publicops.ListRequest) { r.ExternalContains = "lff-EXT" }), []string{extRow}},
+		{"ExternalRef is exact", with(scoped(extRow, extOther), func(r *publicops.ListRequest) { r.ExternalRef = external }), []string{extRow}},
+
+		{"AllFlag alone admits both pinned-flag states", scoped(pinned, unpinned), []string{pinned, unpinned}},
+		{"PinnedFlag selects the flagged row", publicops.ListRequest{IDFilter: readerIDFilter(pinned, unpinned), PinnedFlag: true}, []string{pinned}},
+		{"NoPinnedFlag holds the unflagged predicate under AllFlag", with(scoped(pinned, unpinned), func(r *publicops.ListRequest) { r.NoPinnedFlag = true }), []string{unpinned}},
+
+		{"DeferredFlag keeps the deferred row", with(scoped(deferred, undeferred), func(r *publicops.ListRequest) { r.DeferredFlag = true }), []string{deferred}},
+
+		{"OverdueFlag keeps the open row past its due date", with(scoped(overdue, dueLater, closedOverdue, noDue), func(r *publicops.ListRequest) { r.OverdueFlag = true }), []string{overdue}},
+
+		{"ExcludeStatus under AllFlag keeps every status not named", with(scoped(stOpen, stProgress, stBlocked, stClosed), func(r *publicops.ListRequest) { r.ExcludeStatus = []string{"closed"} }), []string{stOpen, stProgress, stBlocked}},
+		{"ExcludeStatus takes repeated and comma-separated values", with(scoped(stOpen, stProgress, stBlocked, stClosed), func(r *publicops.ListRequest) { r.ExcludeStatus = []string{"blocked,in_progress", " closed "} }), []string{stOpen}},
+		{"ExcludeStatus adds to the default exclusions rather than replacing them", publicops.ListRequest{IDFilter: statusScope, ExcludeStatus: []string{"blocked"}}, []string{stOpen, stProgress}},
+		{"ExcludeStatus narrows an explicit Status", publicops.ListRequest{IDFilter: statusScope, Status: "open,blocked,closed", ExcludeStatus: []string{"blocked"}}, []string{stOpen, stClosed}},
+
+		{"MolType is exact", with(scoped(swarm, patrol), func(r *publicops.ListRequest) { r.MolType = molType(types.MolTypeSwarm) }), []string{swarm}},
+	} {
+		page, err := fixture.Reader.List(ctx, test.req)
+		if err != nil {
+			t.Errorf("List (%s): %v", test.name, err)
+			continue
+		}
+		assertReaderPageIDSet(t, "List ("+test.name+")", page, test.want)
+	}
+
+	// An exclusion naming no status in the workspace vocabulary is refused,
+	// never an exclusion that silently excludes nothing.
+	if _, err := fixture.Reader.List(ctx, publicops.ListRequest{IDFilter: statusScope, ExcludeStatus: []string{"clsoed"}}); !errors.Is(err, publicops.ErrValidation) {
+		t.Errorf("List with ExcludeStatus naming an unknown status = %v, want an error wrapping ErrValidation", err)
+	}
+
+	_, err := fixture.Reader.List(ctx, publicops.ListRequest{
+		IDFilter: readerIDFilter(pinned, unpinned), PinnedFlag: true, NoPinnedFlag: true,
+	})
+	if !errors.Is(err, publicops.ErrValidation) {
+		t.Errorf("List with PinnedFlag and NoPinnedFlag = %v, want an error wrapping ErrValidation", err)
+	}
+
+	_, err = fixture.Reader.List(ctx, publicops.ListRequest{
+		IDFilter: readerIDFilter(parent, child, loose), ParentID: parent, NoParent: true,
+	})
+	if !errors.Is(err, publicops.ErrValidation) {
+		t.Errorf("List with ParentID and NoParent = %v, want an error wrapping ErrValidation", err)
+	}
+}
+
+// sortedCopy returns its arguments as a sorted slice.
+func sortedCopy(ids ...string) []string {
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	return out
 }
 
 // readerIssue builds the seed every case starts from: an open, unassigned,

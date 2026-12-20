@@ -31,6 +31,15 @@ func repoRoot() string {
 	return filepath.Join(filepath.Dir(filename), "..", "..")
 }
 
+// declaredDataHint is appended to a broken-path report under Bazel, where the
+// test sees only the files test/docsync/BUILD.bazel declares.
+func declaredDataHint() string {
+	if !bazeltest.IsBazel() {
+		return ""
+	}
+	return " (under Bazel only declared files exist: if a path below is in the checkout, add it to docsync_test's data in test/docsync/BUILD.bazel)"
+}
+
 var markdownLinkRE = regexp.MustCompile(`\[[^][]*\]\(([^)]+)\)`)
 
 // docsPublishExemptions lists markdown files under docs/ that are allowed to
@@ -57,6 +66,42 @@ var rootDocFiles = []string{
 	"CLAUDE.md",
 	"RELEASING.md",
 	"PR_MAINTAINER_GUIDELINES.md",
+	"ROADMAP.md",
+}
+
+// The site shares one banner. The README and standalone reference also
+// need version labels when opened directly on GitHub.
+func TestDocsReleaseLabels(t *testing.T) {
+	var pin string
+	for _, line := range strings.Split(readRepoDoc(t, "docs", "cli-docs.pin"), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			pin = line
+			break
+		}
+	}
+	if pin == "HEAD" {
+		t.Skip("docs are following the checkout")
+	}
+	if pin == "" {
+		t.Fatal("missing docs release pin")
+	}
+	var site struct {
+		Banner struct {
+			Content     string
+			Dismissible *bool
+		}
+	}
+	if err := json.Unmarshal([]byte(readRepoDoc(t, "docs", "docs.json")), &site); err != nil {
+		t.Fatal(err)
+	}
+	if site.Banner.Dismissible == nil || *site.Banner.Dismissible {
+		t.Error("keep the release banner visible on every page")
+	}
+	label := "[Beads " + strings.TrimPrefix(pin, "v") + "](https://github.com/gastownhall/beads/releases/tag/" + pin + ")"
+	requirePhrases(t, "site banner", site.Banner.Content, label)
+	requirePhrases(t, "homepage", readRepoDoc(t, "docs", "index.md"), label)
+	requirePhrases(t, "README", readRepoDoc(t, "README.md"), label)
+	requirePhrases(t, "standalone reference", readRepoDoc(t, "docs", "CLI_REFERENCE.md"), "Reference for bd "+pin+".")
 }
 
 func collectMintPages(v any, out *[]string) {
@@ -333,7 +378,7 @@ func TestDocsSiteLinks(t *testing.T) {
 
 	if len(broken) > 0 {
 		sort.Strings(broken)
-		t.Errorf("broken or misconvention links in docs/ (%d):", len(broken))
+		t.Errorf("broken or misconvention links in docs/ (%d)%s:", len(broken), declaredDataHint())
 		for _, b := range broken {
 			t.Errorf("  %s", b)
 		}
@@ -385,7 +430,7 @@ func TestEngdocsAndRootMarkdownLinks(t *testing.T) {
 
 	if len(broken) > 0 {
 		sort.Strings(broken)
-		t.Errorf("broken local markdown links (%d) — engdocs/ and root files are GitHub-viewed and need exact paths:", len(broken))
+		t.Errorf("broken local markdown links (%d) — engdocs/ and root files are GitHub-viewed and need exact paths%s:", len(broken), declaredDataHint())
 		for _, b := range broken {
 			t.Errorf("  %s", b)
 		}

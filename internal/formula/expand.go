@@ -17,6 +17,7 @@ package formula
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -64,6 +65,9 @@ func ApplyExpansions(steps []*Step, compose *ComposeRules, parser *Parser) ([]*S
 		if err != nil {
 			return nil, fmt.Errorf("expand: loading %q: %w", rule.With, err)
 		}
+		if err := refuseOnCompleteIn(expFormula); err != nil {
+			return nil, fmt.Errorf("expand: %q: %w", rule.With, err)
+		}
 
 		if expFormula.Type != TypeExpansion {
 			return nil, fmt.Errorf("expand: %q is not an expansion formula (type=%s)", rule.With, expFormula.Type)
@@ -77,7 +81,7 @@ func ApplyExpansions(steps []*Step, compose *ComposeRules, parser *Parser) ([]*S
 		vars := mergeVars(expFormula, rule.Vars)
 
 		// Expand the target step (start at depth 0)
-		expandedSteps, err := expandStep(targetStep, expFormula.Template, 0, vars)
+		expandedSteps, err := expandStep(targetStep, expFormula.Template, vars)
 		if err != nil {
 			return nil, fmt.Errorf("expand %q: %w", rule.Target, err)
 		}
@@ -109,6 +113,9 @@ func ApplyExpansions(steps []*Step, compose *ComposeRules, parser *Parser) ([]*S
 		if err != nil {
 			return nil, fmt.Errorf("map: loading %q: %w", rule.With, err)
 		}
+		if err := refuseOnCompleteIn(expFormula); err != nil {
+			return nil, fmt.Errorf("map: %q: %w", rule.With, err)
+		}
 
 		if expFormula.Type != TypeExpansion {
 			return nil, fmt.Errorf("map: %q is not an expansion formula (type=%s)", rule.With, expFormula.Type)
@@ -133,7 +140,7 @@ func ApplyExpansions(steps []*Step, compose *ComposeRules, parser *Parser) ([]*S
 
 		// Expand each matching step
 		for _, targetStep := range toExpand {
-			expandedSteps, err := expandStep(targetStep, expFormula.Template, 0, vars)
+			expandedSteps, err := expandStep(targetStep, expFormula.Template, vars)
 			if err != nil {
 				return nil, fmt.Errorf("map %q -> %q: %w", rule.Select, targetStep.ID, err)
 			}
@@ -189,13 +196,12 @@ func countStepIDs(steps []*Step, counts map[string]int) {
 	}
 }
 
-// expandStep expands a target step using the given template.
-// Returns the expanded steps with placeholders substituted.
-// The depth parameter tracks recursion depth for children; if it exceeds
-// DefaultMaxExpansionDepth, an error is returned.
+// expandStep expands a target step using the given template, starting at
+// recursion depth 0 (expandStepWith tracks depth for nested children; if it
+// exceeds DefaultMaxExpansionDepth, an error is returned).
 // The vars parameter provides variable values for {varname} substitution.
-func expandStep(target *Step, template []*Step, depth int, vars map[string]string) ([]*Step, error) {
-	return expandStepWith(target, template, depth, func(s string) string {
+func expandStep(target *Step, template []*Step, vars map[string]string) ([]*Step, error) {
+	return expandStepWith(target, template, 0, func(s string) string {
 		return substituteVars(s, vars)
 	})
 }
@@ -364,6 +370,11 @@ func UpdateDependenciesForExpansion(steps []*Step, expandedID string, lastExpand
 				clone.Needs[j] = lastExpandedStepID
 			}
 		}
+		for j, need := range clone.generatedNeeds {
+			if need == expandedID {
+				clone.generatedNeeds[j] = lastExpandedStepID
+			}
+		}
 
 		// Handle children recursively
 		if len(step.Children) > 0 {
@@ -410,13 +421,25 @@ func propagateTargetDeps(target *Step, expandedSteps []*Step) {
 		if isRoot {
 			// Prepend target's deps (new slice to avoid aliasing)
 			if len(target.Needs) > 0 {
-				s.Needs = append(append([]string{}, target.Needs...), s.Needs...)
+				prependTargetNeeds(s, target)
 			}
 			if len(target.DependsOn) > 0 {
 				s.DependsOn = append(append([]string{}, target.DependsOn...), s.DependsOn...)
 			}
 		}
 	}
+}
+
+// prependTargetNeeds puts target's needs in front of root's (in a new slice,
+// to avoid aliasing). A need that a transform added to target stays generated
+// on root, unless root's own template already needs that step.
+func prependTargetNeeds(root, target *Step) {
+	for _, ref := range target.generatedNeeds {
+		if !slices.Contains(root.Needs, ref) {
+			root.generatedNeeds = append(root.generatedNeeds, ref)
+		}
+	}
+	root.Needs = append(append([]string{}, target.Needs...), root.Needs...)
 }
 
 // MaterializeExpansion converts a standalone expansion formula into a cookable
@@ -434,7 +457,7 @@ func MaterializeExpansion(f *Formula, targetID string, vars map[string]string) e
 		return nil
 	}
 
-	expandedSteps, err := expandStep(materializeTarget(f, targetID), f.Template, 0, vars)
+	expandedSteps, err := expandStep(materializeTarget(f, targetID), f.Template, vars)
 	if err != nil {
 		return fmt.Errorf("materializing expansion %q: %w", f.Formula, err)
 	}
@@ -511,6 +534,21 @@ func ApplyInlineExpansions(steps []*Step, parser *Parser) ([]*Step, error) {
 	return applyInlineExpansionsRecursive(steps, parser, 0)
 }
 
+// refuseOnCompleteIn refuses an expansion formula whose steps or template
+// steps set on_complete. compose.expand, compose.map and an inline expand load
+// the expansion formula by name without Validate, so this check is what
+// refuses its on_complete there. bd never runs on_complete, so an expansion
+// that set it would cook into steps whose completion spawns nothing (GH#3782).
+func refuseOnCompleteIn(f *Formula) error {
+	var errs []string
+	refuseOnComplete(f.Steps, "steps", &errs)
+	refuseOnComplete(f.Template, "template", &errs)
+	if len(errs) > 0 {
+		return fmt.Errorf("%w:\n  - %s", ErrValidation, strings.Join(errs, "\n  - "))
+	}
+	return nil
+}
+
 // applyInlineExpansionsRecursive handles inline expansions for a slice of steps.
 // depth tracks recursion to prevent infinite expansion loops.
 func applyInlineExpansionsRecursive(steps []*Step, parser *Parser, depth int) ([]*Step, error) {
@@ -528,6 +566,9 @@ func applyInlineExpansionsRecursive(steps []*Step, parser *Parser, depth int) ([
 			if err != nil {
 				return nil, fmt.Errorf("inline expand on step %q: loading %q: %w", step.ID, step.Expand, err)
 			}
+			if err := refuseOnCompleteIn(expFormula); err != nil {
+				return nil, fmt.Errorf("inline expand on step %q: %q: %w", step.ID, step.Expand, err)
+			}
 
 			if expFormula.Type != TypeExpansion {
 				return nil, fmt.Errorf("inline expand on step %q: %q is not an expansion formula (type=%s)",
@@ -542,7 +583,7 @@ func applyInlineExpansionsRecursive(steps []*Step, parser *Parser, depth int) ([
 			vars := mergeVars(expFormula, step.ExpandVars)
 
 			// Expand the step using the template (reuse existing expandStep)
-			expandedSteps, err := expandStep(step, expFormula.Template, 0, vars)
+			expandedSteps, err := expandStep(step, expFormula.Template, vars)
 			if err != nil {
 				return nil, fmt.Errorf("inline expand on step %q: %w", step.ID, err)
 			}

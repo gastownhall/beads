@@ -10,6 +10,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 var migrateIssuesCmd = &cobra.Command{
@@ -72,6 +73,13 @@ Examples:
 		if from == to {
 			return HandleErrorRespectJSON("--from and --to must be different repositories")
 		}
+
+		// A supplied --label with no usable label must not read as "no
+		// label filter": that would select every issue in --from (GH#6636).
+		if err := rejectEmptyLabelFilter(cmd, "label", labels); err != nil {
+			return err
+		}
+		labels = utils.NormalizeLabels(labels)
 
 		if idsFile != "" {
 			fileIDs, err := loadIDsFromFile(idsFile)
@@ -600,7 +608,7 @@ func executeMigration(ctx context.Context, s storage.DoltStorage, migrationSet [
 		for _, id := range migrationSet {
 			if err := tx.UpdateIssue(ctx, id, map[string]interface{}{
 				"source_repo": to,
-			}, actor); err != nil {
+			}, currentActor()); err != nil {
 				return fmt.Errorf("failed to update issue %s: %w", id, err)
 			}
 		}

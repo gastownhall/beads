@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/steveyegge/beads/cmd/bd/doctor/fix"
+	"github.com/steveyegge/beads/cmd/bd/setup"
 )
 
 var latestPyPIVersionFetcher = fetchLatestPyPIVersion
@@ -95,66 +100,11 @@ func CheckClaude(repoPath string) DoctorCheck {
 	}
 }
 
-// isBeadsPluginInstalled checks if beads plugin is enabled in Claude Code.
-// It checks user-level (~/.claude/settings.json) and project-level settings
-// (.claude/settings.json and .claude/settings.local.json).
-// repoPath is the project root directory.
+// isBeadsPluginInstalled reports whether Claude Code enables the beads plugin
+// in a session started in repoPath, the project root directory, resolved as
+// bd setup claude --check resolves it there (setup.BeadsPluginEnabled).
 func isBeadsPluginInstalled(repoPath string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
-	}
-
-	// Check user-level settings
-	userSettings := filepath.Join(home, ".claude", "settings.json")
-	if checkPluginInSettings(userSettings) {
-		return true
-	}
-
-	// Check project-level settings
-	projectSettings := filepath.Join(repoPath, ".claude", "settings.json")
-	if checkPluginInSettings(projectSettings) {
-		return true
-	}
-
-	// Check project-level local settings (gitignored)
-	projectLocalSettings := filepath.Join(repoPath, ".claude", "settings.local.json")
-	if checkPluginInSettings(projectLocalSettings) {
-		return true
-	}
-
-	return false
-}
-
-// checkPluginInSettings checks if beads plugin is enabled in a settings file
-func checkPluginInSettings(settingsPath string) bool {
-	data, err := os.ReadFile(settingsPath) // #nosec G304 -- settingsPath is constructed from known safe locations, not user input
-	if err != nil {
-		return false
-	}
-
-	var settings map[string]interface{}
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return false
-	}
-
-	// Check enabledPlugins section for beads
-	enabledPlugins, ok := settings["enabledPlugins"].(map[string]interface{})
-	if !ok {
-		return false
-	}
-
-	// Look for beads@beads-marketplace plugin
-	for key, value := range enabledPlugins {
-		if strings.Contains(strings.ToLower(key), "beads") {
-			// Check if it's enabled (value should be true)
-			if enabled, ok := value.(bool); ok && enabled {
-				return true
-			}
-		}
-	}
-
-	return false
+	return setup.BeadsPluginEnabled(repoPath)
 }
 
 // isMCPServerInstalled checks if MCP server is configured.
@@ -216,19 +166,18 @@ func checkMCPInSettings(settingsPath string) bool {
 	return false
 }
 
-// hasClaudeHooks checks if Claude hooks are installed.
-// repoPath is the project root directory.
+// hasClaudeHooks reports whether a settings file Claude Code loads hooks from
+// in a session started in repoPath, the project root directory, has a bd
+// prime hook: the files bd setup claude --check reads there
+// (setup.ClaudeHookSettingsPaths), including the repository root's
+// .claude/settings.local.json from a subdirectory or linked worktree.
 func hasClaudeHooks(repoPath string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
+	for _, path := range setup.ClaudeHookSettingsPaths(repoPath) {
+		if hasBeadsHooks(path) {
+			return true
+		}
 	}
-
-	globalSettings := filepath.Join(home, ".claude", "settings.json")
-	projectSettings := filepath.Join(repoPath, ".claude", "settings.json")
-	projectLocalSettings := filepath.Join(repoPath, ".claude", "settings.local.json")
-
-	return hasBeadsHooks(globalSettings) || hasBeadsHooks(projectSettings) || hasBeadsHooks(projectLocalSettings)
+	return false
 }
 
 // hasBeadsHooks checks if a settings file has bd prime hooks
@@ -282,18 +231,99 @@ func hasBeadsHooks(settingsPath string) bool {
 	return false
 }
 
+// primeCheckBinary resolves the executable the prime checks run; tests stub it.
+var primeCheckBinary = fix.BdBinary
+
+// primeCheckTestBinaryMessage reports a prime check skipped because doctor is
+// running inside a test binary, which must not be executed as bd.
+const primeCheckTestBinaryMessage = "N/A (running as a test binary)"
+
+// primeCheckCommand builds the bd subprocess for a prime check,
+// `bd -C <repoPath> prime --no-memories <args>`, run in repoPath. It runs the
+// binary that is running doctor, not whichever bd comes first on PATH: a
+// different version could open, and migrate, the store being diagnosed.
+//
+// -C selects the workspace the way bd does from that directory, overriding an
+// inherited BEADS_DIR. Its resolution is worktree-aware: a linked worktree
+// whose .beads holds only tracked files uses the main checkout's database.
+// Pinning BEADS_DIR to the worktree's own .beads instead would make the child
+// create an empty database there, which every later bd command in that
+// worktree would then use. --no-memories keeps the child from opening the
+// store at all: the checks read only the workflow text, and the memories read
+// opens the store writable, past doctor's --readonly and the migration freeze.
+func primeCheckCommand(repoPath string, args ...string) (*exec.Cmd, error) {
+	exe, err := primeCheckBinary()
+	if err != nil {
+		return nil, err
+	}
+	absRepoPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace path %q: %w", repoPath, err)
+	}
+	argv := append([]string{"-C", absRepoPath, "prime", "--no-memories"}, args...)
+	cmd := exec.Command(exe, argv...) // #nosec G204 -- exe is the running binary; the args are literals and an absolute path
+	cmd.Dir = absRepoPath
+	return cmd, nil
+}
+
+// primeCheckFailure describes a prime check subprocess that could not be
+// built (cmd is nil) or failed, with the end of what it printed. The advice
+// reruns the exact child, binary and -C selector included: PATH and
+// installation are not what failed, and "CLI Availability" reports on them
+// separately.
+func primeCheckFailure(repoPath string, cmd *exec.Cmd, output []byte, err error) (detail, fixHint string) {
+	if cmd == nil {
+		return "Could not prepare the bd subprocess: " + err.Error(),
+			"Check that the bd binary running doctor and the workspace " + repoPath + " are accessible"
+	}
+	command := strings.Join(cmd.Args, " ")
+	detail = fmt.Sprintf("%s failed in %s: %v", command, cmd.Dir, err)
+	if tail := primeCheckOutputTail(output); tail != "" {
+		detail += "\n" + tail
+	}
+	return detail, fmt.Sprintf("Run '%s' in %s to see the full error", command, cmd.Dir)
+}
+
+// primeCheckOutputTail returns the end of a failed child's output, at most
+// detailMaxBytes of it: a failing bd prints its error last. Like
+// truncateDetail, it cuts at a rune boundary.
+func primeCheckOutputTail(output []byte) string {
+	tail := strings.TrimSpace(string(output))
+	if len(tail) <= detailMaxBytes {
+		return tail
+	}
+	cut := len(tail) - detailMaxBytes
+	for cut < len(tail) && !utf8.RuneStart(tail[cut]) {
+		cut++
+	}
+	return "..." + tail[cut:]
+}
+
 // VerifyPrimeOutput checks if bd prime command works and adapts correctly.
 // repoPath is the project root directory.
 func VerifyPrimeOutput(repoPath string) DoctorCheck {
-	cmd := exec.Command("bd", "prime")
-	output, err := cmd.CombinedOutput()
+	var output []byte
+	cmd, err := primeCheckCommand(repoPath)
+	if errors.Is(err, fix.ErrTestBinary) {
+		// Re-executing a test binary as bd would recurse into the tests.
+		return DoctorCheck{
+			Name:    "bd prime Command",
+			Status:  "ok",
+			Message: primeCheckTestBinaryMessage,
+		}
+	}
+	if err == nil {
+		output, err = cmd.CombinedOutput()
+	}
 
 	if err != nil {
+		detail, fixHint := primeCheckFailure(repoPath, cmd, output, err)
 		return DoctorCheck{
 			Name:    "bd prime Command",
 			Status:  "error",
 			Message: "Command failed to execute",
-			Fix:     "Ensure bd is installed and in PATH",
+			Detail:  detail,
+			Fix:     fixHint,
 		}
 	}
 
@@ -386,17 +416,27 @@ func CheckDocumentationBdPrimeReference(repoPath string) DoctorCheck {
 	}
 
 	// Docs reference bd prime - verify the command works
-	cmd := exec.Command("bd", "prime", "--help")
-	if err := cmd.Run(); err != nil {
+	cmd, err := primeCheckCommand(repoPath, "--help")
+	if errors.Is(err, fix.ErrTestBinary) {
+		return DoctorCheck{
+			Name:    "Prime Documentation",
+			Status:  "ok",
+			Message: primeCheckTestBinaryMessage,
+			Detail:  "Files: " + strings.Join(filesWithBdPrime, ", "),
+		}
+	}
+	var output []byte
+	if err == nil {
+		output, err = cmd.CombinedOutput()
+	}
+	if err != nil {
+		detail, fixHint := primeCheckFailure(repoPath, cmd, output, err)
 		return DoctorCheck{
 			Name:    "Prime Documentation",
 			Status:  "warning",
-			Message: "Documentation references 'bd prime' but command not found",
-			Detail:  "Files: " + strings.Join(filesWithBdPrime, ", "),
-			Fix: "Upgrade bd to get the 'bd prime' command:\n" +
-				"  • Homebrew: brew upgrade beads\n" +
-				"  • Script: " + installScriptCommand + "\n" +
-				"  Or remove 'bd prime' references from documentation if using older version",
+			Message: "Documentation references 'bd prime' but the command failed",
+			Detail:  "Files: " + strings.Join(filesWithBdPrime, ", ") + "\n" + detail,
+			Fix:     fixHint,
 		}
 	}
 
@@ -423,6 +463,11 @@ func isClaudePresent() bool {
 	info, err := os.Stat(filepath.Join(home, ".claude"))
 	return err == nil && info.IsDir()
 }
+
+// claudePluginInstallFix is the install hint both plugin checks print when the
+// beads plugin is missing. Doctor usually runs outside a beads checkout, so it
+// links the published page rather than a repo-relative docs path.
+const claudePluginInstallFix = "Install plugin: /plugin marketplace add gastownhall/beads && /plugin install beads (see https://beads.gascity.com/integrations/claude-code-plugin)"
 
 // CheckClaudePlugin checks if the beads Claude Code plugin is installed and up to date.
 func CheckClaudePlugin() DoctorCheck {
@@ -453,7 +498,7 @@ func CheckClaudePlugin() DoctorCheck {
 			Name:    "Claude Plugin",
 			Status:  StatusWarning,
 			Message: "beads plugin not installed",
-			Fix:     "Install plugin: /plugin marketplace add steveyegge/beads && /plugin install beads (see docs/integrations/claude-code-plugin.md)",
+			Fix:     claudePluginInstallFix,
 		}
 	}
 
@@ -519,7 +564,7 @@ func CheckClaudePluginLocalOnly() DoctorCheck {
 			Name:    "Claude Plugin",
 			Status:  StatusWarning,
 			Message: "beads plugin not installed",
-			Fix:     "Install plugin: /plugin marketplace add steveyegge/beads && /plugin install beads (see docs/integrations/claude-code-plugin.md)",
+			Fix:     claudePluginInstallFix,
 		}
 	}
 
@@ -640,8 +685,9 @@ func fetchLatestPyPIVersion(packageName string) (string, error) {
 }
 
 // CheckClaudeSettingsHealth validates that Claude Code settings files are well-formed JSON.
-// Malformed settings silently break hooks and plugin detection.
-// repoPath is the project root directory.
+// Malformed settings silently break hooks and plugin detection. It checks the
+// files Claude Code loads hooks from in a session started in repoPath, the
+// project root directory (setup.ClaudeHookSettingsPaths).
 func CheckClaudeSettingsHealth(repoPath string) DoctorCheck {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -652,26 +698,17 @@ func CheckClaudeSettingsHealth(repoPath string) DoctorCheck {
 		}
 	}
 
-	settingsFiles := []struct {
-		path  string
-		label string
-	}{
-		{filepath.Join(home, ".claude", "settings.json"), "~/.claude/settings.json"},
-		{filepath.Join(repoPath, ".claude", "settings.json"), ".claude/settings.json"},
-		{filepath.Join(repoPath, ".claude", "settings.local.json"), ".claude/settings.local.json"},
-	}
-
 	var malformed []string
 	var checked int
-	for _, sf := range settingsFiles {
-		data, err := os.ReadFile(sf.path) // #nosec G304 -- paths are constructed from known safe locations
+	for _, path := range setup.ClaudeHookSettingsPaths(repoPath) {
+		data, err := os.ReadFile(path) // #nosec G304 -- paths are constructed from known safe locations
 		if err != nil {
 			continue // File doesn't exist, skip
 		}
 		checked++
 		var parsed map[string]interface{}
 		if err := json.Unmarshal(data, &parsed); err != nil {
-			malformed = append(malformed, fmt.Sprintf("%s: %v", sf.label, err))
+			malformed = append(malformed, fmt.Sprintf("%s: %v", claudeSettingsLabel(home, repoPath, path), err))
 		}
 	}
 
@@ -700,14 +737,30 @@ func CheckClaudeSettingsHealth(repoPath string) DoctorCheck {
 	}
 }
 
+// claudeSettingsLabel names a settings file in CheckClaudeSettingsHealth's
+// report: ~/.claude/settings.json for the user's, relative to repoPath for
+// the project's, and in full for one elsewhere, such as the repository root's
+// .claude/settings.local.json seen from a subdirectory.
+func claudeSettingsLabel(home, repoPath, path string) string {
+	if path == filepath.Join(home, ".claude", "settings.json") {
+		return "~/.claude/settings.json"
+	}
+	if abs, err := filepath.Abs(repoPath); err == nil {
+		if rel, err := filepath.Rel(abs, path); err == nil && filepath.IsLocal(rel) {
+			return rel
+		}
+	}
+	return path
+}
+
 // CheckClaudeHookCompleteness verifies that when hooks are installed,
 // SessionStart is covered. Claude Code fires SessionStart on startup, resume,
 // clear, and after compaction, so current bd prime context injection only needs
-// SessionStart.
-// repoPath is the project root directory.
+// SessionStart. It reads the files Claude Code loads hooks from in a session
+// started in repoPath, the project root directory
+// (setup.ClaudeHookSettingsPaths).
 func CheckClaudeHookCompleteness(repoPath string) DoctorCheck {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if _, err := os.UserHomeDir(); err != nil {
 		return DoctorCheck{
 			Name:    "Claude Hook Completeness",
 			Status:  StatusOK,
@@ -715,16 +768,10 @@ func CheckClaudeHookCompleteness(repoPath string) DoctorCheck {
 		}
 	}
 
-	settingsFiles := []string{
-		filepath.Join(home, ".claude", "settings.json"),
-		filepath.Join(repoPath, ".claude", "settings.json"),
-		filepath.Join(repoPath, ".claude", "settings.local.json"),
-	}
-
 	var hasAnyHook bool
 	var hasSessionStart bool
 
-	for _, sf := range settingsFiles {
+	for _, sf := range setup.ClaudeHookSettingsPaths(repoPath) {
 		ss, pc := checkHookEvents(sf)
 		if ss || pc {
 			hasAnyHook = true

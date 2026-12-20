@@ -1,6 +1,6 @@
 ---
 title: "bd prune"
-description: "Permanently delete closed non-ephemeral beads and their associated data."
+description: "Delete old closed beads to reclaim space and shrink exports"
 ---
 
 {/* AUTO-GENERATED: do not edit manually */}
@@ -20,8 +20,24 @@ Use `--pattern '*'` if you really do want to sweep everything closed.
 Deletes: issues, dependencies, labels, events, and comments for matching beads.
 Skips: pinned beads (protected), open/in-progress beads, and ephemeral beads.
 
+Also skips closed beads whose ID appears in the description, notes, or
+comments of any open / in-progress bead. This protects ADR / decision /
+verification trails that downstream beads still cite. Use
+--ignore-references to override (e.g., when bulk-decommissioning a
+retired label across the rig).
+
 To delete closed ephemeral beads (wisps, transient molecules) use
 `bd purge` instead.
+
+--retain-ids retires every id the sweep deletes: a permanent tombstone (the id
+and its closed_at) is written in the same transaction, and from then on a
+create naming that id is refused (code idempotency_expired) and an import
+skips it. Use it when ids are idempotency keys that must never run twice.
+Tombstones are permanent.
+
+Without --retain-ids, closed beads whose type the workspace's types.retained
+setting names are skipped and reported (retention_required under --json):
+their ids are idempotency keys, so only a retaining sweep may delete them.
 
 For full Dolt storage reclaim after deleting many rows, follow with `bd flatten`
 so history can be collapsed and old chunks can be garbage-collected.
@@ -42,6 +58,8 @@ bd prune [flags]
 ```
       --dry-run             Preview what would be pruned with stats
   -f, --force               Actually prune (without this, shows preview)
-      --older-than string   Only prune beads closed more than N ago (e.g., 30d, 2w, 60)
+      --ignore-references   Delete closed beads even when referenced by open beads (use with care; see --help for details)
+      --older-than string   Only prune beads closed more than N ago (e.g., 30d, 2w, 60, 36h)
       --pattern string      Only prune beads matching ID glob pattern (e.g., 'gm-old-*')
+      --retain-ids          Retire every pruned id with a permanent tombstone so it can never be created again (see --help)
 ```

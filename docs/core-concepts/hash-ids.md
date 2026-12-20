@@ -1,6 +1,6 @@
 ---
 title: Hash-based IDs
-description: Why beads uses collision-resistant hash IDs like bd-a1b2 so agents and branches never clash
+description: Why beads uses collision-resistant hash IDs like bd-a1b2 to reduce conflicts across agents and branches
 ---
 
 Understanding beads' collision-resistant ID system.
@@ -35,7 +35,7 @@ bd-a3f8e9.1  # Hierarchical (child of bd-a3f8e9)
 ```
 
 **Properties:**
-- Globally unique (content-based hash)
+- Checked for uniqueness in the local database
 - No coordination needed between creators
 - Merge-friendly across branches
 - Predictable length (configurable)
@@ -44,15 +44,14 @@ bd-a3f8e9.1  # Hierarchical (child of bd-a3f8e9)
 
 IDs are generated from:
 - Issue title
+- Description and creator
 - Creation timestamp
-- Random salt
+- A number that changes on each retry
 
 ```bash
 # Create issue - ID assigned automatically
 bd create "Fix authentication bug"
 # Returns: bd-7x2f
-
-# The ID is deterministic for same content+timestamp
 ```
 
 ## Hierarchical IDs
@@ -80,85 +79,82 @@ Benefits:
 Configure ID prefix and length:
 
 ```bash
-# Set prefix (default: bd)
-bd config set id.prefix myproject
+# Choose the prefix when initializing a new project
+bd init --prefix myproject
 
-# Set hash length (default: 4)
-bd config set id.hash_length 6
+# Set a minimum hash length (default: 3)
+bd config set min_hash_length 6
 
-# New issues use new format
 bd create "Test"
-# Returns: myproject-a1b2c3
+# Returns: myproject-y8tzwa
 ```
+
+For an existing project, see [Prefix Rename](/reference/advanced#prefix-rename).
 
 ## Collision Handling
 
-While rare, collisions are handled automatically:
-
-1. On import, if hash collision detected
-2. Beads appends disambiguator
-3. Both issues preserved
-
-```bash
-# Check for collisions
-bd info --schema --json | jq '.collision_count'
-```
+If a generated ID is already taken, Beads retries with a different hash
+and can [increase the length](/core-concepts/adaptive-ids#collision-resolution).
+When importing issues, an existing ID identifies the same issue.
 
 ## Working with IDs
 
 ```bash
 # Partial ID matching
 bd show a1b2     # Finds bd-a1b2...
-bd show auth     # Fuzzy match by title
+bd search auth   # Search by text
 
 # Full ID required for ambiguous cases
 bd show bd-a1b2c3d4
 
 # List with full IDs
-bd list --full-ids
+bd list
 ```
 
-### `bd comment` requires the full id
+### `bd comment` and `bd delete` require the full id
 
-Every command above resolves an abbreviation the same way — but `bd comment
-<id> "text"` (and its `bd comments add` twin) is the one deliberate exception:
-it accepts only a full, exact id, never an abbreviation. This is a policy
-trade for an agent fleet, not an oversight: an abbreviation that happens to be
-a leading-prefix match for the wrong issue would silently write the comment
-there instead of erroring, and a comment write has no confirmation step to
-catch it before the message lands on the wrong issue. Reads and every other
-mutation (`show`, `close`, `update`, …) keep accepting abbreviations as
-documented above.
+Every command above resolves an abbreviation the same way, with two deliberate
+exceptions: `bd comment <id> "text"` (and its `bd comments add` twin) and
+`bd delete` accept only a full, exact id, never an abbreviation. This is a
+policy trade for an agent fleet, not an oversight: an abbreviation that happens
+to be a leading-prefix match for the wrong issue would land the write there
+instead of erroring. A comment write has no confirmation step to catch it, and
+a deletion cannot be undone.
+
+For `bd delete` the wrong match is easy to reach by accident. The id of an
+issue that is already gone is still the start of other ids — its child's
+(`bd-a3f8e9.1` after `bd-a3f8e9` is deleted), or a longer hash that happens to
+begin with it — so retrying a delete or re-running a `--from-file` list would
+otherwise reach an issue nobody named. The refusal says delete needs the full
+id and names the ids the input matches.
+
+Reads and every other mutation (`show`, `close`, `update`, …) keep accepting
+abbreviations as documented above.
 
 ```bash
 bd show a1b2              # OK — abbreviation resolves for reads
 bd close a1b2              # OK — abbreviation resolves for other writes
 bd comment a1b2 "text"     # refused — comment writes require the full id
 bd comment bd-a1b2c3d4 "text"   # OK — use the full id from `bd show`
+bd delete a1b2             # refused — deletes require the full id
+bd delete bd-a1b2c3d4      # OK — previews the deletion; add --force to delete
 ```
 
-A reserved word (`list`, `add`, `rm`, `delete`) as the id positional is
-refused the same way, for a related reason: `bd comment list "text"` almost
-always means the caller confused the singular shorthand with the plural `bd
-comments list`/`bd comments add <id> "text"`, not that an issue is literally
-named `list`.
+A reserved word (`list`, `add`, `rm`, `delete`) as `bd comment`'s id
+positional is refused the same way, for a related reason: `bd comment list
+"text"` almost always means the caller confused the singular shorthand with the
+plural `bd comments list`/`bd comments add <id> "text"`, not that an issue is
+literally named `list`.
 
 ## Migration from Sequential IDs
 
-If migrating from a system with sequential IDs:
-
-```bash
-# Bootstrap from a JSONL export (preserves original IDs in metadata)
-bd init --from-jsonl old-issues.jsonl
-
-# View original ID
-bd show bd-new --json | jq '.original_id'
-```
+To use hash IDs for new issues without changing existing sequential IDs,
+run `bd config set issue_id_mode hash`. See [ID modes](/reference/configuration#sequential-counter-ids).
 
 ## Best Practices
 
 1. **Use short references** - `bd-a1b2` is usually unique enough, except on
-   `bd comment` writes, which require the full id (see
+   `bd comment` writes and `bd delete`, which require the full id (see
    [Working with IDs](#working-with-ids) above)
 2. **Use `--json` for scripts** - Parse full ID programmatically
 3. **Reference by hash in commits** - `Fixed bd-a1b2` in commit messages

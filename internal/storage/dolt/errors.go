@@ -10,8 +10,10 @@ import (
 
 	mysql "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dberrors"
+	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
 
 // Sentinel errors for the dolt storage layer.
@@ -30,11 +32,20 @@ var (
 	// ErrExec indicates a database exec (INSERT/UPDATE/DELETE) failure.
 	ErrExec = errors.New("exec error")
 
-	// ErrDanglingReference indicates that the pre-push integrity check detected
-	// missing chunks in the local Dolt noms store. The push was aborted to
+	// ErrDanglingReference indicates that the pre-push integrity check (dolt
+	// fsck) reported a finding in the local Dolt noms store: corrupt chunks,
+	// commit errors or a corrupted chunk journal. The push was aborted to
 	// prevent propagating the corruption to the remote. Run bd dolt verify
 	// to diagnose and recover.
 	ErrDanglingReference = errors.New("dangling chunk reference")
+
+	// ErrFSCKFailed indicates that the pre-push integrity check (dolt fsck)
+	// failed without reporting a finding, a timeout or an interruption: for
+	// example dolt could not start, printed only a warning, or was killed. The
+	// push was aborted without a verdict on chunk integrity — the store is not
+	// necessarily corrupt; running `dolt fsck` in the database directory shows
+	// its full report.
+	ErrFSCKFailed = errors.New("pre-push integrity check failed")
 
 	// ErrFSCKTimeout indicates that the pre-push integrity check (dolt fsck) did
 	// not complete within the configured timeout. The push was aborted without
@@ -55,15 +66,6 @@ var (
 // (timeouts, connection failures, corrupt data).
 func isTableNotExistError(err error) bool {
 	return dberrors.IsTableNotExist(err)
-}
-
-// isBranchTrackingError returns true if the error indicates that DOLT_PULL
-// failed because upstream branch tracking is not configured. This happens
-// when a remote was added via DOLT_REMOTE('add') or bd dolt remote add
-// rather than via dolt clone / bd bootstrap, leaving repo_state.json with
-// an empty "branches" map (GH#3144).
-func isBranchTrackingError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "did not specify a branch")
 }
 
 // isSerializationError returns true if the error is a Dolt/MySQL serialization
@@ -164,7 +166,7 @@ func wrapExecError(op string, err error) error {
 // for testability.
 func databaseNotFoundError(cfg *Config) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "database %q not found on Dolt server at %s:%d\n\n", cfg.Database, cfg.ServerHost, cfg.ServerPort)
+	fmt.Fprintf(&b, "database %q not found on Dolt server at %s\n\n", cfg.Database, remedy.PrintedValue(doltutil.ServerAddr(cfg.ServerHost, cfg.ServerPort)))
 
 	// Check if backup files exist — strong signal this is a branch-switch or
 	// fresh-clone scenario rather than a server misconfiguration (GH#2327).
@@ -187,7 +189,7 @@ func databaseNotFoundError(cfg *Config) error {
 	b.WriteString("  bd dolt status             # Show which data directory the server is using")
 
 	if cfg.SyncRemote != "" {
-		fmt.Fprintf(&b, "\n\nTip: sync.remote is configured (%s).\nRun bd bootstrap to recover from the remote or confirm what bootstrap will do with --dry-run.", cfg.SyncRemote)
+		fmt.Fprintf(&b, "\n\nTip: sync.remote is configured (%s).\nRun bd bootstrap to recover from the remote or confirm what bootstrap will do with --dry-run.", remedy.PrintedValue(cfg.SyncRemote))
 	} else {
 		// be-5up5: no longer claims bootstrap is a safe first step "if this is an
 		// existing project" — bootstrap can silently create an empty database in
