@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -394,6 +395,52 @@ func TestSmartGateRouting(t *testing.T) {
 	})
 
 	_ = latest
+}
+
+func TestSmartGateRequiresMigrationConsentBeforeWarning(t *testing.T) {
+	resetConsentState(t)
+	t.Setenv(SmartGateEnv, "1")
+	t.Setenv(AllowRemoteMigrateEnv, "0")
+	db, mock, _ := sqlmock.New()
+	defer db.Close()
+	expectSmartFiringGate(mock, LastNonDeterministicMigration)
+	hashes := map[int]string{LastNonDeterministicMigration: "h1"}
+	expectSmartRemoteRead(mock, hashes, hashes)
+
+	originalStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stderr = writer
+	defer func() {
+		os.Stderr = originalStderr
+		_ = writer.Close()
+		_ = reader.Close()
+	}()
+
+	gateErr := CheckRemoteMigrateGate(context.Background(), db)
+	_ = writer.Close()
+	os.Stderr = originalStderr
+	warning, readErr := io.ReadAll(reader)
+	_ = reader.Close()
+	if readErr != nil {
+		t.Fatalf("read captured stderr: %v", readErr)
+	}
+
+	var consentErr *MigrateConsentError
+	if !errors.As(gateErr, &consentErr) {
+		t.Fatalf("safe first-mover without consent returned %v, want *MigrateConsentError", gateErr)
+	}
+	if strings.Contains(string(warning), "auto-applying") {
+		t.Fatalf("smart gate announced a migration before consent was granted: %q", warning)
+	}
+	if !strings.Contains(consentErr.UserMessage(), "bd migrate schema") {
+		t.Fatalf("consent refusal omitted its operator guidance: %s", consentErr.UserMessage())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
 }
 
 // fakeAdopter builds a *FastForwardAdopter from canned bool/error results and
