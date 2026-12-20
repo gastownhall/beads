@@ -97,7 +97,7 @@ root is the shared server's data directory.`,
 			return HandleErrorRespectJSON("%v", err)
 		}
 		if info != nil && info.External != nil {
-			return HandleErrorRespectJSON("'bd dolt secure-root' applies only to a Dolt server bd runs; this proxied-server workspace uses an external Dolt server at %s, whose accounts its operator manages", externalDoltEndpoint(*info.External))
+			return HandleErrorRespectJSON("'bd dolt secure-root' applies only to a Dolt server bd runs; this proxied-server workspace uses an external Dolt server, whose accounts its operator manages")
 		}
 		rootDir, err := resolveProxiedServerRootPath(beadsDir)
 		if err != nil {
