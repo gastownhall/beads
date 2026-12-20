@@ -1444,8 +1444,6 @@ func commentOutYamlKey(content, key string) (string, error) {
 	// value stayed live, so bd kept a setting the operator had asked it to
 	// forget. Unset is the other direction of the same round-trip property as
 	// set and get, and all three have to agree on the shape.
-	walk := newNestedKeyWalk(key)
-
 	var result []string
 	// blockIndent is the indentation of the key that opened a literal or folded
 	// block scalar, or -1 outside one. Everything indented past that key is the
@@ -1458,6 +1456,7 @@ func commentOutYamlKey(content, key string) (string, error) {
 	// newline, and the unset callers could not tell "nothing matched" from a
 	// write by comparing content.
 	lines := strings.Split(content, "\n")
+	walk := newNestedKeyWalk(key, yamlTopLevelIndent(lines))
 	// A flat key is a TOP-LEVEL key whose name contains the dots, so it only
 	// matches at the document's top-level indentation. Without this, a
 	// single-segment key such as `enabled` matched a nested `  enabled:` line
@@ -1603,7 +1602,8 @@ func yamlTopLevelIndent(lines []string) int {
 // so far, so a leaf is commented out only when it is nested under its OWN
 // parents rather than under some other section that happens to repeat a name.
 type nestedKeyWalk struct {
-	segments []string
+	segments  []string
+	topIndent int
 	// depth is how many segments have been matched, and indents holds the
 	// indentation each was matched at.
 	depth   int
@@ -1615,8 +1615,10 @@ type nestedKeyWalk struct {
 	opaque int
 }
 
-func newNestedKeyWalk(key string) *nestedKeyWalk {
-	return &nestedKeyWalk{segments: strings.Split(key, "."), opaque: -1}
+func newNestedKeyWalk(key string, topIndent int) *nestedKeyWalk {
+	// yaml.v3 accepts a document whose root mapping is indented as a whole.
+	// Use its first key line as the anchor instead of assuming column zero.
+	return &nestedKeyWalk{segments: strings.Split(key, "."), topIndent: topIndent, opaque: -1}
 }
 
 // step advances the walk by one mapping line and reports whether that line is
@@ -1651,7 +1653,9 @@ func (w *nestedKeyWalk) step(name string, indent int) bool {
 	//
 	// commented out `sync.sub.remote` and left the real `sync.remote` live,
 	// reporting success — the silent divergence this whole fix exists to end.
-	if w.depth < len(w.segments) && name == w.segments[w.depth] && (w.depth > 0 || indent == 0) {
+	if w.depth < len(w.segments) &&
+		name == w.segments[w.depth] &&
+		(w.depth > 0 || indent == w.topIndent) {
 		if w.depth == len(w.segments)-1 {
 			w.depth, w.indents = 0, nil
 			return true
