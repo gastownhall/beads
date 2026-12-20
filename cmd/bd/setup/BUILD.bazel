@@ -6,6 +6,7 @@ go_library(
         "agent_skill.go",
         "agents.go",
         "aider.go",
+        "antigravity.go",
         "claude.go",
         "codex.go",
         "constants.go",
@@ -38,6 +39,7 @@ go_test(
     srcs = [
         "agents_marker_test.go",
         "aider_test.go",
+        "antigravity_test.go",
         "claude_artifacts_golden_test.go",
         "claude_test.go",
         "codex_test.go",
