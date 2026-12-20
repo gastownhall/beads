@@ -228,6 +228,15 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.4.1-rc.3",
+		Date:    "2026-12-20",
+		Changes: []string{
+			"RC: third candidate for 1.4.1, a patch release on 1.4.0. No schema migration (schema v74, ignored schema v31): upgrading from 1.4.0, 1.4.1-rc.1 or 1.4.1-rc.2 is a binary swap. It changes only when bd sets the proxied-server root password (see CHANGE); the rc.2 notes below still apply otherwise. Gas City: the new 'bd dolt secure-root' command changes bd's help tree, so gc main and release/v1.6.0 need a bd inventory generated from rc.3 or later (gc v1.5.2/v1.5.3 do not compare it).",
+			"CHANGE: bd sets the root password of a proxied-server workspace's Dolt server (server root of its own) only on a server root it creates: 'bd init --proxied-server', or the first start on a root no server has run on yet (no privileges file, no database in its data directory). An existing workspace keeps its passwordless root across every start, open, adoption and 'bd migrate from-server-to-proxied-server': bd creates no root_password and does not edit the privileges file, so every older bd keeps working on it. The first command that shows notices (not --json or --quiet) prints a one-time notice for it, and each server start records a Note in the server log. 'bd dolt secure-root' opts an existing workspace in: it stops the workspace's server if it runs, creates <server root>/root_password, sets the password on every passwordless root account in the privileges file with the server stopped, and prints the way back; running it again changes nothing, and --json reports what it did. It refuses embedded, server and shared-server mode, an external Dolt server, and a proxied root that is the shared server's data directory. A workspace that already has the password (a new one, one secured with the command, or one rc.2 secured) keeps it; bd never takes it off by itself.",
+			"UPGRADE: on an existing proxied-server workspace, run 'bd dolt secure-root' only after every bd that uses it, including the bd Gas City runs it with (Gas City 1.5.2 or later), is 1.4.1 or later: after it, every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails there with Error 1045 (28000) (Access denied for user 'root'), and bd 1.3.x first fails with 'timeout waiting for proxy' while a 1.4.x proxy runs. Until then do nothing: the workspace keeps working with older bd. Way back from a secured workspace: stop Gas City if it runs it ('gc stop'); with this bd run 'bd dolt stop', move aside the privileges file the server's config names (<server root>/.doltcfg/privileges.db by default; it also holds every other SQL account and grant on that server) and delete <server root>/root_password; bd 1.4.1 then leaves the root passwordless until 'bd dolt secure-root' runs again. rc.2 testers: move to rc.3, since an rc.2 binary still sets the password on any existing proxied-server workspace it opens; a workspace rc.2 already secured stays secured and works with rc.3 unchanged.",
+		},
+	},
+	{
 		Version: "1.4.1-rc.2",
 		Date:    "2026-12-19",
 		Changes: []string{
