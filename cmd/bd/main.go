@@ -2685,7 +2685,7 @@ var rootCmd = &cobra.Command{
 				// Auto-export: write git-tracked JSONL for portability if enabled and due.
 				// Read-only commands must not perform post-run maintenance writes or emit
 				// sync guidance after machine-readable output.
-				if shouldRunPostCommandAutoExport(cmd) {
+				if shouldRunPostCommandAutoExport(cmd, args) {
 					if err := runPostRunAutoExport(rootCtx, commandAllowsEmptyAutoExport(cmd)); err != nil {
 						return HandleError("%v", err)
 					}
@@ -2830,11 +2830,12 @@ func writeMemDiagnostics(memProfileFlag string) {
 	}
 }
 
-func shouldRunPostCommandAutoExport(cmd *cobra.Command) bool {
+func shouldRunPostCommandAutoExport(cmd *cobra.Command, args []string) bool {
 	if cmd == nil {
 		return true
 	}
-	return !isReadOnlyCommand(cmd.Name())
+	// The in-memory config still holds the value from before the YAML write.
+	return !isReadOnlyCommand(cmd.Name()) && !configCommandDisables(cmd, args, "export.auto")
 }
 
 func shouldRunAutoImportJSONL(cmd *cobra.Command, s storage.DoltStorage, useReadOnly, globalFlag, serverMode bool) bool {
@@ -2860,16 +2861,20 @@ func shouldRunAutoImportJSONL(cmd *cobra.Command, s storage.DoltStorage, useRead
 // trigger the very auto-import it is meant to disable on its own invocation
 // when a stale .beads/issues.jsonl sits next to an empty database (GH#4304).
 func isDisablingImportAutoViaConfigCommand(cmd *cobra.Command, args []string) bool {
+	return configCommandDisables(cmd, args, "import.auto")
+}
+
+func configCommandDisables(cmd *cobra.Command, args []string, setting string) bool {
 	if cmd == nil || cmd.Parent() == nil || cmd.Parent().Name() != "config" {
 		return false
 	}
 	switch cmd.Name() {
 	case "set":
-		return len(args) >= 2 && args[0] == "import.auto" && isFalsyConfigValue(args[1])
+		return len(args) >= 2 && args[0] == setting && isFalsyConfigValue(args[1])
 	case "set-many":
 		for _, arg := range args {
 			key, value, ok := strings.Cut(arg, "=")
-			if ok && key == "import.auto" && isFalsyConfigValue(value) {
+			if ok && key == setting && isFalsyConfigValue(value) {
 				return true
 			}
 		}

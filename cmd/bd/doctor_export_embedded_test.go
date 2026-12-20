@@ -158,6 +158,9 @@ func TestEmbeddedDoctorExportCheckMissingFileWarns(t *testing.T) {
 	if out, err := bdRunWithFlockRetry(t, bd, dir, "config", "set", "export.auto", "false"); err != nil {
 		t.Fatalf("bd config set export.auto false failed: %v\n%s", err, out)
 	}
+	if _, err := os.Stat(jsonlPath); !os.IsNotExist(err) {
+		t.Fatalf("disabling auto-export must leave %s absent, stat error = %v", jsonlPath, err)
+	}
 	result, stdout = runDoctorExportCheck(t, bd, dir, true)
 	if result.Status != "not_applicable" {
 		t.Errorf("status = %q, want %q for a missing file with auto-export disabled:\n%s", result.Status, "not_applicable", stdout)

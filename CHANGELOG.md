@@ -1887,6 +1887,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **Auto-export repairs a `.beads/issues.jsonl` that was rewound or deleted
+  outside bd** ([#8585](https://github.com/gastownhall/beads/issues/8585)).
+  A `git stash`, `git checkout` or `git pull` could put an older export back
+  while the database was unchanged, and auto-export saw nothing to do and left
+  the stale file until the next write. The export state now records a SHA-256
+  of the file it wrote; when the file no longer matches (or is gone), the next
+  command that changes state skips the `export.interval` throttle and the
+  incremental patch and refreshes the issues from the store. Both embedded
+  and server mode keep existing memory lines and other records outside the
+  export scope. Auto-export never adds memories from the database. A mixed
+  file keeps its permission restrictions. Even with `export.git-add` enabled,
+  bd leaves the Git index alone for mixed files. If an in-scope issue exists
+  only in the file and bd cannot prove a deletion, bd warns and leaves the
+  file alone. For issues in the store, the store's copy
+  replaces any local edits. Disabling `export.auto` skips the refresh on
+  that command. If the saved state predates digests, bd keeps the usual
+  export interval. The next successful export records the digest and keeps
+  existing memory lines whether it patches the file or rewrites it in full.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
