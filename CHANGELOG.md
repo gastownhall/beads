@@ -1816,12 +1816,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bd leaves the Git index alone for mixed files. If an in-scope issue exists
   only in the file and bd cannot prove a deletion, bd warns and leaves the
   file alone. For issues in the store, the store's copy
-  replaces any local edits. A state file written by an earlier bd has no
-  digest. On upgrade, bd follows the usual export path and then
-  records the digest. In server mode that is the incremental patch, so the
-  upgrade cannot trip the shrink guard on a workspace whose JSONL holds a
-  memory line. A store with no incremental path writes one full export on that
-  run.
+  replaces any local edits. Disabling `export.auto` skips the refresh on
+  that command. If the saved state predates digests, bd keeps the usual
+  export interval. The next successful export records the digest and keeps
+  existing memory lines whether it patches the file or rewrites it in full.
 
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone

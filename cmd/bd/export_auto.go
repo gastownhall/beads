@@ -164,7 +164,11 @@ func maybeAutoExport(ctx context.Context, allowEmptyOverwrite bool) error {
 	// fires first, so without a shared verdict `bd delete <last issue>`
 	// wedges there before the orphan guard ever gets to prove anything
 	// (GH#5896).
-	preserveExisting := !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "")
+	//
+	// A full export must also preserve mixed records when the previous
+	// non-empty export predates digests and drift is still unknown.
+	hadRecords := state.LastDoltCommit != "" && (state.Issues > 0 || state.Memories > 0)
+	preserveExisting := !allowEmptyOverwrite && (fileDrifted || state.LastExportSHA256 != "" || hadRecords)
 	rec := &autoExportReconciliation{}
 	if !allowEmptyOverwrite {
 		rec, err = reconcileAutoExportJSONL(ctx, fullPath, state.LastDiffAnchor)
@@ -366,10 +370,9 @@ func exportFileSHA256(path string) (hash string, exists bool, err error) {
 //   - If LastExportSHA256 is absent on a non-empty state file (written before the
 //     digest existed, or after a failed hash of the written file), there is no
 //     recorded digest to compare, and a missing digest is not evidence of drift.
-//     Neither matches nor drifted is reported, so the run takes the normal
-//     throttled, incremental-capable path, which keeps records the full export's
-//     shrink guard would refuse to overwrite, and records the digest when it
-//     finishes. The rewound-file protection starts from that export.
+//     Neither matches nor drifted is reported. The usual throttle and
+//     incremental path still apply. A full fallback preserves out-of-scope
+//     records too. The next successful export records the digest.
 func exportFileMatchesState(path string, state *exportAutoState) (matches bool, drifted bool) {
 	if state == nil || state.LastDoltCommit == "" {
 		return false, false

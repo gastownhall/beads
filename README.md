@@ -183,6 +183,10 @@ viewers and interchange, not the source of truth or a backup. Back up and
 migrate between modes with `bd backup`; reclaim space with `bd prune` /
 `bd purge`.
 
+If you remove `.beads/issues.jsonl` while auto-export is enabled, the next
+eligible write can restore it. To keep the file absent, run
+`bd config set export.auto false`. This command skips the refresh itself.
+
 Full detail — connection flags, sockets, maintenance, backup, and migration —
 in the [Dolt backend guide](docs/architecture/dolt.md).
 

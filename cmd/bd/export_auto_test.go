@@ -193,11 +193,34 @@ func TestScrubGitHookEnv(t *testing.T) {
 }
 
 func TestShouldRunPostCommandAutoExportSkipsReadOnlyCommands(t *testing.T) {
-	if shouldRunPostCommandAutoExport(&cobra.Command{Use: "search"}) {
+	if shouldRunPostCommandAutoExport(&cobra.Command{Use: "search"}, nil) {
 		t.Fatal("search is read-only and must not trigger post-command auto-export")
 	}
-	if !shouldRunPostCommandAutoExport(&cobra.Command{Use: "create"}) {
+	if !shouldRunPostCommandAutoExport(&cobra.Command{Use: "create"}, nil) {
 		t.Fatal("write commands should still trigger post-command auto-export")
+	}
+}
+
+func TestShouldRunPostCommandAutoExportConfig(t *testing.T) {
+	cfg := &cobra.Command{Use: "config"}
+	set := &cobra.Command{Use: "set"}
+	many := &cobra.Command{Use: "set-many"}
+	cfg.AddCommand(set, many)
+
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		args []string
+		want bool
+	}{
+		{set, []string{"export.auto", "false"}, false},
+		{many, []string{"export.interval=1ms", "export.auto=0"}, false},
+		{set, []string{"export.auto", "true"}, true},
+		{set, []string{"export.interval", "30m"}, true},
+		{many, []string{"import.auto=false"}, true},
+	} {
+		if got := shouldRunPostCommandAutoExport(tc.cmd, tc.args); got != tc.want {
+			t.Errorf("config %s %v: auto-export = %t, want %t", tc.cmd.Name(), tc.args, got, tc.want)
+		}
 	}
 }
 
@@ -880,6 +903,47 @@ func TestMaybeAutoExportDriftedMixedFileAfterLastDeletion(t *testing.T) {
 				t.Fatalf("state did not track the remaining record: %+v", state)
 			}
 		})
+	}
+}
+
+func TestMaybeAutoExportLegacyStateWithoutDigestPreservesMixedFullExport(t *testing.T) {
+	isolateBeadsDirForTest(t)
+	fake := newWedgeHealTestStore(t, wedgeHealIssue("lg-1", "One"), wedgeHealIssue("lg-2", "Two"))
+	beadsDir, path := setupWedgeHealTest(t, fake)
+
+	// An older bd exported two issues, then a manual export added a memory.
+	// The next create reached the store but the shrink guard blocked the file.
+	writeWedgedExportState(t, beadsDir, "head-0", "head-0")
+	if state := loadExportAutoState(beadsDir); state.Issues != 2 || state.LastExportSHA256 != "" {
+		t.Fatalf("expected non-empty state without a digest, got %+v", state)
+	}
+	const memory = `{"_type":"memory","key":"keep-me","value":"private context"}`
+	original := `{"_type":"issue","id":"lg-1"}` + "\n" + `{"_type":"issue","id":"lg-2"}` + "\n" + memory
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.issues = append(fake.issues, wedgeHealIssue("lg-3", "Before upgrade"))
+
+	for _, next := range []struct{ head, id string }{{"head-1", "lg-4"}, {"head-2", "lg-5"}} {
+		fake.headCommit = next.head
+		fake.issues = append(fake.issues, wedgeHealIssue(next.id, "After upgrade"))
+		if err := maybeAutoExport(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		titles := loadIssueTitles(t, path)
+		for _, issue := range fake.issues {
+			if titles[issue.ID] != issue.Title {
+				t.Fatalf("%s: missing or stale issue %s in %v", next.head, issue.ID, titles)
+			}
+		}
+		if strings.Count(readFile(t, path), memory) != 1 {
+			t.Fatalf("%s: expected one unchanged memory", next.head)
+		}
+		state := loadExportAutoState(beadsDir)
+		match, _ := exportFileMatchesState(path, state)
+		if !match || state.LastDoltCommit != next.head || state.Issues != len(fake.issues) || state.Memories != 1 {
+			t.Fatalf("%s: state did not track the mixed export: %+v", next.head, state)
+		}
 	}
 }
 
