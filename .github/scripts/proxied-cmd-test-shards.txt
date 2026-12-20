@@ -183,6 +183,7 @@
 34 20 TestProxiedServerDelete
 34 20 TestProxiedServerLint
 34 20 TestProxiedServerPriority
+34 20 TestProxiedServerSecureRootRefusesOtherModes
 34 20 TestProxiedServerShow2B
 34 20 TestProxiedServerShowHead
 34 20 TestProxiedServerWispGC
@@ -199,7 +200,6 @@
 
 34 22 TestProxiedServerGateCreateInheritsRepoMetadata
 34 22 TestProxiedServerRecomputeBlocked
-34 22 TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations
 34 22 TestProxiedServerServeEdgeCounts
 34 22 TestProxiedServerTag
 34 22 TestProxiedServerUpdateB
@@ -284,6 +284,7 @@
 34 32 TestProxiedServerDatabaseFlagForeignProjectIdentity
 34 32 TestProxiedServerDepB
 34 32 TestProxiedServerDoltDropDatabase
+34 32 TestProxiedServerRootPasswordOptInOnAnOlderStore
 34 32 TestProxiedServerServeStreamsTheJournalItIsWriting
 34 32 TestProxiedServerServeSurvivesProxyIdleGap
 34 32 TestProxiedServerServeUpdateClaim

@@ -315,10 +315,17 @@ func TestMigrateDoltModeFrontDoorLeftoverRootPassword(t *testing.T) {
 	require.NoError(t, err, "forward migration: %s", out)
 	out, err = runBDExecWithBinary(t, bd, dir, env, "list", "--json")
 	require.NoError(t, err, "proxied list: %s", out)
+	// The migrated store existed before proxied-server mode, so it keeps its
+	// passwordless root until it opts in.
+	none, err := storedRootPasswordForTest(rootDir)
+	require.NoError(t, err)
+	require.Empty(t, none, "an existing store migrated to proxied-server mode keeps its passwordless root")
+	out, err = runBDExecWithBinary(t, bd, dir, env, "dolt", "secure-root")
+	require.NoError(t, err, "bd dolt secure-root: %s", out)
 	stopAll()
 	stored, err := storedRootPasswordForTest(rootDir)
 	require.NoError(t, err)
-	require.NotEmpty(t, stored, "precondition: proxied-server mode secured the server")
+	require.NotEmpty(t, stored, "precondition: bd dolt secure-root secured the server")
 
 	// Leave proxied-server mode by hand, without clearing the password.
 	cfg, err := configfile.Load(beadsDir)
