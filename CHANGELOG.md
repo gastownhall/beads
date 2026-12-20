@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1-rc.3] - 2026-12-20
+
+Third release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31), so
+upgrading from 1.4.0, 1.4.1-rc.1 or 1.4.1-rc.2 is a binary swap. It changes
+one thing from rc.2: bd now sets the root password of a proxied-server
+workspace's Dolt server only on a server it creates (a new workspace). An
+existing passwordless one keeps working with older bd, gets a one-time
+notice, and opts in with `bd dolt secure-root` once every bd that uses it,
+and Gas City if it runs it (1.5.2 or later), is 1.4.1 or later; see
+**Security** below. A workspace rc.2 already secured stays secured. An rc.2
+binary still secures an existing workspace when it opens one, so rc.2
+testers should move to rc.3. The [1.4.1-rc.2] notes otherwise still apply.
+
+**Gas City:** the new `bd dolt secure-root` command changes bd's help tree,
+so Gas City main and its `release/v1.6.0` branch need a bd inventory
+generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
+
+**Corrections to earlier notes** (these amend the [1.4.1-rc.2] section):
+
+- "Every older bd ... fails with `Error 1045 (28000)` ... once rc.2 has
+  opened it" still holds for every workspace an rc.2 binary opened, which
+  stays secured. From rc.3 on, bd sets the password only on a new workspace
+  or one opted in with `bd dolt secure-root`, and leaves an existing
+  workspace's passwordless root as it is.
+- bd 1.3.x and earlier cannot use a 1.4.x proxy, so on a secured workspace
+  they do not get Error 1045 while one runs: bd 1.3.x fails with
+  `timeout waiting for proxy`, and Error 1045 shows only once the server is
+  stopped.
+- After **Going back to an older bd**, opening the workspace with rc.3 or
+  later no longer sets a new password: the root stays passwordless until
+  `bd dolt secure-root` runs.
+
 ### Security
 
 - **bd sets the proxied-server root password only on new workspaces;
@@ -26,16 +59,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     shows notices (not with `--json` or `--quiet`) prints a one-time notice
     for the workspace that the root account has no password and how to set
     one, and each server start records a Note in the server log. A
-    privileges file bd cannot read leaves the root as it is. `bd doctor` is not supported in
-    proxied-server mode.
+    privileges file bd cannot read leaves the root as it is. `bd doctor` is
+    not supported in proxied-server mode.
   - **`bd dolt secure-root`** sets it on an existing workspace: it stops the
     workspace's server if it runs, creates the password in `root_password`,
     sets it on every passwordless root account in the privileges file with the
-    server stopped, and prints the way back. Running it again changes nothing,
-    and does not stop a running server;
-    `--json` reports what it did. It refuses embedded, server and
-    shared-server mode, a proxied workspace with an external Dolt server, and
-    one whose root is the shared server's data directory. Run it only once
+    server stopped, and prints the way back. On a workspace it secured,
+    running it again changes nothing and leaves the server running, except
+    that a moved or copied root has its `root_password` re-bound, and a
+    `root_password` or privileges file bd cannot use is refused (it stops a
+    running server first in those cases); `--json` reports what it did. It
+    refuses embedded, server and shared-server mode, a proxied workspace with
+    an external Dolt server, and one whose root is the shared server's data
+    directory. Run it only once
     every bd that uses the workspace, and Gas City if it runs it (1.5.2 or
     later), is 1.4.1 or later.
   - **A workspace that has the password keeps it**: one rc.2 secured, a new
