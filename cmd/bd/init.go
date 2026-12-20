@@ -639,6 +639,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		contributor, _ := cmd.Flags().GetBool("contributor")
 		team, _ := cmd.Flags().GetBool("team")
 		stealth, _ := cmd.Flags().GetBool("stealth")
+		setupExclude, _ := cmd.Flags().GetBool("setup-exclude")
 		skipHooks, _ := cmd.Flags().GetBool("skip-hooks")
 		skipAgents, _ := cmd.Flags().GetBool("skip-agents")
 		force, _ := cmd.Flags().GetBool("force")
@@ -1465,24 +1466,17 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			cwdAbs, _ := filepath.Abs(cwd)
 			beadsDirIsLocal := strings.HasPrefix(beadsDirAbs, filepath.Clean(cwdAbs)+string(filepath.Separator))
 			if beadsDirIsLocal && !keepHomeClean {
-				if stealth {
-					// Stealth mode: route Dolt-file ignore patterns into .git/info/exclude instead
-					// of a tracked .gitignore so collaborators never see beads-related changes.
-					if err := addProjectPatternsToGitExclude(cwd, doctor.ProjectGitignorePatterns, !quiet); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to update git exclude: %v\n", err)
-						// Non-fatal - continue anyway
-					}
-					// bd init --stealth is safe to re-run: clean up any beads section an earlier
-					// (non-stealth or pre-fix) run leaked into the tracked .gitignore.
-					if removed, err := removeBeadsProjectGitignoreSection(cwd); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to clean project .gitignore: %v\n", err)
-						// Non-fatal - continue anyway
-					} else if removed && !quiet {
-						fmt.Printf("  %s Removed leaked beads section from tracked .gitignore\n", ui.RenderPass("✓"))
-					}
-				} else if err := doctor.EnsureProjectGitignore(cwd); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to update project .gitignore: %v\n", err)
-					// Non-fatal - continue anyway
+				result := configureProjectGitignoreForInit(cwd, stealth, setupExclude, !quiet)
+				if result.excludeErr != nil {
+					fmt.Fprintf(os.Stderr, "Warning: failed to update git exclude: %v\n", result.excludeErr)
+				}
+				if result.cleanupErr != nil {
+					fmt.Fprintf(os.Stderr, "Warning: failed to clean project .gitignore: %v\n", result.cleanupErr)
+				} else if result.removed && !quiet {
+					fmt.Printf("  %s Removed leaked beads section from tracked .gitignore\n", ui.RenderPass("✓"))
+				}
+				if result.projectErr != nil {
+					fmt.Fprintf(os.Stderr, "Warning: failed to update project .gitignore: %v\n", result.projectErr)
 				}
 			}
 
@@ -2441,7 +2435,6 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// Dolt manages these files itself; external interference is never safe.
 
 		// Fork detection: offer to configure .git/info/exclude (GH#742)
-		setupExclude, _ := cmd.Flags().GetBool("setup-exclude")
 		if setupExclude {
 			// Manual flag - always configure
 			if err := setupForkExcludeAt(cwd, !quiet); err != nil {
