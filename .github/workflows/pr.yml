@@ -649,7 +649,7 @@ jobs:
 
       - name: Exercise test.sh prebuilt binary path
         shell: bash
-        run: go test '-tags=gms_pure_go' -count=1 -run '^TestTestScriptPrebuiltBinaryContract$' ./scripts
+        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestTestScriptPrebuiltBinaryContract|TestTestEnvIsolatesNativeProfileDirs)$' ./scripts
 
       - name: Exercise generated Git hook timeout process boundary
         shell: bash
