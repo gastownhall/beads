@@ -40,9 +40,9 @@ go_test(
         "doltserver_test.go",
         "existing_config_confinement_test.go",
         "external_dolt_server_test.go",
+        "rootpassword_already_secured_internal_test.go",
         "rootpassword_files_internal_test.go",
         "rootpassword_optin_internal_test.go",
-        "rootpassword_already_secured_internal_test.go",
         "rootpassword_test.go",
         "testmain_test.go",
         "testserver_test.go",
@@ -64,7 +64,42 @@ go_test(
         "@com_github_go_sql_driver_mysql//:mysql",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:android": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//internal/storage/privfile",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//internal/storage/privfile",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # --- begin go_srcs (managed by tools/bazel/go_srcs.py; run `make bazel-sync`) ---
