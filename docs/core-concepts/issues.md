@@ -31,6 +31,8 @@ bd show bd-42 --json
 
 For long threads, `bd show bd-42 --comments-tail 1` shows just the latest comment in text output. Use `--json --include-comments` for all comments in JSON.
 
+Text output renders description fields as Markdown. Shell and regex examples keep escaped punctuation visible, including the jq expression written as \\(.x) and the regex a\\.b.
+
 ## Issue Types
 
 | Type | Use Case |

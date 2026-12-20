@@ -38,6 +38,28 @@ func newShowFixtureStore(found ...string) showFixtureStore {
 	return s
 }
 
+func TestShowDescriptionPreservesEscapedShellPunctuation(t *testing.T) {
+	t.Setenv("BD_AGENT_MODE", "")
+	t.Setenv("CLAUDE_CODE", "")
+	t.Setenv("NO_COLOR", "1")
+	const issueID = "openclaw-escape1"
+	const description = "Run: jq -r \"\\(.x)\" f; sed \"s/a\\.b/c/\" f; grep \"\\w\\+\" f"
+	store := newShowFixtureStore(issueID)
+	store.found[issueID].Description = description
+	useShowFixture(t, store, false)
+	oldQuiet := quietFlag
+	t.Cleanup(func() { quietFlag = oldQuiet })
+	quietFlag = true // Keep randomized tips out of the description assertion.
+
+	stdout, stderr, err := runShowMode(t, "direct", issueID)
+	if err != nil {
+		t.Fatalf("bd show failed: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, description) {
+		t.Fatalf("bd show changed the stored description\nwant: %q\n got: %q", description, stdout)
+	}
+}
+
 func (s showFixtureStore) SearchIssues(_ context.Context, _ string, f types.IssueFilter) ([]*types.Issue, error) {
 	for _, id := range f.IDs {
 		if issue, ok := s.found[id]; ok {
@@ -62,7 +84,27 @@ func (s showFixtureStore) GetIssue(_ context.Context, id string) (*types.Issue, 
 	return s.showMissStubStore.GetIssue(context.Background(), id)
 }
 
+func (showFixtureStore) GetDependenciesWithMetadata(context.Context, string) ([]*types.IssueWithDependencyMetadata, error) {
+	return nil, nil
+}
+
 func (showFixtureStore) GetDependentsWithMetadata(context.Context, string) ([]*types.IssueWithDependencyMetadata, error) {
+	return nil, nil
+}
+
+func (showFixtureStore) CountDependencies(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
+func (showFixtureStore) CountDependents(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
+func (showFixtureStore) GetLabels(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (showFixtureStore) GetIssueComments(context.Context, string) ([]*types.Comment, error) {
 	return nil, nil
 }
 

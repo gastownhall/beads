@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode"
 
 	"charm.land/glamour/v2/styles"
 	"github.com/steveyegge/beads/internal/ui"
@@ -371,6 +372,112 @@ func TestRenderMarkdownKnownEmphasisTrades(t *testing.T) {
 				t.Fatalf("expected the backslash consumed as before, got %q", out)
 			}
 		})
+	}
+}
+
+func TestRenderMarkdownPreservesEscapedShellAndRegexPunctuation(t *testing.T) {
+	colorEnv := map[string]string{
+		"NO_COLOR": "", "TERM": "xterm-256color", "CLICOLOR_FORCE": "1",
+		"FORCE_HYPERLINK": "", "BD_AGENT_MODE": "", "CLAUDE_CODE": "",
+	}
+	noColorEnv := map[string]string{
+		"NO_COLOR": "1", "TERM": "dumb", "CLICOLOR_FORCE": "",
+		"FORCE_HYPERLINK": "", "BD_AGENT_MODE": "", "CLAUDE_CODE": "",
+	}
+	tick := string(rune(96))
+	cases := []struct {
+		name    string
+		input   string
+		want    []string
+		notWant []string
+	}{
+		{
+			name:  "issue shell and regex example",
+			input: "Run: jq -r \"\\(.x)\" f; sed \"s/a\\.b/c/\" f; grep \"\\w\\+\" f",
+			want:  []string{"\\(.x)", "a\\.b", "\\w\\+"},
+		},
+		{name: "one slash run", input: "slashes" + strings.Repeat("\\", 1) + ". token", want: []string{"\\."}},
+		{name: "two slash run", input: "slashes" + strings.Repeat("\\", 2) + ". token", want: []string{"\\\\."}},
+		{name: "three slash run", input: "slashes" + strings.Repeat("\\", 3) + ". token", want: []string{"\\\\\\."}},
+		{name: "four slash run", input: "slashes" + strings.Repeat("\\", 4) + ". token", want: []string{"\\\\\\\\."}},
+		{name: "slash runs before letters", input: "word" + strings.Repeat("\\", 4) + "w", want: []string{"word" + strings.Repeat("\\", 4) + "w"}},
+		{name: "trailing slash run", input: "trailing" + strings.Repeat("\\", 4), want: []string{"trailing" + strings.Repeat("\\", 4)}},
+		{name: "escaped heading marker stays literal", input: "\\# heading", want: []string{"\\# heading"}},
+		{name: "escaped list marker stays literal", input: "\\- item", want: []string{"\\- item"}},
+		{name: "escaped quote marker stays literal", input: "\\> quote", want: []string{"\\> quote"}},
+		{name: "entity punctuation cannot collide with restore sentinels", input: "&#xA1; \\.", want: []string{"¡ \\."}},
+		{name: "escaped link markers stay literal", input: "\\[text\\](url)", want: []string{"\\[text\\](url)"}},
+		{name: "escaped destination punctuation keeps Markdown URL semantics", input: "[doc](a\\.md)", want: []string{"doc", "a.md"}, notWant: []string{"a%5C.md"}},
+		{name: "escaped destination slash keeps path separator", input: "[doc](a\\/b)", want: []string{"a/b"}, notWant: []string{"a%2Fb"}},
+		{name: "even destination slash run keeps one Markdown URL slash", input: "[doc](a\\\\.md)", want: []string{"a%5C.md"}},
+		{name: "escaped punctuation keeps adjacent emphasis classification", input: "\\!_word_", want: []string{"\\!"}, notWant: []string{"_word_"}},
+		{name: "escaped punctuation keeps authored emphasis delimiters literal", input: "*a\\!*b", want: []string{"*a\\!*b"}},
+		{name: "inline code keeps escapes", input: tick + "a\\.b" + tick, want: []string{"a\\.b"}},
+		{name: "fenced code keeps escapes", input: tick + tick + tick + "sh\nprintf 'x\\.y'\n" + tick + tick + tick, want: []string{"x\\.y"}},
+	}
+	for _, mode := range []struct {
+		name string
+		env  map[string]string
+	}{{"color", colorEnv}, {"nocolor", noColorEnv}} {
+		t.Run(mode.name, func(t *testing.T) {
+			withMarkdownEnv(t, mode.env)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					out := stripSGR(RenderMarkdown(tc.input))
+					for _, want := range tc.want {
+						if !strings.Contains(out, want) {
+							t.Errorf("expected %q in rendered output, got %q", want, out)
+						}
+					}
+					for _, unwanted := range tc.notWant {
+						if strings.Contains(out, unwanted) {
+							t.Errorf("did not expect %q in rendered output, got %q", unwanted, out)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNeutralizeEscapedPunctuationFallsBackWhenSentinelsAreExhausted(t *testing.T) {
+	var source strings.Builder
+	for candidate := rune(0x00a1); candidate <= unicode.MaxRune; candidate++ {
+		if unicode.IsPunct(candidate) || unicode.IsSymbol(candidate) {
+			source.WriteRune(candidate)
+		}
+	}
+	input := source.String() + "\\."
+	got, restore := neutralizeEscapedPunctuation(input)
+	if got != input {
+		t.Fatalf("expected unchanged input when no sentinel is available, got suffix %q", got[len(got)-8:])
+	}
+	if restore.backslash != 0 {
+		t.Fatalf("expected empty restore state on sentinel exhaustion, got %#v", restore)
+	}
+}
+
+func TestRenderMarkdownEscapedLinkDestinationKeepsHyperlinkSemantics(t *testing.T) {
+	withMarkdownEnv(t, map[string]string{
+		"NO_COLOR": "", "TERM": "xterm-256color", "CLICOLOR_FORCE": "1",
+		"FORCE_HYPERLINK": "1", "BD_AGENT_MODE": "", "CLAUDE_CODE": "",
+	})
+
+	out := RenderMarkdown("[doc](a\\.md)")
+	if !strings.Contains(out, "\x1b]8;") {
+		t.Fatalf("expected an OSC 8 hyperlink, got %q", out)
+	}
+	if !strings.Contains(out, "a.md") {
+		t.Fatalf("expected the resolved destination to retain Markdown URL semantics, got %q", out)
+	}
+	slashOutput := RenderMarkdown("[doc](a\\/b)")
+	if !strings.Contains(slashOutput, "/a/b") {
+		t.Fatalf("expected the resolved path separator to remain a slash, got %q", slashOutput)
+	}
+	for _, wrong := range []string{"a%5C.md", "a\\.md"} {
+		if strings.Contains(out, wrong) {
+			t.Errorf("did not expect %q in rendered hyperlink, got %q", wrong, out)
+		}
 	}
 }
 

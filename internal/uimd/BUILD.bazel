@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//internal/ui",
         "@com_github_charmbracelet_x_ansi//:ansi",
+        "@com_github_yuin_goldmark//util",
         "@land_charm_glamour_v2//:glamour",
         "@land_charm_glamour_v2//styles",
         "@org_golang_x_term//:term",
