@@ -59,8 +59,8 @@ generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
     shows notices (not with `--json` or `--quiet`) prints a one-time notice
     for the workspace that the root account has no password and how to set
     one, and each server start records a Note in the server log. A
-    privileges file bd cannot read leaves the root as it is. `bd doctor` is not supported in
-    proxied-server mode.
+    privileges file bd cannot read leaves the root as it is. `bd doctor` is
+    not supported in proxied-server mode.
   - **`bd dolt secure-root`** sets it on an existing workspace: it stops the
     workspace's server if it runs, creates the password in `root_password`,
     sets it on every passwordless root account in the privileges file with the
@@ -68,9 +68,10 @@ generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
     running it again changes nothing and leaves the server running, except
     that a moved or copied root has its `root_password` re-bound, and a
     `root_password` or privileges file bd cannot use is refused (it stops a
-    running server first in those cases); `--json` reports what it did. It refuses embedded, server and
-    shared-server mode, a proxied workspace with an external Dolt server, and
-    one whose root is the shared server's data directory. Run it only once
+    running server first in those cases); `--json` reports what it did. It
+    refuses embedded, server and shared-server mode, a proxied workspace with
+    an external Dolt server, and one whose root is the shared server's data
+    directory. Run it only once
     every bd that uses the workspace, and Gas City if it runs it (1.5.2 or
     later), is 1.4.1 or later.
   - **A workspace that has the password keeps it**: one rc.2 secured, a new
