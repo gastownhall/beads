@@ -28,14 +28,16 @@ generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
 **Corrections to earlier notes** (these amend the [1.4.1-rc.2] section):
 
 - "Every older bd ... fails with `Error 1045 (28000)` ... once rc.2 has
-  opened it" now holds only for a new workspace or one opted in with
-  `bd dolt secure-root`. bd 1.4.1 leaves an existing workspace's
-  passwordless root as it is.
-- bd 1.3.x does not get Error 1045 while a 1.4.x proxy runs: it fails with
-  `timeout waiting for proxy`, since it cannot use any 1.4.x proxy, and
-  shows Error 1045 only once the server is stopped.
-- After **Going back to an older bd**, opening the workspace with 1.4.1 no
-  longer sets a new password: the root stays passwordless until
+  opened it" still holds for every workspace an rc.2 binary opened, which
+  stays secured. From rc.3 on, bd sets the password only on a new workspace
+  or one opted in with `bd dolt secure-root`, and leaves an existing
+  workspace's passwordless root as it is.
+- bd 1.3.x and earlier cannot use a 1.4.x proxy, so on a secured workspace
+  they do not get Error 1045 while one runs: bd 1.3.x fails with
+  `timeout waiting for proxy`, and Error 1045 shows only once the server is
+  stopped.
+- After **Going back to an older bd**, opening the workspace with rc.3 or
+  later no longer sets a new password: the root stays passwordless until
   `bd dolt secure-root` runs.
 
 ### Security
@@ -62,9 +64,11 @@ generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
   - **`bd dolt secure-root`** sets it on an existing workspace: it stops the
     workspace's server if it runs, creates the password in `root_password`,
     sets it on every passwordless root account in the privileges file with the
-    server stopped, and prints the way back. Running it again changes nothing,
-    and does not stop a running server;
-    `--json` reports what it did. It refuses embedded, server and
+    server stopped, and prints the way back. On a workspace it secured,
+    running it again changes nothing and leaves the server running, except
+    that a moved or copied root has its `root_password` re-bound, and a
+    `root_password` or privileges file bd cannot use is refused (it stops a
+    running server first in those cases); `--json` reports what it did. It refuses embedded, server and
     shared-server mode, a proxied workspace with an external Dolt server, and
     one whose root is the shared server's data directory. Run it only once
     every bd that uses the workspace, and Gas City if it runs it (1.5.2 or
