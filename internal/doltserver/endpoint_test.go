@@ -454,6 +454,49 @@ func TestCheckEndpointTrustGatesTheServerPasswordSend(t *testing.T) {
 	}
 }
 
+func TestCheckEndpointTrustAcceptsMatchingPrivateGlobalDoltHost(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		value       string
+		wantTrusted bool
+	}{
+		{name: "host and port URL", value: "mysql://db.example.test:13306", wantTrusted: true},
+		{name: "bare host", value: "db.example.test", wantTrusted: true},
+		{name: "different host", value: "other.example.test", wantTrusted: false},
+		{name: "different URL port", value: "mysql://db.example.test:13307", wantTrusted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beadsDir := endpointTestEnv(t, nil)
+			writeEndpointMetadata(t, beadsDir, &configfile.Config{
+				DoltMode:       configfile.DoltModeServer,
+				DoltServerHost: "db.example.test",
+				DoltServerPort: 13306,
+			})
+			globalDir := filepath.Join(os.Getenv("HOME"), ".config", "bd")
+			if err := os.MkdirAll(globalDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(
+				filepath.Join(globalDir, "config.yaml"),
+				[]byte("dolt_server_host: "+tc.value+"\n"),
+				0o600,
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			var trustErr error
+			if err := config.WithBeadsDir(beadsDir, func() {
+				trustErr = CheckEndpointTrust(beadsDir, nil, "db.example.test", 13306, "")
+			}); err != nil {
+				t.Fatalf("load global config: %v", err)
+			}
+			if (trustErr == nil) != tc.wantTrusted {
+				t.Fatalf("CheckEndpointTrust error = %v, want trusted=%v", trustErr, tc.wantTrusted)
+			}
+		})
+	}
+}
+
 // TestCheckEndpointTrustRefusesDSNSmuggledHost pins the parser-differential
 // guard: a committed host the trust check would read as bd's own local server
 // while go-sql-driver's DSN grammar dials another host must be refused before
