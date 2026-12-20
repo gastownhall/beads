@@ -407,9 +407,9 @@ func TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy(t *testin
 // TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone: a
 // store whose root an older bd left passwordless (no root_password, a
 // database, a passwordless root in privileges.db) keeps it: an open that
-// adopts the running proxy sets no password through it, and an open after a
-// restart (a fresh proxy child) creates no root_password and leaves the
-// account as it is, so older bd keeps working.
+// adopts the running proxy creates no root_password and sets no password
+// through it, so older bd keeps working. (Fresh starts are covered by the
+// server package and the proxied integration tests.)
 func TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone(t *testing.T) {
 	testutil.RequireDoltBinary(t)
 	bin, err := exec.LookPath("dolt")
@@ -478,17 +478,6 @@ func TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone(t *testi
 	require.NoError(t, ping(""), "an adopting open must not set a password on an existing passwordless root")
 	assert.NoFileExists(t, server.RootPasswordPath(storeRootDir))
 	require.NoError(t, second.Close(ctx))
-
-	require.NoError(t, proxy.Shutdown(storeRootDir))
-	third := open()
-	t.Cleanup(func() { _ = third.Close(ctx) })
-	restarted, err := pidfile.Read(storeRootDir, server.PIDFileName)
-	require.NoError(t, err)
-	require.NotNil(t, restarted)
-	require.NotEqual(t, backend.Pid, restarted.Pid, "precondition: a fresh server after the restart")
-	backend = restarted
-	require.NoError(t, ping(""), "a restart must leave the existing passwordless root as it is")
-	assert.NoFileExists(t, server.RootPasswordPath(storeRootDir))
 	assert.NoFileExists(t, managedroot.SecuredMarkerPath(storeRootDir))
 }
 
