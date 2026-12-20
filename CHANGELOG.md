@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1-rc.3] - 2026-12-20
+
+Third release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31), so
+upgrading from 1.4.0, 1.4.1-rc.1 or 1.4.1-rc.2 is a binary swap. It changes
+one thing from rc.2: bd now sets the root password of a proxied-server
+workspace's Dolt server only on a server it creates (a new workspace). An
+existing passwordless one keeps working with older bd, gets a one-time
+notice, and opts in with `bd dolt secure-root` once every bd that uses it,
+and Gas City if it runs it (1.5.2 or later), is 1.4.1 or later; see
+**Security** below. A workspace rc.2 already secured stays secured. An rc.2
+binary still secures an existing workspace when it opens one, so rc.2
+testers should move to rc.3. The [1.4.1-rc.2] notes otherwise still apply.
+
+**Gas City:** the new `bd dolt secure-root` command changes bd's help tree,
+so Gas City main and its `release/v1.6.0` branch need a bd inventory
+generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
+
+**Corrections to earlier notes** (these amend the [1.4.1-rc.2] section):
+
+- "Every older bd ... fails with `Error 1045 (28000)` ... once rc.2 has
+  opened it" now holds only for a new workspace or one opted in with
+  `bd dolt secure-root`. bd 1.4.1 leaves an existing workspace's
+  passwordless root as it is.
+- bd 1.3.x does not get Error 1045 while a 1.4.x proxy runs: it fails with
+  `timeout waiting for proxy`, since it cannot use any 1.4.x proxy, and
+  shows Error 1045 only once the server is stopped.
+- After **Going back to an older bd**, opening the workspace with 1.4.1 no
+  longer sets a new password: the root stays passwordless until
+  `bd dolt secure-root` runs.
+
 ### Security
 
 - **bd sets the proxied-server root password only on new workspaces;
