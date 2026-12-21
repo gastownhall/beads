@@ -1029,16 +1029,23 @@ func samePath(a, b string) bool {
 // joined back on, so a directory still to be created is judged where it
 // will be. A component that exists but does not resolve (a dangling or
 // looping link, a directory it cannot search, a file used as a directory) is
-// an error: what lies past it cannot be known. One the system reaches as a
-// directory although EvalSymlinks cannot follow it (a Windows junction or
-// mount point) is resolved by the system (finalPath), or kept as written
-// when that fails.
+// an error: what lies past it cannot be known. On Windows the resolved
+// part then goes through the system's own resolution (finalPath), which
+// follows the junctions and mount points EvalSymlinks leaves as written or
+// fails on; one that cannot be resolved that way either is kept as written
+// for CheckKeptValue's identity check.
 func canonicalPath(p string) (string, error) {
 	d := filepath.Clean(p)
 	var tail []string
 	for {
 		r, err := filepath.EvalSymlinks(d)
 		if err == nil {
+			// EvalSymlinks leaves a Windows junction or mount point as
+			// written (Go does not treat one as a link); the system's
+			// own resolution follows it.
+			if fp, ferr := finalPath(r); ferr == nil {
+				r = fp
+			}
 			return filepath.Join(append([]string{r}, tail...)...), nil
 		}
 		if _, lerr := os.Lstat(d); !errors.Is(lerr, fs.ErrNotExist) {
