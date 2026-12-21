@@ -4932,11 +4932,15 @@ bd lint
     | By default, lints all open issues. Specify issue IDs to lint specific issues.
     |
     | Section requirements by type:
-    |   bug:      Steps to Reproduce, Acceptance Criteria
-    |   task:     Acceptance Criteria
-    |   feature:  Acceptance Criteria
-    |   epic:     Success Criteria (or Acceptance Criteria)
-    |   chore:    (none)
+    |   bug:        Steps to Reproduce, Acceptance Criteria
+    |   task:       Acceptance Criteria
+    |   feature:    Acceptance Criteria
+    |   story:      Acceptance Criteria
+    |   epic:       Success Criteria (or Acceptance Criteria)
+    |   spike:      Goal; Findings (when closed)
+    |   decision:   Decision, Rationale, Alternatives Considered (when closed)
+    |   chore:      (none)
+    |   milestone:  (none)
     |
     | Additional per-type sections can be required via config; they are ADDITIVE
     | to the built-ins above (built-in requirements are never relaxed):
