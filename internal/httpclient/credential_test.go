@@ -468,6 +468,32 @@ func TestFailedProactiveRefreshKeepsAStillValidToken(t *testing.T) {
 	}
 }
 
+// TestFailedProactiveRefreshIsThrottled: a failed re-resolve ahead of expiry
+// waits minReresolveInterval before the next one, like a successful one, so a
+// failing token command is not run on every request (once per id in a batch
+// dep list) while the held token is still valid.
+func TestFailedProactiveRefreshIsThrottled(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	advance := fakeClock(p)
+
+	helper.write("held", creds.ExpirySkew-2*time.Second)
+	if got := authorizeWith(t, p); got != "Bearer held" {
+		t.Fatalf("Authorization = %q, want the first token", got)
+	}
+	helper.fail()
+	advance(minReresolveInterval)
+	for i := 0; i < 5; i++ {
+		if got := authorizeWith(t, p); got != "Bearer held" {
+			t.Fatalf("request %d: Authorization = %q, want the held token", i, got)
+		}
+	}
+	if got := helper.runs(); got != 2 {
+		t.Fatalf("helper ran %d times, want 2: a failed proactive refresh must wait minReresolveInterval before the next", got)
+	}
+}
+
 // TestTokenCommandWithoutExpiryIsHeld: a helper that reports no expiry is not
 // re-run on a timer by a long-running command (the command cache's own default
 // window is not a lifetime the helper reported); a 401 is what re-runs it.
