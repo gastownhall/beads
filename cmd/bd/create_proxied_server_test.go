@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/validation"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -406,6 +409,312 @@ func TestGraphApplyNodeIssue_StatusTimestampsDoNotPredateCreatedAt(t *testing.T)
 			if stamped.Before(createdAt) {
 				t.Errorf("%s: status timestamp %v predates created_at %v (plan CreatedAt zero=%v)",
 					status, *stamped, createdAt, issue.CreatedAt.IsZero())
+			}
+		})
+	}
+}
+
+func TestRunCreateProxiedSingle_ValidatesPostCompletionSectionsByInitialStatus(t *testing.T) {
+	installDryrunProbe(t)
+	t.Chdir(t.TempDir())
+	config.ResetForTesting()
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	t.Cleanup(config.ResetForTesting)
+
+	tests := []struct {
+		name              string
+		validationMode    string
+		title             string
+		args              []string
+		wantErr           bool
+		wantStderrSubstrs []string
+		forbidStderr      []string
+	}{
+		{
+			name:  "decision omitted status with context only passes --validate",
+			title: "Pick cache open",
+			args:  []string{"--type", "decision", "--description", "## Context\nCompare stores", "--validate", "--dry-run"},
+		},
+		{
+			name:  "spike omitted status with goal only passes --validate",
+			title: "Benchmark cache open",
+			args:  []string{"--type", "spike", "--description", "## Goal\nBenchmark stores", "--validate", "--dry-run"},
+		},
+		{
+			name:              "decision explicit closed without outcomes fails --validate",
+			title:             "Pick cache closed incomplete",
+			args:              []string{"--type", "decision", "--status", "closed", "--description", "## Context\nCompare stores", "--validate", "--dry-run"},
+			wantErr:           true,
+			wantStderrSubstrs: []string{"## Decision", "## Rationale", "## Alternatives Considered"},
+			forbidStderr:      []string{"## Context"},
+		},
+		{
+			name:              "spike explicit closed without findings fails --validate",
+			title:             "Benchmark cache closed incomplete",
+			args:              []string{"--type", "spike", "--status", "closed", "--description", "## Goal\nBenchmark stores", "--validate", "--dry-run"},
+			wantErr:           true,
+			wantStderrSubstrs: []string{"## Findings"},
+			forbidStderr:      []string{"## Goal"},
+		},
+		{
+			name:              "decision explicit closed without outcomes warns under validation.on-create=warn",
+			validationMode:    "warn",
+			title:             "Pick cache closed warn",
+			args:              []string{"--type", "decision", "--status", "closed", "--description", "## Context\nCompare stores", "--dry-run"},
+			wantStderrSubstrs: []string{"## Decision", "## Rationale", "## Alternatives Considered"},
+			forbidStderr:      []string{"## Context"},
+		},
+		{
+			name:           "spike omitted status with goal only emits no warning under validation.on-create=warn",
+			validationMode: "warn",
+			title:          "Benchmark cache open warn",
+			args:           []string{"--type", "spike", "--description", "## Goal\nBenchmark stores", "--dry-run"},
+		},
+		{
+			name:  "decision explicit closed with complete outcomes passes --validate",
+			title: "Pick cache closed complete",
+			args: []string{
+				"--type", "decision",
+				"--status", "closed",
+				"--description", "## Context\nCompare stores\n## Decision\nRedis\n## Rationale\nLow latency\n## Alternatives Considered\nMemcached",
+				"--validate",
+				"--dry-run",
+			},
+		},
+		{
+			name:  "spike explicit closed with complete outcomes passes --validate",
+			title: "Benchmark cache closed complete",
+			args: []string{
+				"--type", "spike",
+				"--status", "closed",
+				"--description", "## Goal\nBenchmark stores\n## Findings\nRedis won",
+				"--validate",
+				"--dry-run",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mode := tt.validationMode
+			if mode == "" {
+				mode = "none"
+			}
+			config.Set("validation.on-create", mode)
+
+			cmd := newCreateFlagsCommand(t, tt.args...)
+			in, err := gatherCreateInput(cmd, []string{tt.title})
+			if err != nil {
+				t.Fatalf("gatherCreateInput: %v", err)
+			}
+
+			var runErr error
+			stderr := captureStderr(t, func() {
+				runErr = runCreateProxiedServer(cmd, context.Background(), in)
+			})
+			if (runErr != nil) != tt.wantErr {
+				t.Fatalf("runCreateProxiedServer err = %v, wantErr %v (stderr=%q)", runErr, tt.wantErr, stderr)
+			}
+			if len(tt.wantStderrSubstrs) == 0 && stderr != "" {
+				t.Errorf("unexpected stderr = %q, want empty", stderr)
+			}
+			for _, sub := range tt.wantStderrSubstrs {
+				if !strings.Contains(stderr, sub) {
+					t.Errorf("stderr = %q, missing %q", stderr, sub)
+				}
+			}
+			for _, sub := range tt.forbidStderr {
+				if strings.Contains(stderr, sub) {
+					t.Errorf("stderr = %q, unexpectedly mentioned %q", stderr, sub)
+				}
+			}
+			if !tt.wantErr && tt.validationMode != "warn" {
+				built := buildCreateIssueFromInput(in)
+				if lintErr := validation.LintIssue(built); lintErr != nil {
+					t.Errorf("accepted proxied issue failed subsequent LintIssue: %v", lintErr)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateDirectMode_ValidatesPostCompletionSectionsByInitialStatus(t *testing.T) {
+	saveAndRestoreGlobals(t)
+	ensureCleanGlobalState(t)
+
+	savedRootCtx, savedJSONOutput, savedActor, savedProxied := rootCtx, jsonOutput, actor, proxiedServerMode
+	t.Cleanup(func() {
+		rootCtx, jsonOutput, actor, proxiedServerMode = savedRootCtx, savedJSONOutput, savedActor, savedProxied
+		readonlyMode = false
+		config.ResetForTesting()
+	})
+
+	t.Chdir(t.TempDir())
+	config.ResetForTesting()
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	store = nil
+	proxiedServerMode = false
+	rootCtx = context.Background()
+	jsonOutput = false
+	readonlyMode = false
+	actor = "test-actor"
+
+	flagNames := []string{"type", "status", "description", "validate", "dry-run"}
+	resetFlags := func() {
+		for _, name := range flagNames {
+			f := createCmd.Flags().Lookup(name)
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		}
+	}
+	t.Cleanup(resetFlags)
+
+	tests := []struct {
+		name              string
+		validationMode    string
+		title             string
+		issueType         string
+		status            string
+		description       string
+		validateFlag      bool
+		wantErr           bool
+		wantStderrSubstrs []string
+		forbidStderr      []string
+	}{
+		{
+			name:         "decision omitted status with context only passes --validate",
+			title:        "Direct decision open",
+			issueType:    "decision",
+			description:  "## Context\nCompare stores",
+			validateFlag: true,
+		},
+		{
+			name:         "spike omitted status with goal only passes --validate",
+			title:        "Direct spike open",
+			issueType:    "spike",
+			description:  "## Goal\nBenchmark stores",
+			validateFlag: true,
+		},
+		{
+			name:              "decision explicit closed without outcomes fails --validate",
+			title:             "Direct decision closed incomplete",
+			issueType:         "decision",
+			status:            "closed",
+			description:       "## Context\nCompare stores",
+			validateFlag:      true,
+			wantErr:           true,
+			wantStderrSubstrs: []string{"## Decision", "## Rationale", "## Alternatives Considered"},
+			forbidStderr:      []string{"## Context"},
+		},
+		{
+			name:              "spike explicit closed without findings fails --validate",
+			title:             "Direct spike closed incomplete",
+			issueType:         "spike",
+			status:            "closed",
+			description:       "## Goal\nBenchmark stores",
+			validateFlag:      true,
+			wantErr:           true,
+			wantStderrSubstrs: []string{"## Findings"},
+			forbidStderr:      []string{"## Goal"},
+		},
+		{
+			name:              "decision explicit closed without outcomes warns under validation.on-create=warn",
+			validationMode:    "warn",
+			title:             "Direct decision closed warn",
+			issueType:         "decision",
+			status:            "closed",
+			description:       "## Context\nCompare stores",
+			wantStderrSubstrs: []string{"## Decision", "## Rationale", "## Alternatives Considered"},
+			forbidStderr:      []string{"## Context"},
+		},
+		{
+			name:           "spike omitted status with goal only emits no warning under validation.on-create=warn",
+			validationMode: "warn",
+			title:          "Direct spike open warn",
+			issueType:      "spike",
+			description:    "## Goal\nBenchmark stores",
+		},
+		{
+			name:         "decision explicit closed with complete outcomes passes --validate",
+			title:        "Direct decision closed complete",
+			issueType:    "decision",
+			status:       "closed",
+			description:  "## Context\nCompare stores\n## Decision\nRedis\n## Rationale\nLow latency\n## Alternatives Considered\nMemcached",
+			validateFlag: true,
+		},
+		{
+			name:         "spike explicit closed with complete outcomes passes --validate",
+			title:        "Direct spike closed complete",
+			issueType:    "spike",
+			status:       "closed",
+			description:  "## Goal\nBenchmark stores\n## Findings\nRedis won",
+			validateFlag: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetFlags()
+			mode := tt.validationMode
+			if mode == "" {
+				mode = "none"
+			}
+			config.Set("validation.on-create", mode)
+
+			if err := createCmd.Flags().Set("type", tt.issueType); err != nil {
+				t.Fatalf("set --type: %v", err)
+			}
+			if err := createCmd.Flags().Set("description", tt.description); err != nil {
+				t.Fatalf("set --description: %v", err)
+			}
+			if err := createCmd.Flags().Set("dry-run", "true"); err != nil {
+				t.Fatalf("set --dry-run: %v", err)
+			}
+			if tt.status != "" {
+				if err := createCmd.Flags().Set("status", tt.status); err != nil {
+					t.Fatalf("set --status: %v", err)
+				}
+			}
+			if tt.validateFlag {
+				if err := createCmd.Flags().Set("validate", "true"); err != nil {
+					t.Fatalf("set --validate: %v", err)
+				}
+			}
+
+			var runErr error
+			stderr := captureStderr(t, func() {
+				runErr = createCmd.RunE(createCmd, []string{tt.title})
+			})
+			if (runErr != nil) != tt.wantErr {
+				t.Fatalf("createCmd.RunE err = %v, wantErr %v (stderr=%q)", runErr, tt.wantErr, stderr)
+			}
+			if len(tt.wantStderrSubstrs) == 0 && stderr != "" {
+				t.Errorf("unexpected stderr = %q, want empty", stderr)
+			}
+			for _, sub := range tt.wantStderrSubstrs {
+				if !strings.Contains(stderr, sub) {
+					t.Errorf("stderr = %q, missing %q", stderr, sub)
+				}
+			}
+			for _, sub := range tt.forbidStderr {
+				if strings.Contains(stderr, sub) {
+					t.Errorf("stderr = %q, unexpectedly mentioned %q", stderr, sub)
+				}
+			}
+			if !tt.wantErr && tt.validationMode != "warn" {
+				built := buildCreateIssue(createIssueParams{
+					Title:         tt.title,
+					IssueType:     types.IssueType(tt.issueType).Normalize(),
+					Description:   tt.description,
+					InitialStatus: tt.status,
+				})
+				if lintErr := validation.LintIssue(built); lintErr != nil {
+					t.Errorf("accepted direct issue failed subsequent LintIssue: %v", lintErr)
+				}
 			}
 		})
 	}
