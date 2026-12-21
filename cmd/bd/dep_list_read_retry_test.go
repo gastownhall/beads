@@ -4,7 +4,8 @@ package main
 
 // A multi-id `bd dep list` on an http workspace (`bd connect`) behind a
 // rate-limiting gateway, through the real binary and bd serve: the read retry
-// gets the batch past a few 429s, and the listing is complete.
+// gets the batch past a few 429s, and once it gives up the batch stops at that
+// refusal instead of skipping every id.
 
 import (
 	"encoding/json"
@@ -132,12 +133,15 @@ func TestDepListOverHTTPBehindARateLimiter(t *testing.T) {
 			retryAfter string
 			wantOK     bool
 			// wantThrottled is how many 429s the gateway serves: each refusal
-			// the retry gets past.
+			// the retry gets past, or every attempt the retry makes (3) before
+			// it gives up, or one when Retry-After is past the retry's budget.
 			wantThrottled int
 		}{
 			{"no refusal", 0, "0", true, 0},
 			{"one 429 then served", 1, "0", true, 1},
 			{"two 429s then served", 2, "0", true, 2},
+			{"429 forever", -1, "0", false, 3},
+			{"429 forever, Retry-After past the budget", -1, "30", false, 1},
 		} {
 			t.Run(direction+"/"+tc.name, func(t *testing.T) {
 				gateway.arm(isDepRead, tc.refusals, tc.retryAfter)
