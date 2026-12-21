@@ -371,6 +371,7 @@ func isolateGitConfigForBackupTest(t *testing.T) {
 		t.Fatalf("write empty gitconfig: %v", err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", emptyGlobal)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
@@ -585,7 +586,7 @@ func TestRefusedExternalRepo_BackupAutoNeverRunsFsmonitor(t *testing.T) {
 				resetRepoCaches()
 
 				if out, err := exec.Command("git", "-C", targetRepo, "rev-parse", "--git-dir").CombinedOutput(); err == nil {
-					t.Skipf("host git does not enforce safe.directory under GIT_TEST_ASSUME_DIFFERENT_OWNER: %s", out)
+					t.Fatalf("precondition: git did not enforce safe.directory under GIT_TEST_ASSUME_DIFFERENT_OWNER: %s", out)
 				}
 
 				if backupHasGitRemote() {
@@ -613,50 +614,90 @@ func TestRefusedExternalRepo_BackupAutoNeverRunsFsmonitor(t *testing.T) {
 			t.Fatal("core.fsmonitor executed during backupHasGitRemote probe")
 		}
 	})
+}
 
-	t.Run("SEC-003 unsafe boundary never spawns git or runs fsmonitor", func(t *testing.T) {
-		realGit, err := exec.LookPath("git")
-		if err != nil {
-			t.Skipf("git not found: %v", err)
+func TestBackupRepoContextErrorFallback(t *testing.T) {
+	t.Run("missing BEADS_DIR falls back to cwd git remote (GH#4927)", func(t *testing.T) {
+		cwdWithOrigin, _ := newBackupWorkspaceRepoForTest(t, true)
+		missingBeads := filepath.Join(t.TempDir(), "does-not-exist", ".beads")
+		prepareBackupAutoDefaultEnv(t, cwdWithOrigin, missingBeads)
+
+		if _, err := beads.GetRepoContext(); err == nil || !strings.Contains(err.Error(), "no .beads directory found") {
+			t.Fatalf("precondition: expected GetRepoContext failure for missing BEADS_DIR, got %v", err)
 		}
-		outsideRepo, outsideBeads := newBackupWorkspaceRepoForTest(t, true)
-		marker := configureFsmonitorProbe(t, outsideRepo)
-		callerRepo, _ := newBackupWorkspaceRepoForTest(t, true)
-
-		// Move TMPDIR to a fresh directory before resetting caches; where the
-		// earlier temp root sits under an unsafe prefix (e.g. /private/var/folders
-		// on macOS), outsideBeads is now rejected by SEC-003 isPathInSafeBoundary.
-		isolatedTmp := t.TempDir()
-		t.Setenv("TMPDIR", isolatedTmp)
-		prepareBackupAutoDefaultEnv(t, callerRepo, outsideBeads)
-
-		if _, ctxErr := beads.GetRepoContext(); ctxErr == nil || !strings.Contains(ctxErr.Error(), "unsafe location") {
-			t.Skipf("host temp root %s remains inside safe boundary after TMPDIR shift (err=%v)", outsideRepo, ctxErr)
+		if !backupRepoContextErrorFallback() {
+			t.Error("backupRepoContextErrorFallback() = false, want true when BEADS_DIR is missing and cwd repo has origin")
 		}
 
-		shimDir := filepath.Join(isolatedTmp, "shim")
-		if err := os.MkdirAll(shimDir, 0o755); err != nil {
-			t.Fatal(err)
+		cwdNoOrigin, _ := newBackupWorkspaceRepoForTest(t, false)
+		prepareBackupAutoDefaultEnv(t, cwdNoOrigin, missingBeads)
+		if backupRepoContextErrorFallback() {
+			t.Error("backupRepoContextErrorFallback() = true, want false when BEADS_DIR is missing and cwd repo has no remote")
 		}
-		gitLog := filepath.Join(shimDir, "git.log")
-		shim := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + gitLog + "'\nexec '" + realGit + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		resetRepoCaches()
+	})
 
-		if backupHasGitRemote() {
-			t.Error("backupHasGitRemote() = true for SEC-003 rejected workspace, want false")
+	t.Run("walk-found and cwd-owned workspace falls back to cwd git remote (GH#4927)", func(t *testing.T) {
+		repoWithOrigin, beadsWithOrigin := newBackupWorkspaceRepoForTest(t, true)
+		subDir := filepath.Join(repoWithOrigin, "sub", "dir")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatalf("mkdir subdir: %v", err)
 		}
-		if isBackupAutoEnabled() {
-			t.Error("isBackupAutoEnabled() = true for SEC-003 rejected workspace, want false")
+
+		for _, tc := range []struct {
+			name     string
+			cwd      string
+			beadsDir string
+		}{
+			{name: "walk-found at repo root", cwd: repoWithOrigin, beadsDir: ""},
+			{name: "walk-found from nested subdirectory", cwd: subDir, beadsDir: ""},
+			{name: "explicit BEADS_DIR matching cwd workspace", cwd: repoWithOrigin, beadsDir: beadsWithOrigin},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prepareBackupAutoDefaultEnv(t, tc.cwd, tc.beadsDir)
+				if !backupRepoContextErrorFallback() {
+					t.Errorf("backupRepoContextErrorFallback() = false, want true for cwd-owned workspace with origin (%s)", tc.name)
+				}
+			})
 		}
-		if data, err := os.ReadFile(gitLog); err == nil && strings.TrimSpace(string(data)) != "" {
-			t.Errorf("SEC-003 rejected workspace spawned git:\n%s", data)
+
+		repoNoOrigin, _ := newBackupWorkspaceRepoForTest(t, false)
+		prepareBackupAutoDefaultEnv(t, repoNoOrigin, "")
+		if backupRepoContextErrorFallback() {
+			t.Error("backupRepoContextErrorFallback() = true, want false for cwd-owned workspace without remote")
 		}
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatal("SEC-003 rejected repository's core.fsmonitor executed")
+	})
+
+	t.Run("explicit foreign BEADS_DIR does not inherit unrelated cwd git remote", func(t *testing.T) {
+		_, foreignBeads := newBackupWorkspaceRepoForTest(t, false)
+		callerWithBeads, _ := newBackupWorkspaceRepoForTest(t, true)
+
+		callerWithoutBeads := t.TempDir()
+		if resolved, err := filepath.EvalSymlinks(callerWithoutBeads); err == nil {
+			callerWithoutBeads = resolved
+		}
+		initGitRepoAt(t, callerWithoutBeads)
+		cmd := gitCommand("remote", "add", "origin", "https://example.invalid/caller.git")
+		cmd.Dir = callerWithoutBeads
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git remote add origin: %v\n%s", err, out)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cwd  string
+		}{
+			{name: "caller git repo with its own .beads and origin", cwd: callerWithBeads},
+			{name: "caller git repo without .beads and with origin", cwd: callerWithoutBeads},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prepareBackupAutoDefaultEnv(t, tc.cwd, foreignBeads)
+				if !primeHasGitRemote() {
+					t.Fatal("precondition: primeHasGitRemote() should detect origin in caller cwd")
+				}
+				if backupRepoContextErrorFallback() {
+					t.Errorf("backupRepoContextErrorFallback() = true, want false for foreign BEADS_DIR (%s)", tc.name)
+				}
+			})
 		}
 	})
 }

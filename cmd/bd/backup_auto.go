@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 // isBackupAutoEnabled returns whether backup should run.
@@ -45,8 +46,9 @@ func isBackupAutoEnabled() bool {
 
 // backupHasGitRemote probes the workspace repository that holds the beads
 // store (-C target, else RepoContext.RepoRoot even when the process cwd is
-// outside git, GH#5742), falling back to primeHasGitRemote only when no
-// workspace RepoRoot is resolved.
+// outside git, GH#5742), falling back to primeHasGitRemote when no workspace
+// RepoRoot is resolved or when the caller's cwd owns a boundary-rejected
+// workspace (GH#4927).
 var backupHasGitRemote = func() bool {
 	if ws := primeWorkspaceDir(); ws != "" {
 		return dirHasGitRemote(ws)
@@ -55,10 +57,7 @@ var backupHasGitRemote = func() bool {
 	if err != nil {
 		var noRoot *beads.NoRepoRootError
 		if !errors.As(err, &noRoot) {
-			if beads.FindBeadsDir() != "" {
-				return false
-			}
-			return primeHasGitRemote()
+			return backupRepoContextErrorFallback()
 		}
 		rc, err = beads.GetRepoContextAllowingNoGit()
 		if err != nil {
@@ -69,6 +68,22 @@ var backupHasGitRemote = func() bool {
 		return primeHasGitRemote()
 	}
 	return dirHasGitRemote(rc.RepoRoot)
+}
+
+// backupRepoContextErrorFallback handles non-NoRepoRootError GetRepoContext
+// failures ("no .beads directory found" and SEC-003 unsafe-location paths).
+// Walk-found or cwd-owned workspaces keep the GH#4927 cwd probe so legitimate
+// workspaces under /usr/src, /opt, /var, /root, or /private keep auto-backup,
+// while an explicit foreign BEADS_DIR never keys off an unrelated cwd repo.
+func backupRepoContextErrorFallback() bool {
+	beadsDir := beads.FindBeadsDir()
+	if beadsDir == "" {
+		return primeHasGitRemote()
+	}
+	if cwd, err := os.Getwd(); err == nil && utils.PathsEqual(beads.FindBeadsDirFrom(cwd), beadsDir) {
+		return primeHasGitRemote()
+	}
+	return false
 }
 
 func dirHasGitRemote(dir string) bool {

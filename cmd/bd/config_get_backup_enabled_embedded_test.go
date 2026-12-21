@@ -100,7 +100,7 @@ func TestConfigGetBackupEnabled_WorkspaceGitRemoteOutsideGitCWD(t *testing.T) {
 		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 		resetRepoCaches()
 		if out, err := exec.Command("git", "-C", repoDir, "rev-parse", "--git-dir").CombinedOutput(); err == nil {
-			t.Skipf("host git does not enforce safe.directory under GIT_TEST_ASSUME_DIFFERENT_OWNER: %s", out)
+			t.Fatalf("precondition: git did not enforce safe.directory under GIT_TEST_ASSUME_DIFFERENT_OWNER: %s", out)
 		}
 
 		out := runGet(t, false)
