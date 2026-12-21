@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Settings in `.beads/http_target.json` can no longer weaken the http
-  backend's transport security.** The sidecar lives in the workspace, and a
+- **From 1.4.1: settings in `.beads/http_target.json` can no longer weaken
+  the http backend's transport security.** The sidecar lives in the workspace, and a
   repository can ship one. Behavior changes:
   - `"allow_plaintext"` in the sidecar is ignored, and `bd connect` no longer
     writes it. `bd connect --allow-plaintext` covers connect's own handshake
@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Embedders: `Target.AllowInsecureCredential` set in code still grants
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
+  (#8854; released in 1.4.1 as #8864)
 
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
