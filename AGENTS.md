@@ -8,8 +8,13 @@ using `bd` to track work in your own project, read the user docs instead:
 <!-- Contributor-only file. Do not run `bd setup` or `bd init` against this
 checkout: they would inject the end-user beads integration block here. -->
 
-Nested `AGENTS.md` files hold area-specific rules; the routing table at the
-end lists them. `CLAUDE.md` files are symlinks to their sibling `AGENTS.md`.
+The root `CLAUDE.md` and `GEMINI.md` import this guide. Nested `AGENTS.md`
+files hold area-specific rules listed in the routing table below. Each
+nested `CLAUDE.md` links to its sibling `AGENTS.md`.
+
+Project skills live in `.claude/skills/`. Codex and Gemini share them through
+`.agents/skills`. When using a skill from the shared agent-skills repository,
+read that repository's top-level house-rules.md alongside these project rules.
 
 ## How work flows here
 
@@ -230,7 +235,7 @@ opens `$EDITOR`; use `bd update <id> --title/--description/--design/--acceptance
 |---|---|
 | `cmd/bd/` (commands, output, proxied-server routes) | [cmd/bd/AGENTS.md](cmd/bd/AGENTS.md) |
 | `engdocs/` (contributor and internals docs) | [engdocs/AGENTS.md](engdocs/AGENTS.md) |
-| `docs/` (the published user docs) | `.claude/skills/beads-docs/SKILL.md` |
+| Root `README.md` or `docs/` (the published user docs) | `.claude/skills/beads-docs/SKILL.md` |
 | Any Go test | [engdocs/TESTING.md](engdocs/TESTING.md) |
 | Lint failures or `.golangci.yml` | [engdocs/LINTING.md](engdocs/LINTING.md) |
 | A new storage operation or issueops role | [engdocs/ADDING_AN_ISSUEOPS_ROLE.md](engdocs/ADDING_AN_ISSUEOPS_ROLE.md) |
@@ -238,6 +243,7 @@ opens `$EDITOR`; use `bd update <id> --title/--description/--design/--acceptance
 | Dolt concurrency, server vs embedded mode | [engdocs/design/dolt-concurrency.md](engdocs/design/dolt-concurrency.md) |
 | Errors returned to users | [engdocs/ERROR_HANDLING.md](engdocs/ERROR_HANDLING.md) |
 | The `bd serve` HTTP surface | [engdocs/SERVE_RUNBOOK.md](engdocs/SERVE_RUNBOOK.md) |
+| BDP, the Beads Protocol (bring-up, `third_party/bdp/` and its pin bumps) | [engdocs/design/bdp.md](engdocs/design/bdp.md) |
 | A new example under `examples/` | `examples/README.md` — give the example its own README and link it there |
 | Releases and version bumps | [RELEASING.md](RELEASING.md) |
 | Scope questions | [engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md) |

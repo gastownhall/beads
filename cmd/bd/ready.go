@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/audit"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
@@ -59,6 +60,14 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		// check written into each of them would be three untested copies; this
 		// is one call into the body the gatherer also uses.
 		if err := briefModeConflictFromFlags(cmd); err != nil {
+			return err
+		}
+		// --ttl too is decided here, above the dispatch and above the
+		// --gated/--mol/--explain branches, so no route or mode accepts it
+		// without a claim to apply it to. gatherReadyInput reads the
+		// validated value back for the claim on either route.
+		leaseTTL, err := leaseTTLFromFlags(cmd, "--claim", claimReady)
+		if err != nil {
 			return err
 		}
 
@@ -150,11 +159,14 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			// that feeds --json all share one transaction. The listing below
 			// is not on a role and still builds the filter, for the reasons
 			// issueops.Reader's doc comment gives.
+			if err := leaseTTLRemoteRefusal(activeStore, leaseTTL, "claim-next"); err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
 			claimer, err := activeStore.ReadyClaimer()
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
 			}
-			res, err := claimer.ClaimNext(ctx, claimNextRequest(in))
+			res, err := claimer.ClaimNext(withLeaseTTL(ctx, in.leaseTTL), claimNextRequest(in))
 			if err != nil {
 				// No handleMaxRowsError here, unlike the listing below: the
 				// request carries no cap, so ErrTooManyRows cannot come back.
@@ -175,7 +187,11 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			}); err != nil {
 				return HandleErrorRespectJSON("failed to commit: %v", err)
 			}
+			// The claim returns no pre-image, so the sidecar records the
+			// claimed post-state, not a transition (GH#6146).
+			audit.LogClaimed(claimed.ID, currentActor(), string(claimed.Status), claimed.Assignee)
 			SetLastTouchedID(claimed.ID)
+			warnLeaseTTLNotAppliedToReadyClaim(claimed.Issue, in.leaseTTL)
 			if jsonOutput {
 				return outputJSON([]*types.IssueWithCounts{claimed})
 			}
@@ -860,6 +876,7 @@ func init() {
 	readyCmd.Flags().StringSlice("exclude-type", nil, "Exclude issue types from results (comma-separated or repeatable, e.g., --exclude-type=convoy,epic)")
 	readyCmd.Flags().Bool("explain", false, "Show dependency-aware reasoning for why issues are ready or blocked")
 	readyCmd.Flags().Bool("claim", false, "Atomically claim the first ready issue matching the filters")
+	addLeaseTTLFlag(readyCmd, claimLeaseTTLUsage)
 	// Projection toggle, the same one `bd list --brief` sets. Refused with
 	// --claim, which returns one whole row by contract; see gatherReadyInput.
 	readyCmd.Flags().Bool("brief", false,
@@ -1019,7 +1036,7 @@ const (
 // assignee's is no reason for this listing to be empty. bd blocked applies the
 // label sets exactly as the listing does, but its --parent is one hop plus the
 // dotted ids under the parent where ready's is transitive, so under --parent an
-// empty answer proves nothing. A blocked child of a future-deferred parent,
+// empty answer proves nothing. A blocked child of a deferred parent,
 // which the listing leaves out, still counts: the issue alone cannot tell.
 func readyEmptyStateVerdict(f types.WorkFilter, blocked []*types.BlockedIssue, now time.Time) readyEmptyVerdict {
 	verdict := readyEmptyNoneBlocked

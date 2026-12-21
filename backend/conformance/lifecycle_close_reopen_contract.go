@@ -1220,6 +1220,140 @@ func RunLifecycleCloseAndReopenRequireActorAndIssueID(t *testing.T, ctx context.
 	}
 }
 
+// RunLifecycleEventActorMatchesTheRequest pins WHO the history of each
+// Lifecycle verb names: every event Create, Update, Close and Reopen records
+// is attributed to that request's Actor, and an empty Actor gets the same
+// answer from all four — ErrValidation, with nothing written.
+//
+// It lives with Close and Reopen, though it drives all four verbs, because
+// this fixture is the one every leg wires with a raw read of the events table
+// (QueryScalar) beside the whole role. ReopenRequest.Reason's doc names the
+// events as "the same place the Actor attribution for the reopen lives", and
+// no case read an actor off them for any of the four verbs.
+//
+// EACH VERB ACTS AS SOMEONE ELSE, so a body that stamped the creator, the
+// assignee or the row's created_by instead of the caller fails on the verb
+// that did it. Every event a verb adds must name its actor, not just one of
+// them: the label edit and the reopen's reason are separate events, and a
+// verb that attributed its main event and dropped the actor on a side event
+// would pass a weaker check.
+//
+// THE EMPTY ACTOR IS ASSERTED FOR ALL FOUR VERBS IN ONE PLACE. Update, Close
+// and Reopen's refusals are also pinned beside their other validation rules
+// (RunLifecycleUpdateRefusesUnknownIDsAndActorlessRequests,
+// RunLifecycleCloseAndReopenRequireActorAndIssueID); Create's is pinned
+// nowhere else. A whitespace-only actor is deliberately NOT asserted: the
+// store legs accept it verbatim and the served client refuses it, and which
+// answer is right has not been ruled.
+func RunLifecycleEventActorMatchesTheRequest(t *testing.T, ctx context.Context, fixture LifecycleCloseReopenFixture) {
+	t.Helper()
+
+	id := fixture.IssuePrefix + "-lcr-actor"
+	steps := []struct {
+		verb, actor string
+		run         func(actor string) error
+	}{
+		{"create", "lcr-creator", func(actor string) error {
+			_, err := fixture.Lifecycle.Create(ctx, publicops.CreateRequest{
+				Actor: actor, ForceIDPrefix: true,
+				Issue: &types.Issue{ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			})
+			return err
+		}},
+		{"update", "lcr-updater", func(actor string) error {
+			_, err := fixture.Lifecycle.Update(ctx, publicops.UpdateRequest{
+				Actor: actor, IssueID: id,
+				Patch: publicops.IssuePatch{
+					Title:  publicops.Field[string]{Set: true, Value: id + " renamed"},
+					Labels: publicops.LabelPatch{Add: []string{"lcr-actor-label"}},
+				},
+			})
+			return err
+		}},
+		{"close", "lcr-closer", func(actor string) error {
+			_, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: actor, IssueID: id, Reason: "done"})
+			return err
+		}},
+		{"reopen", "lcr-reopener", func(actor string) error {
+			_, err := fixture.Lifecycle.Reopen(ctx, publicops.ReopenRequest{Actor: actor, IssueID: id, Reason: "regressed"})
+			return err
+		}},
+	}
+	for _, step := range steps {
+		total := lifecycleCloseReopenEventsBy(t, ctx, fixture, id, nil)
+		mine := lifecycleCloseReopenEventsBy(t, ctx, fixture, id, &step.actor)
+		if err := step.run(step.actor); err != nil {
+			t.Fatalf("%s %s as %q: %v", step.verb, id, step.actor, err)
+		}
+		added := lifecycleCloseReopenEventsBy(t, ctx, fixture, id, nil) - total
+		attributed := lifecycleCloseReopenEventsBy(t, ctx, fixture, id, &step.actor) - mine
+		if added < 1 {
+			t.Errorf("%s of %s recorded no event: the events are where its attribution lives", step.verb, id)
+		}
+		if attributed != added {
+			t.Errorf("%s of %s recorded %d event(s), %d of them attributed to the request's actor %q: "+
+				"every entry a verb records names the caller that asked for it", step.verb, id, added, attributed, step.actor)
+		}
+	}
+
+	// The empty actor: one answer, on every leg and for every verb.
+	before := lifecycleCloseReopenReadRow(t, ctx, fixture, id)
+	events := newLifecycleCloseReopenEventCounter(t, ctx, fixture, id)
+	absent := fixture.IssuePrefix + "-lcr-actor-none"
+	for _, step := range []struct {
+		verb string
+		run  func() error
+	}{
+		{"create", func() error {
+			_, err := fixture.Lifecycle.Create(ctx, publicops.CreateRequest{ForceIDPrefix: true,
+				Issue: &types.Issue{ID: absent, Title: absent, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}})
+			return err
+		}},
+		{"update", func() error {
+			_, err := fixture.Lifecycle.Update(ctx, publicops.UpdateRequest{IssueID: id,
+				Patch: publicops.IssuePatch{Title: publicops.Field[string]{Set: true, Value: "unattributed"}}})
+			return err
+		}},
+		{"close", func() error {
+			_, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{IssueID: id})
+			return err
+		}},
+		{"reopen", func() error {
+			_, err := fixture.Lifecycle.Reopen(ctx, publicops.ReopenRequest{IssueID: id})
+			return err
+		}},
+	} {
+		if err := step.run(); !errors.Is(err, publicops.ErrValidation) {
+			t.Errorf("%s with an empty Actor: err = %v, want ErrValidation — an unattributed write is refused, "+
+				"the same way on every leg", step.verb, err)
+		}
+		events.assertNoneAdded(t, step.verb+" with an empty Actor")
+	}
+	lifecycleCloseReopenAssertRow(t, ctx, fixture, id, "after the actorless requests", before)
+	var stray int
+	if err := fixture.QueryScalar(ctx, "SELECT COUNT(*) FROM issues WHERE id = ?", []any{absent}, &stray); err != nil {
+		t.Fatalf("count rows at %s: %v", absent, err)
+	}
+	if stray != 0 {
+		t.Errorf("the refused actorless create left %d row(s) at %s, want none", stray, absent)
+	}
+}
+
+// lifecycleCloseReopenEventsBy counts id's events, all of them when actor is
+// nil and only those attributed to *actor otherwise.
+func lifecycleCloseReopenEventsBy(t *testing.T, ctx context.Context, fixture LifecycleCloseReopenFixture, id string, actor *string) int {
+	t.Helper()
+	query, args := "SELECT COUNT(*) FROM events WHERE issue_id = ?", []any{id}
+	if actor != nil {
+		query, args = query+" AND actor = ?", append(args, *actor)
+	}
+	var got int
+	if err := fixture.QueryScalar(ctx, query, args, &got); err != nil {
+		t.Fatalf("count events for %s: %v", id, err)
+	}
+	return got
+}
+
 // RunLifecycleReopenProvenanceLabelsHistory pins both halves of
 // ReopenRequest.Provenance (issueops/issueops.go:335-344): a spelled label is
 // what the recorded entry reads, and the field "NEVER changes WHETHER history
@@ -1837,10 +1971,17 @@ func (c *lifecycleCloseReopenEventCounter) assertNoneAdded(t *testing.T, label s
 // row and the event stream left untouched. Force is asserted as the bypass for
 // exactly the two guards it has always waived, and NOT for the template.
 //
-// The controls are load-bearing too: an unassigned issue and one held by the
-// closing actor under a different spelling both close unforced, so a guard
-// that refused every assigned row, or compared verbatim, fails here. A wisp
-// case proves the guard reads the plane the close writes. A pinned issue with
+// The assignee fence guards a LIVE claim only (OPS-1413, names are labels):
+// the held rows are in_progress, and an open row that merely names another
+// actor as its assignee — `bd create -a agent-x`, never claimed — closes
+// unforced for anyone. A hooked row is a live claim too: another actor is
+// refused, and its own holder closes it unforced.
+//
+// The controls are load-bearing too: an unassigned issue, a name-only issue, a
+// hooked issue held by the closing actor, and one held by the closing actor
+// under a different spelling all close unforced, so a guard that refused every
+// assigned row, or compared verbatim, fails here. A wisp case proves the guard
+// reads the plane the close writes. A pinned issue with
 // an open child reads the PIN's refusal, pinning the order (guards before
 // policy). And a forced close of a boolean-pinned issue leaves the pin set, so
 // the plain retry must stay the idempotent no-op (ga-ktn9pe.4.8) rather than
@@ -1852,6 +1993,9 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	statusPinned := fixture.IssuePrefix + "-lcg-status-pinned"
 	flagPinned := fixture.IssuePrefix + "-lcg-flag-pinned"
 	held := fixture.IssuePrefix + "-lcg-held"
+	hooked := fixture.IssuePrefix + "-lcg-hooked"
+	hookedOwn := fixture.IssuePrefix + "-lcg-hooked-own"
+	nameOnly := fixture.IssuePrefix + "-lcg-name-only"
 	respelled := fixture.IssuePrefix + "-lcg-respelled"
 	unassigned := fixture.IssuePrefix + "-lcg-unassigned"
 	pinnedParent := fixture.IssuePrefix + "-lcg-pinned-parent"
@@ -1871,8 +2015,11 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	seed(&types.Issue{ID: template, IsTemplate: true})
 	seed(&types.Issue{ID: statusPinned, Status: types.StatusPinned})
 	seed(&types.Issue{ID: flagPinned, Pinned: true})
-	seed(&types.Issue{ID: held, Assignee: "holder"})
-	seed(&types.Issue{ID: respelled, Assignee: "gastown.closer"})
+	seed(&types.Issue{ID: held, Status: types.StatusInProgress, Assignee: "holder"})
+	seed(&types.Issue{ID: hooked, Status: types.StatusHooked, Assignee: "holder"})
+	seed(&types.Issue{ID: hookedOwn, Status: types.StatusHooked, Assignee: "closer"})
+	seed(&types.Issue{ID: nameOnly, Assignee: "holder"})
+	seed(&types.Issue{ID: respelled, Status: types.StatusInProgress, Assignee: "gastown.closer"})
 	seed(&types.Issue{ID: unassigned})
 	seed(&types.Issue{ID: pinnedParent, Pinned: true})
 	seed(&types.Issue{ID: pinnedChild})
@@ -1938,6 +2085,14 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		}
 	})
 
+	// A hooked row is a live claim too (issueops.CurrentIssueStatuses).
+	refuses(hooked, false, "hooked assignee", func(err error) {
+		var refusal *publicops.CloseNotAssigneeError
+		if !errors.As(err, &refusal) || refusal.IssueID != hooked || refusal.Assignee != "holder" {
+			t.Fatalf("unforced close of %s hooked by another actor: err = %v, want *CloseNotAssigneeError naming holder", hooked, err)
+		}
+	})
+
 	// The guard runs before close policy: a pinned parent with an open child
 	// reads the pin, not the open children.
 	refuses(pinnedParent, false, "pin-before-policy", func(err error) {
@@ -1946,9 +2101,10 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		}
 	})
 
-	// The controls: an unassigned bead and the actor's own bead under another
-	// spelling of its identity close unforced.
-	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {respelled, "gastown_closer"}} {
+	// The controls: an unassigned bead, a name-only bead (assigned, never
+	// claimed: OPS-1413), the actor's own hooked bead, and the actor's own
+	// claim under another spelling of its identity close unforced.
+	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {nameOnly, "closer"}, {hookedOwn, "closer"}, {respelled, "gastown_closer"}} {
 		result, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: tc.actor, IssueID: tc.id})
 		if err != nil {
 			t.Fatalf("unforced close of %s by %s: %v, want it to land", tc.id, tc.actor, err)
@@ -1959,7 +2115,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	}
 
 	// Force bypasses the pin and the assignee fence.
-	for _, id := range []string{statusPinned, flagPinned, held} {
+	for _, id := range []string{statusPinned, flagPinned, held, hooked} {
 		result, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: "closer", IssueID: id, Force: true})
 		if err != nil {
 			t.Fatalf("forced close of %s: %v, want force to bypass the guard", id, err)
@@ -1981,7 +2137,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 
 	// The guard reads the plane the close writes.
 	if err := fixture.CreateWisp(ctx, &types.Issue{
-		ID: wisp, Title: wisp, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Assignee: "holder", Ephemeral: true,
+		ID: wisp, Title: wisp, Status: types.StatusInProgress, Priority: 2, IssueType: types.TypeTask, Assignee: "holder", Ephemeral: true,
 	}, "seed"); err != nil {
 		t.Fatalf("seed wisp %s: %v", wisp, err)
 	}
@@ -1992,7 +2148,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	if err := fixture.QueryScalar(ctx, "SELECT status FROM wisps WHERE id = ?", []any{wisp}, &status); err != nil {
 		t.Fatalf("read wisp %s status: %v", wisp, err)
 	}
-	if types.Status(status) != types.StatusOpen {
-		t.Errorf("wisp %s status after the refusal = %q, want it still open", wisp, status)
+	if types.Status(status) != types.StatusInProgress {
+		t.Errorf("wisp %s status after the refusal = %q, want it still in_progress", wisp, status)
 	}
 }

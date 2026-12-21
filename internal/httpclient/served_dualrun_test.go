@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -434,6 +435,17 @@ func TestTheCompositionCatchesAWrongParameter(t *testing.T) {
 			t.Fatalf("IssueReader(): %v", err)
 		}
 		_, err = reader.Get(ctx, issueops.GetRequest{ID: scope + "-a", IncludeComments: true})
+		if servedProtocol() == wire.ProtocolBDP {
+			// Over BDP the client encodes a call's arguments from the
+			// operation's declared parameters (wire.CallArguments), so a
+			// parameter the spec does not name is refused before anything
+			// is sent: still refused, never ignored, but by the client, so
+			// there is no server reason to read.
+			if err == nil || !strings.Contains(err.Error(), "not in the spec") {
+				t.Fatalf("a misspelled parameter over BDP = %v, want the client's refusal to encode it", err)
+			}
+			return
+		}
 		if !errors.Is(err, issueops.ErrValidation) {
 			t.Fatalf("a misspelled parameter = %v, want the server's unknown_parameter refusal", err)
 		}

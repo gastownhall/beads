@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/cmd/bd/doctor"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/workapi"
@@ -177,7 +178,9 @@ func renderInfo(info map[string]interface{}, schemaFlag bool, absDBPath string, 
 		}
 	}
 
-	if !suppressHookWarning {
+	// hooks.manage: false hides the warning as doctor.suppress.git-hooks does:
+	// it would only ask for an install bd will not do.
+	if !suppressHookWarning && config.HooksManaged("") {
 		hookStatuses := CheckGitHooks()
 		if warning := FormatHookWarnings(hookStatuses); warning != "" {
 			fmt.Printf("\n%s\n", warning)
@@ -1241,7 +1244,7 @@ var versionChanges = []VersionChange{
 			"NEW: Fork repo auto-detection - Offer to configure .git/info/exclude",
 			"NEW: Control flow operators - loop and gate operators for formula composition",
 			"NEW: Aspect composition - Cross-cutting concerns via aspects field in formulas",
-			"NEW: Runtime expansion - on_complete and for-each dynamic step generation",
+			"NEW: on_complete/for-each formula fields - declared only; bd never ran them and now refuses formulas that set them (#3782)",
 			"NEW: bd formula list/show - Discover and inspect available formulas",
 			"NEW: bd mol stale - Detect molecules with all children closed but root still open",
 			"NEW: Stale molecules check in bd doctor - Proactive detection",

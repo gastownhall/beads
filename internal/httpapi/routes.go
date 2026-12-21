@@ -15,7 +15,7 @@ const (
 	// matched, so the two halves of the one path exception cannot drift apart.
 	customMethodPathValue = "idop"
 	// customMethodPattern is that one registration. Every row carrying a
-	// customMethod declares it, and s.handler collapses them into a single
+	// customMethod declares it, and s.mounts collapses them into a single
 	// ServeMux entry.
 	customMethodPattern = "/v0/beads/issues/{" + customMethodPathValue + "}"
 	// customMethodIDValue is where the dispatcher leaves the id it split out,
@@ -195,6 +195,15 @@ const CapListIDs = "issues.list.ids"
 // token, against a server that does not advertise it.
 const CapDependenciesBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapDependenciesBlockingIsBlockedColumn is the behavior capability that
+// advertises GET /v0/beads/dependencies/blocking's `is_blocked_column`
+// parameter (blocking.go): issueops.BlockingRequest.IsBlockedColumn, which
+// makes each `is_blocked` the stored column itself rather than the
+// external-dependency policy's flag. It is what `bd blocked --flags --raw`
+// asks a server that advertises policy.external_dependencies; the client
+// refuses --raw there, before the read, when this token is absent.
+const CapDependenciesBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapIssuesArrivalSeq is the behavior capability announcing `arrival_seq` on
 // every Issue-shaped response: the commit-ordered create sequence storage
 // stamps on a wisp-plane row (types.Issue.ArrivalSeq) — the events-journal seq
@@ -333,6 +342,22 @@ const CapIssuesUpdatePersistence = "issues.update.persistence"
 // covers both planes: no server has served `claim` on one plane only.
 const CapIssuesUpdateClaim = "issues.update.claim"
 
+// CapIssuesUpdateForceClaimBlocked is the behavior capability that advertises
+// UpdateIssueRequest's `force_claim_blocked` member (update.go): updateIssue
+// refuses a claim of an issue with a live local blocker — the same refusal
+// `bd close` gives a close, on the claim — answering `409 not_claimable`
+// naming `claim` with the blockers in the problem's `blockers` member, and
+// `force_claim_blocked` is that refusal's bypass, honored inside the update's
+// own transaction. It is a token of its own rather than riding
+// CapIssuesUpdateClaim because the refusal is newer than the member that
+// earns it: an older server accepts a claim of a blocked issue silently, so
+// a client that does not see the token cannot know whether its unforced
+// claim was refused for a reason it can override, and must refuse a
+// `force_claim_blocked` before the dial rather than send a member the server
+// would reject as unknown. The token covers the refusal and the bypass
+// together: no server refuses the claim without also honoring the member.
+const CapIssuesUpdateForceClaimBlocked = "issues.update.forceClaimBlocked"
+
 // CapIssuesCreateDefaultPriority is the behavior capability that advertises
 // that issues.create, issues.batchCreate and issues.batchApply's create items
 // store the create default priority (P2) for a request whose `priority` member
@@ -360,6 +385,29 @@ const CapIssuesCreateGates = "issues.create.gates"
 // depend on it (gate add-waiter, gate discover, update --await-id) are a
 // separate cutover dependency from gate create.
 const CapIssuesUpdateGates = "issues.update.gates"
+
+// CapIssuesUpdateLabelPrefixes is the behavior capability that advertises
+// the label edit's prefix removal (issueops.LabelPatch.RemovePrefixes, GH#5657)
+// on both patch documents: IssuePatchBody's `remove_label_prefixes` on
+// updateIssue and ApplyLabelPatch's `remove_prefixes` on an issues:batchApply
+// update item. One token covers both, CapIssuesUpdateGates' precedent. It is
+// what `bd set-state` sends to replace a whole dimension. An older server
+// answers either member with `400 invalid_argument`/`unknown_parameter`, so a
+// client that does not see this token refuses a prefix removal before the
+// dial, naming the token; `bd set-state` asks first and sends the exact labels
+// it read instead.
+const CapIssuesUpdateLabelPrefixes = "issues.update.labelPrefixes"
+
+// CapIssuesUpdateClosedBySession is the behavior capability that advertises
+// IssuePatchBody's `closed_by_session` on updateIssue (issueops.IssuePatch.
+// ClosedBySession): the session `bd update --status closed` records from
+// --session or the caller's ambient session, written as the direct route
+// writes it. Only updateIssue's patch carries it; issues:batchApply's
+// ApplyPatchBody does not. An older server answers the member with
+// `400 unknown_parameter`, so a client that does not see this token never
+// sends it: `bd update` omits the session and says so on stderr, and the
+// http Lifecycle.Update refuses it before the dial.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
 
 // CapExternalDependencies is the CONDITIONAL behavior capability announcing
 // that this server's ready, blocked-listing, claim, claim-next, close,
@@ -394,6 +442,18 @@ var conditionalCapabilities = []string{CapExternalDependencies}
 // invalid_argument`/`unknown_parameter`; the client checks this token before
 // sending it.
 const CapIssuesCloseAutoCloseMolecule = "issues.close.autoCloseMolecule"
+
+// CapBatchCloseClaimNext is the behavior capability that advertises
+// BatchCloseRequest.claim_next and BatchCloseResponse.claimed_next: claim the
+// next ready issue inside the batch close's own transaction, once at least one
+// item landed (issueops.CloseBatchRequest.ClaimNext). An older server answers
+// the request member with `400 invalid_argument`/`unknown_parameter`; the
+// client checks this token before sending it. The spelling and the members are
+// the ones the hosted and bd-enterprise servers advertise, so a client reads
+// one token whichever server it meets. The token does not carry the claim's
+// order: this server claims in batchCloseClaimSort's, and a server that
+// advertises it but predates its claim-order fix claims in `hybrid` order.
+const CapBatchCloseClaimNext = "issues.batchClose.claimNext"
 
 // customMethodTarget splits the custom method off the segment the router
 // matched, and reports the row that claims it.
@@ -437,7 +497,7 @@ func customMethodTarget(rows []route, segment string) (route, string, *Result) {
 // route is one row of the surface: an operation, where it lives in the
 // document, where it lives in the router, and what the request lifecycle owes
 // it. TestSpecRouteParity compares this table against the spec's paths, and
-// s.handler builds the router from it, so "the routes" and "the document" are
+// s.mounts builds the router from it, so "the routes" and "the document" are
 // the same statement made twice.
 type route struct {
 	// op is the spec's operationId. It also names the operation in the
@@ -1188,10 +1248,12 @@ var behaviorCapabilities = []string{
 	CapIssuesSweepWispsPlane, CapIssuesSweepLiveDependents, CapIssuesSweepLimit,
 	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
-	CapIssuesCloseAutoCloseMolecule, CapIssuesListSearch,
+	CapIssuesCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapIssuesListSearch,
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapIssuesListFilters,
-	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade,
+	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
+	CapIssuesUpdateClosedBySession,
+	CapDependenciesBlockingIsBlockedColumn,
 }
 
 // Capabilities lists what this build advertises in ContextResponse.capabilities:

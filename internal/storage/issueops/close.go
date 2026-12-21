@@ -57,8 +57,9 @@ func CloseIssueWithoutEventInTx(ctx context.Context, tx DBTX, id string, reason,
 // Before close policy it applies the close guards (enforceCloseGuardsInTx) to a
 // target that is not already closed: a template refuses with
 // *TemplateReadOnlyError whatever force says, and unless force is set a pinned
-// issue refuses with *PinnedError and one assigned to someone other than actor
-// with *CloseNotAssigneeError.
+// issue refuses with *PinnedError and one claimed by someone other than actor
+// (assigned and in_progress or hooked; see CheckClosable) with
+// *CloseNotAssigneeError.
 //
 // When expectedVersion is non-nil it adds an ORTHOGONAL optimistic-concurrency
 // precondition: the row's current RowVersion (row_lock) must still equal
@@ -394,11 +395,11 @@ func closeIssueInTx(ctx context.Context, tx DBTX, id string, reason, actor, sess
 
 	// The UPDATE above just closed id, so the recompute settles the row itself
 	// without its union statements; the rows it unblocks are recomputed in full.
-	recompute, err := recomputeIsBlockedInTxWithResult(ctx, tx, affectedIssues, affectedWisps, settledRowRecompute(id, isWisp))
+	recompute, err := recomputeIsBlockedInTxWithResult(ctx, tx, affectedIssues, affectedWisps, actor, settledRowRecompute(id, isWisp))
 	if err != nil {
 		return nil, fmt.Errorf("recompute is_blocked after close for %s: %w", id, err)
 	}
-	NoteStatusChangeBlockedRecheck(tx, id, string(types.StatusClosed), affectedIssues, affectedWisps)
+	NoteStatusChangeBlockedRecheck(tx, id, string(types.StatusClosed), actor, affectedIssues, affectedWisps)
 
 	// Snapshot only after all derived blocked-state maintenance has completed.
 	// recordEvent gates the human audit event, never the journal — nor the

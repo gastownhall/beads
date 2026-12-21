@@ -266,8 +266,8 @@ func RunMoleculeRefusedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 }
 
 // RunMoleculeGuardedRootKeepsTheStepClose pins the guard clause: the root close
-// is unforced, so a root a direct close would refuse — assigned to someone
-// other than Actor, pinned, or a template — stays open and is reported in the
+// is unforced, so a root a direct close would refuse — claimed by someone
+// other than Actor, pinned, or a template — stays unclosed and is reported in the
 // guard's own sentence, on a single close and on a batch, and the step's close
 // (and a batch's other items) stand.
 func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, fixture MoleculeFixture) {
@@ -280,7 +280,7 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 		// MoleculeAutoCloseRefusal reports.
 		refusal func(root string) error
 	}{
-		{"assigned", func(root *types.Issue) { root.Assignee = "someone-else" }, func(root string) error {
+		{"assigned", func(root *types.Issue) { root.Assignee, root.Status = "someone-else", types.StatusInProgress }, func(root string) error {
 			return &publicops.CloseNotAssigneeError{IssueID: root, Assignee: "someone-else", Actor: moleculeActor}
 		}},
 		{"pinned", func(root *types.Issue) { root.Pinned = true }, func(root string) error {
@@ -348,8 +348,8 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 					t.Errorf("%s: %s status = %s, want closed (the refusal must not undo it)", name, id, status)
 				}
 			}
-			if status, _ := s.row(root); status != string(types.StatusOpen) {
-				t.Errorf("%s: guarded root %s status = %s, want open", name, root, status)
+			if status, _ := s.row(root); status != string(rootIssue.Status) {
+				t.Errorf("%s: guarded root %s status = %s, want %s (unclosed)", name, root, status, rootIssue.Status)
 			}
 		}
 	}
@@ -476,5 +476,42 @@ func RunMoleculeStepperClaimsAWispStep(t *testing.T, ctx context.Context, fixtur
 	}
 	if status, assignee := s.row(last); status != string(types.StatusInProgress) || assignee != moleculeActor {
 		t.Errorf("wisp step %s = %s/%q, want in_progress assigned to %s", last, status, assignee, moleculeActor)
+	}
+}
+
+// RunMoleculeStepperClaimsAStepBlockedFromOutsideTheMolecule pins the one
+// readiness rule both planes share: a step whose only blocker is an open issue
+// outside the molecule is ready by the molecule's own rule, and the advance
+// claims it for the actor whether the molecule is durable (the Claimer's claim)
+// or a wisp (Lifecycle.Update's claim, which waives its live-local-blocker
+// refusal for the stepper). The outside blocker is left as it was.
+func RunMoleculeStepperClaimsAStepBlockedFromOutsideTheMolecule(t *testing.T, ctx context.Context, fixture MoleculeFixture) {
+	t.Helper()
+	s := moleculeSeed{t, ctx, fixture}
+	for _, plane := range []struct {
+		name      string
+		ephemeral bool
+	}{
+		{"outside", false},
+		{"outsidewisp", true},
+	} {
+		root, done, last := s.molecule(plane.name, types.TypeMolecule, plane.ephemeral)
+		blocker := root + "-blocker"
+		s.issue(blocker, types.TypeTask, types.StatusOpen, plane.ephemeral)
+		s.edge(last, blocker, types.DepBlocks)
+
+		res, err := fixture.Stepper.Advance(ctx, publicops.AdvanceRequest{Actor: moleculeActor, ClosedStepID: done, AutoClaim: true})
+		if err != nil {
+			t.Fatalf("Advance over %s, whose next step is blocked from outside: %v, want the step claimed", root, err)
+		}
+		if res.MoleculeID != root || !res.Claimed || res.NextStep == nil || res.NextStep.ID != last {
+			t.Fatalf("Advance over %s = %+v, want %s claimed", root, res, last)
+		}
+		if status, assignee := s.row(last); status != string(types.StatusInProgress) || assignee != moleculeActor {
+			t.Errorf("step %s = %s/%q, want in_progress assigned to %s", last, status, assignee, moleculeActor)
+		}
+		if status, assignee := s.row(blocker); status != string(types.StatusOpen) || assignee != "" {
+			t.Errorf("outside blocker %s = %s/%q, want untouched (open, unassigned)", blocker, status, assignee)
+		}
 	}
 }

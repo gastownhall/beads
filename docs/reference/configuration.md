@@ -5,16 +5,18 @@ description: Complete reference for bd configuration across config.yaml and data
 
 Complete configuration reference for beads.
 
-Last reviewed: 2026-10-26
+{/*
+Last reviewed: 2026-11-23
 
 Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `internal/configfile/`, and `internal/endpointtrust/`.
+*/}
 
 beads has two complementary configuration systems:
 
 1. **Tool-level configuration** (YAML, managed by [Viper](https://github.com/spf13/viper)) — startup flags and tool behavior, stored in `config.yaml` files. These are user preferences: output format, auto-commit behavior, CLI ergonomics.
-2. **Project-level configuration** (managed by `bd config`) — integration credentials, status maps, and project-specific settings, stored in the Dolt database. Some keys are routed to `config.yaml` instead (see [YAML-only keys](#yaml-only-keys-startup-settings) below).
+2. **Project-level configuration** (managed by `bd config`) — status maps and project-specific settings stored in the Dolt database. Some keys are routed to `config.yaml` instead (see [YAML-only keys](#yaml-only-keys-startup-settings) below).
 
-The split is deliberate: tool settings are user-specific; project config is team-shared and travels with the database when you run `bd dolt push`. That is also why secrets are refused in the database — see [Security](#security-where-secrets-live).
+The split is deliberate: tool settings can be user-specific or tracked in Git; project config is team-shared and travels with the database when you run `bd dolt push`. That is also why recognized secret keys are routed to YAML — see [Security](#security-where-secrets-live).
 
 Dolt is the only storage backend. Embedded mode (the default) stores data at `.beads/embeddeddolt/`; server mode (`bd init --server` or `BEADS_DOLT_SERVER_MODE=1`) uses `.beads/dolt/`. See [Dolt architecture](/architecture/dolt).
 
@@ -23,11 +25,22 @@ Dolt is the only storage backend. Embedded mode (the default) stores data at `.b
 `config.yaml` is searched in this order, with later files overriding earlier ones:
 
 1. `~/.beads/config.yaml` (legacy user-level, lowest priority)
-2. `~/.config/bd/config.yaml` (user-level; this exact path is checked even on platforms whose native user-config directory differs)
-3. `<repo>/.beads/config.yaml` (project-level, walked up from the current directory)
-4. `$BEADS_DIR/config.yaml` (highest priority, when `BEADS_DIR` points at a different workspace)
+2. The native user file. In 1.4.0 this is `$XDG_CONFIG_HOME/bd/config.yaml` on Linux when set, `~/Library/Application Support/bd/config.yaml` on macOS or `%AppData%\bd\config.yaml` on Windows.
+3. `~/.config/bd/config.yaml` (user-level; this exact path is checked even on platforms whose native user-config directory differs)
+4. `<repo>/.beads/config.yaml` (project-level, walked up from the current directory)
+5. `$BEADS_DIR/config.yaml` (highest priority, when `BEADS_DIR` points at a different workspace)
 
 A `config.local.yaml` next to the project `config.yaml` is also merged in last for machine-specific overrides that should not be committed.
+
+### Missing `metadata.json`
+
+In 1.4.0, a missing `.beads/metadata.json` can cause Beads to open an
+empty database named `beads` even when the original database is still in
+`.beads/embeddeddolt/`. Stop writes, preserve the whole workspace and
+restore the file from a known-good copy of the same project. Verify the
+database name and [server selection](/recovery/legacy-upgrades#check-the-server-selection)
+before checking a familiar issue ID. Keep any changes made in the other
+database until you reconcile them.
 
 ## Precedence
 
@@ -38,7 +51,7 @@ For Viper-managed (YAML) keys, highest to lowest:
 3. **`config.yaml`** files (in the order listed above)
 4. **Built-in defaults**
 
-Project-level keys written via `bd config set` (Jira, Linear, GitHub, status maps, etc.) live in the Dolt database. They are read at command time and have no env var override.
+Some project settings have environment overrides. For instance, [GitHub](#integration-configuration) accepts `GITHUB_OWNER` and `GITHUB_REPO`.
 
 bd pins the AI, tracker (GitHub, GitLab, Azure DevOps, Jira, Linear) and remote Dolt server endpoint each workspace sends credentials to, in `~/.config/beads/trusted-endpoints.json` (`$XDG_CONFIG_HOME/beads/` when set, `%APPDATA%\beads\` on Windows). That location is resolved from your shell environment only — a committed `.beads/.env` that sets `XDG_CONFIG_HOME`, `APPDATA` or `HOME` cannot relocate the pin store. The vendor default endpoint and bd's local Dolt server pin on first use; a custom endpoint from shared configuration is refused until a private source confirms it, and the confirmation pins it. The comparison covers scheme, host, port and path. If an endpoint from shared configuration (`.beads/config.yaml`, `.beads/config.local.yaml`, `.beads/.env`, `.beads/metadata.json` or the synced database) later differs from the pin, bd refuses to send the credential. The Dolt server pin is enforced wherever `BEADS_DOLT_PASSWORD` would be sent, including the `bd dolt status` and `bd dolt clean-databases` diagnostics and the `bd doctor` checks and repairs. To confirm an intended change, set the endpoint's environment variable in your shell (not in `.beads/.env`) or the key in `~/.config/bd/config.yaml`; to reset, delete the workspace's entry from the pin file. Dolt remote credentials (`DOLT_REMOTE_USER`/`DOLT_REMOTE_PASSWORD` for `sync.remote` and federation peers) are not covered by these pins.
 
@@ -57,7 +70,7 @@ bd config set-many jira.url=https://example.atlassian.net jira.project=PROJ
 # Get a value
 bd config get jira.url
 bd config get --json jira.url
-# → {"key":"jira.url","value":"https://company.atlassian.net"}
+# → {"key":"jira.url","schema_version":1,"value":"https://example.atlassian.net"}
 
 # List all database-stored config (with override warnings)
 bd config list
@@ -67,7 +80,7 @@ bd config show
 bd config show --source config.yaml
 bd config show --json
 
-# Validate sync-related configuration
+# Validate sync-related configuration (a local-only project may report a missing federation.remote)
 bd config validate
 
 # Remove a value
@@ -82,6 +95,8 @@ Unrecognized keys produce a warning with a did-you-mean suggestion; use the `cus
 
 These keys must live in `config.yaml`, not the database, because they are read before the database is opened. Writing them with `bd config set` automatically updates `config.yaml`.
 
+The `bd serve` settings surface (`PUT /v0/beads/config/{key}`, and the dashboard behind it) cannot write your `config.yaml`, so it refuses every one of these keys with a `400` and stores nothing: the database's config table is replicated by `bd dolt push`, and a secret stored there would reach every remote. Set them with `bd config set` in the workspace instead. `DELETE /v0/beads/config/{key}` still removes a row an older bd or server stored under one of these keys; rotate any secret that was already pushed.
+
 The full namespaces routed to YAML are:
 
 `routing.*`, `sync.*`, `git.*`, `directory.*`, `repos.*`, `external_projects.*`, `validation.*`, `lint.*`, `hierarchy.*`, `ai.*`, `backup.*`, `export.*`, `dolt.*`, `federation.*`, `metrics.*`, `list.*`, `audit.*`, `storage-class.*`
@@ -90,7 +105,7 @@ The full namespaces routed to YAML are:
 
 Plus these individual keys:
 
-`no-db`, `json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
+`json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
 
 Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `password` is treated as a secret: it is refused on git-tracked `config.yaml` files unless you pass `--force-git-tracked`. Prefer exporting the value as an environment variable instead (e.g. `LINEAR_API_KEY`).
 
@@ -103,9 +118,8 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `json` | `--json` | `BD_JSON` | `false` | JSON output for scripting |
 | `db` | `--db` | `BD_DB` | (auto-discover) | Database path |
 | `actor` | `--actor` | `BEADS_ACTOR` | `git config user.name` | Actor name for audit trail (see [Actor identity](#actor-identity-resolution)) |
-| `identity` | `--identity` | `BEADS_IDENTITY` | (git user / hostname) | Sender identity for `bd mail` |
-| `no-db` | `--no-db` | `BD_NO_DAEMON` (related) | `false` | Run without opening the database |
-| `no-push` | `--no-push` | `BD_NO_PUSH` | `false` | Skip pushing to the remote in `bd dolt push` |
+| `identity` | — | `BEADS_IDENTITY` | (git user / hostname) | Sender identity for `bd mail` |
+| `no-push` | — | `BD_NO_PUSH` | `false` | Skip pushing to the remote in `bd dolt push` |
 | `no-git-ops` | — | — | `false` | Disable git ops in `bd prime` close protocol. Does not affect Dolt remote sync or auto-push; set `dolt.local-only` to stop those |
 | `agent.profile` | — | `BD_AGENT_PROFILE` | `conservative` | Policy profile `bd prime` uses for git/commit authority: `conservative`, `minimal`, `team-maintainer`; invalid values fall back to `conservative` |
 | `prime.max-memories` | `--max-memories` | `BD_PRIME_MAX_MEMORIES` | `0` | Max persistent memories injected by `bd prime` (0 = unlimited) |
@@ -127,16 +141,16 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `validation.on-sync` | — | `BD_VALIDATION_ON_SYNC` | `none` | Template validation before sync |
 | `validation.metadata.mode` | — | — | `none` | Metadata schema validation |
 | `hierarchy.max-depth` | — | — | `3` | Max hierarchical ID nesting depth |
-| `backup.enabled` | — | `BD_BACKUP_ENABLED` | `false` | Enable periodic Dolt-native backup to `.beads/backup/` (see [below](#auto-backup)) |
+| `backup.enabled` | — | `BD_BACKUP_ENABLED` | Auto (see below) | Enable periodic Dolt-native backup to `.beads/backup/` (see [below](#auto-backup)) |
 | `backup.interval` | — | `BD_BACKUP_INTERVAL` | `15m` | Minimum time between auto-backups |
 | `backup.git-push` | — | — | `false` | Auto-push backup repo |
 | `backup.git-repo` | — | `BD_BACKUP_GIT_REPO` | (none) | Path to a local git repository (`~/` expands); when set, auto-backup syncs to a `backup/` directory inside it. A path without `.git` falls back to `.beads/backup/` with a warning |
 | `backup.size-cap-mb` | — | `BD_BACKUP_SIZE_CAP_MB` | `2048` | Pause auto-backup once the destination directory reaches this size; `0` disables the cap (see [below](#auto-backup)) |
 | `backup.size-warn-interval` | — | `BD_BACKUP_SIZE_WARN_INTERVAL` | `24h` | Minimum time between repeated "auto-backup paused" warnings |
-| `audit.enabled` | — | `BD_AUDIT_ENABLED` | `false` | Enable the optional JSONL interaction sidecar at `.beads/interactions.jsonl`, written by `bd audit record` / `bd audit label`. While disabled, `bd init` does not create the file and `bd audit record` / `bd audit label` refuse to write. Issue history is always recorded in the database either way — see `bd history <id> --events` |
-| `export.auto` | — | — | `false` | Refresh `.beads/issues.jsonl` export after every write; not cross-machine sync |
+| `audit.enabled` | — | `BD_AUDIT_ENABLED` | `false` | Enable `.beads/interactions.jsonl` for `bd audit record` and `bd audit label`. While disabled, `bd init` does not create the file and both commands refuse to write. When enabled, `bd update` and `bd close` log best-effort `field_change` entries for status, assignee or priority changes. The old value is advisory under concurrency. In 1.4.0, `bd ready --claim` writes no `claimed` entry. `bd create` and `bd comment` also write nothing to this file. For replay, enable the journal with `bd config set events-journal true` and read it with `bd events tail`. Issue history is always available with `bd history <id> --events`. |
+| `export.auto` | — | — | `false` | Refresh `.beads/issues.jsonl` after eligible mutating commands; not cross-machine sync (see [passive export timing](#passive-export-timing-and-coverage)) |
 | `export.path` | — | — | `issues.jsonl` | Output filename relative to `.beads/` |
-| `export.interval` | — | — | `60s` | Minimum time between auto-exports |
+| `export.interval` | — | — | `60s` | Minimum time between auto-exports — a throttle, not a staleness deadline (see [passive export timing](#passive-export-timing-and-coverage)) |
 | `export.git-add` | — | — | `false` | Run `git add` on the export file |
 | `import.auto` | — | `BD_IMPORT_AUTO` | `true` | Master switch for automatic JSONL imports: the git-hook fallback used when no Dolt remote is configured, and the empty-database recovery import when `.beads/issues.jsonl` exists but the database is empty. `false` disables all auto-imports; explicit `bd import` always works |
 | `import.path` | — | — | `issues.jsonl` | Input filename relative to `.beads/` for implied JSONL imports (including `bd init --from-jsonl` and empty-DB auto-import); use relative paths for portability |
@@ -171,9 +185,28 @@ bd config set export.auto true
 bd config set export.git-add true
 ```
 
-Use `bd dolt push` / `bd dolt pull` for sync and `bd backup` for restorable
-database backups.
+Use `bd dolt push` / `bd dolt pull` for sync and `bd backup init <path>` followed by `bd backup sync` for manual database backups.
 </Warning>
+
+### Passive Export Timing and Coverage
+
+`export.auto` refreshes the export after eligible mutating commands, and
+`export.interval` (default `60s`) is the *minimum* time between those
+refreshes. It is not a maximum staleness bound and not a timer: a write
+inside the window is skipped and exports only when a later mutating command
+runs. Without such a command — or an explicit export — the file can remain
+stale indefinitely.
+
+The pre-commit hook adds one more refresh opportunity, but only when the
+commit stages at least one `.beads/` path, and never when
+`.beads/issues.jsonl` itself is staged for deletion. A commit that stages no
+beads paths does not refresh the export.
+
+Refresh the file with `bd export -o .beads/issues.jsonl` or use the
+path in `export.path`. `bd doctor --check=export` is unavailable in 1.4.0.
+
+The export file is not a database backup: for recovery, use `bd backup`
+with the `init` and `sync` subcommands (see [Dolt History, Backup, and Push](#dolt-history-backup-and-push)).
 
 Routing note: `output.title-length` and `agents.file` are functionally tool-level settings, but `bd config set` writes them to the Dolt database. They are typically read from `config.yaml` when set there directly.
 
@@ -227,6 +260,10 @@ Two kinds of write stay outside the deferral, in every mode:
 
 ### Auto-backup
 
+When `backup.enabled` is unset, automatic backups default to **on** in
+embedded mode with a Git remote and **off** otherwise. Check the effective
+value with `bd config get backup.enabled`.
+
 Periodic Dolt-native backup to `.beads/backup/` provides a recovery path independent of the live database. Local Dolt commits (via `dolt.auto-commit`) remain the primary safety net; backup is a secondary layer. Unlike `bd export` or `.beads/issues.jsonl`, this is a full database backup: it preserves tables, branches, commit history, and working-set data.
 
 ```yaml
@@ -243,12 +280,12 @@ How it works:
 - If data changed and the throttle interval has passed, `bd` checks the destination directory's on-disk size against `backup.size-cap-mb`. `CALL DOLT_BACKUP('sync', ...)` only ever adds new chunks to the destination — it never prunes ones that became unreachable on the source (history rewrites, superseded data), and Dolt exposes no supported way to GC a backup destination in place. Left uncapped, the destination can only grow until disk fills; this was the root cause of a 2026-06-19 outage where a 1.7GB store produced a 43GB backup directory. Once the cap is reached, auto-backup pauses — nothing is deleted, but no further syncs run until you raise `backup.size-cap-mb` or point `backup.git-repo` at a different git repository, whose `backup/` directory then becomes the destination. `bd backup init` does not end the pause: it configures the separate destination that manual `bd backup sync` pushes to. Set `size-cap-mb: 0` to disable the cap entirely.
 - If the destination is under its cap, a Dolt-native backup is synced to `.beads/backup/` (or to a `backup/` directory inside `backup.git-repo` when configured).
 - State is tracked in `backup_state.json` inside the backup directory. `bd backup status` prints `PAUSED (cap exceeded)` when the destination is over its cap, and its `--json` output reports the same state as `size_cap.exceeded: true` — so an agent/CI caller relying on `--json` or `--quiet` can see that auto-backup has stopped instead of reading a reassuring "Last backup" line while nothing further syncs.
-- The cap applies only to auto-backup; manual `bd backup` / `bd backup sync` are not capped.
+- The cap applies only to auto-backup; manual `bd backup sync` runs are not capped.
 
-Manual commands (see [bd backup](/cli-reference/backup)):
+Bare `bd backup` only prints help. Manual commands (see [bd backup](/cli-reference/backup)):
 
 ```bash
-bd backup init <path>     # Register a destination (filesystem or DoltHub URL)
+bd backup init ../beads-backup  # Register a destination (filesystem or DoltHub URL)
 bd backup sync            # Push to the configured destination
 bd backup restore [path]  # Restore from a backup (--force to overwrite)
 bd backup remove          # Unregister the destination
@@ -276,7 +313,7 @@ How it works:
 - Push failures are warnings only (non-fatal), and failed attempts are throttled too.
 - Last push time and commit are tracked in `.beads/push-state.json`, a per-machine file (not in the database, to avoid merge conflicts across machines).
 
-Before pushing, `bd` verifies the local chunk store with `dolt fsck --quiet`, bounded by a 30-second timeout. For large stores, raise it with the runtime-only `BEADS_FSCK_TIMEOUT` environment variable (accepts durations like `2m` or bare seconds like `90`).
+Before pushing, `bd` verifies the local chunk store with `dolt fsck --quiet`, bounded by a 30-second timeout. For large stores, raise it with the runtime-only `BEADS_FSCK_TIMEOUT` environment variable (accepts durations like `2m` or bare seconds like `90`). A timed-out check refuses the push as `pre-push integrity check timed out`, which does not mean the store is corrupt. A finding fsck reports refuses it as `dangling chunk reference`. In bd v1.4.0 and later, an fsck that fails without reporting a finding refuses it as `pre-push integrity check failed`, which does not mean the store is corrupt either; v1.3.4 and earlier refuse that case as `dangling chunk reference` too. To tell them apart, see [Push refused by the pre-push integrity check](/recovery/sync-failures#push-refused-by-the-pre-push-integrity-check).
 
 ## Actor Identity Resolution
 
@@ -297,16 +334,16 @@ export BEADS_ACTOR="my-github-handle"
 
 ## Project-Level Settings (Database)
 
-These are written to the Dolt database by `bd config set` and have no env var override, with one exception: `versioned-history.enabled` also honors `BD_VERSIONED_HISTORY_ENABLED` (see [Versioned Issue History](#versioned-issue-history)). Common namespaces:
+These are written to the Dolt database by `bd config set`. Some have environment overrides. For example, `versioned-history.enabled` also honors `BD_VERSIONED_HISTORY_ENABLED` (see [Versioned Issue History](#versioned-issue-history)).
 
 | Namespace | Purpose |
 |---|---|
 | `jira.*` | Jira integration (URL, project(s), status_map, type_map, custom_fields) |
 | `linear.*` | Linear integration (team_id(s), priority_map, state_map, label_type_map, relation_map) |
-| `github.*` | GitHub integration (org, repo, label_map) |
+| `github.*` | GitHub integration (owner, repo) |
 | `gitlab.*` | GitLab integration |
 | `ado.*` | Azure DevOps integration (org, project(s), state_map, type_map) |
-| `notion.*` | Notion integration |
+| `notion.*` | [Notion integration](/integrations/notion) |
 | `custom.*` | User-defined / custom integrations |
 | `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
@@ -319,9 +356,9 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 | `max_collision_prob` | Hash ID collision tolerance (default `0.25`) |
 | `claim.pools` | Comma-separated pool aliases: placeholder assignees that any actor can take with `bd update <id> --claim` (see [below](#claim-pools)). Unset by default, which turns pool claiming off |
 | `versioned-history.enabled` | `true` records a version row for every issue write to this store; off by default. Unlike the rest of this table it also honors an environment variable, which can only turn it on (see [below](#versioned-issue-history)) |
-| `doctor.suppress.*` | Suppress specific `bd doctor` warnings by check slug (warnings only; errors always show) |
+| `doctor.suppress.*` | Suppress specific `bd doctor` warnings by check slug (warnings only; errors always show). |
 
-Issue prefix (`issue_prefix`) is **not** settable via `bd config set` — use `bd init --prefix`, `bd bootstrap`, or `bd rename-prefix`.
+Issue prefix (`issue_prefix`) is **not** settable via `bd config set` — use `bd init --prefix`, `bd bootstrap`, or [`bd rename-prefix`](/reference/advanced#prefix-rename).
 
 ### Custom Statuses and Types
 
@@ -370,7 +407,8 @@ Counter mode behavior:
 - Each prefix (`bd`, `plug`, ...) has its own independent counter, so multi-repo or routed setups don't interleave.
 - The counter is stored atomically in the database; concurrent creates within a single Dolt session are safe.
 - On first use (including switching an existing repository to counter mode), the counter seeds itself from the highest existing numeric ID for that prefix, so new IDs don't collide with old ones.
-- An explicit `--id` flag on `bd create` bypasses ID generation entirely; the counter is not incremented.
+- An explicit `--id` flag on `bd create` bypasses ID generation entirely; the counter is not incremented. Imports and wisps don't move the counter either.
+- In 1.4.0, if an explicit ID or import has already used the next number, `bd create` can fail with `issue already exists`.
 - Counter mode applies only to regular issues, not wisps.
 
 Tradeoff — hash vs. counter:
@@ -378,7 +416,7 @@ Tradeoff — hash vs. counter:
 | | Hash IDs | Counter IDs |
 |---|---|---|
 | Human readability | Lower (`bd-a3f2`) | Higher (`bd-1`) |
-| Distributed/concurrent safety | Excellent (collision-free across branches) | Needs care (counters can diverge on parallel branches) |
+| Distributed/concurrent safety | Low risk of collisions across branches | Needs care (counters can diverge on parallel branches) |
 | Predictability | Unpredictable | Sequential |
 | Best for | Multi-agent, multi-branch workflows | Single-writer or project-management UIs |
 
@@ -425,12 +463,12 @@ bd config set versioned-history.enabled false   # turn it off
 - **What that check does not cover.** It runs once, at the moment you turn the setting on. A writer that does not record versions (an older `bd`, `bd sql`, a pull from a clone that had history off) can add such a row at any time afterwards, including right after the switch is on, and, if that row participates in history, the first write to it then fails with the same refusal, as does the next pour or bond of a proto it is part of, whatever it is; the same fix applies. Checking and writing the setting in one transaction would narrow that window, not close it. A formula file is not in the store, so the check cannot read one: with history on, `bd mol pour`, `bd mol bond` or `bd cook --persist` straight from a formula that holds such a value is refused when it is made, naming the step and the field. Nor does it check an issue on the wisps plane, where a proto created with `--ephemeral` or `--no-history` lives: a persistent pour of such a proto is refused the same way. Turning recording on through `BD_VERSIONED_HISTORY_ENABLED` or `config.yaml` does not go through the command at all, and nothing is checked when a store is opened either (those planes are read by every `bd` process on every open), so nothing is checked ahead of time there: a write to such a row is refused when it happens, in its own transaction, naming the issue, the field and the value, and the same fix applies (for a gate's timeout, with recording off). Duplicate keys in metadata are refused too, but Dolt's JSON column collapses them when it stores a document, so on a Dolt store neither the check nor a write can see one; that refusal is a defense for another backend that keeps them.
 - **The environment can turn it on, never off.** `BD_VERSIONED_HISTORY_ENABLED=1`, or a hand-written `enabled: true` under `versioned-history:` in `config.yaml`, applies to every store the process opens, routed targets included. The environment and the row are OR'd, not ranked, so `BD_VERSIONED_HISTORY_ENABLED=0` does not turn off a store whose row says `true`. Turn it off where it was turned on: `bd config set versioned-history.enabled false`.
 - **Server-backed modes read the same row.** Proxied-server mode, and `bd serve` against a server-mode workspace, write through a unit-of-work provider rather than a store. The provider reads the row from its own database inside its first unit of work, so `bd config set versioned-history.enabled true` covers those modes too. It does not fall back to the environment alone.
-- **The Go SDK is not covered.** Writers built on the Go SDK (the `beads` package: `Open`, `OpenFromConfig`, `OpenGated`, `OpenBestAvailable`) do not apply the switch: a write they make to a store whose row says `true` records no version. The `bd` binary's store factories apply it, and the events journal's switch has the same boundary. Opening a store through the SDK and applying both switches is a separate change.
+- **The Go SDK is covered only on a proxied-server workspace.** `OpenBestAvailable` and `OpenBestAvailableWith` open a proxied-server workspace through its bd proxy, as `bd` does, and apply this switch and the events journal's. Every other Go SDK open (the `beads` package: `Open`, `OpenFromConfig`, `OpenGated`, `OpenBestAvailable` on an embedded or server-mode workspace, and `OpenBestAvailable` on a proxied-server workspace whose environment forces server mode and names the port in `BEADS_DOLT_SERVER_PORT`, which dials that port directly) does not apply the switch: a write it makes to a store whose row says `true` records no version. The `bd` binary's store factories apply it, and the events journal's switch has the same boundary.
 - **The value is read by a store's first write transaction**, or, for a proxied-server provider, by its first unit of work, read or write. A store that only reads never reads it, so a command that never writes pays nothing for the setting; `bd ready` does write, because it first wakes issues whose defer time has passed. If that read fails, the transaction that made it fails with it and changes nothing, and the next one reads the setting again. A long-lived process such as `bd serve` keeps the value it read until it is restarted, so after changing the setting, restart it.
 
 ## Sync and Federation
 
-Beads syncs exclusively through Dolt remotes (`bd dolt push` / `bd dolt pull`) with cell-level merge. Use `bd export` for issue portability and `bd backup` for restorable database backups.
+Beads syncs exclusively through Dolt remotes (`bd dolt push` / `bd dolt pull`) with cell-level merge. Use `bd export` for issue portability and `bd backup sync` for manual database backups.
 
 Federation settings live in `config.yaml`:
 
@@ -496,13 +534,10 @@ Staleness detection: after each successful pull, `bd` writes a timestamp to `.be
 ### GitHub
 
 ```bash
-bd config set github.org "myorg"
+bd config set github.owner "myorg"
 bd config set github.repo "myrepo"
 export GITHUB_TOKEN="YOUR_TOKEN"    # or: bd config set github.token ...
 
-# Map bd labels to GitHub labels
-bd config set github.label_map.bug "bug"
-bd config set github.label_map.feature "enhancement"
 ```
 
 See [bd github](/cli-reference/github).
@@ -521,6 +556,8 @@ Selected commonly-used variables:
 |---|---|
 | `BD_DB`, `BEADS_DB` | Database path (legacy `BEADS_DB` still honored) |
 | `BD_JSON` | Force JSON output |
+| `BD_ALLOW_MIGRATE` | `1` grants standing migration consent. Unset it before [upgrading](/getting-started/upgrading). |
+| `BD_ALLOW_REMOTE_MIGRATE` | `1` also grants migration consent in 1.4.0 and can bypass shared-server and remote checks. Keep it out of unattended jobs. |
 | `BD_DOLT_AUTO_COMMIT` | Override `dolt.auto-commit` (`on`/`off`) |
 | `BD_DOLT_AUTO_PUSH`, `BD_DOLT_AUTO_PUSH_INTERVAL`, `BD_DOLT_AUTO_PUSH_TIMEOUT` | Override auto-push settings |
 | `BD_BACKUP_ENABLED`, `BD_BACKUP_INTERVAL`, `BD_BACKUP_GIT_REPO` | Override backup settings |
@@ -543,9 +580,10 @@ Selected commonly-used variables:
 | `BEADS_GATE_WAIT_TIMEOUT` | How long an ordinary bd command waits while a maintenance operation (`bd init`, backup restore, migrate, bootstrap — on the same workspace, or on any project sharing the server in shared-server mode) holds or is queued for the workspace gate, before failing (default `30s`; accepts durations like `1m` or bare seconds like `90`; `0` fails immediately, for scripts that want the old fail-fast behavior). Queued maintenance operations run one after another and a waiting command waits for all of them; a queued one only delays a command, never fails it, and stops queueing others after 10s if it cannot get in. Git hooks always fail fast |
 | `BEADS_MIGRATION_WATCHDOG_INTERVAL` | Interval between soft WARN lines while a schema migration's SQL keeps running (default `5m`; accepts durations like `10m` or bare seconds like `90`). Observability only — it never aborts a migration |
 | `BEADS_DOLT_SERVER_MODE`, `BEADS_DOLT_SHARED_SERVER`, `BEADS_DOLT_DATA_DIR`, `BEADS_DOLT_PORT`, ... | Embedded/server Dolt overrides |
+| `BEADS_DOLT_SERVER_DATABASE` | Override the database name. Check the [workspace metadata](#missing-metadata-json) first. |
 | `BEADS_DOLT_BIN` | Pin the exact external `dolt` CLI binary managed proxied-server mode spawns, overriding PATH lookup (highest precedence; an explicit path that fails validation is an error, not a silent fallback to PATH). On Windows the executable extension may be omitted — `C:\tools\dolt` finds `C:\tools\dolt.exe` via PATHEXT, though a file at the exact spelled path wins if both exist. The binary must be dolt 2.6.0 or newer; an older one is refused |
 
-Integration secrets follow tracker-specific conventions: `LINEAR_API_KEY`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `AZURE_DEVOPS_PAT`, `ANTHROPIC_API_KEY`. These are preferred over storing the value in `config.yaml` for git-tracked projects.
+Integration secrets follow tracker-specific conventions: `LINEAR_API_KEY`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `AZURE_DEVOPS_PAT`, `NOTION_TOKEN`, `ANTHROPIC_API_KEY`. These are preferred over storing the value in `config.yaml` for git-tracked projects.
 
 `bd config show` will display the source of every effective key, making overrides explicit.
 
@@ -577,7 +615,9 @@ rm MIGRATION-FREEZE        # thaw
 
 Blocked commands exit **14** — a stable code scripts branch on to tell "someone is migrating this workspace, come back later" from a generic failure worth an immediate retry. That includes the destructive ones: `bd init --reinit-local` and `bd bootstrap` are refused too.
 
-Reads (`bd list`, `bd show`, `bd ready`, …) keep working during a freeze, and bd's own background maintenance stands down with them — version-bump migration, JSONL auto-import, Dolt auto-commit, auto-backup, auto-export and auto-push are all skipped, so running a read does not leave a commit in the store you are migrating.
+Reads (`bd list`, `bd show`, `bd ready`, …) keep working during a freeze, and bd's own background maintenance stands down with them — version-bump migration, JSONL auto-import, Dolt auto-commit, auto-backup, auto-export and auto-push are all skipped, so running a read does not leave a commit in the store you are migrating. In embedded mode (the default) and proxied-server mode, `bd ready` and `bd list --ready` are an exception: they still wake deferred issues whose defer date has passed and commit that change to the frozen store ([#7634](https://github.com/gastownhall/beads/issues/7634)), so do not run either command in those modes until you thaw.
+
+In bd v1.4.0 and later, `bd ready` and `bd list --ready` in server mode also wake deferred issues whose defer date has passed. During a freeze they skip that write: those issues stay deferred and are left out of the list until the first such read after you thaw.
 
 <Warning>
 A `bd serve` process started before the marker appeared keeps accepting HTTP writes: the freeze is a CLI-invocation gate, and a running server never re-reads it. Stop the server before you freeze.
@@ -589,8 +629,9 @@ If bd cannot tell whether a marker is present — a permission error on the mark
 
 ## Security: Where Secrets Live
 
-- Tokens and API keys are never stored in the Dolt database — database config is pushed to remotes, which would expose secrets and trip GitHub secret scanning. `bd config set` routes secret keys to the local `config.yaml` instead.
+- `bd config set` routes recognized secret keys to `config.yaml`. Database config is pushed to remotes, so never put credentials in custom settings.
 - Writing a secret to a git-tracked `config.yaml` is refused unless you pass `--force-git-tracked`; environment variables are the safer default.
+- Rotate any token previously stored in the database. Removing a row leaves earlier copies in history.
 - `bd init` writes a `.beads/.gitignore` that keeps the database directories (`embeddeddolt/`, `dolt/`), runtime files, push state, and the federation credential key out of git.
 
 ## Example `.beads/config.yaml`
@@ -661,10 +702,10 @@ bd --json --actor "ci-bot" create "Fix things"  # Multiple flags
 
 ## Use in Scripts
 
-Configuration is designed for scripting; every `bd config` subcommand takes `--json`:
+Read one value or the database settings as JSON with `jq`.
 
 ```bash
-# Get one value ({"key":"jira.url","value":"..."})
+# Get one value ({"key":"jira.url","schema_version":1,"value":"..."})
 JIRA_URL=$(bd config get --json jira.url | jq -r '.value')
 
 # Get all database config as a flat object

@@ -27,9 +27,12 @@ between machines.
 ```
 
 `bd init` writes `.beads/.gitignore` to keep the database directory and
-runtime files out of git — no manual gitignore rules are needed. Never track
-the database directory (`.beads/embeddeddolt/` or `.beads/dolt/`) in git or
-via Git LFS.
+runtime files out of git. Never track the database directory
+(`.beads/embeddeddolt/` or `.beads/dolt/`) in git or via Git LFS.
+
+If an older `.beads/.gitignore` lacks patterns for runtime files, add
+the missing patterns and run `git rm --cached` on any runtime file
+already committed.
 
 ## Git Hooks
 
@@ -65,8 +68,21 @@ bd hooks install --shared   # Install to .beads-hooks/ (versioned, shareable wit
 bd hooks install --chain    # Run existing hooks before bd hooks
 ```
 
+In 1.4.0, if `bd` is missing from the hook's `PATH`, Git skips the
+chained `<hook-name>.old` too. Check the path in your Git client if
+the hook only works in a terminal.
+
 Hook installation is worktree-aware: `bd` resolves the shared git directory,
 so installing from a linked worktree works.
+
+In releases after v1.3.2, `bd hooks install` (and the hook install `bd init`
+runs) refuses a hooks directory that is itself a symlink, including a dangling
+one, in every mode: `.git/hooks`, a `core.hooksPath` directory, `.beads-hooks/`
+and `.beads/hooks/`. It refuses before copying existing hooks, writing any
+hook, or changing `core.hooksPath`, because each write would land in the
+link's target. Replace the symlink with a real directory and re-run. A symlink
+higher up the path, such as a `.beads` directory that links to external
+storage, is still supported.
 
 ### Status
 
@@ -79,6 +95,13 @@ bd hooks list
 ```bash
 bd hooks uninstall
 ```
+
+In releases after v1.3.2, uninstall refuses a hooks directory that is itself a
+symlink, before editing any hook or resetting `core.hooksPath`. In a real
+hooks directory it leaves a symlinked hook and its target untouched, and it
+restores a `<hook>.backup` only when that backup is a regular file; each
+skipped entry is named in a warning, and the other hooks are uninstalled as
+usual.
 
 ### External Hook Managers
 
@@ -171,7 +194,8 @@ already-installed canonical hook sections. Automatic generated-policy adoption i
 tracked separately.
 
 When the timeout is reached, beads prints a warning and lets the git
-operation proceed — the commit or push is not blocked.
+operation proceed. A chained hook may have been interrupted. Check that
+it passed before relying on the commit or push.
 
 ## Conflict Resolution
 

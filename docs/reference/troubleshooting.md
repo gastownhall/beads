@@ -35,13 +35,7 @@ which -a bd
 # /Users/you/go/bin/bd        <- From go install (older)
 # /opt/homebrew/bin/bd        <- From Homebrew (newer)
 
-# Remove the old go install version
-rm ~/go/bin/bd
-
-# Or remove mise-managed Go installs
-rm ~/.local/share/mise/installs/go/*/bin/bd
-
-# Verify
+# Verify after putting the intended installation first on PATH
 which bd
 bd version
 ```
@@ -50,28 +44,19 @@ This happens when a binary from an earlier `go install` sits in `~/go/bin/`
 ahead of a newer package-manager install. Choose one installation method
 (Homebrew recommended) and stick with it.
 
+Git hooks can select a different `bd` than your interactive shell does; see
+[Hooks run a different bd than your shell](#hooks-run-a-different-bd-than-your-shell).
+
 ### `zsh: killed bd` on macOS
 
-CGO/SQLite compatibility issue:
-
-```bash
-CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest
-
-# Or if building from source
-git clone https://github.com/gastownhall/beads
-cd beads
-CGO_ENABLED=1 go build -tags gms_pure_go -o bd ./cmd/bd
-sudo mv bd /usr/local/bin/
-```
-
-Homebrew builds already enable CGO, so this shouldn't be necessary there. If
-you still see crashes with the Homebrew version, please
+Verify the download against the release checksums. If a fresh
+[installation](/getting-started/installation) still crashes, please
 [file an issue](https://github.com/gastownhall/beads/issues).
 
 ### Permission denied
 
 ```bash
-chmod +x $(which bd)
+chmod u+x "$(command -v bd)"
 
 # Or install to a user directory instead
 mkdir -p ~/.local/bin
@@ -82,8 +67,8 @@ export PATH="$HOME/.local/bin:$PATH"
 ### Antivirus flags bd as malware
 
 Kaspersky, Windows Defender, and others sometimes flag `bd` as a generic
-trojan. This is a **false positive** — Go binaries commonly trigger antivirus
-heuristics. Verify the binary's SHA256 checksum against the
+trojan. Go binaries can trigger false positives from antivirus
+heuristics. Keep the file quarantined and verify its SHA256 checksum against the
 [GitHub release page](https://github.com/gastownhall/beads/releases) before
 adding an exclusion. See [Antivirus False Positives](/reference/antivirus) for
 per-vendor instructions.
@@ -92,23 +77,31 @@ per-vendor instructions.
 
 ### Database not found
 
+Check `bd where` first. For a fresh Git clone, [preview bootstrap](/getting-started/sync-setup#cloning-to-a-new-computer).
+
 ```bash
-# Initialize beads
-bd init --quiet
+# Initialize beads only for a new database
+bd init
 
 # Or point bd at an existing .beads directory
 BEADS_DIR=/path/to/.beads bd list
 ```
 
+### Missing metadata.json: bd refuses to open, or picked the wrong database
+
+In 1.4.0, losing `.beads/metadata.json` can make Beads open a new,
+empty database named `beads` beside your original. Preserve both.
+[Restore the metadata](/reference/configuration#missing-metadata-json)
+from a known-good copy before opening the workspace again.
+
 ### Database locked
 
-```bash
-# Stop the Dolt server if running (server mode)
-bd dolt stop
+Let active operations finish and close any clients still using the database.
+Coordinate a shared server restart with its users.
 
-# Find and kill hanging bd processes
+```bash
+# Find running bd processes
 ps aux | grep bd
-kill <pid>
 
 # Try again
 bd list
@@ -116,7 +109,7 @@ bd list
 
 <Warning>
 Do NOT remove files inside `.dolt/` directories (including `noms/LOCK`).
-These are Dolt-internal files — removing them WILL cause unrecoverable data
+These are Dolt-internal files — removing them can cause unrecoverable data
 corruption. Dolt manages these files itself.
 </Warning>
 
@@ -128,9 +121,8 @@ For high-concurrency scenarios (multiple agents), server mode
 `bd init` and `bd dolt` refuse operations that could destroy local or remote
 history, printing a pattern code such as `init-local-exists` or
 `pk-fork-refused`. Each code has a runbook — see
-[Recovery Playbooks](/recovery/init-safety). Export first
-(`bd export -o backup.jsonl`) if you intend to re-initialize over existing
-data.
+[Recovery Playbooks](/recovery/init-safety). [Back up the database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now)
+before considering reinitialization.
 
 ### Corrupted database
 
@@ -138,11 +130,10 @@ Distinguish **logical consistency issues** (ID collisions, wrong prefixes)
 from **physical database corruption** (disk failures, power loss, filesystem
 errors).
 
-Logical consistency issues are not corruption. In server mode, repair them
-with:
+Logical consistency issues are not corruption. In server mode, preview repairs before applying them with `bd doctor --fix`:
 
 ```bash
-bd doctor --fix
+bd doctor --dry-run
 ```
 
 Embedded mode runs only `bd doctor --check=artifacts`, `--check=conventions`
@@ -153,6 +144,18 @@ rebuild a damaged store. Follow
 [Engine won't open](/recovery/database-corruption#engine-wont-open): preserve
 the damaged store and its configuration first, then recover into a fresh store
 from a Dolt remote, a Dolt-native backup, or a JSONL export.
+
+In releases after v1.3.2, the `bd doctor --fix` repairs that replace a
+database (automatic integrity recovery and the repo fingerprint fix's
+"Reinitialize database" choice) accept only a database path from
+`metadata.json` that lies under the workspace's `.beads` directory as written,
+or the location `BEADS_DOLT_DATA_DIR` selects. A `dolt_data_dir` or `database`
+outside `.beads`, at `.beads` itself, a symlinked database, or a path that
+escapes through a symlinked directory is refused before anything is backed up
+or deleted. To repair such a workspace, point the metadata back under `.beads`
+or select the real store explicitly with `BEADS_DOLT_DATA_DIR`, or recover by
+hand as above. A `.beads` that is itself a symlink to external storage stays
+supported and needs no workaround.
 
 ### Dolt journal corruption after restart
 
@@ -178,15 +181,7 @@ lock file. `bd` will not run Dolt's data-loss repair mode automatically, and
 [Engine won't open](/recovery/database-corruption#engine-wont-open). Preserve
 the damaged store and its configuration first, then recover into a fresh store
 from a current remote (`bd bootstrap --dry-run`), a Dolt-native backup, or a
-JSONL export. For example, when your server-mode remote is current:
-
-```bash
-# Server mode data lives at .beads/dolt; embedded mode at .beads/embeddeddolt
-mv .beads/dolt .beads/dolt.corrupt.$(date +%Y%m%dT%H%M%S)
-bd bootstrap --dry-run
-bd bootstrap --yes
-bd stats
-```
+JSONL export. Keep the original until you verify the recovered issues.
 
 If the remote may be stale, keep the corrupt directory for forensics and
 inspect it with `dolt fsck` before considering
@@ -195,15 +190,10 @@ reviewing Dolt's data-loss warning.
 
 ### `failed to import: issue already exists`
 
-You're trying to bootstrap a database with issues that conflict with existing
-ones. Clear the local database and re-initialize from an export:
+Check that the export belongs to this project. Preview the [import](/cli-reference/import) before changing any issues:
 
 ```bash
-# DESTROYS the local database — export first if unsure
-rm -rf .beads/embeddeddolt   # embedded mode (default)
-rm -rf .beads/dolt           # server mode
-
-bd init --from-jsonl
+bd import --dry-run issues.jsonl
 ```
 
 ### Imported children whose parent is gone
@@ -224,12 +214,8 @@ children first with `bd children <parent-id>`.
 
 `bd admin reset --force` only removes **local** beads data. Old issues can
 return from configured Dolt remotes or from other machines that push after
-you reset. For a complete clean slate, reset every clone (or clear the
-remote's beads data) before re-running `bd init`.
-
-If you previously used the removed legacy sync-branch feature, also delete
-its branch and worktrees — see
-[Worktrees: Legacy Cleanup](/reference/worktrees#legacy-cleanup).
+you reset. Check `bd dolt remote list` and coordinate with the other
+writers. For an isolated experiment, use a new project with no remote.
 
 ### `bd` shows 0 issues but the database has data
 
@@ -310,8 +296,7 @@ export BEADS_DOLT_SHARED_SERVER=1
 bd config set dolt.shared-server true
 ```
 
-After enabling, existing projects may need `bd init --reinit-local -q` to
-create their database on the shared server.
+Changing the setting does not move existing data. [Back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) and plan the move before switching an existing project.
 
 **Verify:** `bd dolt status` from any project should show the same server,
 port 3308, and `~/.beads/shared-server/` as the data directory.
@@ -366,14 +351,8 @@ lsof -i :<port>
 cat .beads/metadata.json | grep port
 ```
 
-**Fix:**
-
-```bash
-rm /tmp/beads-circuit/beads-dolt-circuit-*.json
-bd dolt stop
-bd dolt start
-bd list
-```
+**Fix:** Confirm the server is listening on the configured port and retry
+after the circuit breaker cools down. Coordinate any restart with other users.
 
 On macOS, `/tmp` is a symlink to `/private/tmp`, which is not always cleared
 on restart — the state file can persist across reboots.
@@ -384,7 +363,7 @@ on restart — the state file can persist across reboots.
 
 ```bash
 # Check server health
-bd doctor
+bd doctor --server
 
 # Check server logs (server mode; embedded mode runs in-process, no server log)
 cat .beads/dolt-server.log
@@ -396,12 +375,9 @@ bd dolt start
 
 ### Version mismatch
 
-After upgrading bd:
-
-```bash
-bd dolt stop
-bd dolt start
-```
+Check `bd version` on every client. If the schema is newer than the CLI,
+stop the old clients. If it's older, [plan the migration](/getting-started/upgrading).
+Restarting a server alone won't resolve a schema mismatch.
 
 ### "bd requires dolt 2.6.0 or newer" error
 
@@ -492,7 +468,7 @@ resolves locally rather than through a route. Tracked in
 ### Changes not syncing
 
 ```bash
-# Force push to Dolt remote
+# Push to the configured Dolt remote
 bd dolt push
 
 # Check hooks
@@ -501,29 +477,72 @@ bd hooks list
 
 ### Recovery from backup
 
-```bash
-# Restore from a Dolt backup
-bd backup restore [path] --force
-
-# Or pull from Dolt remote
-bd dolt pull
-```
+Stop writers and preserve the current database separately before
+[restoring a backup](/recovery/upgrade#restore-a-backup). A pull brings
+in remote history and can merge it with local work.
 
 ### Merge conflicts
 
-Dolt merges at the cell level, so concurrent changes conflict only when they
-touch the same field of the same issue. Hash-based IDs mean different issues
-never collide on ID.
+Dolt merges at the cell level. Concurrent changes can conflict when they
+touch the same field of the same issue.
 
 ```bash
-# Check for and fix Dolt conflicts
-bd doctor --fix
-
-# Re-push
-bd dolt push
+# Inspect conflicts before resolving them
+bd conflicts list
+bd conflicts show
 ```
 
 See [Merge Conflicts](/recovery/merge-conflicts) for the full runbook.
+
+### Push logs "conjoin of database failed" over SSH
+
+**Symptom:** `bd dolt push` to a `git+ssh://` remote prints this error and then
+reports the push complete:
+
+```
+conjoin of database failed with error: kex_exchange_identification: read: Connection reset by peer
+```
+
+The pushed data does reach the remote, but the remote's table files keep
+accumulating and `bd dolt pull` gets slower with every push.
+
+**Cause:** after a push, Dolt compacts (*conjoins*) the remote's table files.
+Older Dolt opened a separate SSH connection for each table file it conjoined,
+all at once. A burst larger than the SSH server's `MaxStartups` limit gets its
+excess connections dropped before authentication, so the compaction fails
+while the push itself succeeds, and the next compaction has even more files
+to merge. This is a known cause in affected Dolt versions, not an explanation
+for every SSH connection reset. Tracked in beads
+[#6359](https://github.com/gastownhall/beads/issues/6359) and upstream
+[dolthub/dolt#11739](https://github.com/dolthub/dolt/issues/11739); fixed by
+[dolthub/dolt#11742](https://github.com/dolthub/dolt/pull/11742) and
+[dolthub/dolt#11745](https://github.com/dolthub/dolt/pull/11745).
+
+**Fix:** upgrade the Dolt engine that runs the push. Both fixes shipped in
+Dolt 2.3.3. Which engine that is depends on how `bd` runs Dolt:
+
+- **Embedded mode**: the push runs on the Dolt engine linked into `bd`
+  itself, so only a `bd` build linking a fixed engine fixes it. The engine in
+  beads v1.3.4 predates the fix and is affected; beads `main` already links
+  Dolt 2.6.0, which carries it. Upgrading a standalone `dolt` binary does not
+  replace the embedded engine.
+- **Server mode or an external Dolt**: git-protocol pushes and pulls run
+  through the `dolt` CLI and the `dolt sql-server`, not the engine inside
+  `bd`. Install the supported version from
+  [Which Dolt version to install](/architecture/dolt#which-dolt-version-to-install)
+  for both, then restart the server on the new binary. A `dolt` already at
+  2.3.3 or newer is not affected, whatever the `bd` version. The 2.6.0
+  minimum in the `"bd requires dolt 2.6.0 or newer"` entry above does not
+  catch a `dolt` whose version `bd` cannot determine, so check
+  `dolt version` yourself.
+
+**Workaround until you can upgrade:** if you administer the SSH server the
+remote lives on, raise `MaxStartups` in its `sshd_config` and reload the SSH
+service. The reporter of #6359 got compaction working again with
+`MaxStartups 100:30:200`; treat that as one reported example, not a setting
+guaranteed to be enough, since a larger burst can still exceed it. A Git host
+you do not administer cannot be tuned this way. Upgrading remains the
+permanent fix.
 
 ## Git Hook Issues
 
@@ -547,15 +566,86 @@ cat .git/hooks/pre-commit
 .git/hooks/pre-commit
 ```
 
+### Hooks run a different bd than your shell
+
+**Symptom:** commits warn `beads: pre-commit export warning: exit status 1`
+(sometimes after an error such as `check wisps table … table has unknown
+fields`), or `bd hooks install` / `bd init` prints
+`⚠ Git hooks run the bd that PATH selects, a different file from this bd` or
+`⚠ Git hooks run bd from PATH, but PATH has no bd`.
+
+**Cause:** installed hooks start `bd` by name, so they run whichever `bd` the
+hook's shell finds first on `PATH`. Git, an IDE, or a GUI client can start
+hooks with a different `PATH` than your terminal, and an older `bd` there
+cannot open a database a newer `bd` wrote. The quoted `check wisps table` /
+`table has unknown fields` chain comes from older 1.0.x-era `bd` code that
+current `bd` no longer contains, so seeing it only from git means an old
+binary is being selected. A generic `Error 1105` by itself does not prove
+that; compare the selected binaries as shown below.
+
+Once the hook is running, its `bd export` and `bd import` steps run the same
+`bd` as the hook itself. The hook's first `bd` is still found on `PATH`: the
+hooks stay portable and pin no machine-specific path, so no update to `bd`
+can repair a stale `bd` the hook's `PATH` already selects. Fix the selection.
+
+**Check:** compare the `bd` you run with the one the hook shell selects:
+
+```bash
+# Your interactive bd: path and version
+command -v bd
+bd version
+
+# Every bd on PATH, in order
+type -a bd          # or: which -a bd
+
+# What a git hook's shell selects
+sh -c 'command -v bd; bd version'
+
+# The same check under git's own environment
+git -c alias.bdcheck='!command -v bd; bd version' bdcheck
+```
+
+If the paths or versions differ, the hooks run the other one.
+
+**Fix:** upgrade or remove the stale `bd` (see
+[Wrong version of bd running](#wrong-version-of-bd-running)), or put the
+directory of the `bd` you use first on the `PATH` your git client starts with.
+For a GUI client, that is the `PATH` of its login environment, not your shell
+startup file. Then run `bd hooks install` again: it prints no warning once
+`PATH` selects this `bd`, a link to it, or a launcher installed beside it (as
+an npm install's `bd` is). A wrapper script or shim in another directory, such
+as a version manager's, is a different file, so it still draws the warning
+even when it runs this `bd`; the version check above tells the two apart.
+
+**Skipped export or failed export?** The pre-commit export runs only when
+`export.auto` is on and the commit stages a path under `.beads/`. A commit of
+code alone skips it silently and leaves `.beads/issues.jsonl` unchanged; that
+is expected. A `beads: pre-commit export warning: …` line means the export did
+run and its `bd export` child failed, often because it could not open the
+database. To see which happened, run the commit with debug logging:
+
+```bash
+BD_DEBUG=1 git commit ...
+# pre-commit: skipping JSONL export — no staged .beads paths   <- skipped
+# pre-commit: exporting JSONL to …                             <- ran
+```
+
 ### Hook timeout kills chained pre-commit hooks
 
-**Symptom:** After `bd hooks install`, chained pre-commit hooks (eslint,
-prettier, ruff, etc.) stop running, with:
-`beads: hook 'pre-commit' timed out after 300s -- continuing without beads`.
+**Symptom:** After `bd hooks install`, a commit or push with chained hooks
+(eslint, prettier, ruff, etc.) fails with:
+`beads: hook 'pre-commit' timed out after 300s; chained hook <path> is not known to have passed, so the hook refuses`.
+Hooks without a gate to protect (`post-merge`, `post-checkout`,
+`prepare-commit-msg`, or a gate hook with no chained hook) instead warn
+`timed out after 300s — continuing without beads` and let git proceed.
 
 **Cause:** The beads hook shim wraps `bd hooks run` with an OS-level timeout.
 Since `bd hooks run` chains to your original hook internally, the timeout
-covers both beads' own work and your entire hook pipeline.
+covers both beads' own work and your entire hook pipeline. When the deadline
+expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
+hook's result is unknown (it may already have passed before beads hung), so the
+hook exits with the timeout helper's status (124 or 142) rather than letting an
+unchecked commit or push through.
 
 **Fix:** Increase the timeout (default 300 seconds):
 
@@ -563,6 +653,9 @@ covers both beads' own work and your entire hook pipeline.
 # Add to ~/.bashrc or ~/.zshrc
 export BEADS_HOOK_TIMEOUT=600  # 10 minutes (in seconds)
 ```
+
+To skip hooks for one operation on purpose, use `git commit --no-verify` or
+`git push --no-verify`.
 
 The value must be a positive whole number of seconds. Invalid values and zero
 warn and fall back to 300 seconds. Beads accepts `timeout` or `gtimeout` only
@@ -626,12 +719,10 @@ Commit the mode repair after review.
 
 Older beads versions created hidden git worktrees for a removed sync-branch
 feature; leftovers can lock branches (`fatal: 'main' is already checked out
-at .../beads-worktrees/...`). Remove them:
+at .../beads-worktrees/...`). Locate the worktree and save any changes first:
 
 ```bash
-rm -rf .git/beads-worktrees
-rm -rf .git/worktrees/beads-*
-git worktree prune
+git worktree list
 ```
 
 See [Worktrees: Legacy Cleanup](/reference/worktrees#legacy-cleanup).
@@ -654,7 +745,8 @@ bd dep tree <issue-id> --max-depth 10
 bd dep remove <from-id> <to-id>
 ```
 
-Remember: only `blocks` dependencies affect ready work.
+Check its status, deferral and parent before changing dependencies.
+If the queue looks wrong after an upgrade, [check blocked flags](/getting-started/upgrading#repair-blocked-flags-after-migrating).
 
 ### Circular dependencies
 
@@ -681,7 +773,7 @@ bd show <issue-id>
 bd dep tree <issue-id>
 ```
 
-Different dependency types have different meanings — only `blocks` gates
+Different dependency types have different meanings — `blocks` gates
 ready work. See [Dependencies](/core-concepts/dependencies).
 
 ## Performance Issues
@@ -697,9 +789,9 @@ du -sh .beads/embeddeddolt   # embedded mode (default)
 du -sh .beads/dolt           # server mode
 
 # Preview compaction candidates
-bd admin compact --dry-run --all
+bd admin compact --auto --dry-run
 
-# Compact if large
+# Export candidates for review
 bd admin compact --analyze
 ```
 
@@ -713,20 +805,20 @@ cd ~/project/component2 && bd init --prefix comp2
 ### High memory usage
 
 ```bash
-# Run Dolt garbage collection to compact storage
-bd admin compact --dolt
+# Preview Dolt garbage collection for disk space, not RAM
+bd admin compact --dolt --dry-run
 ```
 
 If this or `bd flatten` stops with `Error 1105 (HY000): context canceled`,
 see [Storage reclaim fails with "context canceled"](#storage-reclaim-fails-with-context-canceled)
 below.
 
-### Storage reclaim fails with "context canceled"
+### Storage reclaim fails with `context canceled`
 
-`bd flatten` finishes by hard-resetting `main` onto a temporary branch, as
-does the Dolt-history compaction, `bd compact`, in v1.3.2 and earlier (builds
-with the fix listed in the CHANGELOG use a soft reset, which this does not
-affect); the merge-settle path behind `bd dolt pull` / `bd sync` falls back
+In older releases `bd flatten` finishes by hard-resetting `main` onto a
+temporary branch, as does the Dolt-history compaction, `bd compact`, in v1.3.2
+and earlier (builds with the fixes listed in the CHANGELOG use a soft reset,
+which this does not affect); the merge-settle path behind `bd dolt pull` / `bd sync` falls back
 to a hard reset when it abandons a merge. On Dolt 2.3.x a few percent of freshly created databases come up with
 `CALL DOLT_RESET('--hard')` broken for the life of the server process, so on
 an affected database those commands stop with:
@@ -780,7 +872,7 @@ bd label add <issue-id> related-to-feature-X
 pip list | grep beads-mcp
 
 # Check MCP configuration (Claude Desktop on macOS)
-cat ~/Library/Application\ Support/Claude/claude_desktop_config.json
+ls -l ~/Library/Application\ Support/Claude/claude_desktop_config.json
 
 # Test that the CLI itself works
 bd version
@@ -812,9 +904,8 @@ network access. Sync manually once outside the sandbox:
 bd dolt push
 ```
 
-If staleness errors persist, `bd doctor --fix` forces a metadata refresh
-(low risk — it updates tracking metadata, not issues). Background:
-[GH#353](https://github.com/gastownhall/beads/issues/353).
+If results look stale, compare `bd where` and `bd version` inside and
+outside the sandbox before syncing.
 
 ## Platform-Specific Issues
 

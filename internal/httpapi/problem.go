@@ -1293,6 +1293,30 @@ func closeBlockedResult(err error, subject, hint string) Result {
 	return res
 }
 
+// claimBlockedResult is the live local-blocker refusal for a CLAIM: the
+// `not_claimable` the document gives a refused claim, carrying the typed
+// BlockedError's own sentence plus the hint naming this member's bypass, with
+// the blockers in `blockers` — the member that tells a client this refusal is
+// the local-blocker one rather than the status's own not_claimable.
+//
+// closeBlockedError's twin: the sentinel checked is ErrClaimBlocked, so a
+// close-policy refusal (which shares the BlockedError type) is never reported
+// as a claim's blockers.
+func claimBlockedResult(err error, hint string) Result {
+	var blocked *issueops.BlockedError
+	detail := "`claim` refuses a blocked issue"
+	blockers := (*[]apigen.Blocker)(nil)
+	if errors.As(err, &blocked) && errors.Is(blocked.Err, issueops.ErrClaimBlocked) {
+		detail = blocked.Error()
+		if len(blocked.Blockers) > 0 {
+			blockers = wireBlockers(blocked.Blockers)
+		}
+	}
+	res := newResult(CodeNotClaimable, detail+"; "+hint)
+	res.Problem.Blockers = blockers
+	return res
+}
+
 // WithDependencyTypeConflict attaches the two `dependency_exists` extension
 // members: the type the pair already carries and the type the request asked
 // for. Populate them from *issueops.DependencyTypeConflictError's fields — the
@@ -1668,6 +1692,13 @@ func ClassifyError(err error) Result {
 	case errors.Is(err, storage.ErrNotClaimable):
 		return newResult(CodeNotClaimable, "issue is not in a claimable state")
 
+	// A lifecycle claim's live-local-blocker refusal: the `not_claimable`
+	// updateIssue answers it with, `blockers` included, so an operation without
+	// an arm of its own still answers an ordinary refusal with a 409 rather
+	// than a 500. Its hint names no bypass, which is that operation's to name.
+	case errors.Is(err, issueops.ErrClaimBlocked):
+		return claimBlockedResult(err, "clear the blocker first")
+
 	// The two close-policy refusals share one code. They are the same statement
 	// to a client — the close was refused for the state of the graph around
 	// this issue, and `force` is the bypass for both — and what distinguishes
@@ -1724,6 +1755,14 @@ func ClassifyError(err error) Result {
 // codes that carry identical static detail, so a miss costs a less useful
 // `code`, never a disclosure.
 func isUnavailable(err error) bool {
+	// A connection whose workspace proxy lookup failed reached no database at
+	// all: the proxy idled out and could not be brought back, or was stopped
+	// (gastownhall/beads#7295). It is checked before the deadline exclusion
+	// below because nothing in a failed lookup is this request's deadline: the
+	// resolver returns the caller's own cancellation and deadline unmarked.
+	if uow.IsEndpointUnavailable(err) {
+		return true
+	}
 	// context.DeadlineExceeded satisfies net.Error, so it must be excluded
 	// before the net.Error test below: a tripped per-request deadline is a
 	// generic 500, not a claim that the database is unreachable.

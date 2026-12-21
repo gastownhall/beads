@@ -55,13 +55,19 @@ func TestServerSettlementSQLCommitResponseLossIsIndeterminate(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM wisps")).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		// The abstained count's two probes for a dangling wisp edge; with
+		// none, the count reads nothing else.
+		mock.ExpectQuery(`d\.issue_id FROM dependencies d\s+LEFT JOIN wisps dw`).
+			WillReturnRows(sqlmock.NewRows([]string{"issue_id"}))
+		mock.ExpectQuery(`d\.issue_id FROM wisp_dependencies d\s+LEFT JOIN wisps dw`).
+			WillReturnRows(sqlmock.NewRows([]string{"issue_id"}))
 		responseLoss := errors.New("full recompute commit response lost")
 		mock.ExpectCommit().WillReturnError(responseLoss)
 
 		store := &DoltStore{db: db}
-		changed, err := store.recomputeAllBlockedWithDB(t.Context(), db)
-		if changed != 0 {
-			t.Fatalf("recomputeAllBlockedWithDB() changed = %d, want 0", changed)
+		counts, err := store.recomputeAllBlockedWithDB(t.Context(), db)
+		if counts != (storage.BlockedRecomputeCounts{}) {
+			t.Fatalf("recomputeAllBlockedWithDB() counts = %+v, want zero", counts)
 		}
 		assertPublicCommitIndeterminate(t, err, responseLoss)
 		if err := mock.ExpectationsWereMet(); err != nil {
@@ -113,7 +119,18 @@ func TestServerSettlementSQLCommitResponseLossIsIndeterminate(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"status"}))
 		mock.ExpectQuery(regexp.QuoteMeta("SELECT `table` FROM dolt_constraint_violations WHERE num_violations > 0")).
 			WillReturnRows(sqlmock.NewRows([]string{"table"}))
-		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', 'auto-resolve merge conflicts: metadata, dependencies, schema_migrations, config, issues (field-level three-way merge), labels/comments/events (union)')")).
+		// GH#7811: CommitResolvedConflicts now concludes with the FULL merge
+		// result — it reads the open merge's source commit, then the unstaged
+		// tables that differ between HEAD and it (none here) — before the
+		// same DOLT_COMMIT.
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT source_commit FROM dolt_merge_status WHERE is_merging")).
+			WillReturnRows(sqlmock.NewRows([]string{"source_commit"}).AddRow("0123456789abcdefghijklmnopqrstuv"))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT DISTINCT CASE WHEN s.table_name = CONCAT(d.from_table_name, ' -> ', d.to_table_name) THEN d.to_table_name ELSE s.table_name END FROM dolt_status s JOIN (SELECT from_table_name, to_table_name FROM dolt_diff_summary('HEAD', '0123456789abcdefghijklmnopqrstuv') UNION SELECT from_table_name, to_table_name FROM dolt_schema_diff('HEAD', '0123456789abcdefghijklmnopqrstuv')) d ON s.table_name IN (d.from_table_name, d.to_table_name, CONCAT(d.from_table_name, ' -> ', d.to_table_name)) WHERE s.staged = 0")).
+			WillReturnRows(sqlmock.NewRows([]string{"table_name"}))
+		// concludeMerge passes the commit message as a bind arg, not a
+		// string-interpolated literal, and drains the CALL (schema.DrainCall).
+		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?)")).
+			WithArgs("auto-resolve merge conflicts: metadata, dependencies, schema_migrations, config, issues (field-level three-way merge), labels/comments/events (union)").
 			WillReturnRows(sqlmock.NewRows([]string{"status"}))
 		responseLoss := errors.New("CLI repair SQL commit response lost")
 		mock.ExpectCommit().WillReturnError(responseLoss)

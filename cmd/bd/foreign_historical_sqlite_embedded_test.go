@@ -130,11 +130,11 @@ func TestEmbeddedForeignHistoricalSQLiteWorkspaceLeftUnchanged(t *testing.T) {
 		// worktree with none of its own is the main checkout's, a workspace
 		// admission never checked. Nothing listens on the url.
 		{name: "connect from a linked worktree",
-			dir:  func(t *testing.T, repo string) string { return graphModeLinkedWorktree(t, repo) },
+			dir:  func(t *testing.T, repo string) string { return addLinkedWorktree(t, repo) },
 			args: func(string) []string { return []string{"connect", "http://127.0.0.1:1"} },
 			want: func(string) string { return "Error: " }, namesBeadsDir: true},
 		{name: "connect --clear from a linked worktree",
-			dir:  func(t *testing.T, repo string) string { return graphModeLinkedWorktree(t, repo) },
+			dir:  func(t *testing.T, repo string) string { return addLinkedWorktree(t, repo) },
 			args: func(string) []string { return []string{"connect", "--clear"} },
 			want: func(string) string { return "Error: " }, namesBeadsDir: true},
 		// --db selects the workspace admission then checks: already refused.
@@ -196,14 +196,26 @@ func TestEmbeddedForeignHistoricalSQLiteWorkspaceLeftUnchanged(t *testing.T) {
 	}
 }
 
+// addLinkedWorktree commits once in repoDir and adds a linked worktree of it.
+// The worktree has no .beads of its own: the workspace fixture under repoDir
+// is not committed.
+func addLinkedWorktree(t *testing.T, repoDir string) string {
+	t.Helper()
+	worktreeDir := filepath.Join(t.TempDir(), "worktree")
+	runGitForWorktreeTest(t, repoDir, "commit", "--allow-empty", "--quiet", "-m", "init")
+	runGitForWorktreeTest(t, repoDir, "worktree", "add", "--quiet", "--detach", worktreeDir)
+	return worktreeDir
+}
+
 // TestEmbeddedRoutedTargetRefusesLegacyDoltWorkspace pins, at each
 // user-visible entry point that opens a workspace bd was not launched in, that
 // a legacy Dolt workspace there (a non-empty .beads/dolt root, no embedded
 // repository and no current-era version witness) is refused as bd refuses it
 // when run inside it, with that text and the entry point's own context, or
 // skipped where the entry point skips, and is left byte-identical. Every row
-// runs every legacy Dolt layout, including one whose server mode comes only
-// from its own config.yaml and a bd 0.62.0 server workspace. Before, a routed
+// runs every layout in legacyworkspace.LegacyDoltLayouts, including one whose
+// server mode comes only from its own config.yaml, a bd 0.62.0 server
+// workspace, and a current-era root nothing selects a server for (GH#6259). Before, a routed
 // create created an embedded database beside the legacy root, which hid its
 // data and turned the refusal bd prints there into an empty workspace;
 // migrate-personal reported a missing database; a create --dry-run previewed

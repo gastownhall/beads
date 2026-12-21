@@ -21,9 +21,8 @@ import (
 )
 
 // guardLegacyUpgradeWorkspace rejects the reviewed pre-Dolt and legacy-Dolt
-// workspace shapes, and workspaces whose metadata declares a format this build
-// cannot open (checkWorkspaceFormat), before command setup can track a version,
-// migrate metadata, or construct a store. It intentionally classifies only
+// workspace shapes before command setup can track a version, migrate
+// metadata, or construct a store. It intentionally classifies only
 // metadata, regular SQLite files, and the bounded local version witness;
 // storage internals stay behind the driver boundary. Render its refusals with
 // handleWorkspaceGuardError.
@@ -35,21 +34,19 @@ func guardLegacyUpgradeWorkspace(beadsDir string) error {
 // that has already resolved server intent from a source the workspace does not
 // yet record: `bd init --server`, whose flag is the only place that choice lives
 // until init has written it. The guard cannot see the flag, so initSelectsServer
-// carries it in. It is consulted for exactly one thing, the empty-root admission
-// below, and is deliberately not folded into the workspace's own server mode:
-// that would also move a non-empty root with an unreadable witness onto the
-// warn-and-open arm, and an embedded repository beside a non-empty .beads/dolt
-// onto the refusing one.
+// carries it in. It is consulted for exactly two things: the empty-root
+// admission below, and the server selection a populated current-era root needs
+// (unownedDoltRoot). It is deliberately not folded into the workspace's own
+// server mode: that would also move a non-empty root with an unreadable witness
+// onto the warn-and-open arm, and an embedded repository beside a non-empty
+// .beads/dolt onto the refusing one.
 func guardLegacyUpgradeWorkspaceForInit(beadsDir string, initSelectsServer bool) error {
 	if beadsDir == "" {
 		return nil
 	}
-	// This guard admits only the ordinary Issue store. A workspace in another
-	// format is refused before any legacy classification, which could
-	// otherwise admit it, or report it as a legacy store to migrate.
-	cfg, err := loadAndCheckWorkspaceFormat(beadsDir)
+	cfg, err := configfile.LoadForDiscovery(beadsDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("loading config: %w", err)
 	}
 	// The same refusal, with the same text, that every path opening a
 	// workspace bd was not launched in makes (configfile.LoadDiscoveredForOpen).
@@ -73,8 +70,11 @@ func guardLegacyUpgradeWorkspaceForInit(beadsDir string, initSelectsServer bool)
 // workspace's legacy Dolt layouts under. Admission resolves it from the
 // process's bound configuration (guardLegacyUpgradeWorkspaceForInit); a path
 // that classifies a workspace bd was not launched in resolves serverMode from
-// that workspace's own configuration, and sharedServer from it with the
-// launcher's as fallback (guardForeignLegacyDoltWorkspace).
+// that workspace's own configuration, sharedServer from it with the
+// launcher's as fallback, and openSelectsServer from the store open that
+// follows, or, when it writes an embedded database there, sharedServer
+// without that fallback and no openSelectsServer
+// (guardForeignLegacyDoltWorkspace).
 type legacyDoltModes struct {
 	// serverMode reports whether the workspace opens through a Dolt
 	// sql-server (workspaceSelectsServerMode).
@@ -85,14 +85,28 @@ type legacyDoltModes struct {
 	// initSelectsServer is `bd init --server`'s flag
 	// (guardLegacyUpgradeWorkspaceForInit).
 	initSelectsServer bool
+	// openSelectsServer reports whether this process's store open of a
+	// workspace bd was not launched in goes through a Dolt sql-server
+	// (effectiveServerMode, which the store factories dispatch on). It
+	// merges the launcher's layers that serverMode does not resolve for the
+	// workspace: the launcher's dolt.mode, the user-level config.yaml and the
+	// BD_ environment. It is false for a caller that initializes the
+	// workspace with an embedded database whatever those layers select
+	// (admitForeignWorkspaceForEmbeddedInit). Only unownedDoltRoot consults
+	// it, because a server open cannot create the embedded database that
+	// refusal exists to stop. The legacy arms keep the workspace's own server
+	// intent. Admission leaves it false: there the process's configuration is
+	// the workspace's own, so serverMode and sharedServer already make the
+	// open's choice.
+	openSelectsServer bool
 }
 
 // classifyLegacyDoltWorkspace is the legacy Dolt half of
 // guardLegacyUpgradeWorkspace: it refuses a workspace whose .beads/dolt root,
 // version witness and server intent (modes) place it in a legacy Dolt era,
 // and admits every other. cfg is the workspace's metadata as discovery reads
-// it (nil for none), already checked for format, historical SQLite and
-// backend. It writes nothing; it may warn about an unreadable witness.
+// it (nil for none), already checked for historical SQLite and backend. It
+// writes nothing; it may warn about an unreadable witness.
 func classifyLegacyDoltWorkspace(beadsDir string, cfg *configfile.Config, modes legacyDoltModes) error {
 	serverMode, initSelectsServer := modes.serverMode, modes.initSelectsServer
 	if embeddeddolt.HasRepository(beadsDir) && !serverMode {
@@ -117,6 +131,17 @@ func classifyLegacyDoltWorkspace(beadsDir string, cfg *configfile.Config, modes 
 		// release could have produced it. Reading it as proof only in server
 		// mode left the escape hatch unreachable for a workspace the running
 		// binary demonstrably created itself.
+		//
+		// The witness dates the workspace; it does not say what owns .beads/dolt.
+		// bd writes it for server workspaces too, and their sql-server owns that
+		// root. When nothing selects a server this run and metadata leaves the open
+		// to the embedded store, opening would create an empty embedded database
+		// beside the root and hide its data (GH#3817, GH#6259), so a root holding
+		// anything is refused (unownedDoltRoot). An empty root has nothing to hide
+		// and is admitted, as the server arm below admits it.
+		if unownedDoltRoot(beadsDir, cfg, modes) {
+			return legacyUpgradeRefusal(unownedDoltRootReason)
+		}
 		return nil
 	}
 	if modes.sharedServer && !(present && legacyServerVersion(version)) {
@@ -180,6 +205,51 @@ func classifyLegacyDoltWorkspace(beadsDir string, cfg *configfile.Config, modes 
 	return nil
 }
 
+// unownedDoltRootReason names a current-era workspace whose non-empty
+// .beads/dolt root nothing selected this run would open.
+const unownedDoltRootReason = "Dolt data root .beads/dolt without a server selection"
+
+// unownedDoltRoot reports whether beadsDir's .beads/dolt root holds anything
+// while nothing selects the sql-server that owns it this run and metadata cfg
+// leaves the open to the embedded store, which would create an empty database
+// beside the root and hide its data. A root the guard cannot list counts as
+// holding something. `bd init --server` counts as a selection
+// (modes.initSelectsServer): it is the command that records one, and it opens
+// the server, never the embedded store, so refusing it for want of a selection
+// would leave a provisioner's server root with no bd command to select one. So
+// does a foreign open that goes through a server (modes.openSelectsServer),
+// whatever selects that server: it creates no embedded database to hide the
+// root behind, and bd run inside the target admits it under the same
+// user-level or BD_ selection.
+func unownedDoltRoot(beadsDir string, cfg *configfile.Config, modes legacyDoltModes) bool {
+	return !modes.serverMode && !modes.sharedServer && !modes.initSelectsServer &&
+		!modes.openSelectsServer &&
+		metadataSelectsEmbeddedDolt(cfg) &&
+		!isEmptyDirectory(filepath.Join(beadsDir, "dolt"))
+}
+
+// metadataSelectsEmbeddedDolt reports whether metadata cfg (nil for none)
+// leaves the open to the embedded store when no server mode is selected: a
+// Dolt workspace that is not a proxied-server one. A registered backend or a
+// proxied-server workspace never opens embedded. Nothing validates
+// dolt_mode, so the store opens a value it does not recognize (a typo, or
+// the shared-server setting written as a mode) embedded, as it opens a blank
+// or embedded one; a server dolt_mode is the server half's to decide. It is
+// the metadata half of selectsEmbeddedStore; the server half comes from
+// modes, which each caller already resolves (admission:
+// workspaceSelectsServerMode and doltserver.IsSharedServerMode; foreign:
+// targetSelectsServerMode and sharedServerModeForWorkspace, plus
+// effectiveServerMode for the open).
+func metadataSelectsEmbeddedDolt(cfg *configfile.Config) bool {
+	if cfg == nil {
+		return true
+	}
+	if cfg.GetBackend() != configfile.BackendDolt {
+		return false
+	}
+	return !cfg.IsDoltProxiedServerMode()
+}
+
 // workspaceSelectsServerMode reports whether bd will open beadsDir through a
 // Dolt sql-server rather than as an embedded database.
 //
@@ -222,12 +292,12 @@ func guardUndiscoveredLegacyWorkspace() error {
 	return nil
 }
 
-// checkUndiscoveredWorkspaceFormat refuses a workspace that discovery passed
+// checkUndiscoveredForOpen refuses a workspace that discovery passed
 // over, such as one marked only by a legacy config.json or holding only a
-// SQLite database, when it is in a format this build cannot open or is a
-// historical SQLite workspace (checkDiscoveredForOpen), and nothing else. It
-// reads metadata without migrating it.
-func checkUndiscoveredWorkspaceFormat() error {
+// SQLite database, when it is a historical SQLite workspace
+// (checkDiscoveredForOpen), and nothing else. It reads metadata without
+// migrating it.
+func checkUndiscoveredForOpen() error {
 	for _, beadsDir := range undiscoveredWorkspaceCandidates() {
 		if err := checkDiscoveredForOpen(beadsDir); err != nil {
 			return err

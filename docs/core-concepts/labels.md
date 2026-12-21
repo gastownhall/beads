@@ -273,6 +273,18 @@ bd list --label backend --label-any urgent,release-blocker
 bd list --label needs-review,needs-tests --label-any frontend,ui,mobile
 ```
 
+### Pattern Filtering (--label-pattern, --label-regex)
+`bd list` and `bd ready` also match labels by glob or regular expression:
+
+```bash
+bd list --label-pattern 'tech-*'
+bd ready --label-regex '^tech-(debt|legacy)$'
+```
+
+Check for empty filters in scripts. In 1.4.0, an empty pattern can leave
+the list unfiltered. Preview a move with `bd migrate issues --dry-run`
+before applying it, especially when a script supplies `--label`.
+
 ## Workflow Examples
 
 ### Triage Workflow
@@ -367,11 +379,11 @@ Output:
 of a per-issue add-then-remove loop:
 
 ```bash
-# Fix a typo or a taxonomy drift across the whole database
-bd label rename Backend backend
-
 # Preview the blast radius first - no writes, just a count and the first issues
 bd label rename Backend backend --dry-run
+
+# Fix a typo or a taxonomy drift across the whole database, including closed issues
+bd label rename Backend backend
 ```
 
 If an issue already carries the new label, the rename doesn't error - it
@@ -830,6 +842,21 @@ The `set-state` command atomically:
 3. Adds the new dimension:value label (cache)
 
 See [bd set-state](/cli-reference/set-state) for full command reference.
+
+### Raw Label Edits Are Literal
+
+`bd label add`, `bd label remove`, and `bd update --add-label`/`--remove-label` add or remove exactly the labels they name. They know nothing about dimensions. Two writers that each move `state:a` to a different value can therefore leave both values, and that is also what running them one after the other produces:
+
+```bash
+# bd-42 starts with state:a
+bd update bd-42 --remove-label state:a --add-label state:b &
+bd update bd-42 --remove-label state:a --add-label state:c &
+wait
+bd label list bd-42
+# state:b, state:c
+```
+
+When a dimension must hold one value, change it with `bd set-state`, which removes the dimension's existing value instead of leaving it to the caller, or replace the whole set with `bd update --set-labels`.
 
 ## Troubleshooting
 

@@ -910,6 +910,38 @@ func TestIssueLifecycleClaimExternalPolicy(t *testing.T) {
 	}
 }
 
+// TestIssueLifecycleClaimExternalPolicyIgnoresForce pins the scope split the
+// forced blocked-claim override documents (bd-ltvqa9 AC-7): ForceClaimBlocked
+// covers LOCAL blockers only. The external claim guard stays in force with it
+// — the decorator's Update passes a hard-coded force=false for claims — so
+// both attempts refuse with the external policy's own refusal and neither
+// reaches the inner lifecycle.
+func TestIssueLifecycleClaimExternalPolicyIgnoresForce(t *testing.T) {
+	lifecycle := &fakeLifecycle{}
+	raw := &fakeStore{lifecycle: lifecycle, deps: map[string][]*types.Dependency{
+		"be-consumer": {externalDep("be-consumer", "external:remote:payments", types.DepBlocks)},
+	}}
+	foreign := &fakeStore{labels: map[string][]*types.Issue{
+		"provides:payments": {{ID: "remote-provider", Status: types.StatusOpen}},
+	}}
+	ops, err := testStore(raw, foreign, true).IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forced := range []bool{false, true} {
+		_, err := ops.Update(t.Context(), publicops.UpdateRequest{
+			IssueID: "be-consumer", Actor: "worker", Claim: true, ForceClaimBlocked: forced,
+		})
+		if !errors.Is(err, storage.ErrCloseBlocked) {
+			t.Fatalf("claim with force=%v: error = %v, want ErrCloseBlocked (the override covers local blockers only)",
+				forced, err)
+		}
+	}
+	if lifecycle.updated != 0 {
+		t.Fatalf("inner updates = %d, want 0 (neither attempt writes)", lifecycle.updated)
+	}
+}
+
 // A backend without policy support still closes a batch that no external
 // blocker touches. A blocked item or a next claim, which must exclude every
 // blocked candidate, still refuses rather than bypassing the policy.
@@ -1281,5 +1313,39 @@ func TestBlockingAnnotatorAddsNoFlagUnasked(t *testing.T) {
 	}
 	if got, want := blockedFlags(result), map[string]string{a.ID: "absent"}; !maps.Equal(got, want) {
 		t.Fatalf("AnnotateBlocking is_blocked = %v, want %v", got, want)
+	}
+}
+
+// TestBlockingAnnotatorColumnSkipsThePolicyFlag: a request for the stored
+// column (IsBlockedColumn) keeps the backend's own flag, which has no external
+// term, where the policy flag would call an unsatisfied external ref
+// blocked; blocked_by stays the policy decoration either way. This is the
+// store arm `bd serve` answers dependencies.blocking.isBlockedColumn from.
+func TestBlockingAnnotatorColumnSkipsThePolicyFlag(t *testing.T) {
+	a := issue("be-a")
+	raw := &fakeStore{ready: []*types.Issue{a}, deps: map[string][]*types.Dependency{
+		a.ID: {externalDep(a.ID, "external:remote:payments", types.DepBlocks)},
+	}}
+	annotator, err := testStore(raw, &fakeStore{}, true).BlockingAnnotator()
+	if err != nil {
+		t.Fatalf("BlockingAnnotator: %v", err)
+	}
+
+	policy, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{a.ID}, IncludeIsBlocked: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking: %v", err)
+	}
+	if got, want := blockedFlags(policy), map[string]string{a.ID: "true"}; !maps.Equal(got, want) {
+		t.Fatalf("policy is_blocked = %v, want %v", got, want)
+	}
+	column, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{a.ID}, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	if got, want := blockedFlags(column), map[string]string{a.ID: "false"}; !maps.Equal(got, want) {
+		t.Errorf("column is_blocked = %v, want %v", got, want)
+	}
+	if len(column.Items) != 1 || !slices.Contains(column.Items[0].BlockedBy, "external:remote:payments") {
+		t.Errorf("column answer blocked_by = %+v, want the policy's external ref kept", column.Items)
 	}
 }

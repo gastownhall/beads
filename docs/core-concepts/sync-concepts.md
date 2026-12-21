@@ -28,16 +28,35 @@ that origin as the Dolt remote for future `bd dolt push` and `bd dolt pull`.
 ## What JSONL Is For
 
 `.beads/issues.jsonl` is an export. It exists for viewers, interchange,
-migration, and backup. It is not the canonical cross-machine sync channel.
+and migration. It is not the canonical cross-machine sync channel, and it
+is not a database backup: for recoverable database backups use `bd backup`
+with the `init` and `sync` subcommands,
+and for cross-machine sync use `bd dolt push` / `bd dolt pull`.
 
 Do not use routine `bd import .beads/issues.jsonl` as a replacement for
 `bd dolt pull`. JSONL import is upsert-only; it cannot infer that records absent
 from an export were deleted, pruned, or simply never exported.
 
+## Export Lag
+
+With `export.auto=true`, the export refreshes after eligible mutating
+commands, but `export.interval` (default `60s`) is only a *minimum* time
+between refreshes. It is not a staleness deadline: a write inside the window
+is skipped and exports only when a later eligible mutating command runs,
+or when you export explicitly. Without either, the file can lag the
+database indefinitely.
+
+On 1.4.0, refresh with `bd export -o .beads/issues.jsonl` or use
+`bd export -o <resolved-path>` if you've configured `export.path`.
+
 ## Hooks
 
-The pre-commit hook refreshes `.beads/issues.jsonl` when `export.auto=true`.
-That keeps the export current for tools, but it does not push Dolt history.
+The pre-commit hook refreshes `.beads/issues.jsonl` when `export.auto=true`
+**and** the commit stages at least one `.beads/` path — it never refreshes
+when the export file itself is staged for deletion. That keeps the export
+current for tools when a commit carries beads changes, but it does not push
+Dolt history, and it is not a substitute for the explicit refresh above
+when no beads path is staged.
 
 The post-merge and post-checkout hooks skip JSONL import when `sync.remote` is
 configured. For old projects with no Dolt remote, they may import JSONL as a
@@ -51,7 +70,7 @@ machine with the authoritative local Dolt database first. Then run:
 ```bash
 bd dolt remote list
 bd export -o .beads/issues.pre-remote.jsonl   # optional issue audit export
-bd dolt remote add origin <git-origin-url>
+bd dolt remote add origin git+ssh://git@github.com/org/repo.git
 bd dolt push
 ```
 
@@ -65,6 +84,6 @@ Other machines should then run:
 
 ```bash
 bd dolt pull
-# or, if the local database is stale or missing:
+# or, in a fresh clone with no local database:
 bd bootstrap
 ```

@@ -188,7 +188,7 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 //
 // The page IDs are chunked into sqlbuild.QueryBatchSize batches so a large page
 // stays within every backend's per-statement placeholder limit (the by-IDs form
-// binds the page up to eight times) without falling back to the quadratic query.
+// binds the page up to twelve times) without falling back to the quadratic query.
 //
 // For limit <= 0 (unbounded) there is no page to push down, so it runs the
 // predicate-form mega-query unchanged.
@@ -232,33 +232,12 @@ func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, limit
 		return nil, 0, nil
 	}
 
-	// Hydrate the counts for the resolved page, chunking the IN-list. The page
-	// IDs are already distinct, so a per-chunk scan needs no cross-chunk dedup.
-	byID := make(map[string]*types.IssueWithCounts, len(pageIDs))
-	for start := 0; start < len(pageIDs); start += sqlbuild.QueryBatchSize {
-		end := start + sqlbuild.QueryBatchSize
-		if end > len(pageIDs) {
-			end = len(pageIDs)
-		}
-		countsSQL, idArgs := sqlbuild.SearchCountsSQL(tables, pageIDs[start:end], "", "", "", includeWispReverseDeps, hyd)
-		rows, scanErr := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, idArgs, hyd)
-		if scanErr != nil {
-			return nil, 0, scanErr
-		}
-		for _, r := range rows {
-			if r != nil && r.Issue != nil {
-				byID[r.Issue.ID] = r
-			}
-		}
-	}
-
-	// Restore the ready order the ID query already computed so the result stays
-	// identical to the unbounded mega-query's ORDER BY … LIMIT.
-	ordered := make([]*types.IssueWithCounts, 0, len(pageIDs))
-	for _, id := range pageIDs {
-		if r, ok := byID[id]; ok {
-			ordered = append(ordered, r)
-		}
+	// Hydrate the counts for the resolved page in batches, back in the ready
+	// order the ID query computed, so the result stays identical to the
+	// unbounded mega-query's ORDER BY … LIMIT.
+	ordered, err := hydrateCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)
+	if err != nil {
+		return nil, 0, err
 	}
 	return ordered, total, nil
 }
@@ -297,9 +276,11 @@ func queryReadyIDPageWithTotal(ctx context.Context, tx DBTX, query string, args 
 // the mega-query, so a single wisp no longer disables the fast path.
 //
 // Statement budget: the shared probe (one statement; plus one for the
-// deferred-parent children when a future-deferred parent exists), then both
-// family counts in ONE statement of scalar subqueries, then the overlap only
-// when the probe saw an ID present in both tables. `bd ready` itself sizes a
+// deferred-parent children whenever some row matches the deferred-parent
+// rule, which the probe answers without looking for children, so a childless
+// deferred leaf pays for that scan too), then both family counts in ONE
+// statement of scalar subqueries, then the overlap only when the probe saw an
+// ID present in both tables. `bd ready` itself sizes a
 // capped --json page in-band (GetReadyWorkWithCountsAndTotalInTx); this backs
 // the ReadyCounter role and the human-readable "Showing X of N".
 func CountReadyWorkInTx(ctx context.Context, tx DBTX, filter types.WorkFilter) (int, error) {

@@ -36,9 +36,11 @@ var preMigrationRepairs = map[repairKey]func(context.Context, DBConn) error{
 	{"schema_migrations", 47}:         ensureWispTablesForMixedBlockedRecompute,
 	{"schema_migrations", 53}:         repairV53RigAndSplitTargets,
 	{"schema_migrations", 58}:         repairWispDependenciesForwardShape,
+	{"schema_migrations", 75}:         recordIsBlockedRepairOwed,
 	{"ignored_schema_migrations", 7}:  ensureWispIsBlockedForRecompute,
 	{"ignored_schema_migrations", 15}: ensureWispIsBlockedForRecompute,
 	{"ignored_schema_migrations", 31}: seedEventsFromPreflipHistory,
+	{"ignored_schema_migrations", 32}: repairIsBlockedFlags,
 }
 
 // preMigrationRepair dispatches any repair registered for (source, version).
@@ -50,10 +52,14 @@ func (m migrationSource) preMigrationRepair(ctx context.Context, db DBConn, vers
 }
 
 // repairV53RigAndSplitTargets is the pre-0053 repair: it backfills the issues
-// rig/agent columns (#4502), the wisp_dependencies split-target columns
-// (#4555), and the dependencies id column that 0053 reads.
+// rig/agent columns (#4502), the wisps late columns 0053 copies into issues
+// (#6080), the wisp_dependencies split-target columns (#4555), and the
+// dependencies id column that 0053 reads.
 func repairV53RigAndSplitTargets(ctx context.Context, db DBConn) error {
 	if err := ensureIssuesRigColumns(ctx, db); err != nil {
+		return err
+	}
+	if err := ensureWispsLateColumns(ctx, db); err != nil {
 		return err
 	}
 	if err := ensureWispDependenciesSplitTargets(ctx, db); err != nil {
@@ -100,7 +106,14 @@ func commitNonlocalRepair(ctx context.Context, db DBConn, message string) error 
 // matches a seeded dolt_ignore pattern; such a caller must use
 // commitScopedIgnoredTableChange instead.
 func commitScopedTableChange(ctx context.Context, db DBConn, table, message string) error {
-	return stageAndCommitScoped(ctx, db, "CALL DOLT_ADD(?)", table, message)
+	return stageAndCommitScoped(ctx, db, "CALL DOLT_ADD(?)", message, table)
+}
+
+// commitScopedTablesChange is commitScopedTableChange for a repair whose change
+// spans several tables that must land in one commit: it stages each named
+// table, unforced, and commits them together.
+func commitScopedTablesChange(ctx context.Context, db DBConn, message string, tables ...string) error {
+	return stageAndCommitScoped(ctx, db, "CALL DOLT_ADD(?)", message, tables...)
 }
 
 // commitScopedIgnoredTableChange is commitScopedTableChange for the one caller
@@ -120,14 +133,16 @@ func commitScopedTableChange(ctx context.Context, db DBConn, table, message stri
 // so this stages exactly the one table named. Like its unforced twin it does not
 // clear the staging area.
 func commitScopedIgnoredTableChange(ctx context.Context, db DBConn, table, message string) error {
-	return stageAndCommitScoped(ctx, db, "CALL DOLT_ADD('-f', ?)", table, message)
+	return stageAndCommitScoped(ctx, db, "CALL DOLT_ADD('-f', ?)", message, table)
 }
 
-// stageAndCommitScoped is the shared body of the two scoped-commit helpers.
+// stageAndCommitScoped is the shared body of the scoped-commit helpers.
 // They differ only in whether stageSQL forces past the dolt_ignore filter.
-func stageAndCommitScoped(ctx context.Context, db DBConn, stageSQL, table, message string) error {
-	if err := DrainCall(ctx, db, stageSQL, table); err != nil {
-		return fmt.Errorf("staging %s: %w", table, err)
+func stageAndCommitScoped(ctx context.Context, db DBConn, stageSQL, message string, tables ...string) error {
+	for _, table := range tables {
+		if err := DrainCall(ctx, db, stageSQL, table); err != nil {
+			return fmt.Errorf("staging %s: %w", table, err)
+		}
 	}
 	return DrainCall(ctx, db, "CALL DOLT_COMMIT('-m', ?, '--skip-empty')", message)
 }
@@ -638,6 +653,46 @@ func ensureIssuesRigColumns(ctx context.Context, db DBConn) error {
 		}
 		if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN "+col.name+" "+col.definition); err != nil {
 			return fmt.Errorf("adding issues.%s for migration 0053: %w", col.name, err)
+		}
+	}
+	return nil
+}
+
+// ensureWispsLateColumns repairs #6080: migration 0053 copies
+// wisps.no_history and wisps.started_at into issues with a fixed
+// INSERT ... SELECT, guarded only on wisps existing, so PREPARE fails with
+// Error 1105 when either column is missing, even with no rig wisps. 0023 and
+// 0027 add those columns to wisps only IF wisps exists when they run, and
+// wisps is clone-local: a clone that created wisps after its main cursor
+// passed 23/27 keeps its creator's shape. From 2026-04-06 to 2026-04-14 that
+// creator was the WispsTableSchema constant, which lacked started_at, so such
+// clones stop at v52. These are exactly the wisps columns main migrations
+// <=52 add; the definitions match 0023/0027 and ignored/0001. Each column is
+// probed separately, so the repair is re-entrant after a partial run. An
+// absent wisps table needs nothing: 0053 skips every wisps statement then,
+// and ignored/0001 later creates the full shape.
+func ensureWispsLateColumns(ctx context.Context, db DBConn) error {
+	exists, err := schemaTableExists(ctx, db, "wisps")
+	if err != nil {
+		return fmt.Errorf("checking wisps table: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	columns := []struct{ name, definition string }{
+		{"no_history", "TINYINT(1) DEFAULT 0"},
+		{"started_at", "DATETIME"},
+	}
+	for _, col := range columns {
+		present, err := schemaColumnExists(ctx, db, "wisps", col.name)
+		if err != nil {
+			return fmt.Errorf("checking wisps.%s: %w", col.name, err)
+		}
+		if present {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps ADD COLUMN "+col.name+" "+col.definition); err != nil {
+			return fmt.Errorf("adding wisps.%s for migration 0053: %w", col.name, err)
 		}
 	}
 	return nil

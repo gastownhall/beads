@@ -714,6 +714,21 @@ func TestProxiedServerClose2(t *testing.T) {
 		}
 	})
 
+	// Claude Code exports CLAUDE_CODE_SESSION_ID, not CLAUDE_SESSION_ID
+	// (beads#5450); the close reads it when bd's own variable is absent.
+	t.Run("close_session_from_claude_code_env", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "csc")
+		issue := bdProxiedCreate(t, bd, p.dir, "Session harness env")
+		if _, stderr, err := bdProxiedRunEnv(t, bd, p.dir, []string{"CLAUDE_CODE_SESSION_ID=sess-harness"}, "close", issue.ID); err != nil {
+			t.Fatalf("close failed: %v\n%s", err, stderr)
+		}
+		db := openProxiedDB(t, p)
+		if got := readClosedBySession(t, db, issue.ID); got != "sess-harness" {
+			t.Errorf("closed_by_session: got %q, want %q (from CLAUDE_CODE_SESSION_ID)", got, "sess-harness")
+		}
+	})
+
 	t.Run("close_json_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "cjo")
@@ -916,7 +931,7 @@ func TestProxiedServerClose2B(t *testing.T) {
 		}
 	})
 
-	// The same molecules with each root assigned to alice: bob's close of the
+	// The same molecules with each root claimed by alice: bob's close of the
 	// last step completes the molecule but its root refuses the auto-close,
 	// and the warning bd close prints above the hint cannot redraw it.
 	t.Run("continue_refused_auto_close_warns_escaped", func(t *testing.T) {
@@ -924,6 +939,7 @@ func TestProxiedServerClose2B(t *testing.T) {
 		p := newSharedProxiedProject(t, bd, "rpc")
 		for _, root := range closeContinueRoots {
 			bdProxiedCreate(t, bd, p.dir, "Mol", "-t", "epic", "--labels", "template", "--id", root.id, "--assignee", "alice")
+			bdProxiedUpdate(t, bd, p.dir, root.id, "--status", "in_progress")
 			step := bdProxiedCreate(t, bd, p.dir, "Step", "--parent", root.id)
 			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "close", step.ID, "--continue", "--actor", "bob")
 			if err != nil {
@@ -969,12 +985,13 @@ func TestProxiedServerClose2B(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "jmar")
 		root := bdProxiedCreate(t, bd, p.dir, "Molecule root", "-t", "epic", "--labels", "template", "--assignee", "someone-else")
+		bdProxiedUpdate(t, bd, p.dir, root.ID, "--status", "in_progress")
 		s1 := bdProxiedCreate(t, bd, p.dir, "Step 1", "--parent", root.ID)
 		out := bdProxiedClose(t, bd, p.dir, "--actor", "json-closer", "--json", s1.ID)
 		requireCloseJSONReportsMoleculeRefusal(t, out, s1.ID, root.ID,
 			&issueops.CloseNotAssigneeError{IssueID: root.ID, Assignee: "someone-else", Actor: "json-closer"})
-		if got := readStatus(t, openProxiedDB(t, p), root.ID); got != types.StatusOpen {
-			t.Errorf("a root assigned to another actor must stay open, got %q", got)
+		if got := readStatus(t, openProxiedDB(t, p), root.ID); got != types.StatusInProgress {
+			t.Errorf("a root claimed by another actor must stay in_progress, got %q", got)
 		}
 	})
 

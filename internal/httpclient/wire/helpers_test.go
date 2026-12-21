@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -36,6 +37,8 @@ type recorded struct {
 
 func (r *recorder) add(req *http.Request) {
 	body, _ := io.ReadAll(req.Body)
+	// Put the body back for a handler that reads it too.
+	req.Body = io.NopCloser(bytes.NewReader(body))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reqs = append(r.reqs, recorded{

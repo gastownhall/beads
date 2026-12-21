@@ -8,8 +8,11 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/dolthub/dolt/go/libraries/utils/earl"
 )
 
 // TestDirToFileURLRejectsSchemes pins the guard that stops a URL being turned
@@ -23,6 +26,8 @@ func TestDirToFileURLRejectsSchemes(t *testing.T) {
 	for _, dir := range []string{
 		"https://doltremoteapi.dolthub.com/user/repo",
 		"file:///already/a/url",
+		"file:///C:/already/a/url",
+		`file://c:\already\a\url`,
 		"aws://bucket/key",
 		"gs://bucket/key",
 	} {
@@ -37,6 +42,113 @@ func TestDirToFileURLRejectsSchemes(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "file://") || strings.Contains(got, "://backups") {
 		t.Fatalf("DirToFileURL(%q) = %q", "backups/nightly", got)
+	}
+
+	// The resolved absolute path goes through the shared spelling, so on
+	// Windows, where t.TempDir() is a drive path, the URL is the
+	// file:///C:/... form instead of the concatenation POSIX would take.
+	dir := t.TempDir()
+	absURL, err := DirToFileURL(dir)
+	if err != nil {
+		t.Fatalf("DirToFileURL on an absolute dir: %v", err)
+	}
+	if want := PathToFileURL(dir); absURL != want {
+		t.Fatalf("DirToFileURL(%q) = %q, want %q", dir, absURL, want)
+	}
+}
+
+// TestDirToFileURLWindowsDrivePathCanonical pins the URL spelling Dolt's
+// earl.Parse reads as a drive path (bd-chc1w3, GH#6019). PowerShell keeps a
+// lower-case drive, and "file://c:\work" makes net/url read "c:" as a host
+// with an invalid port; "file:///c:/work" is read as the path "/c:/work".
+// Only an upper-case letter behind "file:///" with forward slashes survives.
+func TestDirToFileURLWindowsDrivePathCanonical(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("filepath.Abs yields a drive path only on Windows")
+	}
+	got, err := DirToFileURL(`c:\work\.beads\backup`)
+	if err != nil {
+		t.Fatalf("DirToFileURL: %v", err)
+	}
+	if want := "file:///C:/work/.beads/backup"; got != want {
+		t.Fatalf("DirToFileURL(%q) = %q, want %q", `c:\work\.beads\backup`, got, want)
+	}
+}
+
+// TestPathToFileURL pins the file:// URL spelling Dolt's parser reads back as
+// the path it names (GH#6019). Dolt recognizes a Windows drive only as an
+// upper-case letter behind "file:///", so the legacy "file://" + abs
+// concatenation turns a lower-case drive into the host "c" with an invalid
+// port, and a lower-case drive behind three slashes into the path "/c:/...".
+// Drive rows are round-tripped through the pinned Dolt parser itself, so the
+// defect and its fix are exercised on every host, not only on Windows.
+func TestPathToFileURL(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		abs      string
+		want     string // the expected URL, written out, not built by the helper
+		wantPath string // the path earl.Parse must recover; "" skips the round trip
+	}{
+		{name: "lower-case drive with backslashes",
+			abs: `c:\work\.beads\backup`, want: "file:///C:/work/.beads/backup", wantPath: "C:/work/.beads/backup"},
+		{name: "upper-case drive with backslashes",
+			abs: `C:\work\.beads\backup`, want: "file:///C:/work/.beads/backup", wantPath: "C:/work/.beads/backup"},
+		{name: "lower-case drive with forward slashes",
+			abs: `c:/work/.beads/backup`, want: "file:///C:/work/.beads/backup", wantPath: "C:/work/.beads/backup"},
+		{name: "upper-case drive with forward slashes",
+			abs: `C:/work/.beads/backup`, want: "file:///C:/work/.beads/backup", wantPath: "C:/work/.beads/backup"},
+		{name: "another drive's root",
+			abs: `z:\`, want: "file:///Z:/", wantPath: "Z:/"},
+		{name: "spaces, percent and hash stay literal",
+			abs: `c:\Users\John Doe\100%\a#b`, want: "file:///C:/Users/John Doe/100%/a#b", wantPath: "C:/Users/John Doe/100%/a#b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PathToFileURL(tc.abs)
+			if got != tc.want {
+				t.Fatalf("PathToFileURL(%q) = %q, want %q", tc.abs, got, tc.want)
+			}
+			if tc.wantPath == "" {
+				return
+			}
+			u, err := earl.Parse(got)
+			if err != nil {
+				t.Fatalf("earl.Parse(%q): %v", got, err)
+			}
+			if u.Host != "" || u.Path != tc.wantPath {
+				t.Fatalf("earl.Parse(%q) = host %q, path %q, want host \"\", path %q",
+					got, u.Host, u.Path, tc.wantPath)
+			}
+		})
+	}
+
+	// Registrations written by earlier releases spelled the drive form
+	// "file://C:\work\..."; earl reads that legacy spelling and the canonical
+	// one as the same host-free drive path, so stored backup addresses need
+	// no migration.
+	legacy, legacyErr := earl.Parse(`file://C:\work\.beads\backup`)
+	canonical, canonicalErr := earl.Parse("file:///C:/work/.beads/backup")
+	if legacyErr != nil || canonicalErr != nil {
+		t.Fatalf("earl.Parse: legacy %v, canonical %v", legacyErr, canonicalErr)
+	}
+	if legacy.Host != canonical.Host || legacy.Path != canonical.Path {
+		t.Fatalf("legacy spelling parses as host %q path %q; canonical as host %q path %q",
+			legacy.Host, legacy.Path, canonical.Host, canonical.Path)
+	}
+}
+
+// TestPathToFileURLPOSIXUnchanged pins that a POSIX absolute path keeps the
+// spelling it had before the drive rule: "file://" and the path, byte for
+// byte, even where it holds a backslash or a "c:" component.
+func TestPathToFileURLPOSIXUnchanged(t *testing.T) {
+	for _, abs := range []string{
+		"/home/me/.beads/backup",
+		`/tmp/a\b`,
+		"/srv/c:/x",
+		"/",
+	} {
+		if got, want := PathToFileURL(abs), "file://"+abs; got != want {
+			t.Errorf("PathToFileURL(%q) = %q, want %q", abs, got, want)
+		}
 	}
 }
 
@@ -204,6 +316,8 @@ func TestBackupRestoreSanitizesURLOnError(t *testing.T) {
 			want: "file:///var/backups/x"},
 		{name: "windows file URL", url: `file://C:\Users\me\backup`,
 			want: `file://C:\Users\me\backup`},
+		{name: "windows drive file URL", url: "file:///C:/Users/John Doe/backup",
+			want: "file:///C:/Users/John Doe/backup"},
 		{name: "percent in file path", url: "file:///var/backups/100%done",
 			want: "file:///var/backups/100%done"},
 		{name: "hash in file path", url: "file:///var/backups/my#dir",
@@ -259,4 +373,160 @@ func TestBackupRestorePassesURLVerbatim(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRestoreSourceURL pins the restore precondition (bd-jwaljq, GH#7098):
+// only a directory whose top level holds Dolt's manifest as a regular file
+// counts as a backup. An existing directory without one opens as an empty
+// store inside DOLT_BACKUP, so a forced restore from it would drop the live
+// database for nothing; exports, backup state and failed-restore debris are
+// not backups. A source that passes comes back as the file:// URL a restore
+// hands Dolt: PathToFileURL's spelling of the directory, which on Windows is
+// file:///C:/..., so there the check also pins that the manifest is looked
+// for on the drive path itself, not on the URL's text after "file://".
+func TestRestoreSourceURL(t *testing.T) {
+	root := t.TempDir()
+	mkdir := func(name string, files ...string) string {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			path := filepath.Join(dir, f)
+			if strings.HasSuffix(f, "/") {
+				if err := os.MkdirAll(path, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	file := filepath.Join(root, "a-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brokenLink := mkdir("broken-manifest-link")
+	if err := os.Symlink(filepath.Join(root, "absent"), filepath.Join(brokenLink, "manifest")); err != nil {
+		t.Fatal(err)
+	}
+	goodLink := mkdir("manifest-link")
+	if err := os.Symlink(filepath.Join(mkdir("real", "manifest"), "manifest"), filepath.Join(goodLink, "manifest")); err != nil {
+		t.Fatal(err)
+	}
+
+	const noBackup = "holds no Dolt backup"
+	for _, tc := range []struct {
+		name, dir, want string
+	}{
+		{name: "missing", dir: filepath.Join(root, "absent"), want: "backup source does not exist"},
+		{name: "regular_file", dir: file, want: "backup source is not a directory"},
+		{name: "empty_dir", dir: mkdir("empty"), want: noBackup},
+		{name: "jsonl_and_state_only", dir: mkdir("exports", "issues.jsonl", "backup_state.json"), want: noBackup},
+		{name: "lock_and_oldgen_debris", dir: mkdir("debris", "LOCK", "oldgen/"), want: noBackup},
+		{name: "manifest_in_subdir_only", dir: mkdir("nested", "inner/", "inner/manifest"), want: noBackup},
+		{name: "manifest_is_a_directory", dir: mkdir("manifest-dir", "manifest/"), want: noBackup},
+		{name: "broken_manifest_symlink", dir: brokenLink, want: noBackup},
+		{name: "manifest_file", dir: mkdir("backup", "manifest", "LOCK")},
+		{name: "manifest_symlink_to_file", dir: goodLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url, err := RestoreSourceURL(tc.dir)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("RestoreSourceURL(%q) = %v, want nil", tc.dir, err)
+				}
+				if want := PathToFileURL(tc.dir); url != want {
+					t.Errorf("RestoreSourceURL(%q) = %q, want %q", tc.dir, url, want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("RestoreSourceURL(%q) error = %v, want one containing %q", tc.dir, err, tc.want)
+			}
+			if tc.want == noBackup && !strings.Contains(err.Error(), tc.dir) {
+				t.Errorf("RestoreSourceURL(%q) error = %v, want it to name the source", tc.dir, err)
+			}
+		})
+	}
+
+	// A backup at a path Dolt does not read literally is refused even though
+	// it holds a manifest: Dolt parses the source as a file:// URL, so
+	// "proj#2" would restore from "proj", an empty directory Dolt creates,
+	// after dropping the live database. Windows paths skip the URL parse,
+	// but '%' is unescaped there too.
+	type misreadCase struct{ name, dir string }
+	misread := []misreadCase{
+		{"escape", "proj%232"},
+		{"bad_escape", "proj%zz"},
+	}
+	if runtime.GOOS != "windows" {
+		misread = append(misread,
+			misreadCase{"fragment", "proj#2"},
+			misreadCase{"query", "proj?x"},
+			misreadCase{"backslash", `proj\2`},
+		)
+	}
+	for _, tc := range misread {
+		t.Run("backup_at_a_misread_path_"+tc.name, func(t *testing.T) {
+			dir := mkdir(tc.dir, "manifest")
+			url, err := RestoreSourceURL(dir)
+			if err == nil {
+				t.Fatalf("RestoreSourceURL(%q) = %q, want a refusal", dir, url)
+			}
+			for _, want := range []string{dir, "cannot be restored where it is", "move or rename the backup"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("RestoreSourceURL(%q) error = %v, want it to contain %q", dir, err, want)
+				}
+			}
+		})
+	}
+
+	// The check follows the path Dolt opens, not the kernel's reading of the
+	// argument: after a symlink, "link/../bk" names link's target's sibling
+	// to the kernel, but filepath.Abs, and so the URL Dolt gets, cleans it to
+	// link's own sibling. Here only the kernel's directory holds a backup.
+	t.Run("dotdot_after_symlink_checks_the_directory_dolt_opens", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows resolves .. lexically, as filepath.Abs does")
+		}
+		mkdir(filepath.Join("elsewhere", "bk"), "manifest")
+		mkdir("bk")
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(mkdir(filepath.Join("elsewhere", "inner")), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		// Built by hand: filepath.Join would clean the ".." away.
+		sep := string(filepath.Separator)
+		dir := link + sep + ".." + sep + "bk"
+		if _, err := os.Stat(dir + sep + "manifest"); err != nil {
+			t.Fatalf("fixture: the kernel does not reach a manifest through %s: %v", dir, err)
+		}
+		url, err := RestoreSourceURL(dir)
+		if err == nil || !strings.Contains(err.Error(), noBackup) || !strings.Contains(err.Error(), filepath.Join(root, "bk")) {
+			t.Fatalf("RestoreSourceURL(%q) = %q, %v; want a refusal naming %s, the directory Dolt would open", dir, url, err, filepath.Join(root, "bk"))
+		}
+	})
+
+	// A source bd cannot inspect is refused, not waved through. Only asserted
+	// where the platform and user really make the stat fail (root reads past
+	// a 0000 directory).
+	t.Run("unreadable_parent", func(t *testing.T) {
+		parent := mkdir("locked", "inner/", "inner/manifest")
+		if err := os.Chmod(parent, 0); err != nil {
+			t.Skipf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o750) })
+		dir := filepath.Join(parent, "inner")
+		if _, statErr := os.Stat(filepath.Join(dir, "manifest")); statErr == nil || os.IsNotExist(statErr) {
+			t.Skipf("stat through a 0000 directory did not fail with a permission error here: %v", statErr)
+		}
+		if url, err := RestoreSourceURL(dir); err == nil {
+			t.Fatalf("RestoreSourceURL(%q) = %q for a source it cannot stat", dir, url)
+		}
+	})
 }
