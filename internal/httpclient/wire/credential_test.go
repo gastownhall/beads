@@ -4,6 +4,7 @@ package wire
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -250,3 +251,67 @@ type failingAuthorize struct{ err error }
 
 func (f *failingAuthorize) Authorize(context.Context, *http.Request) error { return f.err }
 func (f *failingAuthorize) Refresh(context.Context) (bool, error)          { return false, nil }
+
+// TestEveryRefreshFailureIsACredentialError: on each path that refreshes the
+// credential after a 401, bd serve's and the BDP service's, a failing Refresh
+// comes back as a *CredentialError. A caller (a batch dep list) stops on it as
+// on a failure every later request would share, instead of going on to the
+// next request.
+func TestEveryRefreshFailureIsACredentialError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol Protocol
+		send     func(c *Client) error
+	}{
+		{"v0 Do", ProtocolV0, func(c *Client) error {
+			return c.Do(ctx(t), listIssues(), &struct{}{})
+		}},
+		{"v0 WatchEvents", ProtocolV0, func(c *Client) error {
+			_, err := c.WatchEvents(ctx(t), 0)
+			return err
+		}},
+		{"bdp Do", ProtocolBDP, func(c *Client) error {
+			var r Request
+			r.Op, r.Method, r.Path, r.IssueID = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", "bd-1"
+			return c.Do(ctx(t), r, &apigen.Issue{})
+		}},
+		{"bdp Call", ProtocolBDP, func(c *Client) error {
+			_, err := c.Call(ctx(t), "v0/"+OpGetIssue, nil)
+			return err
+		}},
+		{"bdp Get", ProtocolBDP, func(c *Client) error {
+			_, err := c.Get(ctx(t), "bd-1")
+			return err
+		}},
+		{"bdp List", ProtocolBDP, func(c *Client) error {
+			_, err := c.List(ctx(t), ListParams{})
+			return err
+		}},
+		{"bdp Create", ProtocolBDP, func(c *Client) error {
+			_, err := c.Create(ctx(t), json.RawMessage(`{"title":"t"}`), "")
+			return err
+		}},
+		{"bdp Pull", ProtocolBDP, func(c *Client) error {
+			_, err := c.Pull(ctx(t), BDPChangesPath, "")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds := &staticToken{tokens: []string{"stale"}, err: errors.New("token command failed")}
+			c, rec := newTestClient(t, Options{Protocol: tc.protocol}, creds, func(w http.ResponseWriter, _ *http.Request) {
+				unauthenticated(w)
+			})
+			err := tc.send(c)
+			var credErr *CredentialError
+			if !errors.As(err, &credErr) || !errors.Is(err, creds.err) {
+				t.Errorf("err = %T %v, want a *CredentialError wrapping the source's failure", err, err)
+			}
+			if creds.refreshN != 1 {
+				t.Errorf("Refresh called %d times, want 1", creds.refreshN)
+			}
+			if rec.count() != 1 {
+				t.Errorf("made %d requests, want 1", rec.count())
+			}
+		})
+	}
+}
