@@ -715,15 +715,30 @@ func KeepOperatorValue() bool { return os.Getenv(KeepEnv) == "keep" }
 // this) or inside any git work tree. It also refuses when configPath, the
 // config that names the value, lies in the workspace or a git work tree: a
 // repository must not choose it.
+//
+// A value that does not exist yet is judged where it will be made: its
+// deepest existing directory is resolved and the rest joined back on
+// (canonicalPath), and the home directory and the workspace are compared in
+// their resolved form as well as as given. On Windows the resolution also
+// expands 8.3 short names and takes each name's case from the disk, and
+// paths compare without regard to case. A value whose existing part cannot
+// be resolved (a dangling or looping link, an unreadable directory) is
+// refused.
 func CheckKeptValue(value any, workspace, configPath string) error {
+	var workspaces []string
+	if workspace != "" {
+		workspaces = spellings(workspace)
+	}
 	if configPath != "" {
-		cp := filepath.Clean(configPath)
-		if r, err := filepath.EvalSymlinks(cp); err == nil {
-			cp = r
+		cp, err := canonicalPath(configPath)
+		if err != nil {
+			cp = filepath.Clean(configPath)
 		}
-		if workspace != "" && isStrictAncestor(workspace, cp) {
-			return fmt.Errorf("%s=keep: the config %s is inside the workspace; a kept %s must come from a config outside it "+
-				"(BEADS_PROXIED_SERVER_CONFIG), or unset %s", KeepEnv, configPath, Variable, KeepEnv)
+		for _, ws := range workspaces {
+			if isStrictAncestor(ws, cp) {
+				return fmt.Errorf("%s=keep: the config %s is inside the workspace; a kept %s must come from a config outside it "+
+					"(BEADS_PROXIED_SERVER_CONFIG), or unset %s", KeepEnv, configPath, Variable, KeepEnv)
+			}
 		}
 		if inGitWorkTree(cp) {
 			return fmt.Errorf("%s=keep: the config %s is inside a git work tree; a kept %s must come from a config outside it "+
@@ -734,37 +749,88 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 		return err
 	}
 	v := filepath.Clean(value.(string))
-	resolved := v
-	if r, err := filepath.EvalSymlinks(v); err == nil {
-		resolved = r
-	}
 	refuse := func(why string) error {
 		return fmt.Errorf("%s=keep: the config sets %s to %q, which %s; set it to a directory of its own outside your home "+
 			"directory (or under ~/.beads) and outside any workspace, or unset %s and bd confines the server to its private directory",
 			KeepEnv, Variable, v, why, KeepEnv)
 	}
-	home, homeErr := Home()
+	resolved, err := canonicalPath(v)
+	if err != nil {
+		return refuse(fmt.Sprintf("cannot be resolved (%v)", err))
+	}
+	var homes []string
+	if home, err := Home(); err == nil {
+		homes = spellings(home)
+	}
 	for _, p := range []string{v, resolved} {
 		if filepath.Dir(p) == p {
 			return refuse("resolves to the file system root")
 		}
-		if homeErr == nil {
+		for _, home := range homes {
 			dotBeads := filepath.Join(home, ".beads")
-			if p == home || isStrictAncestor(p, home) {
+			if samePath(p, home) || isStrictAncestor(p, home) {
 				return refuse("resolves to your home directory or a directory that holds it")
 			}
 			if isStrictAncestor(home, p) && !isStrictAncestor(dotBeads, p) {
 				return refuse("resolves inside your home directory")
 			}
 		}
-		if workspace != "" && (p == filepath.Clean(workspace) || isStrictAncestor(workspace, p)) {
-			return refuse("is inside the workspace")
+		for _, ws := range workspaces {
+			if samePath(p, ws) || isStrictAncestor(ws, p) {
+				return refuse("is inside the workspace")
+			}
 		}
 		if inGitWorkTree(p) {
 			return refuse("is inside a git work tree")
 		}
 	}
 	return nil
+}
+
+// spellings is p as given and, when it differs, as canonicalPath resolves
+// it.
+func spellings(p string) []string {
+	clean := filepath.Clean(p)
+	if r, err := canonicalPath(clean); err == nil && r != clean {
+		return []string{clean, r}
+	}
+	return []string{clean}
+}
+
+// samePath reports whether a and b name the same path, by the platform's
+// rules for comparing names (filepath.Rel's: without regard to case on
+// Windows).
+func samePath(a, b string) bool {
+	rel, err := filepath.Rel(filepath.Clean(a), filepath.Clean(b))
+	return err == nil && rel == "."
+}
+
+// canonicalPath is p, an absolute path, with its deepest existing ancestor
+// (p itself when it exists) resolved through every symlink
+// (filepath.EvalSymlinks, which on Windows also expands 8.3 short names and
+// takes each name's case from the disk) and the part that does not exist yet
+// joined back on, so a directory still to be created is judged where it
+// will be. A component that exists but does not resolve (a dangling or
+// looping link, a directory it cannot read, a file used as a directory) is
+// an error: what lies past it cannot be known.
+func canonicalPath(p string) (string, error) {
+	d := filepath.Clean(p)
+	var tail []string
+	for {
+		r, err := filepath.EvalSymlinks(d)
+		if err == nil {
+			return filepath.Join(append([]string{r}, tail...)...), nil
+		}
+		if _, lerr := os.Lstat(d); !errors.Is(lerr, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return "", err
+		}
+		tail = append([]string{filepath.Base(d)}, tail...)
+		d = parent
+	}
 }
 
 // inGitWorkTree reports whether p or a directory above it holds .git.

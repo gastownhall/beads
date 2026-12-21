@@ -290,6 +290,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores them there with a warning; set them in your shell. A relative
   `BEADS_SHARED_SERVER_DIR` is ignored too.
 
+- **A kept `secure_file_priv` that does not exist yet is checked where it
+  will be created.** With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a
+  config's own `secure_file_priv` inside your home directory (other than
+  under `~/.beads`), inside the workspace or inside a git work tree. For a
+  directory that did not exist yet, bd compared the path as written, so one
+  reached through a symlink into your home directory, or on Windows one
+  spelled with an 8.3 short name or in another case, was accepted. bd now
+  resolves the deepest existing directory of the path through its symlinks
+  (on Windows, to its long name), joins the rest back on, compares the home
+  directory and the workspace in their resolved form too, and compares paths
+  without regard to case on Windows. A path that runs through a symlink bd
+  cannot resolve is refused.
+
+- **The one-time notice for a passwordless proxied-server root is bound to
+  that root.** bd records that it has shown the notice in
+  `.bd_root_passwordless_noticed` in the server root. Any file of that name
+  kept the notice from being shown, including one committed to the
+  repository or copied from another root. The record now carries a MAC
+  under your per-user key over the server root's path, as the shared-root
+  record does; a record without a valid one is ignored, the notice is shown,
+  and the record is rewritten. The `.beads/.gitignore` bd writes for a new
+  workspace now ignores bd's notice records, and `bd doctor` flags tracked
+  copies of them.
+
 ### Added
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
