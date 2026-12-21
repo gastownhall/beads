@@ -309,7 +309,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace by identity, so a Windows junction or mount point is judged by
   where it leads. bd also now refuses a value whose path runs through a
   symlink it cannot resolve (dangling or looping), a directory it cannot
-  search, or a file used as a directory.
+  search, or a file used as a directory. And a value that is a leading part
+  of the text of the home directory's, `~/.beads`'s or the workspace's path
+  (`/home/m` for `/home/me`) is refused, since the server compares paths as
+  text.
 
 - **The one-time notice for a passwordless proxied-server root is bound to
   that root.** bd records that it has shown the notice in
