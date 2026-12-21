@@ -1741,8 +1741,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
-  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
+- **From 1.4.1: the `linux_amd64` release binary runs on baseline x86-64
+  CPUs again ([#8779](https://github.com/gastownhall/beads/issues/8779)).**
+  Since 1.4.0
   it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
   level is lower than required` on older CPUs, or in VMs whose CPU type hides
   v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
@@ -1752,7 +1753,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
   built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
   has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
-  release binaries are unchanged.
+  release binaries are unchanged. (#8865; released in 1.4.1 as #8866)
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
