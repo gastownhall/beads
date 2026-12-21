@@ -805,6 +805,24 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 		if inGitWorkTree(p) {
 			return refuse("is inside a git work tree")
 		}
+		// The server takes a file as inside secure_file_priv when its path
+		// starts with the value's text, with no separator boundary, so a
+		// value that is a leading part of the home's, ~/.beads's or the
+		// workspace's text (/home/m for /home/me) admits files in them.
+		// (A directory above the home is a leading part of the home's text
+		// too, so the home's spellings cover those.)
+		for _, home := range homes {
+			for _, t := range append([]string{home}, spellings(filepath.Join(home, ".beads"))...) {
+				if textPrefix(p, t) {
+					return refuse("is a leading part of the text of your home directory's path, and the server compares paths as text")
+				}
+			}
+		}
+		for _, ws := range workspaces {
+			if textPrefix(p, ws) {
+				return refuse("is a leading part of the text of the workspace's path, and the server compares paths as text")
+			}
+		}
 	}
 	if homeErr == nil {
 		if why := homeIdentity(v, home); why != "" {
@@ -891,6 +909,20 @@ func spellings(p string) []string {
 		return []string{clean, r}
 	}
 	return []string{clean}
+}
+
+// textPrefix reports whether p is a leading part of t's text that does not
+// end at a separator in t (t is longer, and the next character of t is not
+// a separator): t is not under p as a directory, but a comparison of text
+// takes it for one. On Windows the text compares without regard to case.
+func textPrefix(p, t string) bool {
+	if len(t) <= len(p) || os.IsPathSeparator(t[len(p)]) {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(t[:len(p)], p)
+	}
+	return strings.HasPrefix(t, p)
 }
 
 // samePath reports whether a and b name the same path, by the platform's

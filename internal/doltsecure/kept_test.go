@@ -254,3 +254,58 @@ func TestCheckKeptValueJudgesTheValueAsWritten(t *testing.T) {
 	symlinkOrSkip(t, t.TempDir(), out)
 	wantKeptRefusal(t, CheckKeptValue(filepath.Join(out, "files"), "", ""), "inside your home directory")
 }
+
+// TestCheckKeptValueRefusesALeadingPartOfTheText: the server takes a file
+// as inside secure_file_priv when its path starts with the value's text, so
+// a value that is a leading part of the home's, ~/.beads's or the
+// workspace's text (.../00 beside a home .../001) is refused; one the home
+// is a leading part of (.../001x, beside it) is not.
+func TestCheckKeptValueRefusesALeadingPartOfTheText(t *testing.T) {
+	home := keptHome(t)
+	sibling := home[:len(home)-1]
+	t.Run("of the home, existing", func(t *testing.T) {
+		if err := os.Mkdir(sibling, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(sibling) })
+		wantKeptRefusal(t, CheckKeptValue(sibling, "", ""), "leading part of the text of your home directory's path")
+	})
+	t.Run("of the home, not created yet", func(t *testing.T) {
+		wantKeptRefusal(t, CheckKeptValue(sibling, "", ""), "leading part of the text of your home directory's path")
+	})
+	t.Run("of ~/.beads where it leads elsewhere", func(t *testing.T) {
+		real, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(real, "beads-store")
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symlinkOrSkip(t, target, filepath.Join(home, ".beads"))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(home, ".beads")) })
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(real, "beads-st"), "", ""), "leading part of the text of your home directory's path")
+		if err := CheckKeptValue(filepath.Join(real, "beads-store-imports"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; ~/.beads's text is a leading part of this one, not the other way", err)
+		}
+	})
+	t.Run("of the workspace", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := filepath.Join(base, "repo")
+		if err := os.Mkdir(ws, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(base, "rep"), ws, ""), "leading part of the text of the workspace's path")
+		if err := CheckKeptValue(filepath.Join(base, "repo-imports"), ws, ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want a value beside the workspace that does not lead its text accepted", err)
+		}
+	})
+	t.Run("the home leading the value is not refused", func(t *testing.T) {
+		if err := CheckKeptValue(home+"x", "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want it accepted", err)
+		}
+	})
+}
