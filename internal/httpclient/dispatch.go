@@ -4,26 +4,16 @@ package httpclient
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
-const (
-	// maxIdempotentRetries bounds how many times dispatch comes back to a busy
-	// server for one idempotent read. Three attempts total: a 503 is transient
-	// slot pressure, and a client that hammered past this would BE the contention
-	// it is waiting out.
-	maxIdempotentRetries = 2
-	// baseRetryBackoff is the wait before the first retry when the server named no
-	// Retry-After. It doubles each attempt, capped at maxRetryBackoff.
-	baseRetryBackoff = 200 * time.Millisecond
-	// maxRetryBackoff caps a COMPUTED backoff. A server's own Retry-After is
-	// already bounded by wire.Options.MaxRetryAfter and is honored as it is given.
-	maxRetryBackoff = 5 * time.Second
-)
+// maxIdempotentRetries bounds how many times dispatch comes back to a busy or
+// rate-limiting server for one replayable request: wire.RetryRead's attempts,
+// less the first. A client that hammered past it would BE the contention it is
+// waiting out.
+const maxIdempotentRetries = wire.MaxReadAttempts - 1
 
 // dispatch is this store's ONE door to the wire, and the only place the
 // two-speed policy of D6 is spelled.
@@ -36,14 +26,15 @@ const (
 // of a reviewer's memory: a role that wants to reach the server has no other
 // route to it.
 //
-// The bounded 503 retry lives here too: the wire layer bounds Retry-After and
-// hands it back but never sleeps on it. Whether a 503 is safe to come back to
-// is the question wire.Request.Replayable answers: yes for a read, and for the
-// one write marked Idempotent, the lease heartbeat, whose replay moves the
-// expiry and applies nothing twice. (The wire does resend a replayable request
-// once, at once, when its first attempt stalled before any headers or had its
-// connection reset; that retry answers a transport-level failure, a 503 is the
-// server's answer.)
+// The bounded retry lives here too (wire.RetryRead): a 503-class busy answer
+// or a 429 rate limit is come back to, honoring the server's Retry-After plus
+// jitter, within a cap on attempts and on total wait. Whether either is safe
+// to come back to is the question wire.Request.Replayable answers: yes for a
+// read, and for the one write marked Idempotent, the lease heartbeat, whose
+// replay moves the expiry and applies nothing twice. (The wire does resend a
+// replayable request once, at once, when its first attempt stalled before any
+// headers or had its connection reset; that retry answers a transport-level
+// failure, a 503 or 429 is the server's answer.)
 //
 // A store with no transport is a build-wiring fault (ErrNoTransport), not the
 // user's: the workspace and the server may both be fine.
@@ -60,64 +51,17 @@ func (s *Store) dispatch(ctx context.Context, req wire.Request, out any) error {
 		return err
 	}
 
-	err := s.wire.Do(ctx, req, out)
+	send := func() error { return s.wire.Do(ctx, req, out) }
 	// Only a replayable request is retried: a GET, a read on POST that says so
 	// (the batch get), or the heartbeat, the one write that says so (see
 	// httpHeartbeater). A 503 can interrupt a non-idempotent write whose first
 	// attempt already committed before the server ran out of slots, so
 	// resending a POST/PATCH/DELETE could double-apply it — DELETE included,
-	// since forgetMemory is a mutation the wire happens to spell as one.
+	// since forgetMemory is a mutation the wire happens to spell as one. The v0
+	// wire carries no idempotency key a server could deduplicate a resend by,
+	// so a write turned away by a 429 is not resent either.
 	if !req.Replayable() {
-		return err
+		return send()
 	}
-	for attempt := 0; attempt < maxIdempotentRetries; attempt++ {
-		wait, retry := retryBackoff(err, attempt)
-		if !retry {
-			return err
-		}
-		if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
-			// The caller's deadline won out mid-backoff. Surface the server's busy
-			// answer rather than the context error: "bd serve is busy" is the
-			// actionable diagnosis, and the deadline is downstream of it.
-			return err
-		}
-		err = s.wire.Do(ctx, req, out)
-	}
-	return err
-}
-
-// retryBackoff reports whether err is a 503-class busy answer worth coming back
-// to, and how long to wait first. It honors the server's already-bounded
-// Retry-After when present, and otherwise backs off exponentially from
-// baseRetryBackoff. A nil error, a non-ProblemError, or any non-retryable
-// problem stops the loop.
-func retryBackoff(err error, attempt int) (time.Duration, bool) {
-	var prob *wire.ProblemError
-	if !errors.As(err, &prob) || !prob.Retryable() {
-		return 0, false
-	}
-	if prob.RetryAfter > 0 {
-		return prob.RetryAfter, true
-	}
-	backoff := baseRetryBackoff << attempt
-	if backoff > maxRetryBackoff {
-		backoff = maxRetryBackoff
-	}
-	return backoff, true
-}
-
-// sleepWithContext waits for d or until ctx is done, whichever comes first. A
-// non-positive d is not a sleep at all, so it returns at once.
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return wire.RetryRead(ctx, send)
 }

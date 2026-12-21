@@ -237,6 +237,7 @@ go_test(
         "//:beads",
         "//backend/conformance",
         "//internal/configfile",
+        "//internal/creds",
         "//internal/eventsjournal",
         "//internal/hooks",
         "//internal/httpapi",

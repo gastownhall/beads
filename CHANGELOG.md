@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
+  re-runs the command when a token nears expiry or is refused.** When the
+  server refused a token the command's cache still considered valid (revoked,
+  an over-reported lifetime, or a server clock ahead of this one), the 401
+  retry re-resolved to the same cached token and was skipped, so every request
+  was refused until that cached expiry. A 401 now drops the refused token and
+  runs the command again. A long-running command, such as a batch
+  `bd dep list` over thousands of ids, also re-runs it 10 seconds before the
+  expiry it reported (`expirationTimestamp` or `expires_in`), at most once
+  every 5 seconds; if that early re-run fails, the token is used until it
+  actually expires. A command that reports no expiry, a static
+  `BEADS_HTTP_TOKEN` and a credentials-file token are held for the life of the
+  process, as before. An `expires_in` too large to represent is treated as not
+  reported. An orchestrator that wants its long-running children to refresh
+  should pass them `BEADS_HTTP_TOKEN_COMMAND`, not a token it resolved itself.
+
+- **A multi-id `bd dep list` stops at a request failure instead of skipping
+  every id.** In a batch, an id that failed to resolve was reported as a
+  `(skipped)` warning and the batch went on, even when the failure was about
+  the request rather than the id: a 401 after the client's refresh and retry,
+  a 403 or 407, a 429 or 5xx the client's retry did not get past, an
+  unreachable or stalled server, a token command that failed, or an
+  interrupted command. Every remaining id then failed the
+  same way. A batch of a few thousand ids sent a few thousand refused
+  requests to a server that was already refusing, then printed the ids that
+  got through as if they were the full listing, with exit 0. Such a failure
+  now ends the command: it exits 1 and, with `--json`, prints an
+  `{"error": …}` object on stdout instead of the dependency array. An id
+  that does not resolve (not found, ambiguous, a 400, 404 or 422 about the
+  id) is still skipped with a warning.
+
+- **A `bd connect` workspace comes back to a read that a 429 turned away.**
+  A rate-limiting gateway in front of an HTTP store answers 429 with
+  `Retry-After` when a caller is over its budget, and the CLI failed the
+  command on it, including on the context read a process makes before the
+  first command that needs the server's capability list, which had no retry
+  at all. A read (a GET, the
+  POST batch get, the context read) and the idempotent lease heartbeat are now
+  retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
+  was, and the context read is retried after either. Writes are still never
+  resent: the v0 wire carries no idempotency key a server could deduplicate a
+  resend by. The retry budget changes for 503s too: one read makes at most 3
+  attempts, as before, but the waits the server asked for (each
+  `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
+  none) may add up to at most 10s, where before each of the 2 retries honored
+  a `Retry-After` of up to 30s. Two of `bd serve`'s 5s contention answers still
+  fit; a `Retry-After` that would carry the total past 10s, such as a single
+  one above 10s, is not waited out, and the command fails at once with the
+  server's answer. Up to 1s of random jitter is added to each wait, outside
+  the 10s, so processes turned away together do not come back together, and
+  it never decides whether a retry happens. A `Retry-After` too large for a
+  duration is clamped like any other value past the 30s bound instead of
+  wrapping to a short or negative wait.
+
 ## [1.4.1] - 2026-12-21
 
 Stable release of 1.4.1, a patch release on [1.4.0]. It ships the same code

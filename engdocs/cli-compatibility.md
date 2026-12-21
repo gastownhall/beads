@@ -271,6 +271,17 @@ the host name that did not resolve. `off` turns off only the
 header timer: a reset read is still retried, and a write's timeout is still
 reported as above.
 
+A read the server answers with a 503 (`busy`, `db_unavailable`) or a 429
+(rate limited, as a gateway in front of the server answers) is sent again,
+including the context read, and so is the idempotent lease heartbeat; a
+write never is. One read makes at most 3 attempts. Between them it waits the
+server's `Retry-After` (bounded at 30s), or, when the server named none, a
+backoff from 200ms doubling to at most 5s, plus up to half that again as
+jitter, capped at 1s. The waits before jitter may add up to at most 10s: a
+`Retry-After` that would carry them past it is not waited out, and the
+command fails with the server's answer instead, so a single `Retry-After`
+above 10s fails at once while two 5s ones are both waited.
+
 ### External dependency policy
 
 Whether the server applies bd's external-dependency policy itself (the

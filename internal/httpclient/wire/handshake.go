@@ -619,7 +619,15 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 		return c.handshake.snap, nil
 	}
 
-	body, err := c.GetContext(ctx)
+	// The context read is a read: one a busy or rate-limiting server turned
+	// away comes back, within RetryRead's bounds, rather than failing the
+	// whole command over a Retry-After of a second.
+	var body apigen.ContextResponse
+	err := RetryRead(ctx, func() error {
+		var err error
+		body, err = c.GetContext(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
