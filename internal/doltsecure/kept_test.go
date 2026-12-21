@@ -504,3 +504,50 @@ func TestWideValueIgnoresAPrivateGroupParent(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckKeptValueRefusesTheConfiguredSharedServerDir: a shared server
+// directory BEADS_SHARED_SERVER_DIR puts outside ~/.beads is protected like
+// ~/.beads/shared-server; a relative value, which bd ignores, protects
+// nothing.
+func TestCheckKeptValueRefusesTheConfiguredSharedServerDir(t *testing.T) {
+	keptHome(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(base, "shared-dolt")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("relative: ignored", func(t *testing.T) {
+		t.Setenv(SharedServerDirEnv, "shared-dolt")
+		if dir, rel := SharedServerDirFromEnv(); dir != "" || rel != "shared-dolt" {
+			t.Fatalf("SharedServerDirFromEnv() = %q, %q", dir, rel)
+		}
+		if err := CheckKeptValue(filepath.Join(shared, "files"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; a relative BEADS_SHARED_SERVER_DIR protects nothing", err)
+		}
+	})
+	t.Setenv(SharedServerDirEnv, shared)
+	const why = "where bd keeps its own private files"
+	for name, value := range map[string]string{
+		"the directory":              shared,
+		"inside it":                  filepath.Join(shared, "dolt"),
+		"its parent":                 base,
+		"a leading part of its text": filepath.Join(base, "shared-d"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantKeptRefusal(t, CheckKeptValue(value, "", ""), why)
+		})
+	}
+	t.Run("through a link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "to-shared")
+		symlinkOrSkip(t, shared, link)
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(link, "x"), "", ""), why)
+	})
+	t.Run("a sibling that does not lead its text", func(t *testing.T) {
+		if err := CheckKeptValue(filepath.Join(base, "imports"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want it accepted", err)
+		}
+	})
+}

@@ -883,19 +883,25 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 // protectedDirNames are the directories under ~/.beads that hold bd's own
 // files a kept secure_file_priv must not reach: the binding key's private
 // directory, the private secure_file_priv directories of every server, and
-// the shared server's data.
+// the shared server's data (which BEADS_SHARED_SERVER_DIR may also put
+// elsewhere: protectedDirs adds it).
 var protectedDirNames = []string{"private", baseDirName, "shared-server"}
 
 // protectedDirs is every spelling (as given and resolved) of the
 // directories a kept secure_file_priv must not be, be inside, hold or be a
 // leading part of the text of: protectedDirNames under each home's ~/.beads,
-// and the fallback root (FallbackRoot) when it exists.
+// the shared server's directory BEADS_SHARED_SERVER_DIR names
+// (SharedServerDirFromEnv), and the fallback root (FallbackRoot) when it
+// exists.
 func protectedDirs(homes []string) []string {
 	var dirs []string
 	for _, home := range homes {
 		for _, name := range protectedDirNames {
 			dirs = append(dirs, spellings(filepath.Join(home, ".beads", name))...)
 		}
+	}
+	if shared, _ := SharedServerDirFromEnv(); shared != "" {
+		dirs = append(dirs, spellings(shared)...)
 	}
 	if fb := FallbackRoot(); fb != "" {
 		if _, err := os.Stat(fb); err == nil {
@@ -971,6 +977,27 @@ func existingDirsOnPath(p string) []dirOnPath {
 			return dirs
 		}
 	}
+}
+
+// SharedServerDirEnv names the shared server's directory in place of
+// ~/.beads/shared-server.
+const SharedServerDirEnv = "BEADS_SHARED_SERVER_DIR"
+
+// SharedServerDirFromEnv is the shared server's directory as
+// SharedServerDirEnv sets it in bd's environment: dir is the value when it
+// is an absolute path, and "" when it is unset or relative; relative is a
+// relative value, which bd ignores (it would name a different directory in
+// every working directory). internal/doltserver's SharedServerPath resolves
+// the directory through it, so the two cannot disagree.
+func SharedServerDirFromEnv() (dir, relative string) {
+	d := os.Getenv(SharedServerDirEnv)
+	if d == "" {
+		return "", ""
+	}
+	if filepath.IsAbs(d) {
+		return d, ""
+	}
+	return "", d
 }
 
 // groupWritableOnlyByMe reports whether info, a directory others cannot
