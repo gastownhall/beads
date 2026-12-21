@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -447,6 +448,42 @@ func TestBatchParseUpdateKVs(t *testing.T) {
 			},
 		},
 		{
+			name: "zero compact hour delay sets defer_until without status=deferred",
+			in:   []string{"defer=+0h"},
+			want: map[string]interface{}{
+				"defer_until": fixedNow,
+			},
+		},
+		{
+			name: "zero compact minute delay sets defer_until without status=deferred",
+			in:   []string{"defer=0min"},
+			want: map[string]interface{}{
+				"defer_until": fixedNow,
+			},
+		},
+		{
+			name: "exact current timestamp sets defer_until without status=deferred",
+			in:   []string{"defer=2026-06-15T12:00:00Z"},
+			want: map[string]interface{}{
+				"defer_until": fixedNow,
+			},
+		},
+		{
+			name: "zero delay with explicit status keeps explicit status",
+			in:   []string{"defer=+0h", "status=deferred"},
+			want: map[string]interface{}{
+				"defer_until": fixedNow,
+				"status":      "deferred",
+			},
+		},
+		{
+			name: "later zero delay overrides earlier future defer without status=deferred",
+			in:   []string{"defer=+2h", "defer=+0h"},
+			want: map[string]interface{}{
+				"defer_until": fixedNow,
+			},
+		},
+		{
 			name: "explicit status after future defer wins",
 			in:   []string{"defer=+2h", "status=in_progress"},
 			want: map[string]interface{}{
@@ -759,5 +796,127 @@ update bd-2 set_metadata=note="hello world" unset_metadata=legacy defer="-" due=
 	}
 	if !reflect.DeepEqual(u2, want2) {
 		t.Errorf("line 2 updates = %#v, want %#v", u2, want2)
+	}
+}
+
+func TestPrepareBatchOps_FreezesFileAndClockAndClonesPerAttempt(t *testing.T) {
+	preMidnight := time.Date(2026, 6, 15, 23, 59, 59, 0, time.UTC)
+	metaFile := filepath.Join(t.TempDir(), "meta.json")
+	if err := os.WriteFile(metaFile, []byte(`{"from_file":"v1"}`), 0o600); err != nil {
+		t.Fatalf("write meta.json: %v", err)
+	}
+
+	script := "" +
+		"update bd-1 defer=+1d metadata=@" + metaFile + "\n" +
+		"update bd-2 defer=- set_metadata=k=1\n" +
+		"update bd-3 status=closed force=true\n"
+	ops, err := parseBatchScript(strings.NewReader(script))
+	if err != nil {
+		t.Fatalf("parseBatchScript: %v", err)
+	}
+
+	prepared, err := prepareBatchOps(ops, preMidnight)
+	if err != nil {
+		t.Fatalf("prepareBatchOps: %v", err)
+	}
+
+	// Replace and then delete the external metadata file after preparation:
+	// retries must use the snapshot read once before the transaction opened.
+	if err := os.WriteFile(metaFile, []byte(`{"from_file":"v2_changed"}`), 0o600); err != nil {
+		t.Fatalf("overwrite meta.json: %v", err)
+	}
+	if err := os.Remove(metaFile); err != nil {
+		t.Fatalf("remove meta.json: %v", err)
+	}
+
+	// Attempt 1 mutates maps and slices the way status restoration and
+	// popForceClosePolicy do inside a transaction attempt.
+	u1a, _, err := prepared[0].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 1 op 0: %v", err)
+	}
+	u1a[issueops.OpMergeMetadata].(json.RawMessage)[0] = 'X'
+
+	u2a, clear2, err := prepared[1].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 1 op 1: %v", err)
+	}
+	if !clear2 {
+		t.Fatal("expected clearDeferStatus=true on op 1")
+	}
+	u2a["status"] = string(types.StatusOpen)
+	u2a[issueops.OpSetMetadata].([]string)[0] = "corrupted=1"
+
+	u3a, _, err := prepared[2].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 1 op 2: %v", err)
+	}
+	delete(u3a, issueops.OpForceClosePolicy)
+
+	// Attempt 2 must observe the original resolved values untouched.
+	u1b, _, err := prepared[0].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 2 op 0: %v", err)
+	}
+	wantDefer := time.Date(2026, 6, 16, 23, 59, 59, 0, time.UTC)
+	if gotDefer, _ := u1b["defer_until"].(time.Time); !gotDefer.Equal(wantDefer) {
+		t.Errorf("attempt 2 defer_until = %v, want %v", gotDefer, wantDefer)
+	}
+	if gotMeta := string(u1b[issueops.OpMergeMetadata].(json.RawMessage)); gotMeta != `{"from_file":"v1"}` {
+		t.Errorf("attempt 2 merged metadata = %s, want {\"from_file\":\"v1\"}", gotMeta)
+	}
+
+	u2b, _, err := prepared[1].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 2 op 1: %v", err)
+	}
+	if _, leaked := u2b["status"]; leaked {
+		t.Errorf("attempt 1 status mutation leaked into attempt 2: %v", u2b)
+	}
+	if gotSet := u2b[issueops.OpSetMetadata].([]string); !reflect.DeepEqual(gotSet, []string{"k=1"}) {
+		t.Errorf("attempt 2 set_metadata = %v, want [k=1]", gotSet)
+	}
+
+	u3b, _, err := prepared[2].updateForAttempt()
+	if err != nil {
+		t.Fatalf("attempt 2 op 2: %v", err)
+	}
+	if force, ok := u3b[issueops.OpForceClosePolicy].(bool); !ok || !force {
+		t.Errorf("attempt 2 lost %s after attempt 1 delete: %v", issueops.OpForceClosePolicy, u3b)
+	}
+}
+
+func TestBatchDryRunSkipsMetadataFileRead(t *testing.T) {
+	saveAndRestoreGlobals(t)
+	ensureCleanGlobalState(t)
+
+	savedProxied, savedJSON := proxiedServerMode, jsonOutput
+	dryFlag := batchCmd.Flags().Lookup("dry-run")
+	t.Cleanup(func() {
+		proxiedServerMode, jsonOutput = savedProxied, savedJSON
+		readonlyMode = false
+		_ = dryFlag.Value.Set("false")
+		dryFlag.Changed = false
+		batchCmd.SetIn(nil)
+		batchCmd.SetOut(nil)
+	})
+
+	proxiedServerMode = true
+	jsonOutput = false
+	readonlyMode = false
+	if err := batchCmd.Flags().Set("dry-run", "true"); err != nil {
+		t.Fatalf("set --dry-run: %v", err)
+	}
+
+	missingFile := filepath.Join(t.TempDir(), "does-not-exist.json")
+	var out bytes.Buffer
+	batchCmd.SetIn(strings.NewReader("update bd-1 metadata=@" + missingFile + "\n"))
+	batchCmd.SetOut(&out)
+
+	if err := batchCmd.RunE(batchCmd, nil); err != nil {
+		t.Fatalf("dry-run should not read @metadata file before returning: %v", err)
+	}
+	if !strings.Contains(out.String(), "1 operations parsed (dry-run, nothing executed)") {
+		t.Errorf("unexpected dry-run output: %q", out.String())
 	}
 }

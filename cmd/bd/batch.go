@@ -185,21 +185,30 @@ normal 'bd' subcommands for interactive/read operations.`,
 		// failing line — the contract is the same on both backends; only the
 		// transaction primitive differs (uow.RunTx there, transact here), and
 		// both wrap a per-op dispatch that shares this file's parser.
+		//
+		// Resolve relative timestamps and @file metadata payloads once before
+		// opening the transaction (and after --dry-run) so retries on
+		// serialization conflicts commit stable inputs without holding a
+		// transaction open across file I/O.
 		var results []batchOpResult
-		if proxied {
-			results, err = runBatchProxiedServer(ctx, ops, commitMsg)
-		} else {
-			results = make([]batchOpResult, 0, len(ops))
-			err = transact(ctx, store, commitMsg, func(tx storage.Transaction) error {
-				for _, op := range ops {
-					res, rerr := runBatchOp(ctx, tx, op)
-					if rerr != nil {
-						return fmt.Errorf("line %d (%s): %w", op.line, op.raw, rerr)
+		ops, err = prepareBatchOps(ops, time.Now())
+		if err == nil {
+			if proxied {
+				results, err = runBatchProxiedServer(ctx, ops, commitMsg)
+			} else {
+				err = transact(ctx, store, commitMsg, func(tx storage.Transaction) error {
+					attemptResults := make([]batchOpResult, 0, len(ops))
+					for _, op := range ops {
+						res, rerr := runBatchOp(ctx, tx, op)
+						if rerr != nil {
+							return fmt.Errorf("line %d (%s): %w", op.line, op.raw, rerr)
+						}
+						attemptResults = append(attemptResults, res)
 					}
-					results = append(results, res)
-				}
-				return nil
-			})
+					results = attemptResults
+					return nil
+				})
+			}
 		}
 		if err != nil {
 			if jsonOutput {
@@ -243,6 +252,50 @@ type batchOp struct {
 	raw  string   // original source line (for error messages)
 	cmd  string   // canonical command name, e.g. "close", "update", "dep.add"
 	args []string // remaining tokens
+
+	preparedUpdate   map[string]interface{}
+	clearDeferStatus bool
+}
+
+func prepareBatchOps(ops []batchOp, now time.Time) ([]batchOp, error) {
+	prepared := make([]batchOp, len(ops))
+	for i, op := range ops {
+		if op.cmd == "update" && op.preparedUpdate == nil {
+			if len(op.args) < 2 {
+				return nil, fmt.Errorf("line %d (%s): update requires <id> and at least one key=value", op.line, op.raw)
+			}
+			updates, clearDeferStatus, err := parseBatchUpdateKVs(op.args[1:], now)
+			if err != nil {
+				return nil, fmt.Errorf("line %d (%s): %w", op.line, op.raw, err)
+			}
+			op.preparedUpdate = updates
+			op.clearDeferStatus = clearDeferStatus
+		}
+		prepared[i] = op
+	}
+	return prepared, nil
+}
+
+func cloneBatchUpdateMap(src map[string]interface{}) map[string]interface{} {
+	dst := make(map[string]interface{}, len(src)+1)
+	for k, v := range src {
+		switch val := v.(type) {
+		case json.RawMessage:
+			dst[k] = append(json.RawMessage(nil), val...)
+		case []string:
+			dst[k] = append([]string(nil), val...)
+		default:
+			dst[k] = v
+		}
+	}
+	return dst
+}
+
+func (op batchOp) updateForAttempt() (map[string]interface{}, bool, error) {
+	if op.preparedUpdate != nil {
+		return cloneBatchUpdateMap(op.preparedUpdate), op.clearDeferStatus, nil
+	}
+	return parseBatchUpdateKVs(op.args[1:], time.Now())
 }
 
 // batchOpResult is emitted per executed op for JSON reporting.
@@ -391,7 +444,7 @@ func runBatchOp(ctx context.Context, tx storage.Transaction, op batchOp) (batchO
 			return result, fmt.Errorf("update requires <id> and at least one key=value")
 		}
 		id := op.args[0]
-		updates, clearDeferStatus, err := parseBatchUpdateKVs(op.args[1:], time.Now())
+		updates, clearDeferStatus, err := op.updateForAttempt()
 		if err != nil {
 			return result, err
 		}
@@ -512,13 +565,20 @@ func parseUpdateKVs(kvs []string) (map[string]interface{}, error) {
 	return updates, err
 }
 
+type batchDeferMode int
+
+const (
+	batchDeferUnchanged batchDeferMode = iota
+	batchDeferClear
+	batchDeferNonFuture
+	batchDeferFuture
+)
+
 func parseBatchUpdateKVs(kvs []string, now time.Time) (map[string]interface{}, bool, error) {
 	updates := make(map[string]interface{}, len(kvs))
 	var (
 		explicitStatus bool
-		hasDefer       bool
-		deferCleared   bool
-		deferInPast    bool
+		deferMode      batchDeferMode
 		hasMetadata    bool
 		mergedMetadata json.RawMessage
 		setMetadata    []string
@@ -556,19 +616,20 @@ func parseBatchUpdateKVs(kvs []string, now time.Time) (map[string]interface{}, b
 		case "assignee":
 			updates["assignee"] = normalizeAssigneeInput(value)
 		case "defer":
-			hasDefer = true
 			if isBatchClearValue(value) {
 				updates["defer_until"] = nil
-				deferCleared = true
-				deferInPast = false
+				deferMode = batchDeferClear
 			} else {
 				t, err := timeparsing.ParseRelativeTime(value, now)
 				if err != nil {
 					return nil, false, fmt.Errorf("update: invalid defer format %q. %s", value, deferUntilFormatHint)
 				}
 				updates["defer_until"] = t
-				deferCleared = false
-				deferInPast = t.Before(now)
+				if t.After(now) {
+					deferMode = batchDeferFuture
+				} else {
+					deferMode = batchDeferNonFuture
+				}
 			}
 		case "due":
 			if isBatchClearValue(value) {
@@ -639,10 +700,11 @@ func parseBatchUpdateKVs(kvs []string, now time.Time) (map[string]interface{}, b
 		updates[issueops.OpUnsetMetadata] = unsetMetadata
 	}
 	var clearDeferStatus bool
-	if hasDefer && !explicitStatus {
-		if deferCleared {
+	if !explicitStatus {
+		switch deferMode {
+		case batchDeferClear:
 			clearDeferStatus = true
-		} else if !deferInPast {
+		case batchDeferFuture:
 			updates["status"] = string(types.StatusDeferred)
 		}
 	}

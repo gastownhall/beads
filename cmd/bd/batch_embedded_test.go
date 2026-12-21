@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,10 @@ import (
 func runBatchScriptInTx(t *testing.T, ctx context.Context, st storage.DoltStorage, script string) error {
 	t.Helper()
 	ops, err := parseBatchScript(strings.NewReader(script))
+	if err != nil {
+		return err
+	}
+	ops, err = prepareBatchOps(ops, time.Now())
 	if err != nil {
 		return err
 	}
@@ -346,6 +351,82 @@ func (t *embeddedSQLUOWTx) RollbackUnlessCommitted(_ context.Context) {
 	}
 }
 
+type retryableSQLStateError struct{}
+
+func (retryableSQLStateError) Error() string    { return "simulated serialization failure" }
+func (retryableSQLStateError) SQLState() string { return "40001" }
+
+type retryOnceSQLUOWProvider struct {
+	sqlDB    *sql.DB
+	attempts int
+	onFirst  func(tx *sql.Tx) error
+}
+
+func (p *retryOnceSQLUOWProvider) BeginTx(ctx context.Context) (uow.Tx, error) {
+	tx, err := p.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	p.attempts++
+	return &retryOnceSQLUOWTx{
+		tx:      tx,
+		attempt: p.attempts,
+		onFirst: p.onFirst,
+	}, nil
+}
+
+func (p *retryOnceSQLUOWProvider) NewUOW(ctx context.Context) (uow.UnitOfWork, error) {
+	return uow.NewUOW(ctx, p)
+}
+
+func (p *retryOnceSQLUOWProvider) Close(context.Context) error { return nil }
+
+type retryOnceSQLUOWTx struct {
+	tx      *sql.Tx
+	done    bool
+	attempt int
+	onFirst func(tx *sql.Tx) error
+}
+
+func (t *retryOnceSQLUOWTx) Runner() db.Runner { return t.tx }
+
+func (t *retryOnceSQLUOWTx) Commit(_ context.Context, _ string) error {
+	if t.attempt == 1 {
+		if t.onFirst != nil {
+			if err := t.onFirst(t.tx); err != nil {
+				t.rollbackOnce()
+				return err
+			}
+		}
+		t.rollbackOnce()
+		return retryableSQLStateError{}
+	}
+	if err := t.tx.Commit(); err != nil {
+		return err
+	}
+	t.done = true
+	return nil
+}
+
+func (t *retryOnceSQLUOWTx) rollbackOnce() {
+	if !t.done {
+		t.done = true
+		_ = t.tx.Rollback()
+	}
+}
+
+func (t *retryOnceSQLUOWTx) Rollback(_ context.Context) error {
+	if t.done {
+		return nil
+	}
+	t.done = true
+	return t.tx.Rollback()
+}
+
+func (t *retryOnceSQLUOWTx) RollbackUnlessCommitted(_ context.Context) {
+	t.rollbackOnce()
+}
+
 func bdBatchFail(t *testing.T, bd, dir, script string) string {
 	t.Helper()
 	cmd := exec.Command(bd, "batch")
@@ -612,6 +693,161 @@ func TestEmbeddedBatchUpdateKeys(t *testing.T) {
 		gotC := bdShow(t, bd, dir, c.ID)
 		if gotC.Status != types.StatusInProgress || gotC.DeferUntil != nil {
 			t.Errorf("UOW c: status=%q defer=%v, want in_progress and nil defer_until", gotC.Status, gotC.DeferUntil)
+		}
+	})
+
+	t.Run("cli_zero_delay_defer_preserves_status", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "ebz")
+		inProg := bdCreate(t, bd, dir, "In-progress zero defer", "--type", "task")
+		bdUpdate(t, bd, dir, inProg.ID, "--status", "in_progress")
+		openIss := bdCreate(t, bd, dir, "Open zero defer", "--type", "task")
+		explicitDef := bdCreate(t, bd, dir, "Explicit deferred zero defer", "--type", "task")
+
+		script := "" +
+			"update " + inProg.ID + " defer=+0h\n" +
+			"update " + openIss.ID + " defer=0min\n" +
+			"update " + explicitDef.ID + " defer=+0h status=deferred\n"
+		bdBatchOK(t, bd, dir, script)
+
+		gotInProg := bdShow(t, bd, dir, inProg.ID)
+		if gotInProg.Status != types.StatusInProgress || gotInProg.DeferUntil == nil {
+			t.Errorf("inProg after defer=+0h: status=%q defer=%v, want in_progress with non-nil defer_until",
+				gotInProg.Status, gotInProg.DeferUntil)
+		}
+		gotOpen := bdShow(t, bd, dir, openIss.ID)
+		if gotOpen.Status != types.StatusOpen || gotOpen.DeferUntil == nil {
+			t.Errorf("openIss after defer=0min: status=%q defer=%v, want open with non-nil defer_until",
+				gotOpen.Status, gotOpen.DeferUntil)
+		}
+		gotExplicit := bdShow(t, bd, dir, explicitDef.ID)
+		if gotExplicit.Status != types.StatusDeferred || gotExplicit.DeferUntil == nil {
+			t.Errorf("explicitDef after defer=+0h status=deferred: status=%q defer=%v, want deferred with non-nil defer_until",
+				gotExplicit.Status, gotExplicit.DeferUntil)
+		}
+	})
+
+	t.Run("uow_forced_retry_with_changed_file_and_changed_row", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "ebt")
+		cfg, err := configfile.Load(beadsDir)
+		if err != nil || cfg == nil {
+			t.Fatalf("load config: %v", err)
+		}
+
+		x := bdCreate(t, bd, dir, "Retry clear defer target", "--type", "task", "--defer", "2099-01-02", "--metadata", `{"seed":"x"}`)
+		y := bdCreate(t, bd, dir, "Retry file metadata target", "--type", "task", "--metadata", `{"seed":"y"}`)
+		z := bdCreate(t, bd, dir, "Retry forced close parent", "--type", "task")
+		_ = bdCreate(t, bd, dir, "Open child gating close", "--type", "task", "--parent", z.ID)
+
+		metaFile := filepath.Join(t.TempDir(), "batch-retry-meta.json")
+		if err := os.WriteFile(metaFile, []byte(`{"from_file":"before_retry"}`), 0o600); err != nil {
+			t.Fatalf("write metaFile: %v", err)
+		}
+
+		sqlDB, cleanup, err := embeddeddolt.OpenSQL(t.Context(), filepath.Join(beadsDir, "embeddeddolt"), cfg.GetDoltDatabase(), "main")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		var cleaned bool
+		closeSQL := func() {
+			if !cleaned {
+				cleaned = true
+				_ = cleanup()
+			}
+		}
+		t.Cleanup(closeSQL)
+
+		var attempt1Defer time.Time
+		var provider *retryOnceSQLUOWProvider
+		provider = &retryOnceSQLUOWProvider{
+			sqlDB: sqlDB,
+			onFirst: func(tx *sql.Tx) error {
+				var staged sql.NullTime
+				if err := tx.QueryRowContext(t.Context(), "SELECT defer_until FROM issues WHERE id = ?", y.ID).Scan(&staged); err != nil {
+					return err
+				}
+				if !staged.Valid {
+					return errors.New("expected staged defer_until on attempt 1")
+				}
+				attempt1Defer = staged.Time.UTC()
+
+				if err := tx.Rollback(); err != nil {
+					return err
+				}
+
+				if err := os.WriteFile(metaFile, []byte(`{"from_file":"mutated_during_retry"}`), 0o600); err != nil {
+					return err
+				}
+				if _, err := sqlDB.ExecContext(t.Context(),
+					"UPDATE issues SET status = ?, defer_until = NULL, metadata = ? WHERE id = ?",
+					string(types.StatusInProgress), `{"seed":"x","concurrent":"winner"}`, x.ID); err != nil {
+					return err
+				}
+				if _, err := sqlDB.ExecContext(t.Context(),
+					"UPDATE issues SET metadata = ? WHERE id = ?",
+					`{"seed":"y","concurrent":"winner"}`, y.ID); err != nil {
+					return err
+				}
+
+				for !time.Now().Add(2 * time.Hour).UTC().Round(time.Second).After(attempt1Defer) {
+					time.Sleep(20 * time.Millisecond)
+				}
+				return nil
+			},
+		}
+
+		prevProvider := uowProvider
+		uowProvider = provider
+		t.Cleanup(func() { uowProvider = prevProvider })
+
+		script := "" +
+			"update " + x.ID + " defer=- set_metadata=batch_flag=true\n" +
+			"update " + y.ID + " defer=+2h metadata=@" + metaFile + "\n" +
+			"update " + z.ID + " status=closed force=true\n"
+		ops, err := parseBatchScript(strings.NewReader(script))
+		if err != nil {
+			t.Fatalf("parseBatchScript: %v", err)
+		}
+
+		results, err := runBatchProxiedServer(t.Context(), ops, "test: forced retry batch")
+		if err != nil {
+			t.Fatalf("runBatchProxiedServer: %v", err)
+		}
+		if provider.attempts != 2 {
+			t.Fatalf("provider.attempts = %d, want 2", provider.attempts)
+		}
+		if len(results) != 3 {
+			t.Fatalf("len(results) = %d, want 3", len(results))
+		}
+
+		closeSQL()
+
+		gotX := bdShow(t, bd, dir, x.ID)
+		if gotX.Status != types.StatusInProgress || gotX.DeferUntil != nil {
+			t.Errorf("x after retry: status=%q defer=%v, want in_progress (concurrent update preserved) and nil defer_until",
+				gotX.Status, gotX.DeferUntil)
+		}
+		metaX := unmarshalIssueMetadata(t, gotX.Metadata)
+		if metaX["seed"] != "x" || metaX["concurrent"] != "winner" || metaX["batch_flag"] != true {
+			t.Errorf("x.Metadata = %v, want seed=x concurrent=winner batch_flag=true", metaX)
+		}
+
+		gotY := bdShow(t, bd, dir, y.ID)
+		if gotY.Status != types.StatusDeferred || gotY.DeferUntil == nil {
+			t.Fatalf("y after retry: status=%q defer=%v, want deferred with non-nil defer_until",
+				gotY.Status, gotY.DeferUntil)
+		}
+		if !gotY.DeferUntil.UTC().Equal(attempt1Defer) {
+			t.Errorf("y.DeferUntil changed across retry: got %v, want attempt-1 timestamp %v",
+				gotY.DeferUntil.UTC(), attempt1Defer)
+		}
+		metaY := unmarshalIssueMetadata(t, gotY.Metadata)
+		if metaY["seed"] != "y" || metaY["concurrent"] != "winner" || metaY["from_file"] != "before_retry" {
+			t.Errorf("y.Metadata = %v, want seed=y concurrent=winner from_file=before_retry", metaY)
+		}
+
+		gotZ := bdShow(t, bd, dir, z.ID)
+		if gotZ.Status != types.StatusClosed {
+			t.Errorf("z.Status = %q, want closed (force=true preserved across retry)", gotZ.Status)
 		}
 	})
 }

@@ -39,6 +39,11 @@ func runBatchProxiedServer(ctx context.Context, ops []batchOp, commitMsg string)
 	if uowProvider == nil {
 		return nil, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
 	}
+	var err error
+	ops, err = prepareBatchOps(ops, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	// Explicit commit point, like `transact` on the direct route: the commit
 	// carries the caller's message whatever dolt.auto-commit says (GH#4995).
 	ctx = explicitCommitPointContext(ctx)
@@ -107,7 +112,7 @@ func runBatchOpUOW(ctx context.Context, uw uow.UnitOfWork, op batchOp) (batchOpR
 			return result, fmt.Errorf("update requires <id> and at least one key=value")
 		}
 		id := op.args[0]
-		updates, clearDeferStatus, err := parseBatchUpdateKVs(op.args[1:], time.Now())
+		updates, clearDeferStatus, err := op.updateForAttempt()
 		if err != nil {
 			return result, err
 		}
