@@ -25,6 +25,11 @@ proxieddb/
 # directory), and the temp files it is written through
 *root_password*
 
+# bd's one-time notice records in a proxied-server root (per user and machine:
+# each is bound to this user's key and this directory), and the temp files
+# they are written through
+*.bd_*_noticed*
+
 # Runtime files
 bd.sock
 bd.sock.startlock

@@ -3638,6 +3638,11 @@ func TestGitignoreTemplate_IgnoresRootPassword(t *testing.T) {
 		// The temp files the password is written through, one of which a
 		// crash can leave behind as a second name for the live password.
 		".beads/server/.root_password.123456", ".beads/dolt/.root_password.abc",
+		// The one-time notice records bd keeps in a server root, and their
+		// temp files.
+		".beads/.bd_root_passwordless_noticed", ".beads/server/.bd_root_passwordless_noticed",
+		".beads/server/.bd_shared_root_noticed", ".beads/dolt/.bd_root_rebind_noticed",
+		".beads/server/..bd_root_passwordless_noticed.tmp-123",
 	} {
 		cmd := gitCommand("check-ignore", "-q", rel)
 		cmd.Dir = repo

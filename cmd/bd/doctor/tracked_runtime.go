@@ -96,6 +96,13 @@ var sensitiveFilePrefixes = []string{
 	"root_password.unbound-",
 }
 
+// noticeRecordPattern matches, anywhere under .beads/ (a proxied-server
+// root may be any directory there), the one-time notice records bd keeps in
+// a managed server's root (.bd_root_passwordless_noticed and the like) and
+// the temp files they are written through: per-user, per-machine state, so a
+// committed copy is never honored and only clutters other clones.
+const noticeRecordPattern = "*.bd_*_noticed*"
+
 // isSensitiveFileName reports whether base, a file's name, is one of
 // sensitiveFileNames or starts with one of sensitiveFilePrefixes.
 func isSensitiveFileName(base string) bool {
@@ -211,6 +218,11 @@ func shouldFlagTrackedFile(rel string) bool {
 
 	// Check sensitive filenames anywhere in the tree
 	if isSensitiveFileName(base) {
+		return true
+	}
+
+	// Check notice records anywhere in the tree
+	if matched, _ := filepath.Match(noticeRecordPattern, base); matched {
 		return true
 	}
 

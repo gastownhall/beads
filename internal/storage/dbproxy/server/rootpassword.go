@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -468,18 +469,59 @@ func SecureRoot(ctx context.Context, rootDir, configPath string) (SecureRootResu
 
 // passwordlessNoticeRecord records, in a root ManagesRootPassword leaves
 // passwordless, that bd has given WarnRootPasswordless's notice there, so
-// later processes do not repeat it. It decides nothing else.
+// later processes do not repeat it. It decides nothing else. Its content is
+// a MAC under this user's binding key (managedroot.BindingMAC) of the root's
+// canonical path and identity and the record's own inode, like the
+// shared-root record's, so a record a checkout, a copy or another user put
+// there does not keep the notice from being given.
 const passwordlessNoticeRecord = ".bd_root_passwordless_noticed" //nolint:gosec // G101: a file name, not a credential
+
+const passwordlessNoticeHeader = "bd passwordless-root notice v1\nmac="
 
 // passwordlessNoticed holds the roots this process has given the notice for.
 var passwordlessNoticed sync.Map
 
+// passwordlessNoticeRecorded reports whether rootDir carries the record
+// WarnRootPasswordless wrote for this very directory: this user's regular
+// file (never read through a symlink) whose MAC verifies for rootDir and
+// the record itself.
+func passwordlessNoticeRecorded(rootDir string) bool {
+	record := filepath.Join(rootDir, passwordlessNoticeRecord)
+	got, err := managedroot.ReadPrivateFile(record, sharedRootMarkerMax)
+	if err != nil {
+		return false
+	}
+	mac, ok := strings.CutPrefix(strings.TrimSpace(string(got)), passwordlessNoticeHeader)
+	if !ok {
+		return false
+	}
+	file, err := os.Lstat(record)
+	if err != nil {
+		return false
+	}
+	return managedroot.BindingMatches(managedroot.PurposePasswordlessNotice, rootDir, file, mac)
+}
+
+// recordPasswordlessNotice replaces rootDir's record with one bound to it.
+// Without the binding key it writes nothing, and the notice is given again.
+func recordPasswordlessNotice(rootDir string) {
+	_ = managedroot.WritePrivateFileFunc(filepath.Join(rootDir, passwordlessNoticeRecord), func(file os.FileInfo) []byte {
+		mac, err := managedroot.BindingMAC(managedroot.PurposePasswordlessNotice, rootDir, file)
+		if err != nil {
+			return nil
+		}
+		return []byte(passwordlessNoticeHeader + mac + "\n")
+	})
+}
+
 // WarnRootPasswordless tells w, once per directory across bd processes
 // (passwordlessNoticeRecord), that the existing proxied-server workspace
 // rooted at rootDir keeps a passwordless root account, and how to give it a
-// password. w is where the caller takes advisories: nil (machine-readable
-// output, --quiet) prints and records nothing, so a later run that shows
-// advisories still says it.
+// password. A record bd did not write for rootDir under this user's key
+// does not count: the notice is given and the record rewritten bound. w is
+// where the caller takes advisories: nil (machine-readable output, --quiet)
+// prints and records nothing, so a later run that shows advisories still
+// says it.
 func WarnRootPasswordless(w io.Writer, rootDir string) {
 	if w == nil {
 		return
@@ -487,11 +529,10 @@ func WarnRootPasswordless(w io.Writer, rootDir string) {
 	if _, seen := passwordlessNoticed.LoadOrStore(rootDir, struct{}{}); seen {
 		return
 	}
-	record := filepath.Join(rootDir, passwordlessNoticeRecord)
-	if _, err := managedroot.ReadPrivateFile(record, sharedRootMarkerMax); err == nil {
+	if passwordlessNoticeRecorded(rootDir) {
 		return
 	}
-	_ = managedroot.WritePrivateFile(record, []byte("bd has said that this proxied-server root has no root password\n"))
+	recordPasswordlessNotice(rootDir)
 	_, _ = fmt.Fprintf(w, "Note: the Dolt server of this proxied-server workspace (%s) has a root account with no password: "+
 		"any local user who can reach its loopback port can connect as root. "+
 		"bd sets a root password only on workspaces it creates, so older bd keeps working here. "+
