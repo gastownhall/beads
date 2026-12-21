@@ -166,6 +166,16 @@ func TestParseCompactDuration(t *testing.T) {
 			input:   "tomorrow",
 			wantErr: true,
 		},
+		{
+			name:    "hours past the time.Duration range are invalid",
+			input:   "+3000000h",
+			wantErr: true,
+		},
+		{
+			name:    "minutes past the time.Duration range are invalid",
+			input:   "-200000000min",
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {

@@ -8,6 +8,7 @@ package timeparsing
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"time"
@@ -61,6 +62,12 @@ func ParseCompactDuration(s string, now time.Time) (time.Time, error) {
 	// Apply sign (default positive)
 	if sign == "-" {
 		amount = -amount
+	}
+
+	if step, ok := map[string]time.Duration{"min": time.Minute, "h": time.Hour}[unit]; ok {
+		if limit := int(math.MaxInt64 / step); amount > limit || amount < -limit {
+			return time.Time{}, fmt.Errorf("duration out of range: %q", s)
+		}
 	}
 
 	return applyDuration(now, amount, unit), nil
