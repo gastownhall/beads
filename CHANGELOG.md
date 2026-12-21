@@ -235,6 +235,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too old, which it never is by then; it now says bd could not confirm the
   version and that `secure_file_priv` is not set.
 
+- **From 1.4.1: every Dolt server bd manages is confined to a private
+  `secure_file_priv` directory.** Proxied, server-mode and shared servers
+  run with `secure_file_priv` set to `~/.beads/secure-file-priv/<id>/files`,
+  a private directory bd creates and checks at every start, so SQL
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reach only
+  that directory. This replaces the `dolt-server-files` directory described
+  above. A proxied server gets the setting through a private launch copy of
+  its config (`proxy-child.launch-config.yaml` in the proxied root); bd does
+  not edit the config file. A running server keeps its old setting until it
+  restarts, so after upgrading, stop each Dolt server an older bd started,
+  once: `bd dolt stop` (the next command starts a proxied server again; in
+  server and shared-server mode, then run `bd dolt start`). Until then bd
+  warns once per command about a managed server that runs without the
+  setting, and `bd doctor --server` reports it in server and shared-server
+  mode. A managed server whose `dolt version` bd cannot read is now launched
+  from its generated config as well, leaving out only the config's
+  `archive_level`; it
+  used to be launched with command-line flags. What the setting does not
+  cover, and what bd refuses or warns about, is in
+  [Server config file](docs/architecture/dolt.md) and in the 1.4.1-rc.2
+  **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+
+- **From 1.4.1: new proxied-server workspaces get a Dolt root password;
+  existing ones opt in.** On a proxied-server workspace with a server root of
+  its own that bd creates (`bd init --proxied-server`, or the first start on
+  a server root no server has run on yet), bd creates a random password,
+  keeps it in `root_password` in the server root (`.beads/dolt/` by default,
+  mode `0600`) and sets it on the server's root account. bd presents it only
+  to its own server (literal `127.0.0.1`, and never with an auth method that
+  sends the password itself); embedders that open a workspace through the
+  `beads` package get this with no change. An existing workspace keeps its
+  passwordless root, so older bd keeps working on it; bd prints a one-time
+  notice for it. Opt it in with `bd dolt secure-root` once every bd that uses
+  it, and the bd Gas City runs it with (Gas City 1.5.2 or later), is 1.4.1
+  or later. After that every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+  earlier) fails there with `Error 1045 (28000): Access denied for user
+  'root'`; bd 1.3.x and earlier, which cannot use a 1.4.x proxy, first fail
+  while one runs (bd 1.3.x with `timeout waiting for proxy`). A workspace
+  that has the password keeps it, and bd never takes it off by itself, except
+  that `bd migrate from-proxied-server-to-server` and
+  `bd migrate from-proxied-server-to-shared-server` remove it before they
+  switch. `.beads/.gitignore` and `bd doctor` cover the file. The way back is
+  **Going back to an older bd** in the 1.4.1-rc.3 **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+  Server mode, shared-server mode and a proxied workspace whose root is the
+  shared server's data directory keep a passwordless root. The new command
+  changes bd's help tree.
+
+- **From 1.4.1: a project `.beads/.env` may no longer set
+  `BEADS_SHARED_SERVER_DIR`, `BEADS_PROXIED_SERVER_ROOT_PATH` or
+  `BEADS_DOLT_DATA_DIR`, nor `BEADS_DOLT_SECURE_FILE_PRIV`** (`keep` there
+  makes a proxied server keep its config's own `secure_file_priv`). bd
+  ignores them there with a warning; set them in your shell. A relative
+  `BEADS_SHARED_SERVER_DIR` is ignored too.
+
 ### Added
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**

@@ -56,6 +56,42 @@ func SharedDoltPath() (string, error) {
 	return filepath.Join(dir, "dolt"), nil
 }
 
+// IsSharedDoltRoot reports whether dir is the shared server's data directory
+// (SharedDoltPath), spelled the same way or reached through a symlink. A
+// proxied-server workspace rooted there (bd migrate
+// from-shared-server-to-proxied-server) serves the data shared-server mode
+// serves, so this release gives it no managed root password
+// (internal/storage/dbproxy/server.SecuresRootPassword). Every process that
+// asks gets the same answer for the same environment: the proxy child bd
+// spawns inherits the spawning bd's.
+func IsSharedDoltRoot(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	shared, err := SharedDoltPath()
+	if err != nil {
+		return false
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if abs, err := filepath.Abs(shared); err == nil {
+		shared = abs
+	}
+	if filepath.Clean(dir) == filepath.Clean(shared) {
+		return true
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	sharedInfo, err := os.Stat(shared)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(dirInfo, sharedInfo)
+}
+
 // projectDoltDirPath resolves the per-project dolt data directory without
 // consulting shared-server mode and without side effects:
 // BEADS_DOLT_DATA_DIR env (absolute as-is, relative joined to beadsDir) →

@@ -566,3 +566,52 @@ func jsonEscapePath(p string) string {
 	}
 	return string(out)
 }
+
+// TestIsSharedDoltRoot pins how a proxied-server root is recognized as the
+// shared server's data directory, which gets no managed root password in this
+// release: the path SharedDoltPath names, however it is spelled, or the same
+// directory through a symlink; never the shared server's state directory, a
+// per-project root, or nothing.
+func TestIsSharedDoltRoot(t *testing.T) {
+	resetPhysicalRootEnv(t)
+	sharedServer := filepath.Join(t.TempDir(), "shared-server")
+	t.Setenv("BEADS_SHARED_SERVER_DIR", sharedServer)
+	sharedDolt := filepath.Join(sharedServer, "dolt")
+	if !IsSharedDoltRoot(sharedDolt) {
+		t.Fatalf("%s is the shared data directory", sharedDolt)
+	}
+	if !IsSharedDoltRoot(sharedDolt + string(filepath.Separator) + ".") {
+		t.Error("a spelling with a trailing /. names the same directory")
+	}
+	if err := os.MkdirAll(sharedDolt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "via-link")
+	if err := os.Symlink(sharedDolt, link); err != nil {
+		t.Logf("no symlink check: %v", err) // Windows without symlink rights
+	} else if !IsSharedDoltRoot(link) {
+		t.Error("a symlink to the shared data directory is the shared data directory")
+	}
+	for _, dir := range []string{"", sharedServer, filepath.Join(t.TempDir(), ".beads", "dolt")} {
+		if IsSharedDoltRoot(dir) {
+			t.Errorf("IsSharedDoltRoot(%q) = true; want false", dir)
+		}
+	}
+}
+
+// TestSharedServerPathIgnoresARelativeDirectory: a relative
+// BEADS_SHARED_SERVER_DIR would name a different directory in every working
+// directory, so only an absolute one counts.
+func TestSharedServerPathIgnoresARelativeDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BEADS_SHARED_SERVER_DIR", ".beads")
+	got, err := SharedServerPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".beads", "shared-server"); got != want {
+		t.Fatalf("SharedServerPath = %q, want the default %q", got, want)
+	}
+}

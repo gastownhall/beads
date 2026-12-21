@@ -627,6 +627,19 @@ func readBeadsEnvFile(envFile string) (values map[string]string, expanded []stri
 	return values, expanded, nil
 }
 
+// beadsEnvIgnoredWarned holds the .beads/.env keys this command has
+// already said it ignores: the file is read more than once per command.
+var beadsEnvIgnoredWarned sync.Map
+
+// warnBeadsEnvIgnoredOnce tells the user, once per command, that key from
+// .beads/.env is ignored and why.
+func warnBeadsEnvIgnoredOnce(key, reason string) {
+	if _, seen := beadsEnvIgnoredWarned.LoadOrStore(key+"\x00"+reason, struct{}{}); seen {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+}
+
 // loadBeadsEnvFile loads .beads/.env into process environment for per-project
 // Dolt credentials (GH#2520). Imports are non-overriding —
 // existing shell env vars always take precedence.
@@ -668,11 +681,11 @@ func loadBeadsEnvFile(beadsDir string) {
 	for _, key := range keys {
 		value, literal := env[key]
 		if ok, reason := creds.AllowedProjectEnvKey(key); !ok {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+			warnBeadsEnvIgnoredOnce(key, reason)
 			continue
 		}
 		if !literal {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, expandedBeadsEnvValueReason)
+			warnBeadsEnvIgnoredOnce(key, expandedBeadsEnvValueReason)
 			continue
 		}
 		upper := strings.ToUpper(strings.TrimSpace(key))
