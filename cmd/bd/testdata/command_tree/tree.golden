@@ -534,8 +534,19 @@ bd batch
     |   dep remove <from-id> <to-id>
     |   #comment  (blank lines and '# ...' comments are ignored)
     |
-    | Supported 'update' keys: status, priority, title, assignee, force
+    | Supported 'update' keys: status, priority, title, assignee, defer, due,
+    |   external_ref, metadata, set_metadata, unset_metadata, force
     | 'assignee=', 'assignee=-' and a whitespace-only assignee clear the assignee.
+    | 'defer=<expr>' sets defer_until (and status=deferred for future dates unless
+    |   status= is also given); 'defer=' or 'defer=-' clears defer_until (and
+    |   restores status=open when the issue is deferred, unless status= is given).
+    | 'due=<expr>' sets due_at; 'due=' or 'due=-' clears due_at.
+    | 'external_ref=<val>' sets external_ref; 'external_ref=' or 'external_ref=-'
+    |   clears external_ref.
+    | 'metadata=<json>' merges a JSON object (or @file.json) into metadata; quote
+    |   inline JSON with escaped quotes (metadata="{\"k\":\"v\"}").
+    | 'set_metadata=<key>=<val>' and 'unset_metadata=<key>' are repeatable and
+    |   cannot be combined with 'metadata=' on the same line.
     | Supported dependency types: see 'bd dep add --help' (default: blocks)
     |
     | 'force' is not a field. An update whose status moves the issue into closed
