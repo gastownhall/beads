@@ -309,3 +309,28 @@ func TestHealthIsTheLivenessProbe(t *testing.T) {
 		t.Errorf("made %d requests, want 1", rec.count())
 	}
 }
+
+// TestConcurrentFirstHandshakesReadTheContextOnce pins the in-process half of
+// the handshake: whatever in one process asks for the context first — a
+// pre-flight, the store's own snapshot (custom statuses, the external-dependency
+// policy probe) — concurrently or not, the server is read once.
+func TestConcurrentFirstHandshakesReadTheContextOnce(t *testing.T) {
+	c, rec := newTestClient(t, Options{ExpectProjectID: "proj-1"}, nil, serveContext(contextBody("v0", "proj-1", "issues.list", "issues.create", "config.get")))
+	var wg sync.WaitGroup
+	for _, op := range []string{OpCreateIssue, OpGetSetting, OpCreateIssue, OpGetSetting} {
+		wg.Add(1)
+		go func(op string) {
+			defer wg.Done()
+			if err := c.Preflight(ctx(t), op); err != nil {
+				t.Errorf("Preflight(%s): %v", op, err)
+			}
+		}(op)
+	}
+	wg.Wait()
+	if _, err := c.ServerContext(ctx(t)); err != nil {
+		t.Fatalf("ServerContext: %v", err)
+	}
+	if n := contextReads(rec); n != 1 {
+		t.Errorf("context reads = %d across concurrent preflights and the store's own read, want 1", n)
+	}
+}
