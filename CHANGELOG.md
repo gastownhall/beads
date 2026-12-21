@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every id.** In a batch, an id that failed to resolve was reported as a
   `(skipped)` warning and the batch went on, even when the failure was about
   the request rather than the id: a 401 after the client's refresh and retry,
-  a 403, 407, 429 or 5xx, an unreachable or stalled server, a token command
-  that failed, or an interrupted command. Every remaining id then failed the
+  a 403 or 407, a 429 or 5xx the client's retry did not get past, an
+  unreachable or stalled server, a token command that failed, or an
+  interrupted command. Every remaining id then failed the
   same way. A batch of a few thousand ids sent a few thousand refused
   requests to a server that was already refusing, then printed the ids that
   got through as if they were the full listing, with exit 0. Such a failure
