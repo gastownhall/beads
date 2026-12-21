@@ -87,7 +87,11 @@ func newContextCountClient(t *testing.T, bd, serverURL string, extraEnv ...strin
 		t.Fatalf("mkdir: %v", err)
 	}
 	initGitRepoAt(t, dir)
-	env := append(bdEnv(dir), "BEADS_ACTOR=counter", "XDG_CACHE_HOME="+filepath.Join(dir, ".cache"))
+	// XDG_CACHE_HOME places the user cache dir on Linux and the BSDs,
+	// LocalAppData on Windows; darwin's follows HOME (bdEnv) to
+	// Library/Caches, which measureContextReads clears too.
+	cache := filepath.Join(dir, ".cache")
+	env := append(bdEnv(dir), "BEADS_ACTOR=counter", "XDG_CACHE_HOME="+cache, "LocalAppData="+cache)
 	c := &contextCountClient{dir: dir, env: append(env, extraEnv...)}
 	c.mustRun(t, bd, "connect", serverURL, "--json")
 	return c
@@ -145,15 +149,17 @@ var contextCountCommands = []struct {
 // and total requests each made.
 func measureContextReads(t *testing.T, bd string, proxy *contextCountingProxy, c *contextCountClient) map[string][4]int {
 	t.Helper()
-	cacheDir := filepath.Join(c.dir, ".cache")
+	cacheDirs := []string{filepath.Join(c.dir, ".cache"), filepath.Join(c.dir, "Library", "Caches")}
 	out := map[string][4]int{}
 	for _, cmd := range contextCountCommands {
 		var row [4]int
 		for pass := 0; pass < 2; pass++ {
 			id := c.create(t, bd, "subject "+cmd.name)
 			if pass == 0 {
-				if err := os.RemoveAll(cacheDir); err != nil {
-					t.Fatalf("clear the cache dir: %v", err)
+				for _, cacheDir := range cacheDirs {
+					if err := os.RemoveAll(cacheDir); err != nil {
+						t.Fatalf("clear the cache dir: %v", err)
+					}
 				}
 			}
 			proxy.reset()
