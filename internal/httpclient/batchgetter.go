@@ -68,7 +68,7 @@ func (g *httpBatchGetter) GetMany(ctx context.Context, req issueops.GetManyReque
 	}
 
 	token, _ := wire.CapabilityFor(wire.OpBatchGetIssues)
-	served, err := g.store.servesCapability(ctx, token)
+	served, err := g.store.servesCapability(ctx, token, toChooseRoute)
 	if err != nil {
 		return issueops.GetManyResult{}, err
 	}
@@ -87,7 +87,7 @@ func (g *httpBatchGetter) GetMany(ctx context.Context, req issueops.GetManyReque
 		// A read on POST: safe to replay after a stall or a 503, as a GET is.
 		Idempotent: true,
 	}, &body); err != nil {
-		return issueops.GetManyResult{}, err
+		return issueops.GetManyResult{}, g.store.confirmRouteServed(ctx, err, "BatchGetter.GetMany", token)
 	}
 
 	issues := make([]*issueops.Issue, 0, len(body.Issues))

@@ -4,6 +4,8 @@ package httpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -238,6 +240,27 @@ func (p *BearerProvider) clock() time.Time {
 		return time.Now()
 	}
 	return p.now()
+}
+
+// CredentialIdentity satisfies wire.CredentialIdentifier: a digest of the
+// resolved token, so two processes holding the same token share a cached
+// context and a rotated token starts its own. No token is the anonymous
+// identity. The digest is domain-separated and only ever hashed again into a
+// cache file name; the token itself is never persisted.
+//
+// It is as cheap as wire.CredentialIdentifier requires once the token is
+// resolved: the first call resolves it (which may run the token command, as
+// the first Authorize would anyway) and every later one answers from memory.
+func (p *BearerProvider) CredentialIdentity(ctx context.Context) (string, error) {
+	token, err := p.current(ctx)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return wire.AnonymousCredentialIdentity, nil
+	}
+	sum := sha256.Sum256([]byte("beads-http-credential-identity\x00" + token))
+	return "bearer:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Source names the ladder rung the current credential came from, in the terms an

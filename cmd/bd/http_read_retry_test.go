@@ -117,9 +117,13 @@ func TestHTTPReadRetriesARateLimitedRead(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	initGitRepoAt(t, dir)
+	// Both caches are off so every process reads the context itself: the
+	// counts below are per process, and a borrowed context would skip the
+	// read the "ready" row refuses.
 	env := append(bdEnv(dir), "BEADS_ACTOR=retry-test",
 		"XDG_CACHE_HOME="+filepath.Join(dir, ".cache"),
-		"BEADS_HTTP_POLICY_CACHE_TTL=off")
+		"BEADS_HTTP_POLICY_CACHE_TTL=off",
+		"BEADS_HTTP_CONTEXT_CACHE_TTL=off")
 	mustRun := func(args ...string) string {
 		t.Helper()
 		stdout, stderr, err := runBDBinary(bd, dir, env, args...)

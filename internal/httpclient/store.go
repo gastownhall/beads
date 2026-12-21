@@ -104,14 +104,29 @@ var _ storage.RemoteBackendStore = (*Store)(nil)
 // requests need no handshake does not dial one just for this. A claim or a
 // close (storage.WithLivePolicyProbe) always asks the server: it handshakes
 // anyway, and a stale answer must not stand down its client-side refusal. A
-// handshake this process already holds wins over the cache and refreshes it.
+// handshake this process already holds wins over the cache.
+//
+// Only an answer this process read from the server refreshes the policy
+// cache. One taken from a context borrowed from the cross-process cache is
+// used but not stored, so the two caches' TTLs never stack: the policy entry
+// is at most its own TTL older than a live read.
 func (s *Store) ServerEnforcesExternalDependencyPolicy(ctx context.Context) (bool, error) {
-	if s.cachedSnapshot() == nil && !storage.LivePolicyProbe(ctx) {
+	live := storage.LivePolicyProbe(ctx)
+	if s.cachedSnapshot() == nil && !live {
 		if enforced, ok := s.policy.load(); ok {
 			return enforced, nil
 		}
 	}
-	snap, err := s.snapshot(ctx)
+	var (
+		snap     *apigen.ContextResponse
+		borrowed bool
+		err      error
+	)
+	if live {
+		snap, err = s.liveSnapshot(ctx)
+	} else {
+		snap, borrowed, err = s.snapshotOrigin(ctx)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -119,7 +134,9 @@ func (s *Store) ServerEnforcesExternalDependencyPolicy(ctx context.Context) (boo
 		return false, nil
 	}
 	enforced := slices.Contains(snap.Capabilities, wire.CapExternalDependencies)
-	s.policy.store(enforced)
+	if !borrowed {
+		s.policy.store(enforced)
+	}
 	return enforced, nil
 }
 
@@ -203,6 +220,11 @@ func open(ctx context.Context, beadsDir string) (storage.DoltStorage, error) {
 	s := New(target, wire, nil)
 	s.local = newLocalMetadata(beadsDir)
 	s.policy = newPolicyCache(target)
+	if cache := newContextCache(target); cache != nil {
+		if user, ok := wire.(contextCacheUser); ok {
+			user.UseContextCache(cache)
+		}
+	}
 	return s, nil
 }
 
@@ -217,7 +239,15 @@ func open(ctx context.Context, beadsDir string) (storage.DoltStorage, error) {
 // wrong-workspace answer. It dials nothing beyond the one lazy handshake
 // ServerContext already owns — a successful fetch is cached, a failed one is
 // reported and left uncached for the next attempt.
+//
+// A transport that keeps its own handshake memo (handshakeMemo, *Conn) is
+// asked every time rather than copied once: that memo is the one copy, so a
+// live re-read that replaced a borrowed snapshot (liveSnapshot, or the
+// transport's own Preflight) is what every later decision in this Store sees.
 func (s *Store) snapshot(ctx context.Context) (*apigen.ContextResponse, error) {
+	if memo := s.memo(); memo != nil {
+		return memo.ServerContext(ctx)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctxRes != nil || s.wire == nil {
@@ -231,14 +261,79 @@ func (s *Store) snapshot(ctx context.Context) (*apigen.ContextResponse, error) {
 	return res, nil
 }
 
+// snapshotOrigin is snapshot together with whether it was borrowed from the
+// cross-process context cache, read from ONE handshake snapshot
+// (wire.Client.HandshakeContext) so a live re-read another goroutine makes in
+// between cannot pair a borrowed body with a "live" answer. A Store with no
+// transport memo never borrows.
+func (s *Store) snapshotOrigin(ctx context.Context) (res *apigen.ContextResponse, borrowed bool, err error) {
+	if memo := s.memo(); memo != nil {
+		return memo.HandshakeContext(ctx)
+	}
+	res, err = s.snapshot(ctx)
+	return res, false, err
+}
+
+// liveSnapshot is snapshot for a caller that needs the server's present answer:
+// a transport with a cross-process context cache is asked past it
+// (liveContextReader). A snapshot this process already read live is reused.
+func (s *Store) liveSnapshot(ctx context.Context) (*apigen.ContextResponse, error) {
+	live, ok := s.wire.(liveContextReader)
+	if !ok {
+		return s.snapshot(ctx)
+	}
+	res, err := live.LiveServerContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.memo() == nil {
+		s.mu.Lock()
+		s.ctxRes = res
+		s.mu.Unlock()
+	}
+	return res, nil
+}
+
 // cachedSnapshot returns the handshake only if one has already been fetched.
 // Decorating an error must never dial: a refusal is the one path that has to
 // stay fast and side-effect free, and a taxonomy field is not worth a round trip
 // the caller did not ask for.
 func (s *Store) cachedSnapshot() *apigen.ContextResponse {
+	if memo := s.memo(); memo != nil {
+		res, _ := memo.HeldServerContext()
+		return res
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ctxRes
+}
+
+// snapshotBorrowed reports whether the handshake this Store holds came from
+// the cross-process context cache rather than from a read this process made.
+// It never dials.
+func (s *Store) snapshotBorrowed() bool {
+	memo := s.memo()
+	if memo == nil {
+		return false
+	}
+	_, borrowed := memo.HeldServerContext()
+	return borrowed
+}
+
+// memo is the transport's own handshake memo, or nil when the transport keeps
+// none or the Store was constructed with a pre-seeded snapshot (New), which
+// then stays the Store's answer as it always has.
+func (s *Store) memo() handshakeMemo {
+	memo, ok := s.wire.(handshakeMemo)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctxRes != nil {
+		return nil
+	}
+	return memo
 }
 
 // Close releases the store. Nothing local is held open, so this is a no-op

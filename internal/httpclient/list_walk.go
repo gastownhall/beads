@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -202,11 +201,8 @@ func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.
 // whatever it says — a transport failure, a wrong-project refusal — reaches the
 // caller from there.
 func (s *Store) servesListSort(ctx context.Context) bool {
-	snap, err := s.snapshot(ctx)
-	if err != nil || snap == nil {
-		return false
-	}
-	return slices.Contains(snap.Capabilities, wire.CapListSort)
+	served, err := s.servesCapability(ctx, wire.CapListSort, toChooseRoute)
+	return err == nil && served
 }
 
 // listSortPushdownEligible reports whether req's display order is one

@@ -1262,6 +1262,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`BEADS_HTTP_POLICY_CACHE_TTL`, a duration, a number of seconds, or `off`),
   and a handshake the process already holds still wins. Claims and closes
   always ask the server.
+- Over an HTTP workspace, a `bd` process no longer reads the server's context
+  document (`GET /v0/beads/context`) when another process with the same
+  server URL, pinned project, wire protocol and credential read it within the
+  last 30 seconds. The document is kept under `beads/http-context/` in the
+  user cache directory (`BEADS_HTTP_CONTEXT_CACHE_TTL`, a duration, a number
+  of seconds, or `off`; at most 10 minutes, and each process varies its own
+  window by up to 15% either way). The file holds a digest of the
+  credential, never the credential, and is read only when it is a regular
+  file owned by the user with no group or other permissions, in a directory
+  owned by the user; a looser directory is tightened to 0700. Entries
+  nobody refreshed for a day, and the oldest beyond 256, are pruned at most
+  once an hour. A body read across a credential refresh is not cached. A
+  refusal a cached copy would cause (a missing capability, a batch over the
+  default apply size, `bd close --continue`, the holder's local assignee
+  check) is first checked against the server, and so is every capability an
+  older server would accept and quietly ignore
+  (`issues.delete.containmentCascade`, `issues.sweep.retainedTypes`,
+  `issues.create.defaultPriority`), so a `bd create` without `--priority`
+  still reads the context. An update that skips the client's template guard
+  because a cached copy advertised `issues.update.allowTemplate` sends
+  `allow_template: false`, which a server without that capability refuses
+  as an unknown parameter instead of editing the template. A route chosen
+  from the copy that answers 404 is checked once against the server and
+  reported as unsupported if the server no longer advertises it, and an
+  answer that says the server changed (an unsupported wire revision, a
+  project mismatch, an unknown parameter) drops the entry. Within the
+  window, a server that dropped a capability can still be sent a request it
+  refuses (the command fails, the entry is dropped), and a server that
+  gained `issues.update.closedBySession` or `issues.update.labelPrefixes`
+  can still get the older encoding (the session omitted with a notice; the
+  exact labels read instead of a prefix). The external-dependency policy
+  cache is refreshed only from a live read. A workspace connected without a
+  project pin is not cached.
 - `bd serve` normalizes every RFC 3339 time bound on the issue listing and
   count (`created_*`, `updated_*`, `closed_*`, and the new `defer_*` and
   `due_*`) to UTC before it reaches storage. A bound carrying an offset

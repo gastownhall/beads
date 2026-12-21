@@ -8,9 +8,9 @@ package main
 // A city that drives a hosted store spawns many short bd processes a second,
 // and every one of them that handshakes pays a context read before its real
 // request. Against a rate-limited gateway that read is a large share of the
-// budget, so it is counted here per command: the in-process memo (one
-// handshake per client, shared by every store a command opens) holds it to at
-// most one per process.
+// budget, so it is counted here per command: the in-process memo holds it to
+// one per process, and the on-disk context cache lets a process that starts
+// within the cache's TTL of another skip it entirely.
 
 import (
 	"encoding/json"
@@ -182,13 +182,40 @@ func TestHTTPCommandsReadTheContextAtMostOncePerProcess(t *testing.T) {
 	upstream := holderGuardServe(t)
 	proxy := newContextCountingProxy(t, upstream)
 
-	// The policy cache off: what one process costs on its own.
-	c := newContextCountClient(t, bd, proxy.url, "BEADS_HTTP_POLICY_CACHE_TTL=off")
+	// The cross-process cache off: what one process costs on its own.
+	c := newContextCountClient(t, bd, proxy.url, "BEADS_HTTP_CONTEXT_CACHE_TTL=off", "BEADS_HTTP_POLICY_CACHE_TTL=off")
 	rows := measureContextReads(t, bd, proxy, c)
 	t.Log(contextReadTable(rows))
 	for name, r := range rows {
 		if r[0] > 1 || r[2] > 1 {
 			t.Errorf("bd %s read the context %d (cold) / %d (warm) times in one process, want at most 1", name, r[0], r[2])
+		}
+	}
+}
+
+func TestHTTPCommandsReuseTheCachedContextAcrossProcesses(t *testing.T) {
+	bd := buildEmbeddedBD(t)
+	upstream := holderGuardServe(t)
+	proxy := newContextCountingProxy(t, upstream)
+
+	c := newContextCountClient(t, bd, proxy.url)
+	rows := measureContextReads(t, bd, proxy, c)
+	t.Log(contextReadTable(rows))
+	for name, r := range rows {
+		if r[0] > 1 {
+			t.Errorf("bd %s read the context %d times cold, want at most 1", name, r[0])
+		}
+		// claim/close ask the server live about the external-dependency
+		// policy (storage.WithLivePolicyProbe), and a create with no
+		// --priority asks whether the server pins the default itself
+		// (issues.create.defaultPriority, a silent capability a borrowed
+		// context never answers), so a cached context does not answer for
+		// them; every other command must take it from the cache.
+		if name != "close" && name != "create" && r[2] != 0 {
+			t.Errorf("bd %s read the context %d times warm, want 0 (the previous process cached it)", name, r[2])
+		}
+		if r[2] > 1 {
+			t.Errorf("bd %s read the context %d times warm, want at most 1", name, r[2])
 		}
 	}
 }

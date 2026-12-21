@@ -269,6 +269,66 @@ use the cached answer: they ask the server, since a stale one could skip the
 client-side refusal of externally blocked work. A workspace connected without
 a project pin is not cached.
 
+### Server context cache
+
+Every HTTP command starts from the server's context document
+(`GET /v0/beads/context`: its version, wire revision, project and
+capabilities). A `bd` process may take it from what another process read in
+the last 30 seconds, kept in `beads/http-context/` under the user cache
+directory, one file per server URL, pinned project, wire protocol and
+credential digest; no credential is written. `BEADS_HTTP_CONTEXT_CACHE_TTL`
+sets the window (a duration such as `1m`, a number of seconds, or `off`; at
+most `10m`), and each process varies it by up to 15% either way so processes
+that shared an entry do not all re-read at once. A workspace connected
+without a project pin is not cached.
+
+An entry is read only if it is a regular file (not a symlink or FIFO) owned by
+the user with no group or other permission bits and at most 1 MiB, in a
+directory that is not a symlink and is owned by the user; a directory with
+group or other bits is tightened to 0700, and one that cannot be is not used.
+
+A cached context can be up to one window old, so it is never the last word:
+
+- A refusal it would cause is checked against the server first: a missing
+  capability behind a flag, the batch-apply size ceiling, and every
+  pre-dial operation check.
+- A capability an older server would accept and quietly ignore is never
+  taken from the cache: `issues.delete.containmentCascade`,
+  `issues.sweep.retainedTypes` and `issues.create.defaultPriority`. A
+  `bd create` without `--priority` therefore still reads the context.
+- A route chosen because the cached copy advertised it that answers 404 is
+  checked once against the server; if the server no longer advertises it, the
+  command fails as unsupported rather than "not found".
+- When `issues.update.allowTemplate` comes from a cached copy, `bd update`
+  leaves the template check to the server, as it does whenever the server
+  advertises it, and sends `allow_template: false`.
+  A server that has the capability reads that as absent, and one without it
+  refuses the unknown member, so a template is never edited. An update
+  decided from a live context sends the same request as before.
+- An answer that says the server changed (an unsupported wire revision, a
+  project mismatch, an unknown parameter, a 404 from the front door) drops
+  the entry. A context read across a credential refresh is not stored.
+
+Two things remain within one window:
+
+- A server that dropped a capability can be sent a request naming the member
+  or route it gates. It refuses it, so the command fails visibly and the
+  entry is dropped; the next command reads the server.
+- A server that gained `issues.update.closedBySession` or
+  `issues.update.labelPrefixes` can still be sent the older encoding: `bd
+  update -s closed` omits the session with its stderr notice, and the
+  state-label swap of `bd set-state` names the exact labels it read rather
+  than the prefix, so a label added between that read and the write
+  survives. Both are what every older server gets, not a wrong write.
+
+A command that reads the server live, such as a claim or close checking the
+external-dependency policy, refreshes the entry. The policy cache
+(`BEADS_HTTP_POLICY_CACHE_TTL`) is refreshed only from a live read, so the
+two windows never add up.
+
+Entries nobody refreshed for a day, and the oldest beyond 256, are pruned at
+most once an hour.
+
 ### Queries and repairs
 
 `bd search`, `bd show --current` and `bd recompute-blocked` work over HTTP

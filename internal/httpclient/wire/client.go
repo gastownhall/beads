@@ -146,6 +146,8 @@ type Client struct {
 
 	handshake handshakeCache
 	expectID  string
+	// ctxCache is the optional cross-process context cache (context_cache.go).
+	ctxCache contextCacheSlot
 
 	// memo, when EnableReadMemo turned it on, answers a repeated identical
 	// single-row or settings read from the response already received
@@ -345,6 +347,16 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	err := c.do(ctx, r, out)
+	if err != nil && contextChangeSignal(err) {
+		// The server is no longer the one a cached context describes: the
+		// next process must ask it (context_cache.go).
+		c.invalidateRecordedContextCache()
+	}
+	return err
+}
+
+func (c *Client) do(ctx context.Context, r Request, out any) error {
 	if c.protocol == ProtocolBDP {
 		return c.doBDP(ctx, r, out)
 	}

@@ -115,18 +115,10 @@ func (c httpCounter) refuseUnservedScope(ctx context.Context, op string, req iss
 	if req.ParentID == "" && !req.NoParent && len(req.ExcludeTypes) == 0 && len(req.ExcludeStatus) == 0 {
 		return nil
 	}
-	snap, err := c.store.snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
-	// handshake (a Store built with a nil wire): nothing was ever advertised,
-	// so this falls straight through to the refusal below rather than
-	// dereferencing a nil *apigen.ContextResponse.
-	if snap != nil && slices.Contains(snap.Capabilities, wire.CapCountScope) {
-		return nil
-	}
-	return c.store.unsupportedCapability(op, wire.CapCountScope)
+	// A Store with no transport and no cached handshake advertises nothing,
+	// so it falls through to the refusal; a borrowed snapshot is confirmed
+	// against the server before it refuses (servesCapability).
+	return c.store.requireCapability(ctx, op, wire.CapCountScope)
 }
 
 // countGroups is the closed bucketing vocabulary, spelled with the ROLE's
