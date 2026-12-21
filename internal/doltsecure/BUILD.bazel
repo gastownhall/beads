@@ -14,7 +14,9 @@ go_library(
     ],
     importpath = "github.com/steveyegge/beads/internal/doltsecure",
     visibility = ["//:__subpackages__"],
-    deps = ["@in_gopkg_yaml_v3//:yaml_v3"] + select({
+    deps = [
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ] + select({
         "@rules_go//go/platform:windows": [
             "@org_golang_x_sys//windows",
         ],
