@@ -390,3 +390,117 @@ func TestWideValueWarnsAboutAnOpenParent(t *testing.T) {
 		t.Errorf("WideValue(private/imports) = %q, want \"\"", got)
 	}
 }
+
+// TestCheckKeptValueRefusesBdsOwnDirectories: ~/.beads/private (the binding
+// key), ~/.beads/secure-file-priv (every server's private directory),
+// ~/.beads/shared-server and the fallback root are treated like the home,
+// with no ~/.beads exception: a value that is one, is inside one, holds one
+// or is a leading part of one's text is refused.
+func TestCheckKeptValueRefusesBdsOwnDirectories(t *testing.T) {
+	home := keptHome(t)
+	beads := filepath.Join(home, ".beads")
+	for _, name := range []string{"private", "secure-file-priv", "shared-server"} {
+		if err := os.MkdirAll(filepath.Join(beads, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const why = "where bd keeps its own private files"
+	for name, value := range map[string]string{
+		"~/.beads/private":                   filepath.Join(beads, "private"),
+		"inside ~/.beads/private":            filepath.Join(beads, "private", "x"),
+		"a leading part of ~/.beads/private": filepath.Join(beads, "p"),
+		"~/.beads/secure-file-priv":          filepath.Join(beads, "secure-file-priv"),
+		"a server's own directory":           filepath.Join(beads, "secure-file-priv", "0123456789abcdef", "files"),
+		"~/.beads/shared-server":             filepath.Join(beads, "shared-server"),
+		"inside ~/.beads/shared-server":      filepath.Join(beads, "shared-server", "dolt"),
+		"a leading part of shared-server":    filepath.Join(beads, "shared"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantKeptRefusal(t, CheckKeptValue(value, "", ""), why)
+		})
+	}
+	t.Run("~/.beads/private through a link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "to-private")
+		symlinkOrSkip(t, filepath.Join(beads, "private"), link)
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(link, "x"), "", ""), why)
+	})
+	t.Run("other directories under ~/.beads are still accepted", func(t *testing.T) {
+		for _, ok := range []string{filepath.Join(beads, "imports"), filepath.Join(beads, "files-for-sql")} {
+			if err := CheckKeptValue(ok, "", ""); err != nil {
+				t.Errorf("CheckKeptValue(%s): %v; want it accepted", ok, err)
+			}
+		}
+	})
+}
+
+// TestCheckKeptValueRefusesTheFallbackRoot: with the fallback root in use
+// (<temp>/bd-<uid>), a value that holds it or is a leading part of its text
+// is refused.
+func TestCheckKeptValueRefusesTheFallbackRoot(t *testing.T) {
+	skipOnWindows(t)
+	keptHome(t)
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", tmp)
+	fb := FallbackRoot()
+	if filepath.Dir(fb) != tmp {
+		t.Fatalf("FallbackRoot() = %s, want it in %s", fb, tmp)
+	}
+	t.Run("not created: a value beside it is accepted", func(t *testing.T) {
+		if err := CheckKeptValue(filepath.Join(tmp, "bd-"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; with no fallback root there is nothing to reach", err)
+		}
+	})
+	if err := os.Mkdir(fb, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const why = "where bd keeps its own private files"
+	for name, value := range map[string]string{
+		"the fallback root":          fb,
+		"inside it":                  filepath.Join(fb, "private"),
+		"its temp directory":         tmp,
+		"a leading part of its text": filepath.Join(tmp, "bd-"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantKeptRefusal(t, CheckKeptValue(value, "", ""), why)
+		})
+	}
+	t.Run("a sibling that does not lead its text", func(t *testing.T) {
+		if err := CheckKeptValue(filepath.Join(tmp, "imports"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want it accepted", err)
+		}
+	})
+}
+
+// TestWideValueIgnoresAPrivateGroupParent: a parent that is group-writable
+// only through the user's own private group (umask 002) lets no one else
+// in, so it is not warned about; one another user's group can write is.
+func TestWideValueIgnoresAPrivateGroupParent(t *testing.T) {
+	skipOnWindows(t)
+	for name, tc := range map[string]struct {
+		group, passwd string
+		warn          bool
+	}{
+		"a private group": {"%[1]s:x:%[2]d:\n", "%[1]s:x:1000:%[2]d::/h:/bin/sh\n", false},
+		"another member":  {"%[1]s:x:%[2]d:%[1]s,mallory\n", "%[1]s:x:1000:%[2]d::/h:/bin/sh\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeAccounts(t, tc.group, tc.passwd)
+			parent := filepath.Join(t.TempDir(), "data")
+			mustDo(t, os.Mkdir(parent, 0o700))
+			mustDo(t, os.Chmod(parent, 0o775)) //nolint:gosec // G302: a umask-002 mode is the point
+			if info, err := os.Lstat(parent); err == nil {
+				if gid, ok := fileGroup(info); !ok || gid != os.Getgid() {
+					t.Skip("the test directory's group is not the primary group")
+				}
+			}
+			got := WideValue(filepath.Join(parent, "dolt-files"))
+			if tc.warn != (got != "") {
+				t.Errorf("WideValue = %q, want a warning: %v", got, tc.warn)
+			}
+		})
+	}
+}

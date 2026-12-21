@@ -304,10 +304,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   element. It resolves the deepest existing directory of the path through
   its symlinks (on Windows, to its long name) and joins the rest back on. It
   compares the home directory and the workspace in their resolved form too,
-  without regard to case on Windows. It also compares every existing
-  directory on the path with your home directory, `~/.beads` and the
-  workspace by identity, so a Windows junction or mount point is judged by
-  where it leads. bd also now refuses a value whose path runs through a
+  without regard to case on Windows. A Windows junction or mount point is
+  followed to where it leads. bd also compares every existing directory on
+  the path with your home directory, `~/.beads` and the workspace by
+  identity. bd also now refuses a value whose path runs through a
   symlink it cannot resolve (dangling or looping), a directory it cannot
   search, or a file used as a directory. A value that holds the workspace
   (a directory above it, through which SQL could read and write the
@@ -315,10 +315,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that holds the home directory already was. And a value that is a leading
   part of the text of the home directory's, `~/.beads`'s or the workspace's
   path (`/home/m` for `/home/me`) is refused, since the server compares
-  paths as text. For the same reason bd now also warns about a
-  `secure_file_priv` in a directory other users can write (outside
-  Windows): a directory created beside it whose name starts with its name
-  counts as inside it.
+  paths as text (without regard to case on Windows and macOS). bd's own
+  directories, `~/.beads/private` (which holds the key bd binds its files
+  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` and the
+  fallback directory `<temp>/bd-<uid>` when it exists, are treated like the
+  home directory, with no `~/.beads` exception: a value that is one of
+  them, is inside one, holds one or is a leading part of one's text is
+  refused. For the same reason as the text comparison, bd now also warns
+  about a `secure_file_priv` in a directory other users can write (outside
+  Windows, and not when only your own private group can write it): a
+  directory created beside it whose name starts with its name counts as
+  inside it.
 
 - **The one-time notice for a passwordless proxied-server root is bound to
   that root.** bd records that it has shown the notice in

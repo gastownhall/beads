@@ -545,7 +545,7 @@ func WideValue(value string) string {
 	// starts with the value's text, so a directory someone else creates
 	// beside it with a longer name (<value>-x) counts as inside it.
 	if runtime.GOOS != "windows" {
-		if info, err := os.Stat(filepath.Dir(clean)); err == nil && info.Mode().Perm()&0o022 != 0 {
+		if info, err := os.Stat(filepath.Dir(clean)); err == nil && info.Mode().Perm()&0o022 != 0 && !groupWritableOnlyByMe(info) {
 			return "other users can write the directory that holds it, and a directory created there whose name starts with this one's counts as inside it"
 		}
 	}
@@ -793,6 +793,7 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 	if homeErr == nil {
 		homes = spellings(home)
 	}
+	protected := protectedDirs(homes)
 	for _, p := range []string{v, resolved} {
 		if filepath.Dir(p) == p {
 			return refuse("resolves to the file system root")
@@ -842,6 +843,12 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 				return refuse("is a leading part of the text of the workspace's path, and the server compares paths as text")
 			}
 		}
+		for _, t := range protected {
+			if samePath(p, t) || isStrictAncestor(t, p) || isStrictAncestor(p, t) || textPrefix(p, t) {
+				return refuse(fmt.Sprintf("reaches %s, where bd keeps its own private files: it is that directory, is inside it, holds it, "+
+					"or is a leading part of its path's text (the server compares paths as text)", t))
+			}
+		}
 	}
 	if homeErr == nil {
 		if why := homeIdentity(v, home); why != "" {
@@ -849,6 +856,19 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 		}
 	}
 	dirs := existingDirsOnPath(v)
+	for _, t := range protected {
+		info, err := os.Stat(t)
+		if err != nil {
+			continue
+		}
+		reaches := len(dirs) > 0 && dirs[0].path == v && holdsByIdentity(dirs[0].info, t)
+		for _, d := range dirs {
+			reaches = reaches || sameDir(d.info, info)
+		}
+		if reaches {
+			return refuse(fmt.Sprintf("reaches %s, where bd keeps its own private files: it is that directory, is inside it, or holds it", t))
+		}
+	}
 	for _, d := range dirs {
 		if sameDir(d.info, wsInfo) {
 			return refuse("is inside the workspace")
@@ -858,6 +878,31 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 		return refuse("holds the workspace, so SQL could read and write it")
 	}
 	return nil
+}
+
+// protectedDirNames are the directories under ~/.beads that hold bd's own
+// files a kept secure_file_priv must not reach: the binding key's private
+// directory, the private secure_file_priv directories of every server, and
+// the shared server's data.
+var protectedDirNames = []string{"private", baseDirName, "shared-server"}
+
+// protectedDirs is every spelling (as given and resolved) of the
+// directories a kept secure_file_priv must not be, be inside, hold or be a
+// leading part of the text of: protectedDirNames under each home's ~/.beads,
+// and the fallback root (FallbackRoot) when it exists.
+func protectedDirs(homes []string) []string {
+	var dirs []string
+	for _, home := range homes {
+		for _, name := range protectedDirNames {
+			dirs = append(dirs, spellings(filepath.Join(home, ".beads", name))...)
+		}
+	}
+	if fb := FallbackRoot(); fb != "" {
+		if _, err := os.Stat(fb); err == nil {
+			dirs = append(dirs, spellings(fb)...)
+		}
+	}
+	return dirs
 }
 
 // holdsByIdentity reports whether info is the directory of a strict
@@ -928,6 +973,17 @@ func existingDirsOnPath(p string) []dirOnPath {
 	}
 }
 
+// groupWritableOnlyByMe reports whether info, a directory others cannot
+// write, is group-writable only through the user's own private group (a
+// umask of 002 with per-user groups), which lets no one else in.
+func groupWritableOnlyByMe(info os.FileInfo) bool {
+	if info.Mode().Perm()&0o002 != 0 {
+		return false
+	}
+	gid, ok := fileGroup(info)
+	return ok && privateGroup(gid)
+}
+
 // sameDir reports whether a and b, both non-nil, are the same file.
 func sameDir(a, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b)
@@ -946,12 +1002,13 @@ func spellings(p string) []string {
 // textPrefix reports whether p is a leading part of t's text that does not
 // end at a separator in t (t is longer, and the next character of t is not
 // a separator): t is not under p as a directory, but a comparison of text
-// takes it for one. On Windows the text compares without regard to case.
+// takes it for one. On Windows and macOS, whose file systems usually ignore
+// case, the text compares without regard to case.
 func textPrefix(p, t string) bool {
 	if len(t) <= len(p) || os.IsPathSeparator(t[len(p)]) {
 		return false
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return strings.EqualFold(t[:len(p)], p)
 	}
 	return strings.HasPrefix(t, p)
@@ -974,7 +1031,8 @@ func samePath(a, b string) bool {
 // looping link, a directory it cannot search, a file used as a directory) is
 // an error: what lies past it cannot be known. One the system reaches as a
 // directory although EvalSymlinks cannot follow it (a Windows junction or
-// mount point) is kept as written.
+// mount point) is resolved by the system (finalPath), or kept as written
+// when that fails.
 func canonicalPath(p string) (string, error) {
 	d := filepath.Clean(p)
 	var tail []string
@@ -986,10 +1044,13 @@ func canonicalPath(p string) (string, error) {
 		if _, lerr := os.Lstat(d); !errors.Is(lerr, fs.ErrNotExist) {
 			// It exists. One EvalSymlinks cannot follow but the system
 			// reaches as a directory (a Windows junction or mount point)
-			// is kept as written; CheckKeptValue's identity check judges
-			// it. Anything else (a dangling or looping link, a directory
+			// is resolved by the system itself (finalPath), or, failing
+			// that, kept as written for CheckKeptValue's identity check. Anything else (a dangling or looping link, a directory
 			// it cannot search, a file used as a directory) is an error.
 			if info, serr := os.Stat(d); serr == nil && info.IsDir() {
+				if fp, ferr := finalPath(d); ferr == nil {
+					return filepath.Join(append([]string{fp}, tail...)...), nil
+				}
 				return filepath.Join(append([]string{d}, tail...)...), nil
 			}
 			return "", err

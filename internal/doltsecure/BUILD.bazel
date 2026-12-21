@@ -4,6 +4,8 @@ go_library(
     name = "doltsecure",
     srcs = [
         "doltsecure.go",
+        "finalpath_other.go",
+        "finalpath_windows.go",
         "inject.go",
         "owner_other.go",
         "owner_unix.go",
@@ -12,7 +14,12 @@ go_library(
     ],
     importpath = "github.com/steveyegge/beads/internal/doltsecure",
     visibility = ["//:__subpackages__"],
-    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"] + select({
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(

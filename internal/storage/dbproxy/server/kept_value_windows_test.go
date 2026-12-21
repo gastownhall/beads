@@ -63,17 +63,18 @@ func TestKeptValueRefusesWindowsSpellingsOfHome(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Logf("home %s, short name %s", home, short)
 
-	for name, value := range map[string]string{
-		"short name, missing tail":       filepath.Join(short, "bd-not-yet", "files"),
-		"short name of home":             short,
-		"upper case, missing tail":       filepath.Join(strings.ToUpper(home), "bd-not-yet"),
-		"lower case, missing tail":       filepath.Join(strings.ToLower(home), "bd-not-yet"),
-		"short name upper, missing tail": filepath.Join(strings.ToUpper(short), "bd-not-yet"),
+	const inside, itself = "inside your home directory", "resolves to your home directory"
+	for name, tc := range map[string]struct{ value, want string }{
+		"short name, missing tail":       {filepath.Join(short, "bd-not-yet", "files"), inside},
+		"short name of home":             {short, itself},
+		"upper case, missing tail":       {filepath.Join(strings.ToUpper(home), "bd-not-yet"), inside},
+		"lower case, missing tail":       {filepath.Join(strings.ToLower(home), "bd-not-yet"), inside},
+		"short name upper, missing tail": {filepath.Join(strings.ToUpper(short), "bd-not-yet"), inside},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := doltsecure.CheckKeptValue(value, "", "")
-			require.Error(t, err, "%s must be refused as inside home %s", value, home)
-			require.ErrorContains(t, err, "home directory")
+			err := doltsecure.CheckKeptValue(tc.value, "", "")
+			require.Error(t, err, "%s must be refused as inside home %s", tc.value, home)
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 
@@ -83,7 +84,7 @@ func TestKeptValueRefusesWindowsSpellingsOfHome(t *testing.T) {
 		t.Setenv("USERPROFILE", missing)
 		err := doltsecure.CheckKeptValue(strings.ToUpper(missing), "", "")
 		require.Error(t, err)
-		require.ErrorContains(t, err, "home directory")
+		require.ErrorContains(t, err, "resolves to your home directory")
 	})
 
 	t.Run("a missing tail outside home is accepted", func(t *testing.T) {
@@ -122,18 +123,36 @@ func TestKeptValueThroughAJunction(t *testing.T) {
 	junction(t, home, toHome)
 	require.NoError(t, os.Mkdir(filepath.Join(home, "sub"), 0o700))
 
-	for name, value := range map[string]string{
-		"the junction itself":                  toHome,
-		"an existing directory past it":        filepath.Join(toHome, "sub"),
-		"a missing tail past it":               filepath.Join(toHome, "bd-not-yet", "files"),
-		"a missing tail under an existing dir": filepath.Join(toHome, "sub", "bd-not-yet"),
+	toSub := filepath.Join(links, "to-home-sub")
+	junction(t, filepath.Join(home, "sub"), toSub)
+	const inside, itself = "inside your home directory", "resolves to your home directory"
+	for name, tc := range map[string]struct{ value, want string }{
+		"the junction itself":                  {toHome, itself},
+		"an existing directory past it":        {filepath.Join(toHome, "sub"), inside},
+		"a missing tail past it":               {filepath.Join(toHome, "bd-not-yet", "files"), inside},
+		"a missing tail under an existing dir": {filepath.Join(toHome, "sub", "bd-not-yet"), inside},
+		"a junction to a subdirectory":         {toSub, inside},
+		"a missing tail past that junction":    {filepath.Join(toSub, "bd-not-yet"), inside},
 	} {
 		t.Run("into home: "+name, func(t *testing.T) {
-			err := doltsecure.CheckKeptValue(value, "", "")
-			require.Error(t, err, "%s reaches the home %s", value, home)
-			require.ErrorContains(t, err, "home directory")
+			err := doltsecure.CheckKeptValue(tc.value, "", "")
+			require.Error(t, err, "%s reaches the home %s", tc.value, home)
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
+
+	t.Run("into a git work tree", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo")
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, "data"), 0o700))
+		toData := filepath.Join(links, "to-repo-data")
+		junction(t, filepath.Join(repo, "data"), toData)
+		for _, v := range []string{toData, filepath.Join(toData, "bd-not-yet")} {
+			err := doltsecure.CheckKeptValue(v, "", "")
+			require.Error(t, err, "%s is in the git work tree %s", v, repo)
+			require.ErrorContains(t, err, "git work tree")
+		}
+	})
 
 	t.Run("into the workspace", func(t *testing.T) {
 		ws := filepath.Join(t.TempDir(), "repo")
@@ -163,9 +182,11 @@ func TestKeptValueThroughAJunction(t *testing.T) {
 	}
 	toOutside := filepath.Join(links, "to-outside")
 	junction(t, outside, toOutside)
+	require.NoError(t, os.Mkdir(filepath.Join(outside, "imports"), 0o700))
 	for name, value := range map[string]string{
-		"the junction itself":    toOutside,
-		"a missing tail past it": filepath.Join(toOutside, "bd-not-yet"),
+		"the junction itself":                    toOutside,
+		"a missing tail past it":                 filepath.Join(toOutside, "bd-not-yet"),
+		"an existing ordinary directory past it": filepath.Join(toOutside, "imports"),
 	} {
 		t.Run("elsewhere: "+name, func(t *testing.T) {
 			require.NoError(t, doltsecure.CheckKeptValue(value, "", ""))
