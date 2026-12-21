@@ -79,8 +79,13 @@ func TestConventionsShadowBlocked_NoStore(t *testing.T) {
 
 type fakeShadowBlockedStore struct {
 	storage.DoltStorage
-	blocked []*types.BlockedIssue
-	edges   map[string][]*types.Dependency
+	blocked        []*types.BlockedIssue
+	edges          map[string][]*types.Dependency
+	customStatuses []types.CustomStatus
+}
+
+func (f *fakeShadowBlockedStore) GetCustomStatusesDetailed(context.Context) ([]types.CustomStatus, error) {
+	return f.customStatuses, nil
 }
 
 func (f *fakeShadowBlockedStore) BlockedLister() (issueops.BlockedLister, error) {
@@ -153,6 +158,13 @@ func blockedIssueRow(issue types.Issue, blockedBy ...string) *types.BlockedIssue
 func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 	future := time.Now().Add(24 * time.Hour)
 	past := time.Now().Add(-24 * time.Hour)
+	customStatuses := []types.CustomStatus{
+		{Name: "triage", Category: types.CategoryActive},
+		{Name: "review", Category: types.CategoryWIP},
+		{Name: "shipped", Category: types.CategoryDone},
+		{Name: "parked", Category: types.CategoryFrozen},
+		{Name: "legacy", Category: types.CategoryUnspecified},
+	}
 
 	tests := []struct {
 		name       string
@@ -241,6 +253,82 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 			wantFix:    "bd blocked --parent bd-epic",
 		},
 		{
+			name: "active_category_custom_status_is_counted",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
+				blockedRow("bd-epic.1", types.Status("triage"), "bd-epic"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic":   {{IssueID: "bd-epic", DependsOnID: "bd-blocker", Type: types.DepBlocks}},
+				"bd-epic.1": {{IssueID: "bd-epic.1", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+			},
+			wantStatus: statusWarning,
+			wantMsg:    "1 blocked parent(s) hide 1 descendant(s) from bd ready (bd-epic: 1)",
+			wantFix:    "bd blocked --parent bd-epic",
+		},
+		{
+			name: "non_active_category_custom_statuses_are_not_counted",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
+				blockedRow("bd-epic.1", types.Status("review"), "bd-epic"),
+				blockedRow("bd-epic.2", types.Status("shipped"), "bd-epic"),
+				blockedRow("bd-epic.3", types.Status("parked"), "bd-epic"),
+				blockedRow("bd-epic.4", types.Status("legacy"), "bd-epic"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic":   {{IssueID: "bd-epic", DependsOnID: "bd-blocker", Type: types.DepBlocks}},
+				"bd-epic.1": {{IssueID: "bd-epic.1", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-epic.2": {{IssueID: "bd-epic.2", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-epic.3": {{IssueID: "bd-epic.3", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-epic.4": {{IssueID: "bd-epic.4", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+			},
+			wantStatus: statusOK,
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
+		},
+		{
+			name: "parent_that_is_not_blocked_is_not_named",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic.1", types.StatusOpen, "bd-epic"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic.1": {{IssueID: "bd-epic.1", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+			},
+			wantStatus: statusOK,
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
+		},
+		{
+			name: "intermediate_parent_is_not_a_root_when_child_also_has_its_ancestor_as_parent",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
+				blockedRow("bd-mid", types.StatusOpen, "bd-epic"),
+				blockedRow("bd-leaf", types.StatusOpen, "bd-epic", "bd-mid"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic": {{IssueID: "bd-epic", DependsOnID: "bd-blocker", Type: types.DepBlocks}},
+				"bd-mid":  {{IssueID: "bd-mid", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-leaf": {
+					{IssueID: "bd-leaf", DependsOnID: "bd-epic", Type: types.DepParentChild},
+					{IssueID: "bd-leaf", DependsOnID: "bd-mid", Type: types.DepParentChild},
+				},
+			},
+			wantStatus: statusWarning,
+			wantMsg:    "1 blocked parent(s) hide 2 descendant(s) from bd ready (bd-epic: 2)",
+			wantFix:    "bd blocked --parent bd-epic",
+		},
+		{
+			name: "parent_cycle_without_a_root_is_ok",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-a", types.StatusOpen, "bd-b"),
+				blockedRow("bd-b", types.StatusOpen, "bd-a"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+				"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+			},
+			wantStatus: statusOK,
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
+		},
+		{
 			name: "blocked_epic_with_three_children_and_grandchild_and_closed_prior_blocker",
 			blocked: []*types.BlockedIssue{
 				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
@@ -321,8 +409,9 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 			origStore := store
 			origCtx := rootCtx
 			store = &fakeShadowBlockedStore{
-				blocked: tc.blocked,
-				edges:   tc.edges,
+				blocked:        tc.blocked,
+				edges:          tc.edges,
+				customStatuses: customStatuses,
 			}
 			rootCtx = context.Background()
 			t.Cleanup(func() {

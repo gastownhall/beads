@@ -1069,7 +1069,12 @@ func readyListingDrops(f types.WorkFilter, issue *types.Issue, now time.Time) bo
 
 // readyDefaultListingDrops reports whether the default plain `bd ready`
 // listing (workapi.BuildReadyFilter) leaves issue out whatever its blockers.
-func readyDefaultListingDrops(issue *types.Issue, now time.Time) bool {
+// activeCustom holds the custom statuses of the active category, the only
+// custom ones the listing admits (sqlbuild's readyStatusClause).
+func readyDefaultListingDrops(issue *types.Issue, activeCustom map[types.Status]bool, now time.Time) bool {
+	if !issue.Status.IsValid() && !activeCustom[issue.Status] {
+		return true
+	}
 	f, err := readyExplainFilter()
 	if err != nil {
 		return true
