@@ -135,7 +135,11 @@ See [Repair blocked flags](#repair-blocked-flags-after-migrating) if you previou
 
 ## Database Migrations
 
-Beads 1.4.0 and 1.4.1 move schema v66 (1.3.x) or v53 (1.2.2 and 1.1.x) to v74. Check for pending migrations:
+Beads 1.4.0 and 1.4.1 move schema v66 (1.3.x) or v53 (1.2.2 and 1.1.x) to v74.
+
+Coming from 1.4.0 or a 1.4.1 release candidate, 1.4.1 adds no migration: replace the binary, then stop each Dolt server an older bd started, once (`bd dolt stop`; the next command starts a proxied server again, and in server and shared-server mode run `bd dolt start`), so it restarts with its private `secure_file_priv` directory.
+
+Check for pending migrations:
 
 ```bash
 # Inspect migration plan (AI agents)
@@ -236,11 +240,13 @@ migration's partial changes.
 Upgrade all clients before resuming work. bd 1.3.x can still write to a
 migrated database through a proxied-server workspace, except one with a
 server root of its own whose Dolt root account has a password: a workspace
-bd 1.4.1 created, or one secured with `bd dolt secure-root`. There every older
+bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with
+`bd dolt secure-root`. There every older
 bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x
 first with `timeout waiting for proxy` while a 1.4.x proxy runs. bd 1.4.1
 leaves an existing workspace's passwordless root as it is; secure it with
-`bd dolt secure-root` once every client is 1.4.1 or later. Check for a second binary earlier in your
+`bd dolt secure-root` once every client is 1.4.1 or later (and Gas City, if it
+runs the workspace, is 1.5.2 or later). Check for a second binary earlier in your
 `PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
 `bd --readonly serve` is now refused outright, so a server scripted with that
 flag will not come back up until you drop it.
@@ -595,7 +601,8 @@ bd migrate schema --force        # then, from the proxied workspace; restart the
 ```
 
 Nothing in the proxied workspace enforces that order. It refuses the bare
-`bd migrate` and `bd migrate schema` verbs but not `bd migrate schema --force`, and
+`bd migrate` verb (on `main`, also the bare `bd migrate schema`) but not
+`bd migrate schema --force`, and
 `BD_ALLOW_REMOTE_MIGRATE=1` grants the same consent to any command. Both are
 honored before this stop is reached, so the stop never sees them: run either
 one before the pull and it migrates the database while it is still behind.
@@ -655,8 +662,8 @@ migrating, as described under
 server, adopting also promotes the schema for every client of that server, so
 step 1 still comes first either way.
 
-In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
-designated migrator stops every library client connected to the proxy's
+On `main`, in proxied-server mode, which refuses `bd migrate` and
+`bd dolt push`, the designated migrator stops every library client connected to the proxy's
 backend, runs `bd migrate schema --force` instead, restarts the clients, and
 pushes from the server host. That `--force` skips the adopt and pull-first
 stops just as `bd migrate --force` does, so run a read command such as
@@ -667,7 +674,8 @@ forcing.
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
 and write a migrated database, except in a proxied-server workspace with a
 server root of its own whose Dolt root account has a password (one bd 1.4.1
-created, or one secured with `bd dolt secure-root`): there every older bd
+created, one a 1.4.1-rc.2 binary opened, or one secured with
+`bd dolt secure-root`): there every older bd
 (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x first
 with `timeout waiting for proxy` while a 1.4.x proxy runs. Stop all clients
 first and verify step 1.
@@ -678,10 +686,11 @@ workspace is written, so there is nothing to run `bd migrate schema` from
 there. Do step 2 from a client that is already set up.
 
 The same rules apply in **proxied-server mode**, which is a shared server
-reached through a local proxy. Four differences worth knowing:
+reached through a local proxy. Three differences worth knowing in 1.4.0 and
+1.4.1, and a fourth on `main`:
 
-- step 2 is `bd migrate schema --force`. The bare `bd migrate schema` is
-  refused (`proxy.migrate.unsupported`), and `BD_ALLOW_REMOTE_MIGRATE=1` does
+- on `main`, step 2 is `bd migrate schema --force`. The bare
+  `bd migrate schema` is refused there (1.4.0 and 1.4.1 do not refuse it) (`proxy.migrate.unsupported`), and `BD_ALLOW_REMOTE_MIGRATE=1` does
   not get past that refusal: in this mode opening the store applies the
   migration, which changes the schema underneath every library client
   connected to the proxy's backend, and the proxy does not track those
@@ -909,6 +918,6 @@ bd migrate schema
 bd backup restore --force ../beads-backup
 ```
 
-An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
 
 A Dolt remote may already contain the migrated schema. Coordinate recovery across clones before syncing.

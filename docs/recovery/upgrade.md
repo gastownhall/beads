@@ -54,7 +54,7 @@ the pre-upgrade backup **before** reinstalling the old binary.
 A remote that already received the migration also holds the new schema.
 Coordinate recovery across all clones before syncing again.
 
-In 1.4.1, an older bd cannot open a proxied-server workspace with a server root of its own until you remove the root password 1.4.1 set; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
 
 ## Pre-upgrade audit events on adopting clones
 

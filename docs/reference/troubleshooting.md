@@ -570,7 +570,7 @@ cat .git/hooks/pre-commit
 
 **Symptom:** commits warn `beads: pre-commit export warning: exit status 1`
 (sometimes after an error such as `check wisps table … table has unknown
-fields`), or `bd hooks install` / `bd init` prints
+fields`), or, on `main`, `bd hooks install` / `bd init` prints
 `⚠ Git hooks run the bd that PATH selects, a different file from this bd` or
 `⚠ Git hooks run bd from PATH, but PATH has no bd`.
 
@@ -632,17 +632,19 @@ BD_DEBUG=1 git commit ...
 
 ### Hook timeout kills chained pre-commit hooks
 
-**Symptom:** After `bd hooks install`, a commit or push with chained hooks
-(eslint, prettier, ruff, etc.) fails with:
+**Symptom:** After `bd hooks install`, chained hooks (eslint, prettier, ruff,
+etc.) stop running. In 1.4.0 and 1.4.1 every hook prints
+`beads: hook 'pre-commit' timed out after 300s -- continuing without beads`
+and git proceeds. On `main`, a commit or push with chained hooks fails with:
 `beads: hook 'pre-commit' timed out after 300s; chained hook <path> is not known to have passed, so the hook refuses`.
-Hooks without a gate to protect (`post-merge`, `post-checkout`,
+There, hooks without a gate to protect (`post-merge`, `post-checkout`,
 `prepare-commit-msg`, or a gate hook with no chained hook) instead warn
 `timed out after 300s — continuing without beads` and let git proceed.
 
 **Cause:** The beads hook shim wraps `bd hooks run` with an OS-level timeout.
 Since `bd hooks run` chains to your original hook internally, the timeout
-covers both beads' own work and your entire hook pipeline. When the deadline
-expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
+covers both beads' own work and your entire hook pipeline. On `main`, when the
+deadline expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
 hook's result is unknown (it may already have passed before beads hung), so the
 hook exits with the timeout helper's status (124 or 142) rather than letting an
 unchecked commit or push through.

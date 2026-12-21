@@ -175,6 +175,12 @@ Against any other server it closes nothing; close without it, then run
 builds without their claim-order fix, the hosted Beads Cloud among them until
 its next upgrade, claim in `hybrid` order.
 
+In Beads 1.4.1 (not yet on `main`), `bd unclaim` releases through the server
+(`issues.release`), which decides who holds the issue, and `bd duplicate` /
+`bd supersede` add the edge and close the source in one `issues:batchApply`.
+Against a server that does not advertise the token, the command refuses
+before sending any write.
+
 In 1.4.1 and on `main`, `bd update -s closed` records `closed_by_session` (from `--session`,
 `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
 advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
@@ -212,6 +218,18 @@ non-loopback server over plain `http://` is refused by default (a bearer
 credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
+
+In Beads 1.4.1 (not yet on `main`), `--allow-plaintext` lets only
+`bd connect`'s own handshake through and is not recorded: every later command
+sends a credential over plain http only with `BEADS_HTTP_ALLOW_INSECURE` set
+in your shell environment, scoped to the server (`=host:port`, or `=host` for
+any port) or `=1` for every server. Loopback means `localhost`,
+`127.0.0.0/8` and `::1`; `0.0.0.0` and `[::]` are bind addresses and count as
+non-loopback. Nothing in `http_target.json` can grant plain http, and 1.4.1
+trusts a sidecar `ca_file` only when the file is outside the workspace and
+every git checkout enclosing it and is not under `/proc` or `/dev`; otherwise
+the command refuses with the fixes (`bd connect <url> --ca-file <file>`,
+`BEADS_HTTP_CA_FILE` in the shell environment, or `bd connect --clear`).
 
 ### Retries and timeouts
 
@@ -295,7 +313,7 @@ multi-tenant case. This surface is EXPERIMENTAL: pin an exact beads version.
 
 ## How sync handles multiple repositories, renames and transfers
 
-### Repository matching in Beads 1.4.0
+### Repository matching in Beads 1.4.0 and 1.4.1
 
 `bd github sync` (and `bd github pull`/`push`) syncs the one repository named
 by `github.owner` and `github.repo`, but a database can hold beads from
