@@ -739,14 +739,13 @@ two seconds for the rest of the group to exit, so a tool that cleans up on
 `TERM` can finish, and then sends the group `KILL`. A process in that group
 that ignores `TERM` therefore does not outlive the hook. Coreutils `timeout`
 sends only `TERM`, with no follow-up `KILL`, so its deadline does not bound the
-git operation when something ignores `TERM`. `bd` keeps waiting for the chained
-hook after its first `TERM`, so a chained hook that ignores `TERM` holds the
-git operation until that hook exits, and the hook reports the timeout only
-then. A background process that the chained hook started and that ignores
-`TERM` can outlive the hook. On Git for Windows a coreutils `timeout` (GNU or
-uutils) is preferred. Both helpers run `bd` outside the terminal's foreground
-process group, so a chained hook that reads from the terminal is stopped until
-the deadline ends it.
+git operation when the chained hook ignores `TERM`: `bd` keeps waiting for the
+chained hook after its first `TERM`, so that hook holds the git operation until
+it exits, and the hook reports the timeout only then. A background process that
+the chained hook started and that ignores `TERM` can outlive the hook. On Git
+for Windows a coreutils `timeout` (GNU or uutils) is preferred. Both helpers
+run `bd` outside the terminal's foreground process group, so a chained hook
+that reads from the terminal is stopped until the deadline ends it.
 
 Already-installed hook sections are not refreshed automatically. After upgrading
 to a version that changed the timeout probe — the name-only check, the uutils
