@@ -291,18 +291,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores them there with a warning; set them in your shell. A relative
   `BEADS_SHARED_SERVER_DIR` is ignored too.
 
-- **A kept `secure_file_priv` that does not exist yet is checked where it
-  will be created.** With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a
-  config's own `secure_file_priv` inside your home directory (other than
-  under `~/.beads`), inside the workspace or inside a git work tree. For a
-  directory that did not exist yet, bd compared the path as written, so one
-  reached through a symlink into your home directory, or on Windows one
-  spelled with an 8.3 short name or in another case, was accepted. bd now
-  resolves the deepest existing directory of the path through its symlinks
-  (on Windows, to its long name), joins the rest back on, compares the home
-  directory and the workspace in their resolved form too, and compares paths
-  without regard to case on Windows. A path that runs through a symlink bd
-  cannot resolve is refused.
+- **A kept `secure_file_priv` is checked where the server would write.**
+  With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a config's own
+  `secure_file_priv` inside your home directory (other than under
+  `~/.beads`), inside the workspace or inside a git work tree. bd judged the
+  path as written once it was cleaned, so three kinds of value were
+  accepted: one with a `..` after a symlink (the system applies `..` after
+  following the link, and Dolt gets the value as written), a directory not
+  created yet reached through a symlink into your home directory or the
+  workspace, and on Windows a directory not created yet spelled with an 8.3
+  short name of your home directory. bd now refuses any value with a `..`
+  element. It resolves the deepest existing directory of the path through
+  its symlinks (on Windows, to its long name) and joins the rest back on. It
+  compares the home directory and the workspace in their resolved form too,
+  without regard to case on Windows. It also compares every existing
+  directory on the path with your home directory, `~/.beads` and the
+  workspace by identity, so a Windows junction or mount point is judged by
+  where it leads. bd also now refuses a value whose path runs through a
+  symlink it cannot resolve (dangling or looping), a directory it cannot
+  search, or a file used as a directory.
 
 - **The one-time notice for a passwordless proxied-server root is bound to
   that root.** bd records that it has shown the notice in
