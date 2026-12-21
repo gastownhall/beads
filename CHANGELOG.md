@@ -317,8 +317,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path (`/home/m` for `/home/me`) is refused, since the server compares
   paths as text (without regard to case on Windows and macOS). bd's own
   directories, `~/.beads/private` (which holds the key bd binds its files
-  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` and the
-  fallback directory `<temp>/bd-<uid>` when it exists, are treated like the
+  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` (or the
+  directory `BEADS_SHARED_SERVER_DIR` names) and the fallback directory
+  `<temp>/bd-<uid>` when it exists, are treated like the
   home directory, with no `~/.beads` exception: a value that is one of
   them, is inside one, holds one or is a leading part of one's text is
   refused. For the same reason as the text comparison, bd now also warns
