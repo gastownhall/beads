@@ -309,6 +309,32 @@ bd dolt remote reset-data <name> [flags]
   -y, --yes   Skip the confirmation prompt (required in non-interactive use)
 ```
 
+## bd dolt secure-root
+
+Give the Dolt root account of an existing proxied-server workspace a password.
+
+bd sets a root password on the Dolt server of a proxied-server workspace it
+creates. A workspace an older bd created keeps its passwordless root account,
+so older bd keeps working on it: any local user who can reach the server's
+loopback port can connect to it as root. This command opts such a workspace
+in. It stops the workspace's server if it is running, creates a random
+password in root_password in the server root (mode 0600), and sets it on the
+root account in the server's privileges file, with the server stopped. The
+next bd command starts the server again. Running it again changes nothing.
+
+Run it only once every bd that uses the workspace, and Gas City if it runs
+it, is 1.4.1 or later (Gas City 1.5.2 or later): older bd cannot open the
+workspace after that. The way back is printed when it finishes.
+
+It applies to proxied-server workspaces whose server bd runs, with a server
+root of their own. It refuses embedded, server and shared-server mode, a
+proxied workspace with an external Dolt server, and a proxied workspace whose
+root is the shared server's data directory.
+
+```
+bd dolt secure-root [flags]
+```
+
 ## bd dolt set
 
 Set a Dolt configuration value in metadata.json.

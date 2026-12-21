@@ -13,15 +13,15 @@ which binary and server last wrote to the project.
 | A single SQLite file such as `.beads/beads.db` | [Sealed SQLite bridge](#sealed-sqlite-bridge) |
 | A project created with server mode in v0.55.4 through v0.62.0, even without a local data directory | [Historical Dolt](#historical-dolt) |
 | `.beads/dolt/` with missing or unclear metadata | [Check the server selection](#check-the-server-selection) |
-| A confirmed 1.x server or embedded database | [Upgrade to 1.4.0](/getting-started/upgrading) |
+| A confirmed 1.x server or embedded database | [Upgrade to 1.4.1](/getting-started/upgrading) |
 
-Beads 1.4.0 refuses recognized historical layouts. PostgreSQL and MySQL
+Beads 1.4.0 and 1.4.1 refuse recognized historical layouts. PostgreSQL and MySQL
 backends are unsupported. The SQLite bridge only accepts SQLite sources.
 
 ## Check the server selection
 
-A local `.beads/dolt/` can hold a current server database. In 1.4.0,
-losing the server selection can open an empty embedded database beside it.
+A local `.beads/dolt/` can hold a current server database. In 1.4.0 and
+1.4.1, losing the server selection can open an empty embedded database beside it.
 **If issues seem to have disappeared, keep both directories.** Check for
 work written to `.beads/embeddeddolt/` before switching back.
 

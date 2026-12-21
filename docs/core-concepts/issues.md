@@ -69,7 +69,7 @@ bd create "Update dependencies" -t chore -l "maintenance,security"
 bd create "Task" -t task --json
 ```
 
-For `--due` and `--defer`, include seconds when specifying a time. Beads 1.4.0 can save the wrong date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` (local) or `2027-11-07T08:30:00Z` (UTC).
+For `--due` and `--defer`, include seconds when specifying a time. Beads 1.4.0 and 1.4.1 can save the wrong date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` (local) or `2027-11-07T08:30:00Z` (UTC).
 
 ## Dependencies
 

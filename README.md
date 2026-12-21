@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release.
+This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.1](https://github.com/gastownhall/beads/releases/tag/v1.4.1), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -91,7 +91,7 @@ Beads supports hierarchical IDs for epics:
 * `bd-a3f8.1` (Task)
 * `bd-a3f8.1.1` (Sub-task)
 
-In 1.4.0, plain `bd defer` leaves a parent's children visible.
+In 1.4.0 and 1.4.1, plain `bd defer` leaves a parent's children visible.
 Deferring a parent to a date (`bd defer --until`) hides its direct children from `bd ready` too.
 `bd ready --include-deferred` lists those children again; the deferred parent
 itself still stays out of the listing. Once a dated deferral's date passes, the
@@ -121,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 **Requirements:** macOS, Linux, Windows, or FreeBSD. See [docs/getting-started/installation.md](docs/getting-started/installation.md) for complete installation guide.
 
 **Upgrading?** Back up the database with your current `bd` before installing
-1.4.0. An issue export cannot restore it. Running `bd migrate schema` grants
+1.4.1. An issue export cannot restore it. Running `bd migrate schema` grants
 consent to a one-way migration. For a shared remote, only one clone migrates
 and pushes. See the full
 [upgrade guide](https://beads.gascity.com/getting-started/upgrading)
@@ -160,8 +160,15 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 
 ### Schema Version Guard
 
-`bd` refuses to open a newer schema in embedded mode or over a direct
-Dolt connection. Older proxied clients can still write to a migrated database.
+`bd` refuses to open a newer schema: in embedded mode, over a direct Dolt
+connection, in a proxied-server workspace and at `bd serve` startup. bd 1.3.x
+does not check a proxied-server workspace and can still write to a migrated
+database there, except in a workspace with a server root of its own whose
+Dolt root account has a password: one bd 1.4.1 created, one a 1.4.1-rc.2
+binary opened, or one secured with `bd dolt secure-root`. There every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+earlier) fails with `Error 1045 (28000)`, and bd 1.3.x first with `timeout waiting for proxy`
+while a 1.4.x proxy runs (see the [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md)). bd 1.4.1 leaves
+an existing workspace's passwordless root as it is.
 
 Before migrating, stop all clients and `bd serve`, then back up with your
 current version of `bd`. Upgrade all clients and servers before resuming work.
@@ -169,7 +176,7 @@ See [Upgrading](docs/getting-started/upgrading.md#shared-servers).
 
 ## 🔌 HTTP Backend (experimental)
 
-In Beads 1.4.0, you can work with issues on another machine without running
+In Beads 1.4.1, you can work with issues on another machine without running
 Dolt locally. The host runs [`bd serve`](docs/cli-reference/serve.md) with
 Dolt in server mode. Use HTTPS for remote connections.
 
@@ -197,7 +204,7 @@ and rename each `<name>.md.backup` back to `<name>.md`.
 
 ## 🔁 GitHub Issues Sync
 
-Beads 1.4.0 syncs one GitHub repository at a time. **Sync runs both ways by
+Beads 1.4.1 syncs one GitHub repository at a time. **Sync runs both ways by
 default**, so it can publish local issues to GitHub.
 
 [Configure the repository and token](docs/reference/configuration.md#github),

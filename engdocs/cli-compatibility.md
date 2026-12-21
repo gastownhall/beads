@@ -1,7 +1,7 @@
 # CLI compatibility
 
 These notes cover `main` unless a release is named. The HTTP and GitHub sync
-sections distinguish Beads 1.4.0 from changes on `main`.
+sections distinguish Beads 1.4.0 and 1.4.1 from changes on `main`.
 For a released binary, start with the [release notes](https://github.com/gastownhall/beads/releases)
 and the [CLI reference](https://beads.gascity.com/cli-reference/index).
 
@@ -30,11 +30,12 @@ next `bd ready` returns the parent to open, and its children with it. A read
 that cannot write that change, such as `bd --readonly ready`, keeps the
 children hidden until a writable read has woken the parent.
 
-## Schema version guard on main
+## Schema version guard
 
-Beads 1.4.0 checks embedded and direct server connections. The checks for
-proxied workspaces and `bd serve` startup landed after the release in
-[#8388](https://github.com/gastownhall/beads/pull/8388).
+Beads 1.4.0 and later check embedded and direct server connections,
+proxied-server workspaces and `bd serve` startup. The proxied and `bd serve`
+checks ([#8388](https://github.com/gastownhall/beads/pull/8388)) shipped in
+1.4.0.
 
 `bd` checks the database schema version at open time. If the database has been
 migrated by a newer binary and an older binary tries to open it, `bd` exits
@@ -162,10 +163,10 @@ Use `bd ready --json` for machine-readable results.
   See the [1.4.0 HTTP divergence ledger](https://github.com/gastownhall/beads/blob/v1.4.0/engdocs/design/http-divergence-ledger.md)
   for the full list of differences, including claim behavior in row L14.
 
-### Changes on main
+### Changes in Beads 1.4.1 and on main
 
 See the [current HTTP divergence ledger](design/http-divergence-ledger.md).
-On `main`, `bd close --claim-next` needs a server that
+In 1.4.1 and on `main`, `bd close --claim-next` needs a server that
 advertises `issues.batchClose.claimNext` and applies the external-dependency
 policy itself (`policy.external_dependencies`), as a current `bd serve` does.
 Against any other server it closes nothing; close without it, then run
@@ -174,7 +175,13 @@ Against any other server it closes nothing; close without it, then run
 builds without their claim-order fix, the hosted Beads Cloud among them until
 its next upgrade, claim in `hybrid` order.
 
-On `main`, `bd update -s closed` records `closed_by_session` (from `--session`,
+In Beads 1.4.1 (not yet on `main`), `bd unclaim` releases through the server
+(`issues.release`), which decides who holds the issue, and `bd duplicate` /
+`bd supersede` add the edge and close the source in one `issues:batchApply`.
+Against a server that does not advertise the token, the command refuses
+before sending any write.
+
+In 1.4.1 and on `main`, `bd update -s closed` records `closed_by_session` (from `--session`,
 `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
 advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
 today, cannot take it. There bd omits the session with a notice on stderr
@@ -211,6 +218,20 @@ non-loopback server over plain `http://` is refused by default (a bearer
 credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
+
+In Beads 1.4.1 (not yet on `main`), `--allow-plaintext` lets only
+`bd connect`'s own handshake through and is not recorded: every later command
+sends a credential over plain http only with `BEADS_HTTP_ALLOW_INSECURE` set
+in your shell environment, scoped to the server (`=host:port`, or `=host` for
+any port) or `=1` for every server. Loopback means `localhost`,
+`127.0.0.0/8` and `::1`; `0.0.0.0` and `[::]` are bind addresses and count as
+non-loopback. Nothing in `http_target.json` can grant plain http, and 1.4.1
+trusts a sidecar `ca_file` only when the file is outside the workspace and
+every git checkout enclosing it and is not under `/proc` or `/dev`; otherwise
+the command refuses with the fixes (`bd connect <url> --ca-file <file>`,
+`BEADS_HTTP_CA_FILE` in the shell environment, or `bd connect --clear`).
+On `main`, as in 1.4.0, `--allow-plaintext` is still recorded in the
+sidecar for every later command against that server.
 
 ### Retries and timeouts
 
@@ -294,7 +315,7 @@ multi-tenant case. This surface is EXPERIMENTAL: pin an exact beads version.
 
 ## How sync handles multiple repositories, renames and transfers
 
-### Repository matching in Beads 1.4.0
+### Repository matching in Beads 1.4.0 and 1.4.1
 
 `bd github sync` (and `bd github pull`/`push`) syncs the one repository named
 by `github.owner` and `github.repo`, but a database can hold beads from
@@ -352,7 +373,7 @@ Metrics on macOS also stay off, silently, when the user config has a commented-o
 
 On macOS bd leaves a `.lock` file named after the user config (`config.yaml.lock`), or after its target when the config is a symlink to an existing file. Paths are unchanged on Linux and Windows.
 
-## Workspace configuration after 1.4.0
+## Workspace configuration on main
 
 On main, Dolt stores all issues. Setting `no-db` now fails. Beads warns
 and ignores `no-db: true` and `BD_NO_DB=true`. Use `bd config unset no-db`
@@ -362,7 +383,7 @@ entries by hand.
 ### Missing metadata on main
 
 When `.beads/metadata.json` is missing, source builds can select the only
-existing embedded database or refuse when several exist. In 1.4.0, opening
+existing embedded database or refuse when several exist. In 1.4.0 and 1.4.1, opening
 the workspace can create an empty database. Follow the
 [release recovery steps](../docs/reference/configuration.md#missing-metadatajson).
 
@@ -372,14 +393,14 @@ the workspace can create an empty database. Follow the
 about missing IDs and names `bd export -o <resolved-path>` as the refresh
 action. It checks ID coverage only. Matching IDs say nothing about edits
 to descriptions or status. Bare `bd doctor` and `bd doctor --check=artifacts`
-do not perform this coverage check. For 1.4.0, use the
+do not perform this coverage check. For 1.4.0 and 1.4.1, use the
 [manual refresh](../docs/core-concepts/sync-concepts.md#export-lag).
 
 ### Blocked flag repair on main
 
 Migration 0059 could leave incorrect blocked flags
 ([#7037](https://github.com/gastownhall/beads/issues/7037)). Builds with
-migration 0075 repair them automatically. For 1.4.0, follow the
+migration 0075 repair them automatically. For 1.4.0 and 1.4.1, follow the
 [manual repair](../docs/getting-started/upgrading.md#repair-blocked-flags-after-migrating).
 
 The repair commit replicates to other clones. An interrupted repair

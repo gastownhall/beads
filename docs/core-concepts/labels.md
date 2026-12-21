@@ -281,7 +281,7 @@ bd list --label-pattern 'tech-*'
 bd ready --label-regex '^tech-(debt|legacy)$'
 ```
 
-Check for empty filters in scripts. In 1.4.0, an empty pattern can leave
+Check for empty filters in scripts. In 1.4.0 and 1.4.1, an empty pattern can leave
 the list unfiltered. Preview a move with `bd migrate issues --dry-run`
 before applying it, especially when a script supplies `--label`.
 

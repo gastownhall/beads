@@ -21,7 +21,7 @@ before trying anything else.
 
 ## Another clone already migrated
 
-**Proxied workspace?** Stop. In 1.4.0, `bd bootstrap` can create a
+**Proxied workspace?** Stop. In 1.4.0 and 1.4.1, `bd bootstrap` can create a
 separate embedded database while leaving the served database unchanged.
 Only a managed local proxy with no unpushed work and a confirmed
 fast-forward can use the [manual adoption procedure](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
@@ -31,7 +31,7 @@ If both clones migrated independently, a pull can fail with
 Stop syncing and follow [fork recovery](/recovery/init-safety#pk-fork-refused).
 
 For an **unmigrated embedded database** with all local work already pushed,
-pull with the matching old binary and immediately switch to 1.4.0. If a
+pull with the matching old binary and immediately switch to 1.4.1. If a
 pull with an older release fails, [check for an uncommitted merge](/recovery/sync-failures#pull-fails-on-a-clone-still-on-the-old-release).
 
 If you're unsure which binary matches, preserve the original workspace
@@ -47,17 +47,19 @@ the pre-upgrade backup **before** reinstalling the old binary.
 
 - For a cold copy, put the saved `.beads/` back in place while nothing is using it.
 - For an embedded or bd-managed database saved with `bd backup sync`,
-  use 1.4.0 to run `bd backup restore --force <path>`. This overwrites the
-  database. Confirm the destination and backup path first.
+  use 1.4.0 or 1.4.1 to run `bd backup restore --force <path>`. This
+  overwrites the database. Confirm the destination and backup path first.
 - Restore shared or external databases on the server.
 
 A remote that already received the migration also holds the new schema.
 Coordinate recovery across all clones before syncing again.
 
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
+
 ## Pre-upgrade audit events on adopting clones
 
-The audit log is local to each clone. On first open, Beads 1.4.0
-restores pre-upgrade events from local Dolt history.
+The audit log is local to each clone. On first open, Beads 1.4.0 and later
+restore pre-upgrade events from local Dolt history.
 If that history was squashed or the clone is shallow, check a full backup
 from before the upgrade.
 

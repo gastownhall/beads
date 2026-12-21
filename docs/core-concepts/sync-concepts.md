@@ -46,7 +46,7 @@ is skipped and exports only when a later eligible mutating command runs,
 or when you export explicitly. Without either, the file can lag the
 database indefinitely.
 
-On 1.4.0, refresh with `bd export -o .beads/issues.jsonl` or use
+On 1.4.0 and 1.4.1, refresh with `bd export -o .beads/issues.jsonl` or use
 `bd export -o <resolved-path>` if you've configured `export.path`.
 
 ## Hooks

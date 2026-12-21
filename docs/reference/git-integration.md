@@ -68,7 +68,7 @@ bd hooks install --shared   # Install to .beads-hooks/ (versioned, shareable wit
 bd hooks install --chain    # Run existing hooks before bd hooks
 ```
 
-In 1.4.0, if `bd` is missing from the hook's `PATH`, Git skips the
+In 1.4.0 and 1.4.1, if `bd` is missing from the hook's `PATH`, Git skips the
 chained `<hook-name>.old` too. Check the path in your Git client if
 the hook only works in a terminal.
 
