@@ -3,7 +3,7 @@
   "theme": "linden",
   "name": "Beads Documentation",
   "banner": {
-    "content": "These docs and the CLI reference cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release. [Upgrade guide](/getting-started/upgrading)",
+    "content": "These docs and the CLI reference cover [Beads 1.4.1](https://github.com/gastownhall/beads/releases/tag/v1.4.1), the latest stable release. [Upgrade guide](/getting-started/upgrading)",
     "dismissible": false,
     "type": "info"
   },

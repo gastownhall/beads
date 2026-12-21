@@ -89,7 +89,7 @@ BEADS_DIR=/path/to/.beads bd list
 
 ### Missing metadata.json: bd refuses to open, or picked the wrong database
 
-In 1.4.0, losing `.beads/metadata.json` can make Beads open a new,
+In 1.4.0 and 1.4.1, losing `.beads/metadata.json` can make Beads open a new,
 empty database named `beads` beside your original. Preserve both.
 [Restore the metadata](/reference/configuration#missing-metadata-json)
 from a known-good copy before opening the workspace again.
