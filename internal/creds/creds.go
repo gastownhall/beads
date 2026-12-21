@@ -35,8 +35,17 @@ type Credential struct {
 	Value    string    // the secret or identity token
 	Username string    // optional username override (e.g. a Vault dynamic user/pass pair); empty leaves the DSN user
 	Kind     Kind      // set by the source slot at construction
-	Expiry   time.Time // zero means static (never expires)
+	Expiry   time.Time // zero means none reported: a static credential, or a helper that gave no expiry
 	Source   string    // provenance slug for logs/doctor; never the secret itself
+}
+
+// NeedsRefresh reports whether a holder of c should resolve it again before
+// using it at now: true from ExpirySkew before a reported expiry onward, never
+// for a static credential (zero Expiry). It is the same margin CommandSource's
+// cache applies, so a holder that re-resolves at this point also misses that
+// cache and re-runs the helper rather than being handed the same token back.
+func (c Credential) NeedsRefresh(now time.Time) bool {
+	return !c.Expiry.IsZero() && !now.Before(c.Expiry.Add(-ExpirySkew))
 }
 
 // Source is one rung of the resolution ladder.

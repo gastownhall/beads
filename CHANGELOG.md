@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
+  re-runs the command when a token nears expiry or is refused.** When the
+  server refused a token the command's cache still considered valid (revoked,
+  an over-reported lifetime, or a server clock ahead of this one), the 401
+  retry re-resolved to the same cached token and was skipped, so every request
+  was refused until that cached expiry. A 401 now drops the refused token and
+  runs the command again. A long-running command, such as a batch
+  `bd dep list` over thousands of ids, also re-runs it 10 seconds before the
+  expiry it reported (`expirationTimestamp` or `expires_in`), at most once
+  every 5 seconds; if that early re-run fails, the token is used until it
+  actually expires. A command that reports no expiry, a static
+  `BEADS_HTTP_TOKEN` and a credentials-file token are held for the life of the
+  process, as before. An `expires_in` too large to represent is treated as not
+  reported. An orchestrator that wants its long-running children to refresh
+  should pass them `BEADS_HTTP_TOKEN_COMMAND`, not a token it resolved itself.
+
 ## [1.4.1] - 2026-12-21
 
 Stable release of 1.4.1, a patch release on [1.4.0]. It ships the same code
