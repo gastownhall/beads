@@ -43,8 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `bd connect` workspace comes back to a read that a 429 turned away.**
   A rate-limiting gateway in front of an HTTP store answers 429 with
   `Retry-After` when a caller is over its budget, and the CLI failed the
-  command on it, including on the context read a process makes before its
-  first post-baseline request, which had no retry at all. A read (a GET, the
+  command on it, including on the context read a process makes before the
+  first command that needs the server's capability list, which had no retry
+  at all. A read (a GET, the
   POST batch get, the context read) and the idempotent lease heartbeat are now
   retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
   was, and the context read is retried after either. Writes are still never
