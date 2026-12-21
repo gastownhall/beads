@@ -311,8 +311,8 @@ func primeWorkspaceDir() string {
 // workspace rather than the process cwd (#5509); otherwise it runs in the
 // cwd repository via GitCmdCWD, exactly as before.
 //
-// NOTE: the probes built here are not prime-only — see primeHasGitRemote for
-// the auto-backup consumer that inherits this directory choice.
+// NOTE: primeHasGitRemote shares this directory choice (primeGitDir) and is not
+// prime-only: see it for auto-backup's fallback use.
 //
 // NOTE: since GH#4927 every return path is infallible — the GetRepoContext()
 // failure falls back to a cwd probe instead of propagating — so this no
@@ -429,24 +429,22 @@ var primeAgentProfile = func() config.AgentProfile {
 
 // primeHasGitRemote detects if any git remote is configured (stubbable for tests)
 //
-// NOTE: despite the prime prefix, this has a consumer outside prime —
-// isBackupAutoEnabled (backup_auto.go) gates auto-backup and the
-// `bd backup status` note on it. Since it probes through primeGitCmd,
-// `bd -C dir <any command>` now keys that decision off the -C target's git
-// remote rather than the cwd's (#5509). That is the consistent answer, because
-// the store being backed up is the -C-resolved one, but it is a behavior
-// change beyond prime: check backup_auto before changing what this probes.
+// NOTE: despite the prime prefix, this has a consumer outside prime:
+// backupHasGitRemote (backup_auto.go), which gates auto-backup and the
+// `bd backup status` note. That probe asks the repository holding the beads
+// store (GH#5742) and falls back to this one only when it cannot resolve that
+// repository, or when the cwd owns a workspace the SEC-003 boundary rejected.
+// Check backup_auto before changing what this probes.
 //
 // GH#4927: this must not require a valid RepoContext / BEADS_DIR. An external
 // BEADS_DIR under another account's home (common in agent sandboxes) fails to
 // build a RepoContext and must not be misreported as "no git remote" when
-// `git remote` in the workspace succeeds. primeGitCmd supplies that fallback,
+// `git remote` in the workspace succeeds. primeGitDir supplies that fallback,
 // which keeps the -C behavior above intact. The SEC-003 boundary on BEADS_DIR
 // remains enforced elsewhere.
 //
-// The probe runs on every command in an embedded workspace whose
-// backup.enabled is unset (isBackupAutoEnabled), so it is answered from the
-// config files when git.HasRemoteInProcess can prove the answer, and by
+// As that fallback the probe can run on every command, so it is answered from
+// the config files when git.HasRemoteInProcess can prove the answer, and by
 // `git remote` otherwise.
 var primeHasGitRemote = func() bool {
 	dir := primeGitDir()

@@ -541,6 +541,72 @@ func TestBackupAutoWorkspaceGitRemote(t *testing.T) {
 	})
 }
 
+// TestBackupHasGitRemote_BareRepoLinkedWorktree covers a linked worktree of a
+// bare repository, where RepoContext.RepoRoot is the directory holding the bare
+// repository and is not itself a repository.
+func TestBackupHasGitRemote_BareRepoLinkedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withOrigin  bool
+		beadsInBare bool
+	}{
+		{name: "origin, .beads in worktree", withOrigin: true},
+		{name: "origin, .beads in bare repo", withOrigin: true, beadsInBare: true},
+		{name: "no remote, .beads in worktree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+				parent = resolved
+			}
+			seed, _ := newBackupWorkspaceRepoForTest(t, false)
+			bareDir := filepath.Join(parent, "proj.git")
+			worktreeDir := filepath.Join(parent, "wt")
+			git := func(dir string, args ...string) {
+				t.Helper()
+				cmd := gitCommand(args...)
+				cmd.Dir = dir
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			git(seed, "commit", "--allow-empty", "-m", "seed")
+			git(parent, "clone", "--bare", seed, bareDir)
+			if !tc.withOrigin {
+				git(bareDir, "remote", "remove", "origin")
+			}
+			git(bareDir, "worktree", "add", "-b", "wt", worktreeDir)
+
+			beadsParent := worktreeDir
+			if tc.beadsInBare {
+				beadsParent = bareDir
+			}
+			beadsDir := filepath.Join(beadsParent, ".beads")
+			if err := os.MkdirAll(filepath.Join(beadsDir, "embeddeddolt"), 0o700); err != nil {
+				t.Fatalf("mkdir embeddeddolt: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(`{"backend":"dolt"}`+"\n"), 0o600); err != nil {
+				t.Fatalf("write metadata.json: %v", err)
+			}
+			prepareBackupAutoDefaultEnv(t, worktreeDir, "")
+
+			rc, err := beads.GetRepoContext()
+			if err != nil {
+				t.Fatalf("GetRepoContext: %v", err)
+			}
+			if rc.BeadsDir != beadsDir || rc.RepoRoot != parent || rc.CWDRepoRoot != worktreeDir || rc.IsRedirected {
+				t.Fatalf("precondition: unexpected RepoContext %+v", rc)
+			}
+			if got := backupHasGitRemote(); got != tc.withOrigin {
+				t.Errorf("backupHasGitRemote() = %v, want %v", got, tc.withOrigin)
+			}
+			if got := isBackupAutoEnabled(); got != tc.withOrigin {
+				t.Errorf("isBackupAutoEnabled() = %v, want %v", got, tc.withOrigin)
+			}
+		})
+	}
+}
+
 func configureFsmonitorProbe(t *testing.T, repoDir string) string {
 	t.Helper()
 	scriptsDir := t.TempDir()

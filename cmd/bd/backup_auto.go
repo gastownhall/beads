@@ -45,8 +45,9 @@ func isBackupAutoEnabled() bool {
 }
 
 // backupHasGitRemote probes the workspace repository that holds the beads
-// store (-C target, else RepoContext.RepoRoot even when the process cwd is
-// outside git, GH#5742), falling back to primeHasGitRemote when no workspace
+// store: the -C target, else the cwd's own work tree when the store belongs to
+// that repository, else RepoContext.RepoRoot, even when the process cwd is
+// outside git (GH#5742). It falls back to primeHasGitRemote when no workspace
 // RepoRoot is resolved or when the caller's cwd owns a boundary-rejected
 // workspace (GH#4927).
 var backupHasGitRemote = func() bool {
@@ -63,6 +64,12 @@ var backupHasGitRemote = func() bool {
 		if err != nil {
 			return primeHasGitRemote()
 		}
+	}
+	// Every work tree of a repository shares its remotes, so ask the cwd's own.
+	// RepoRoot is no substitute: in a linked worktree of a bare repository it
+	// is the directory holding the bare repository, which is not a repository.
+	if rc != nil && !rc.IsRedirected && rc.CWDRepoRoot != "" {
+		return dirHasGitRemote(rc.CWDRepoRoot)
 	}
 	if rc == nil || rc.RepoRoot == "" {
 		return primeHasGitRemote()
