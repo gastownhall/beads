@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage"
 )
 
@@ -38,7 +40,48 @@ func isBackupAutoEnabled() bool {
 	if usesSQLServer() {
 		return false
 	}
-	return primeHasGitRemote()
+	return backupHasGitRemote()
+}
+
+// backupHasGitRemote probes the workspace repository that holds the beads
+// store (-C target, else RepoContext.RepoRoot even when the process cwd is
+// outside git, GH#5742), falling back to primeHasGitRemote only when no
+// workspace RepoRoot is resolved.
+var backupHasGitRemote = func() bool {
+	if ws := primeWorkspaceDir(); ws != "" {
+		return dirHasGitRemote(ws)
+	}
+	rc, err := beads.GetRepoContext()
+	if err != nil {
+		var noRoot *beads.NoRepoRootError
+		if !errors.As(err, &noRoot) {
+			if beads.FindBeadsDir() != "" {
+				return false
+			}
+			return primeHasGitRemote()
+		}
+		rc, err = beads.GetRepoContextAllowingNoGit()
+		if err != nil {
+			return primeHasGitRemote()
+		}
+	}
+	if rc == nil || rc.RepoRoot == "" {
+		return primeHasGitRemote()
+	}
+	return dirHasGitRemote(rc.RepoRoot)
+}
+
+func dirHasGitRemote(dir string) bool {
+	if has, ok := git.HasRemoteInProcess(dir); ok {
+		return has
+	}
+	cmd := exec.CommandContext(context.Background(), "git", "-c", "core.hooksPath=", "-c", "core.fsmonitor=false", "remote")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return len(strings.TrimSpace(string(out))) > 0
 }
 
 // backupAutoStatusNote returns the parenthetical `bd backup status`
