@@ -662,8 +662,8 @@ migrating, as described under
 server, adopting also promotes the schema for every client of that server, so
 step 1 still comes first either way.
 
-On `main`, in proxied-server mode, which refuses `bd migrate` and
-`bd dolt push`, the designated migrator stops every library client connected to the proxy's
+In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
+designated migrator stops every library client connected to the proxy's
 backend, runs `bd migrate schema --force` instead, restarts the clients, and
 pushes from the server host. That `--force` skips the adopt and pull-first
 stops just as `bd migrate --force` does, so run a read command such as
@@ -690,7 +690,8 @@ reached through a local proxy. Three differences worth knowing in 1.4.0 and
 1.4.1, and a fourth on `main`:
 
 - on `main`, step 2 is `bd migrate schema --force`. The bare
-  `bd migrate schema` is refused there (1.4.0 and 1.4.1 do not refuse it) (`proxy.migrate.unsupported`), and `BD_ALLOW_REMOTE_MIGRATE=1` does
+  `bd migrate schema` is refused there (`proxy.migrate.unsupported`; 1.4.0
+  and 1.4.1 do not refuse it), and `BD_ALLOW_REMOTE_MIGRATE=1` does
   not get past that refusal: in this mode opening the store applies the
   migration, which changes the schema underneath every library client
   connected to the proxy's backend, and the proxy does not track those

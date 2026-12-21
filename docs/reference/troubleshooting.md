@@ -634,7 +634,7 @@ BD_DEBUG=1 git commit ...
 
 **Symptom:** After `bd hooks install`, chained hooks (eslint, prettier, ruff,
 etc.) stop running. In 1.4.0 and 1.4.1 every hook prints
-`beads: hook 'pre-commit' timed out after 300s -- continuing without beads`
+`beads: hook '<hook>' timed out after 300s — continuing without beads`
 and git proceeds. On `main`, a commit or push with chained hooks fails with:
 `beads: hook 'pre-commit' timed out after 300s; chained hook <path> is not known to have passed, so the hook refuses`.
 There, hooks without a gate to protect (`post-merge`, `post-checkout`,

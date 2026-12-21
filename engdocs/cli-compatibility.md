@@ -230,6 +230,8 @@ trusts a sidecar `ca_file` only when the file is outside the workspace and
 every git checkout enclosing it and is not under `/proc` or `/dev`; otherwise
 the command refuses with the fixes (`bd connect <url> --ca-file <file>`,
 `BEADS_HTTP_CA_FILE` in the shell environment, or `bd connect --clear`).
+On `main`, as in 1.4.0, `--allow-plaintext` is still recorded in the
+sidecar for every later command against that server.
 
 ### Retries and timeouts
 
