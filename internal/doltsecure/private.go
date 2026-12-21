@@ -533,12 +533,21 @@ func CheckOperatorValue(value any) error {
 
 // WideValue reports why an absolute secure_file_priv value is wide enough
 // to warn about, or "" when it is not: the home directory or one that holds
-// it, or a directory other users can write. It reads the file system only to
-// stat value.
+// it, a directory other users can write, or (except on Windows) one in a
+// directory other users can write. It reads the file system only to stat
+// value and the directory that holds it.
 func WideValue(value string) string {
 	clean := filepath.Clean(value)
 	if info, err := os.Stat(clean); err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0 {
 		return "other users can write it"
+	}
+	// The server takes a file as inside the value when the file's path
+	// starts with the value's text, so a directory someone else creates
+	// beside it with a longer name (<value>-x) counts as inside it.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(filepath.Dir(clean)); err == nil && info.Mode().Perm()&0o022 != 0 {
+			return "other users can write the directory that holds it, and a directory created there whose name starts with this one's counts as inside it"
+		}
 	}
 	if home, err := Home(); err == nil {
 		if rel, err := filepath.Rel(clean, home); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -711,9 +720,9 @@ func KeepOperatorValue() bool { return os.Getenv(KeepEnv) == "keep" }
 // CheckKeptValue refuses a config's own secure_file_priv (kept by KeepEnv)
 // that confines nothing (CheckOperatorValue), or that resolves, through any
 // symlink, to /, to the home directory or anything in it other than
-// ~/.beads, or to a directory that holds the home directory, or that lies
-// inside workspace (the directory that holds the server root; "" skips
-// this) or inside any git work tree. It also refuses when configPath, the
+// ~/.beads, or to a directory that holds the home directory or ~/.beads,
+// or that lies inside workspace (the directory that holds the server root;
+// "" skips this) or holds it, or that lies inside any git work tree. It also refuses when configPath, the
 // config that names the value, lies in the workspace or a git work tree: a
 // repository must not choose it.
 //
@@ -801,6 +810,16 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 			if samePath(p, ws) || isStrictAncestor(ws, p) {
 				return refuse("is inside the workspace")
 			}
+			if isStrictAncestor(p, ws) {
+				return refuse("holds the workspace, so SQL could read and write it")
+			}
+		}
+		for _, home := range homes {
+			for _, b := range spellings(filepath.Join(home, ".beads")) {
+				if isStrictAncestor(p, b) {
+					return refuse("holds ~/.beads, where bd keeps its private files")
+				}
+			}
 		}
 		if inGitWorkTree(p) {
 			return refuse("is inside a git work tree")
@@ -829,12 +848,29 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 			return refuse(why)
 		}
 	}
-	for _, d := range existingDirsOnPath(v) {
+	dirs := existingDirsOnPath(v)
+	for _, d := range dirs {
 		if sameDir(d.info, wsInfo) {
 			return refuse("is inside the workspace")
 		}
 	}
+	if workspace != "" && len(dirs) > 0 && dirs[0].path == v && holdsByIdentity(dirs[0].info, workspace) {
+		return refuse("holds the workspace, so SQL could read and write it")
+	}
 	return nil
+}
+
+// holdsByIdentity reports whether info is the directory of a strict
+// ancestor of p (os.SameFile with each directory above p on its path).
+func holdsByIdentity(info os.FileInfo, p string) bool {
+	for a := filepath.Dir(filepath.Clean(p)); ; a = filepath.Dir(a) {
+		if ai, err := os.Stat(a); err == nil && sameDir(ai, info) {
+			return true
+		}
+		if filepath.Dir(a) == a {
+			return false
+		}
+	}
 }
 
 // homeIdentity is why v is refused when compared with home by identity
@@ -865,14 +901,10 @@ func homeIdentity(v, home string) string {
 	if len(dirs) == 0 || dirs[0].path != v {
 		return ""
 	}
-	for a := filepath.Dir(home); ; a = filepath.Dir(a) {
-		if info, err := os.Stat(a); err == nil && sameDir(info, dirs[0].info) {
-			return "resolves to your home directory or a directory that holds it"
-		}
-		if filepath.Dir(a) == a {
-			return ""
-		}
+	if holdsByIdentity(dirs[0].info, home) {
+		return "resolves to your home directory or a directory that holds it"
 	}
+	return ""
 }
 
 // dirOnPath is a directory on a path and what os.Stat reports for it.

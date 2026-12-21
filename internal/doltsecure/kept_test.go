@@ -309,3 +309,84 @@ func TestCheckKeptValueRefusesALeadingPartOfTheText(t *testing.T) {
 		}
 	})
 }
+
+// TestCheckKeptValueRefusesAValueThatHoldsTheWorkspace: a value above the
+// workspace lets SQL read and write the workspace (its .beads, the server
+// root's root_password, the repository), so it is refused, as one that holds
+// the home is; one that holds a ~/.beads that leads elsewhere is refused
+// too. A sibling whose name only shares the start of the workspace's text
+// falls to the leading-text rule instead, and one that shares none is
+// accepted.
+func TestCheckKeptValueRefusesAValueThatHoldsTheWorkspace(t *testing.T) {
+	home := keptHome(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(base, "projects", "repo")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"its parent":      filepath.Dir(ws),
+		"its grandparent": base,
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantKeptRefusal(t, CheckKeptValue(value, ws, ""), "holds the workspace")
+		})
+	}
+	t.Run("its parent through a link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "to-projects")
+		symlinkOrSkip(t, filepath.Dir(ws), link)
+		wantKeptRefusal(t, CheckKeptValue(link, ws, ""), "holds the workspace")
+	})
+	t.Run("a sibling sharing the start of its text", func(t *testing.T) {
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(base, "projects", "re"), ws, ""), "leading part of the text of the workspace's path")
+	})
+	t.Run("a sibling sharing none of it", func(t *testing.T) {
+		if err := CheckKeptValue(filepath.Join(base, "projects", "imports"), ws, ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want it accepted", err)
+		}
+	})
+	t.Run("a directory that holds a ~/.beads leading elsewhere", func(t *testing.T) {
+		store := filepath.Join(t.TempDir(), "outside", "beads-store")
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := filepath.EvalSymlinks(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		symlinkOrSkip(t, store, filepath.Join(home, ".beads"))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(home, ".beads")) })
+		wantKeptRefusal(t, CheckKeptValue(filepath.Dir(store), "", ""), "holds ~/.beads")
+	})
+}
+
+// TestWideValueWarnsAboutAnOpenParent: a value in a directory other users
+// can write is warned about (a directory they create beside it whose name
+// starts with the value's counts as inside it); one in a private directory
+// is not.
+func TestWideValueWarnsAboutAnOpenParent(t *testing.T) {
+	skipOnWindows(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	open := filepath.Join(t.TempDir(), "open")
+	mustDo(t, os.Mkdir(open, 0o700))
+	mustDo(t, os.Chmod(open, 0o1777)) //nolint:gosec // G302: the open mode is the point
+	for _, v := range []string{filepath.Join(open, "imports"), filepath.Join(open, "not-yet")} {
+		if v == filepath.Join(open, "imports") {
+			mustDo(t, os.Mkdir(v, 0o700))
+		}
+		if got := WideValue(v); !strings.Contains(got, "directory that holds it") {
+			t.Errorf("WideValue(%s) = %q, want the open parent named", v, got)
+		}
+	}
+	private := filepath.Join(t.TempDir(), "private")
+	mustDo(t, os.Mkdir(private, 0o700))
+	mustDo(t, os.Chmod(private, 0o700))
+	if got := WideValue(filepath.Join(private, "imports")); got != "" {
+		t.Errorf("WideValue(private/imports) = %q, want \"\"", got)
+	}
+}

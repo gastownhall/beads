@@ -145,6 +145,17 @@ func TestKeptValueThroughAJunction(t *testing.T) {
 		require.ErrorContains(t, err, "inside the workspace")
 	})
 
+	t.Run("to a directory that holds the workspace", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "projects")
+		ws := filepath.Join(parent, "repo")
+		require.NoError(t, os.MkdirAll(ws, 0o700))
+		toParent := filepath.Join(links, "to-projects")
+		junction(t, parent, toParent)
+		err := doltsecure.CheckKeptValue(toParent, ws, "")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "holds the workspace")
+	})
+
 	outside, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	if rel, err := filepath.Rel(home, outside); err == nil && !strings.HasPrefix(rel, "..") {
