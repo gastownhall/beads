@@ -21,8 +21,8 @@ or older, the [1.4.1] notes apply unchanged.
 
 - **A multi-id `bd dep list` over `bd connect` exits 1 at a request-level
   failure.** When a request fails for a reason that is not about the id
-  being listed (a refused credential, a 429 or 5xx the retry did not get
-  past, an unreachable server, a failed token command), the command stops,
+  being listed (a refused credential, a 429 or 5xx after any retry, an
+  unreachable server, a failed token command), the command stops,
   exits 1 and, with `--json`, prints an `{"error": …}` object instead of the
   dependency array. 1.4.1 skipped the id and went on, so it printed a
   silently incomplete list with exit 0. Scripts that run a batch
@@ -36,9 +36,11 @@ or older, the [1.4.1] notes apply unchanged.
 
 ### Gas City
 
-- A gc that treats a refused batched `bd dep list` as "no edges" should be
-  upgraded to the Gas City release that treats a refused batched dep list as
-  an error (planned for gc 1.6).
+- Gas City already reads most refused batched `bd dep list` runs as errors,
+  but a refusal whose message contains "not found" (for example a token
+  command that is not installed) is read as "no edges". The Gas City release
+  that treats every refused batched dep list as an error is planned for
+  gc 1.6.
 - 1.4.2 changes no command, flag or help text, so gc main and its
   `release/v1.6.0` branch, which compare bd's help tree exactly, keep
   matching a bd inventory generated from 1.4.1.
