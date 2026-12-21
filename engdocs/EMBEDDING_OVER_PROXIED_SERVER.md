@@ -255,27 +255,30 @@ Three qualifications worth carrying:
 
 ## 4. Open connections, idle exit, and `bd dolt stop`
 
-**Any accepted connection defers idle exit.** `proxyServer.idleWatcher`
+**Any authenticated connection defers idle exit.** `proxyServer.idleWatcher`
 (`internal/storage/dbproxy/proxy/server.go`) returns immediately into a wait
 when `idleTimeout <= 0` — that is the "never" case. Otherwise it ticks every
-`idleTimeout/4`, with a 1s floor. A tick that sees `activeConns > 0` clears the
-armed state; the first tick that sees zero *arms* a timestamp; a later tick then
-exits once `timeout` has elapsed since arming. `activeConns` is incremented in
-`handleConn`, so an accepted TCP connection counts even if it never sends a
-byte.
+`idleTimeout/4`, with a 1s floor, and exits on a tick that sees no open
+authenticated connection when `timeout` has elapsed since the last activity.
+`handleConn` records activity when a connection completes the BDPROXY1
+exchange and again when it ends, so a connection that opens and closes between
+two ticks still restarts the idle clock, and one held open keeps the proxy up.
+A connection that never authenticates does not count, even while it is open.
+The idle clock starts when the watcher starts.
 
 Two consequences an embedder should plan for:
 
-- Holding one idle connection open keeps the proxy and its backend alive
-  indefinitely. That falls out of how the watcher counts, so it is as much an
-  easy way to pin the tree up by accident as a deliberate one — and it is a
-  property of the watcher, not an offer.
-- Exit is not punctual. Arming costs a tick, so the observed lifetime after the
-  last connection closes is longer than the configured timeout — up to roughly
-  two ticks longer.
+- Holding one idle (authenticated) connection open keeps the proxy and its
+  backend alive indefinitely. That falls out of how the watcher counts, so it
+  is as much an easy way to pin the tree up by accident as a deliberate one —
+  and it is a property of the watcher, not an offer.
+- Exit is not punctual. The proxy exits on the first tick after `timeout` has
+  passed since the last connection ended, so the observed lifetime after that is
+  up to about one tick longer than the configured timeout, and longer if the
+  watcher is scheduled late.
 
-**After idle exit, a provider rediscovers the proxy — releases after 1.3.1.**
-At 1.3.1 a unit-of-work provider's pool pins the proxy address it was
+**After idle exit, a provider rediscovers the proxy — releases after 1.3.4.**
+Through 1.3.4 a unit-of-work provider's pool pins the proxy address it was
 constructed with, so once its connections drain and the proxy exits, every
 later new connection dials the retired port (or whatever now listens there).
 On main, `internal/storage/uow/endpoint_rediscovery.go` runs
@@ -287,8 +290,10 @@ replacement, whose port may differ. Only the address changes: database,
 credentials, TLS and timeouts stay as constructed. Bootstrap and reused pooled
 connections do not rediscover; overlapping new connections share one lookup,
 and nothing is cached between them. A failed lookup fails that connection
-with `uow: rediscover proxy endpoint: <cause>` and never falls back to the old
-address.
+with `uow: rediscover proxy endpoint: <cause>`, marked
+`uow.ErrEndpointUnavailable` with the cause still matchable, and never falls
+back to the old address; `bd serve` answers such a request 503
+`db_unavailable` with `Retry-After`.
 
 Cancellation is the tradeoff to plan for. A caller whose context ends stops
 waiting at once, but the lookup it started keeps running under the proxy's own

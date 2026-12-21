@@ -112,9 +112,15 @@ Maintenance:
 
 Integrations & Advanced:
   admin             Administrative commands for database maintenance
+  asbuilt           Experimental: bd's as-built v0 operations, as commands built from the service's reflection
+  bdp               Experimental: the BDP primitives, one command each, against any BDP service
+  call              Call any operation of the BDP service this workspace is connected to (bd bdp call)
   jira              Jira integration commands
   linear            Linear integration commands
+  pull              Experimental: stream a channel's events from the connected BDP service (bd bdp pull)
+  reflect           Experimental: list the package members the connected BDP service offers
   repo              Manage multiple repository configuration
+  stdlib            Experimental: the BDP standard library's operations, as commands built from the service's reflection
 
 Additional Commands:
   ado               Azure DevOps integration commands

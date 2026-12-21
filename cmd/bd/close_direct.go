@@ -81,7 +81,7 @@ func closeDirectCheckOne(id string, issue *types.Issue, st storage.DoltStorage, 
 	// (ga-ktn9pe.4.8) — a forced close of a pinned bead leaves pinned=true, and
 	// the plain retry must not then refuse. Mirrored in closeProxiedCheckOne.
 	if issue == nil || issue.Status != types.StatusClosed {
-		if err := storeissueops.CheckClosable(id, issue, currentActor(), force); err != nil {
+		if err := closeDirectGuard(id, issue, st, force); err != nil {
 			return err.Error()
 		}
 	}
@@ -94,6 +94,62 @@ func closeDirectCheckOne(id string, issue *types.Issue, st storage.DoltStorage, 
 	}
 
 	return ""
+}
+
+// closeDirectGuard is the close guards' pre-read rule for an issue on st.
+//
+// On a store that is a network client of a remote bd serve (`bd connect`) the
+// assignee half is left to the server. The server compares the holder with
+// the actor IT resolves for the request, and a hosted gateway stamps that actor
+// with the caller's verified subject (the subject a claim stamped as the
+// assignee), which this process cannot know: comparing the holder with the
+// local actor instead (BEADS_ACTOR, git, $USER, "unknown") refused the
+// holder's own close. The server's refusal names the holder and prints it
+// (closeServedNotAssigneeRefusal). Only a serve that enforces the guard
+// inside the close gets this (closeAssigneeGuardIsServers); an older one keeps
+// the local check. Template and pin are not identity questions and are still
+// answered here.
+func closeDirectGuard(id string, issue *types.Issue, st storage.DoltStorage, force bool) error {
+	err := storeissueops.CheckClosable(id, issue, currentActor(), force)
+	var notAssignee *issueops.CloseNotAssigneeError
+	if errors.As(err, &notAssignee) && closeAssigneeGuardIsServers(st) {
+		return nil
+	}
+	return err
+}
+
+// closeAssigneeGuardIsServers reports whether the close assignee guard on st is
+// the server's alone: st is a network client of a remote bd serve AND that
+// serve enforces the guard inside the close (#7425). No capability names the
+// guard, so this reads issues.close.autoCloseMolecule (#7513), which every
+// guarded serve advertises and no unguarded one does (bd serve <= 1.3.x,
+// bd-enterprise 5464806e); the gateway relays it. Fails closed.
+func closeAssigneeGuardIsServers(st storage.DoltStorage) bool {
+	if !storeIsRemoteBackend(st) {
+		return false
+	}
+	prober, ok := storage.UnwrapStore(st).(storage.MoleculeAutoCloseProber)
+	if !ok {
+		return false
+	}
+	ctx := rootCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	served, err := prober.ServesMoleculeAutoClose(ctx)
+	return err == nil && served
+}
+
+// closeServedNotAssigneeRefusal prints a served not_assignee refusal without
+// the actor: the wire names the holder but not the actor the server compared,
+// and behind a gateway that stamps the caller's subject the request's own actor
+// is not it ("assignee is X, actor is X" was printed for a refused close).
+func closeServedNotAssigneeRefusal(st storage.DoltStorage, err error) (string, bool) {
+	var notAssignee *issueops.CloseNotAssigneeError
+	if !storeIsRemoteBackend(st) || !errors.As(err, &notAssignee) {
+		return "", false
+	}
+	return fmt.Sprintf("cannot close %s: assignee is %q, and the server did not accept this caller as the assignee; reclaim or use --force to override", notAssignee.IssueID, notAssignee.Assignee), true
 }
 
 // closeDirectBatch is one store's slice of the argument list.

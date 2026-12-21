@@ -1,0 +1,73 @@
+---
+title: Upgrade recovery
+description: Recover a clone that missed a migration, investigate missing audit events or restore a pre-upgrade backup.
+---
+
+Stop writers and keep full copies of the local and remote databases.
+Check `bd version` on every machine. For an ordinary migration refusal,
+use the [upgrade guide](/getting-started/upgrading) first.
+
+## Clone behind the remote
+
+The schemas match but another clone has pushed work this clone lacks.
+With direct database access, run `bd dolt pull` and resolve any conflicts
+before the designated clone migrates. In a proxied workspace, arrange
+the pull on the server host. Forcing migration can strand the missing
+commits ([#6368](https://github.com/gastownhall/beads/issues/6368)).
+
+If a pull fails with `local changes would be stomped by merge: events`,
+follow [Merge blocked on the events table (migration 0062)](/recovery/sync-failures#merge-blocked-on-the-events-table-migration-0062)
+before trying anything else.
+
+## Another clone already migrated
+
+**Proxied workspace?** Stop. In 1.4.0, `bd bootstrap` can create a
+separate embedded database while leaving the served database unchanged.
+Only a managed local proxy with no unpushed work and a confirmed
+fast-forward can use the [manual adoption procedure](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
+
+If both clones migrated independently, a pull can fail with
+`cannot merge because table dependencies has different primary keys in its common ancestor`.
+Stop syncing and follow [fork recovery](/recovery/init-safety#pk-fork-refused).
+
+For an **unmigrated embedded database** with all local work already pushed,
+pull with the matching old binary and immediately switch to 1.4.0. If a
+pull with an older release fails, [check for an uncommitted merge](/recovery/sync-failures#pull-fails-on-a-clone-still-on-the-old-release).
+
+If you're unsure which binary matches, preserve the original workspace
+and [bootstrap a fresh clone](/getting-started/sync-setup#cloning-to-a-new-computer). Bootstrap
+leaves an existing database untouched. Compare the new clone with the
+original export and recover any local-only work, including wisps, before
+retiring the original.
+
+## Restore a backup
+
+Stop all clients and preserve the migrated database separately. Restore
+the pre-upgrade backup **before** reinstalling the old binary.
+
+- For a cold copy, put the saved `.beads/` back in place while nothing is using it.
+- For an embedded or bd-managed database saved with `bd backup sync`,
+  use 1.4.0 to run `bd backup restore --force <path>`. This overwrites the
+  database. Confirm the destination and backup path first.
+- Restore shared or external databases on the server.
+
+A remote that already received the migration also holds the new schema.
+Coordinate recovery across all clones before syncing again.
+
+## Pre-upgrade audit events on adopting clones
+
+The audit log is local to each clone. On first open, Beads 1.4.0
+restores pre-upgrade events from local Dolt history.
+If that history was squashed or the clone is shallow, check a full backup
+from before the upgrade.
+
+If bd reports `could not restore pre-upgrade audit events`, the audit
+history is incomplete. Beads skips unreadable history and won't retry
+automatically. Check a known issue with `bd history <id> --events` and
+compare it with a readable clone or backup.
+
+Keep a full copy before attempting repair. The
+[audit recovery procedure](/getting-started/upgrading#pre-upgrade-audit-events-on-adopting-clones)
+includes SQL for retrying a restore and for older releases. Have the
+database operator try it on a disposable copy first. Resetting the marker
+also reruns later clone-local migrations.

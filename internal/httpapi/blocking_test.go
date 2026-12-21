@@ -211,6 +211,53 @@ func TestBlockingAnnotationsCarryTheTransitiveFlagWhenAsked(t *testing.T) {
 	}
 }
 
+// TestBlockingAnnotationsAskForTheStoredColumnWhenTold pins the
+// dependencies.blocking.isBlockedColumn parameter: `is_blocked_column=true`
+// beside `is_blocked=true` reaches the role as IsBlockedColumn, a request
+// without it asks for the policy flag, and the parameter alone, without
+// `is_blocked=true`, is refused before the role runs: it qualifies a flag
+// the request did not ask for.
+func TestBlockingAnnotationsAskForTheStoredColumnWhenTold(t *testing.T) {
+	annotator := &roleBlockingAnnotator{}
+	ts := newBlockingServer(t, annotator)
+
+	if resp := ts.get(t, "/v0/beads/dependencies/blocking?issue_id=bd-1&is_blocked=true&is_blocked_column=true"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+	}
+	reads := annotator.blockingRequests()
+	if len(reads) != 1 || !reads[0].IncludeIsBlocked || !reads[0].IsBlockedColumn {
+		t.Fatalf("role saw %+v, want one request with IncludeIsBlocked and IsBlockedColumn", reads)
+	}
+
+	ts.get(t, "/v0/beads/dependencies/blocking?issue_id=bd-1&is_blocked=true")
+	if reads := annotator.blockingRequests(); len(reads) != 2 || reads[1].IsBlockedColumn {
+		t.Errorf("a request without is_blocked_column asked for the column: %+v", reads)
+	}
+	ts.get(t, "/v0/beads/dependencies/blocking?issue_id=bd-1&is_blocked=true&is_blocked_column=false")
+	if reads := annotator.blockingRequests(); len(reads) != 3 || reads[2].IsBlockedColumn {
+		t.Errorf("is_blocked_column=false asked for the column: %+v", reads)
+	}
+
+	for _, query := range []string{
+		"issue_id=bd-1&is_blocked_column=true",
+		"issue_id=bd-1&is_blocked=false&is_blocked_column=true",
+		"issue_id=bd-1&is_blocked=true&is_blocked_column=maybe",
+	} {
+		resp := ts.get(t, "/v0/beads/dependencies/blocking?"+query)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400: %s", query, resp.StatusCode, readAll(t, resp))
+			continue
+		}
+		body := decodeBody(t, resp)
+		if body["code"] != string(CodeInvalidArgument) || body["param"] != "is_blocked_column" || body["reason"] != string(ReasonInvalidValue) {
+			t.Errorf("%s: problem = %v, want invalid_argument on is_blocked_column with invalid_value", query, body)
+		}
+	}
+	if reads := annotator.blockingRequests(); len(reads) != 3 {
+		t.Errorf("a refused request reached the role: %+v", reads)
+	}
+}
+
 // TestBlockedFlagsChunkIsTheServedAnchorBound holds issueops.BlockedFlagsChunk
 // to this operation's issue_id bound, so the library entry never asks a
 // question the served operation refuses.

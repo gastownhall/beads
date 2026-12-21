@@ -60,11 +60,11 @@ var _ storage.Pinger = (*Store)(nil)
 
 // CallerAttributionLimited satisfies storage.CallerAttributionLimitedStore:
 // the v0 wire publishes no provenance member on updateIssue or reopenIssue
-// (the server writes its own history label) and no closed_by_session member
-// on either patch document (W-UpdateRequest.Provenance,
-// W-ReopenRequest.Provenance, W-IssuePatch.ClosedBySession). It is
-// unconditional because the gap is in the wire shape; a wire revision that
-// publishes either member would turn this into a handshake capability check.
+// (the server writes its own history label; W-UpdateRequest.Provenance,
+// W-ReopenRequest.Provenance). It is unconditional because the gap is in the
+// wire shape. closed_by_session is no longer part of it: updateIssue's patch
+// carries it behind issues.update.closedBySession, and `bd update` asks
+// ServesClosedBySessionPatch instead.
 func (s *Store) CallerAttributionLimited() bool { return true }
 
 var _ storage.CallerAttributionLimitedStore = (*Store)(nil)

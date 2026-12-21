@@ -10,6 +10,7 @@ go_library(
         "batchcloser.go",
         "batchcreator.go",
         "batchgetter.go",
+        "bdp_handshake.go",
         "blocked_querier.go",
         "blocked_recomputer.go",
         "blockedlister.go",
@@ -102,6 +103,8 @@ go_test(
     srcs = [
         "backend_credential_test.go",
         "batchapplier_test.go",
+        "bdp_call_golden_test.go",
+        "bdp_target_test.go",
         "blocked_querier_test.go",
         "blockedlister_test.go",
         "brief_test.go",
@@ -148,6 +151,7 @@ go_test(
         "served_batch_apply_test.go",
         "served_batch_close_test.go",
         "served_batch_getter_test.go",
+        "served_blocked_column_test.go",
         "served_blocked_external_test.go",
         "served_blocked_lister_test.go",
         "served_bridge_test.go",
@@ -226,7 +230,10 @@ go_test(
     # census, the wire package's non-test source
     # (//internal/httpclient/wire:repo_go_srcs), and its goldens under
     # testdata/v0_wire.
-    data = glob(["*.go"]) + glob(["testdata/v0_wire/*.golden"]) + [
+    data = glob(["*.go"]) + glob([
+        "testdata/v0_wire/*.golden",
+        "testdata/bdp_call/*.golden",
+    ]) + [
         "//internal/httpclient/wire:repo_go_srcs",
     ],
     embed = [":httpclient"],
@@ -367,7 +374,7 @@ sh_test(
         "-test.v",
         "-test.count=1",
         "-test.timeout=14m",
-        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames)",
+        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames|TestServedBlockedColumnIsTheStoredFlagUnderThePolicy)",
     ],
     data = [
         ":httpclient_test",

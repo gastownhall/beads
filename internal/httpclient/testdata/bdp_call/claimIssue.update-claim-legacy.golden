@@ -1,0 +1,46 @@
+=== call 1 of 4: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 4: getIssue
+POST /sys/packages/asbuilt/getIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd-1"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 3 of 4: claimIssue
+POST /sys/packages/asbuilt/claimIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd-1"
+    },
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 4 of 4: getIssue
+POST /sys/packages/asbuilt/getIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd-1"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

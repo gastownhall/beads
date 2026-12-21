@@ -9,11 +9,15 @@ import (
 	publicops "github.com/steveyegge/beads/issueops"
 )
 
-// ValidateBlockingRequest applies the one request rule every BlockingAnnotator
+// ValidateBlockingRequest applies the request rules every BlockingAnnotator
 // implementation shares: an empty id entry is refused rather than answered
-// with a nameless annotation. An empty ID SLICE asks about nothing and gets
-// nothing back rather than being an error.
+// with a nameless annotation, and IsBlockedColumn without IncludeIsBlocked is
+// refused because it qualifies a flag the request did not ask for. An empty ID
+// SLICE asks about nothing and gets nothing back rather than being an error.
 func ValidateBlockingRequest(request publicops.BlockingRequest) error {
+	if request.IsBlockedColumn && !request.IncludeIsBlocked {
+		return fmt.Errorf("%w: annotate blocking: IsBlockedColumn qualifies IncludeIsBlocked, which is not set", storage.ErrValidation)
+	}
 	for i, id := range request.IDs {
 		if id == "" {
 			return fmt.Errorf("%w: annotate blocking id %d is empty", storage.ErrValidation, i)

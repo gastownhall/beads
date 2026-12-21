@@ -52,12 +52,14 @@ func enforceCloseGuardsInTx(ctx context.Context, tx DBTX, id, targetColumn, acto
 // CheckClosable is the close guards' one decision over an issue's pre-image:
 // template read-only (*TemplateReadOnlyError, no bypass), then — unless force —
 // the pin (*PinnedError, either spelling) and the assignee authority fence
-// (*CloseNotAssigneeError; an unassigned issue is closable by anyone). A nil
-// issue passes. It is pure: enforceCloseGuardsInTx applies it to the row the
-// close is about to write, inside the close transaction, which is the
-// authority; `bd close` also applies it to its resolved pre-image ahead of its
-// own gate-satisfaction check, so a refusal that trips both reads the guard's
-// sentence, as it always has.
+// (*CloseNotAssigneeError). The fence guards a live claim only (see
+// holdsLiveClaim): an unassigned issue, and one whose assignee is just a name
+// nobody has claimed under, are closable by anyone. A nil issue passes. It is
+// pure: enforceCloseGuardsInTx applies it to the row the close is about to
+// write, inside the close transaction, which is the authority; `bd close` also
+// applies it to its resolved pre-image ahead of its own gate-satisfaction
+// check, so a refusal that trips both reads the guard's sentence, as it always
+// has.
 //
 // The caller decides whether to guard at all: an already-closed target is an
 // idempotent re-close with no state change to guard (ga-ktn9pe.4.8).
@@ -76,10 +78,37 @@ func CheckClosable(id string, issue *types.Issue, actor string, force bool) erro
 	if issue.Pinned || issue.Status == types.StatusPinned {
 		return &publicops.PinnedError{IssueID: id}
 	}
-	if issue.Assignee != "" && !actorMatches(issue.Assignee, actor) {
+	if holdsLiveClaim(issue) && !actorMatches(issue.Assignee, actor) {
 		return &publicops.CloseNotAssigneeError{IssueID: id, Assignee: issue.Assignee, Actor: actor}
 	}
 	return nil
+}
+
+// holdsLiveClaim reports whether issue's assignee is a live claim the close
+// fence protects: an assignee on a bead in a live-claim status — in_progress,
+// or hooked (Gas Town's "attached to an agent's hook"; the pair is
+// publicops.CurrentIssueStatuses).
+//
+// Names are labels (OPS-1413): `bd create -a agent-x` or `bd assign` on an open
+// bead records a name, not a claim, and that name need not be any principal's
+// actor — behind a gateway that stamps the caller's verified subject (Beads
+// Cloud), no actor ever equals a plain name, so fencing on it left the bead
+// closable by nobody without --force. Only a claim (`bd update --claim`, the
+// ready claimer, a hook) makes the assignee the holder whose close the fence
+// guards. The reassign fence (AuthorizeAssigneeTransferWithPools) covers
+// in_progress only; this close fence also covers hooked, which it fenced
+// before OPS-1413 and still does. A claim its holder parks in any other status
+// (blocked, deferred, a custom wip status) is no longer fenced here.
+func holdsLiveClaim(issue *types.Issue) bool {
+	if issue.Assignee == "" {
+		return false
+	}
+	switch issue.Status {
+	case types.StatusInProgress, types.StatusHooked:
+		return true
+	default:
+		return false
+	}
 }
 
 //nolint:gosec // G201: table is one of two hardcoded identifiers chosen from targetColumn.

@@ -1,0 +1,15 @@
+=== call 1 of 1: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "5"
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -65,9 +65,11 @@ func startQueryRecordingProxy(t *testing.T, upstream string) (string, *queryReco
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec.mu.Lock()
-		rec.reqs = append(rec.reqs, recordedRequest{method: r.Method, path: r.URL.Path, query: r.URL.Query()})
-		rec.mu.Unlock()
+		if v0 := e2eV0Request(r); v0 != nil {
+			rec.mu.Lock()
+			rec.reqs = append(rec.reqs, recordedRequest{method: v0.Method, path: v0.URL.Path, query: v0.URL.Query()})
+			rec.mu.Unlock()
+		}
 		proxy.ServeHTTP(w, r)
 	})}
 	go func() { _ = srv.Serve(ln) }()
