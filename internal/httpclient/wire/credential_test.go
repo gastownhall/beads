@@ -143,6 +143,15 @@ func TestAFailingRefreshFailsClosed(t *testing.T) {
 	if strings.Contains(err.Error(), "stale") {
 		t.Errorf("the credential survived into the error: %v", err)
 	}
+	// Typed, so a caller can tell a failed credential from an answer about one
+	// request, with the text unchanged.
+	var credErr *CredentialError
+	if !errors.As(err, &credErr) || !errors.Is(err, creds.err) {
+		t.Errorf("err = %T %v, want a *CredentialError wrapping the source's failure", err, err)
+	}
+	if want := "refreshing the credential for bd serve at "; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %q, want the refresh wording %q", err, want)
+	}
 	if rec.count() != 1 {
 		t.Errorf("made %d requests, want 1", rec.count())
 	}
@@ -224,6 +233,13 @@ func TestAnAuthorizeFailureNeverReachesTheWire(t *testing.T) {
 	err := c.Do(ctx(t), listIssues(), &struct{}{})
 	if err == nil || !strings.Contains(err.Error(), "no token source is configured") {
 		t.Fatalf("err = %v, want the provider's failure", err)
+	}
+	var credErr *CredentialError
+	if !errors.As(err, &credErr) || !errors.Is(err, creds.err) {
+		t.Errorf("err = %T %v, want a *CredentialError wrapping the provider's failure", err, err)
+	}
+	if want := "authorizing the request to bd serve at "; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %q, want the authorize wording %q", err, want)
 	}
 	if rec.count() != 0 {
 		t.Errorf("made %d requests, want 0", rec.count())

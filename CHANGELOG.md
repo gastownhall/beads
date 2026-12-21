@@ -1757,6 +1757,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported. An orchestrator that wants its long-running children to refresh
   should pass them `BEADS_HTTP_TOKEN_COMMAND`, not a token it resolved itself.
 
+- **A multi-id `bd dep list` stops at a request failure instead of skipping
+  every id.** In a batch, an id that failed to resolve was reported as a
+  `(skipped)` warning and the batch went on, even when the failure was about
+  the request rather than the id: a 401 after the client's refresh and retry,
+  a 403, 407, 429 or 5xx, an unreachable or stalled server, a token command
+  that failed, or an interrupted command. Every remaining id then failed the
+  same way. A batch of a few thousand ids sent a few thousand refused
+  requests to a server that was already refusing, then printed the ids that
+  got through as if they were the full listing, with exit 0. Such a failure
+  now ends the command, both from the one-read pass over exact local ids and
+  from per-id resolution: it exits 1 and, with `--json`, prints an
+  `{"error": …}` object on stdout instead of the dependency array. An id
+  that does not resolve (not found, ambiguous, a 400, 404 or 422 about the
+  id) is still skipped with a warning.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -1025,10 +1027,14 @@ func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter s
 // Every argument it does not return still goes through the per-argument
 // resolver: a partial id, an id routed to another store, and an id that names
 // nothing all come back Missing here. Any failure returns nil for the same
-// reason — the per-argument path then decides and reports, as it did before.
-func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, args []string, typeFilter string) map[string]issueops.AnchorEdges {
+// reason — the per-argument path then decides and reports, as it did before —
+// except a failure of the request itself (depListBatchRefusal: a refusal, an
+// unreachable server, a failed credential, a cancelled command). That one is
+// returned: it says nothing about any one argument, and the per-argument path
+// would earn it again once per argument.
+func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, args []string, typeFilter string) (map[string]issueops.AnchorEdges, error) {
 	if local == nil {
-		return nil
+		return nil, nil
 	}
 	// The role rejects an empty id for the whole request, and the per-argument
 	// resolver is the one that refuses it with a message.
@@ -1039,11 +1045,11 @@ func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, 
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	reader, err := local.EdgeReader()
 	if err != nil || reader == nil {
-		return nil
+		return nil, nil
 	}
 	request := issueops.EdgeReadRequest{IDs: ids}
 	if typeFilter != "" {
@@ -1051,7 +1057,10 @@ func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, 
 	}
 	result, err := reader.ReadEdges(ctx, request)
 	if err != nil {
-		return nil
+		if depListBatchRefusal(err) {
+			return nil, err
+		}
+		return nil, nil
 	}
 	known := make(map[string]issueops.AnchorEdges, len(result.Anchors))
 	for _, anchor := range result.Anchors {
@@ -1059,7 +1068,42 @@ func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, 
 			known[anchor.ID] = anchor
 		}
 	}
-	return known
+	return known, nil
+}
+
+// depListBatchRefusal reports whether a failure in a multi-id `bd dep list` is
+// about the request rather than the one argument being resolved, so every
+// remaining argument would fail the same way:
+//
+//   - the command's context was cancelled or ran out (an interrupt, a deadline);
+//   - the server could not be reached or stopped answering (*wire.ConnectError);
+//   - the credential could not be obtained (*wire.CredentialError: a token
+//     command that failed);
+//   - the server refused the request: 401 (after the client's one refresh and
+//     retry), 403, 407, 429 or a 5xx.
+//
+// Skipping such a failure would repeat it once per remaining argument
+// (thousands, for a large batch, adding load to a server that is already
+// refusing, or a timeout each against one that is not answering) and then
+// print the arguments that got through as if they were the whole listing.
+func depListBatchRefusal(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var unreachable *wire.ConnectError
+	var credential *wire.CredentialError
+	if errors.As(err, &unreachable) || errors.As(err, &credential) {
+		return true
+	}
+	var problem *wire.ProblemError
+	if !errors.As(err, &problem) {
+		return false
+	}
+	switch problem.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusProxyAuthRequired, http.StatusTooManyRequests:
+		return true
+	}
+	return problem.Status >= http.StatusInternalServerError
 }
 
 // resolveDepListAnchors turns the command's arguments into anchors, in argument
@@ -1068,7 +1112,9 @@ func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, 
 // ids and routing.
 //
 // In batch mode an argument that does not resolve is reported on stderr and
-// skipped. Outside it the failure is the command's error.
+// skipped, unless the failure is about the request rather than the argument
+// (depListBatchRefusal), which ends the batch with that error. Outside batch
+// mode every failure is the command's error.
 func resolveDepListAnchors(ctx context.Context, local storage.DoltStorage, args []string, batchMode bool, known map[string]issueops.AnchorEdges) ([]depListAnchor, error) {
 	var resolved []depListAnchor
 	for _, arg := range args {
@@ -1078,7 +1124,7 @@ func resolveDepListAnchors(ctx context.Context, local storage.DoltStorage, args 
 		}
 		routedResult, err := resolveAndGetIssueWithRouting(ctx, local, arg)
 		if err != nil {
-			if batchMode {
+			if batchMode && !depListBatchRefusal(err) {
 				fmt.Fprintf(os.Stderr, "warning: resolving %s: %s (skipped)\n", arg, remedy.PrintedMessage(err))
 				continue
 			}
@@ -1236,7 +1282,10 @@ Examples:
 		// it: that one is a call per anchor whatever the resolution costs.
 		var known map[string]issueops.AnchorEdges
 		if batchMode && direction == "down" {
-			known = readExactLocalDepListEdges(ctx, store, args, typeFilter)
+			var refused error
+			if known, refused = readExactLocalDepListEdges(ctx, store, args, typeFilter); refused != nil {
+				return HandleErrorRespectJSON("%v", refused)
+			}
 		}
 		resolved, resolveErr := resolveDepListAnchors(ctx, store, args, batchMode, known)
 		defer func() {
