@@ -282,12 +282,13 @@ var relativeSharedDirWarning sync.Once
 func SharedServerPath() (string, error) {
 	// Only an absolute path counts: a relative one would name a different
 	// directory in every working directory bd runs in.
-	if d := os.Getenv("BEADS_SHARED_SERVER_DIR"); d != "" {
-		if filepath.IsAbs(d) {
-			return d, nil
-		}
+	// (doltsecure.SharedServerDirFromEnv, which a kept secure_file_priv is
+	// also checked against.)
+	if d, relative := doltsecure.SharedServerDirFromEnv(); d != "" {
+		return d, nil
+	} else if relative != "" {
 		relativeSharedDirWarning.Do(func() {
-			fmt.Fprintf(os.Stderr, "beads: ignoring BEADS_SHARED_SERVER_DIR=%q: it must be an absolute path\n", d)
+			fmt.Fprintf(os.Stderr, "beads: ignoring BEADS_SHARED_SERVER_DIR=%q: it must be an absolute path\n", relative)
 		})
 	}
 	home, err := os.UserHomeDir()
