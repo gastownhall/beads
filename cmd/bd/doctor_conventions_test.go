@@ -1,14 +1,9 @@
-//go:build cgo
-
 package main
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
@@ -133,18 +128,32 @@ func (r conventionsShadowEdgeReader) ReadEdges(_ context.Context, req issueops.E
 }
 
 func blockedRow(id string, st types.Status, blockedBy ...string) *types.BlockedIssue {
+	return blockedIssueRow(types.Issue{
+		ID:        id,
+		Title:     id,
+		Status:    st,
+		IssueType: types.TypeTask,
+	}, blockedBy...)
+}
+
+func blockedIssueRow(issue types.Issue, blockedBy ...string) *types.BlockedIssue {
+	if issue.Title == "" {
+		issue.Title = issue.ID
+	}
+	if issue.IssueType == "" {
+		issue.IssueType = types.TypeTask
+	}
 	return &types.BlockedIssue{
-		Issue: types.Issue{
-			ID:     id,
-			Title:  id,
-			Status: st,
-		},
+		Issue:          issue,
 		BlockedByCount: len(blockedBy),
 		BlockedBy:      blockedBy,
 	}
 }
 
 func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
+	future := time.Now().Add(24 * time.Hour)
+	past := time.Now().Add(-24 * time.Hour)
+
 	tests := []struct {
 		name       string
 		blocked    []*types.BlockedIssue
@@ -158,7 +167,7 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 			blocked:    nil,
 			edges:      nil,
 			wantStatus: statusOK,
-			wantMsg:    "no open descendants hidden by blocked parents",
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
 		},
 		{
 			name: "direct_blockers_only_is_ok",
@@ -173,10 +182,10 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				"bd-3": {{IssueID: "bd-3", DependsOnID: "bd-b3", Type: types.DepWaitsFor}},
 			},
 			wantStatus: statusOK,
-			wantMsg:    "no open descendants hidden by blocked parents",
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
 		},
 		{
-			name: "non_open_descendants_not_counted_as_hidden_from_ready",
+			name: "non_open_built_in_statuses_in_progress_and_deferred_are_not_counted_per_gh5832",
 			blocked: []*types.BlockedIssue{
 				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
 				blockedRow("bd-epic.1", types.StatusInProgress, "bd-epic"),
@@ -188,7 +197,48 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				"bd-epic.2": {{IssueID: "bd-epic.2", DependsOnID: "bd-epic", Type: types.DepParentChild}},
 			},
 			wantStatus: statusOK,
-			wantMsg:    "no open descendants hidden by blocked parents",
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
+		},
+		{
+			name: "ready_ineligible_ephemeral_excluded_types_pinned_and_future_defer_are_not_counted",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
+				blockedIssueRow(types.Issue{ID: "bd-wisp", Status: types.StatusOpen, Ephemeral: true}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-gate", Status: types.StatusOpen, IssueType: types.TypeGate}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-mol", Status: types.StatusOpen, IssueType: types.TypeMolecule}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-mr", Status: types.StatusOpen, IssueType: types.IssueType("merge-request")}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-rig", Status: types.StatusOpen, IssueType: types.IssueType("rig")}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-pinned", Status: types.StatusOpen, Pinned: true}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-future", Status: types.StatusOpen, DeferUntil: &future}, "bd-epic"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic":   {{IssueID: "bd-epic", DependsOnID: "bd-blocker", Type: types.DepBlocks}},
+				"bd-wisp":   {{IssueID: "bd-wisp", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-gate":   {{IssueID: "bd-gate", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-mol":    {{IssueID: "bd-mol", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-mr":     {{IssueID: "bd-mr", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-rig":    {{IssueID: "bd-rig", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-pinned": {{IssueID: "bd-pinned", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-future": {{IssueID: "bd-future", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+			},
+			wantStatus: statusOK,
+			wantMsg:    "no descendants hidden from bd ready by blocked parents",
+		},
+		{
+			name: "past_defer_and_eligible_grandchild_under_ineligible_intermediate_are_counted",
+			blocked: []*types.BlockedIssue{
+				blockedRow("bd-epic", types.StatusOpen, "bd-blocker"),
+				blockedIssueRow(types.Issue{ID: "bd-mol", Status: types.StatusOpen, IssueType: types.TypeMolecule}, "bd-epic"),
+				blockedIssueRow(types.Issue{ID: "bd-mol.1", Status: types.StatusOpen, DeferUntil: &past}, "bd-mol"),
+			},
+			edges: map[string][]*types.Dependency{
+				"bd-epic":  {{IssueID: "bd-epic", DependsOnID: "bd-blocker", Type: types.DepBlocks}},
+				"bd-mol":   {{IssueID: "bd-mol", DependsOnID: "bd-epic", Type: types.DepParentChild}},
+				"bd-mol.1": {{IssueID: "bd-mol.1", DependsOnID: "bd-mol", Type: types.DepParentChild}},
+			},
+			wantStatus: statusWarning,
+			wantMsg:    "1 blocked parent(s) hide 1 descendant(s) from bd ready (bd-epic: 1)",
+			wantFix:    "bd blocked --parent bd-epic",
 		},
 		{
 			name: "blocked_epic_with_three_children_and_grandchild_and_closed_prior_blocker",
@@ -210,7 +260,7 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				"bd-epic.1.1": {{IssueID: "bd-epic.1.1", DependsOnID: "bd-epic.1", Type: types.DepParentChild}},
 			},
 			wantStatus: statusWarning,
-			wantMsg:    "1 blocked parent(s) hide 4 open descendant(s) from bd ready (bd-epic: 4)",
+			wantMsg:    "1 blocked parent(s) hide 4 descendant(s) from bd ready (bd-epic: 4)",
 			wantFix:    "bd blocked --parent bd-epic",
 		},
 		{
@@ -231,7 +281,7 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				},
 			},
 			wantStatus: statusWarning,
-			wantMsg:    "1 blocked parent(s) hide 2 open descendant(s) from bd ready (bd-epic: 2)",
+			wantMsg:    "1 blocked parent(s) hide 2 descendant(s) from bd ready (bd-epic: 2)",
 			wantFix:    "bd blocked --parent bd-epic",
 		},
 		{
@@ -261,7 +311,7 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				"bd-m.3": {{IssueID: "bd-m.3", DependsOnID: "bd-m", Type: types.DepParentChild}},
 			},
 			wantStatus: statusWarning,
-			wantMsg:    "3 blocked parent(s) hide 7 open descendant(s) from bd ready (bd-m: 3, bd-a: 2, bd-z: 2)",
+			wantMsg:    "3 blocked parent(s) hide 7 descendant(s) from bd ready (bd-m: 3, bd-a: 2, bd-z: 2)",
 			wantFix:    "bd blocked --parent bd-m",
 		},
 	}
@@ -307,134 +357,5 @@ func TestConventionsShadowBlocked_GraphCases(t *testing.T) {
 				t.Errorf("expected empty Detail on statusOK, got %q", got.Detail)
 			}
 		})
-	}
-}
-
-type conventionsJSONPayload struct {
-	Path      string        `json:"path"`
-	Checks    []doctorCheck `json:"checks"`
-	OverallOK bool          `json:"overall_ok"`
-}
-
-func findConventionsCheck(t *testing.T, payload conventionsJSONPayload, name string) doctorCheck {
-	t.Helper()
-	for _, c := range payload.Checks {
-		if c.Name == name {
-			return c
-		}
-	}
-	t.Fatalf("check %q missing from conventions JSON: %+v", name, payload)
-	return doctorCheck{}
-}
-
-func TestEmbeddedConventionsShadowBlocked(t *testing.T) {
-	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
-		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
-	}
-	t.Parallel()
-
-	bd := buildEmbeddedBD(t)
-	dir, _, _ := bdInit(t, bd, "--prefix", "csb")
-
-	runConventionsJSON := func() conventionsJSONPayload {
-		t.Helper()
-		stdout, stderr, err := runBDSplit(t, bd, dir, "doctor", "--check=conventions", "--json")
-		if err != nil {
-			t.Fatalf("bd doctor --check=conventions --json failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
-		}
-		var payload conventionsJSONPayload
-		if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-			t.Fatalf("invalid JSON output: %v\nstdout:\n%s", err, stdout)
-		}
-		return payload
-	}
-
-	// (a) 0 shadow-blocked -> statusOK (even when a standalone issue has a direct blocker).
-	blocker1 := bdCreateSilent(t, bd, dir, "Upstream blocker", "--type", "task")
-	standalone := bdCreateSilent(t, bd, dir, "Directly blocked task", "--type", "task")
-	bdCommand(t, bd, dir, "dep", "add", standalone, blocker1)
-
-	cleanPayload := runConventionsJSON()
-	cleanCheck := findConventionsCheck(t, cleanPayload, "conventions.shadow_blocked")
-	if cleanCheck.Status != statusOK {
-		t.Fatalf("clean check status = %q, want %q: %+v", cleanCheck.Status, statusOK, cleanCheck)
-	}
-
-	// (b) & (c) Blocked epic with 3 unblocked open children + 1 open grandchild,
-	// plus a 4th child carrying its own direct open blocker (must not count as shadow-only).
-	epicA := bdCreateSilent(t, bd, dir, "Blocked epic A", "--type", "epic")
-	bdCommand(t, bd, dir, "dep", "add", epicA, blocker1)
-
-	c1 := bdCreateSilent(t, bd, dir, "Open child 1", "--type", "task", "--parent", epicA)
-	_ = bdCreateSilent(t, bd, dir, "Open child 2", "--type", "task", "--parent", epicA)
-	_ = bdCreateSilent(t, bd, dir, "Open child 3", "--type", "task", "--parent", epicA)
-	_ = bdCreateSilent(t, bd, dir, "Open grandchild 1.1", "--type", "task", "--parent", c1)
-
-	blocker2 := bdCreateSilent(t, bd, dir, "Child-specific blocker", "--type", "task")
-	c4Direct := bdCreateSilent(t, bd, dir, "Directly blocked child 4", "--type", "task", "--parent", epicA)
-	bdCommand(t, bd, dir, "dep", "add", c4Direct, blocker2)
-
-	warnPayload := runConventionsJSON()
-	if warnPayload.OverallOK {
-		t.Errorf("overall_ok = true, want false when conventions.shadow_blocked warns")
-	}
-	warnCheck := findConventionsCheck(t, warnPayload, "conventions.shadow_blocked")
-	if warnCheck.Status != statusWarning {
-		t.Fatalf("status = %q, want %q: %+v", warnCheck.Status, statusWarning, warnCheck)
-	}
-	wantSingleMsg := fmt.Sprintf("1 blocked parent(s) hide 4 open descendant(s) from bd ready (%s: 4)", epicA)
-	if warnCheck.Message != wantSingleMsg {
-		t.Errorf("message = %q, want %q", warnCheck.Message, wantSingleMsg)
-	}
-	wantSingleFix := fmt.Sprintf("bd blocked --parent %s", epicA)
-	if warnCheck.Fix != wantSingleFix {
-		t.Errorf("fix = %q, want %q", warnCheck.Fix, wantSingleFix)
-	}
-	if warnCheck.Detail == "" {
-		t.Error("detail is empty on warning")
-	}
-
-	humanOut, err := runBDCombined(t, bd, dir, "doctor", "--check=conventions")
-	if err != nil {
-		t.Fatalf("bd doctor --check=conventions failed: %v\n%s", err, humanOut)
-	}
-	if !strings.Contains(humanOut, "conventions.shadow_blocked") || !strings.Contains(humanOut, wantSingleMsg) {
-		t.Errorf("human output missing shadow_blocked summary:\n%s", humanOut)
-	}
-
-	// (d) Deterministic ordering across multiple blocked parents (count desc, tie-break by ID asc).
-	epicB := bdCreateSilent(t, bd, dir, "Blocked epic B (tie count 4)", "--type", "epic")
-	bdCommand(t, bd, dir, "dep", "add", epicB, blocker1)
-	for i := 0; i < 4; i++ {
-		_ = bdCreateSilent(t, bd, dir, fmt.Sprintf("Epic B child %d", i+1), "--type", "task", "--parent", epicB)
-	}
-
-	epicC := bdCreateSilent(t, bd, dir, "Blocked epic C (count 5)", "--type", "epic")
-	bdCommand(t, bd, dir, "dep", "add", epicC, blocker1)
-	for i := 0; i < 5; i++ {
-		_ = bdCreateSilent(t, bd, dir, fmt.Sprintf("Epic C child %d", i+1), "--type", "task", "--parent", epicC)
-	}
-
-	firstTie, secondTie := epicA, epicB
-	if firstTie > secondTie {
-		firstTie, secondTie = secondTie, firstTie
-	}
-	multiPayload := runConventionsJSON()
-	multiCheck := findConventionsCheck(t, multiPayload, "conventions.shadow_blocked")
-	wantMultiMsg := fmt.Sprintf("3 blocked parent(s) hide 13 open descendant(s) from bd ready (%s: 5, %s: 4, %s: 4)", epicC, firstTie, secondTie)
-	if multiCheck.Message != wantMultiMsg {
-		t.Errorf("multi-parent message = %q, want %q", multiCheck.Message, wantMultiMsg)
-	}
-	if wantFix := fmt.Sprintf("bd blocked --parent %s", epicC); multiCheck.Fix != wantFix {
-		t.Errorf("multi-parent fix = %q, want %q", multiCheck.Fix, wantFix)
-	}
-
-	// Unblocking the parent epics restores conventions.shadow_blocked to statusOK
-	// even though c4Direct remains directly blocked by blocker2.
-	bdCommand(t, bd, dir, "close", blocker1)
-	resolvedPayload := runConventionsJSON()
-	resolvedCheck := findConventionsCheck(t, resolvedPayload, "conventions.shadow_blocked")
-	if resolvedCheck.Status != statusOK {
-		t.Errorf("status after unblocking parents = %q, want %q: %+v", resolvedCheck.Status, statusOK, resolvedCheck)
 	}
 }

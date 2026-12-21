@@ -1067,6 +1067,16 @@ func readyListingDrops(f types.WorkFilter, issue *types.Issue, now time.Time) bo
 		(f.Priority != nil && issue.Priority != *f.Priority)
 }
 
+// readyDefaultListingDrops reports whether the default plain `bd ready`
+// listing (workapi.BuildReadyFilter) leaves issue out whatever its blockers.
+func readyDefaultListingDrops(issue *types.Issue, now time.Time) bool {
+	f, err := readyExplainFilter()
+	if err != nil {
+		return true
+	}
+	return readyListingDrops(f, issue, now)
+}
+
 // readyStatusDrops is the listing's status predicate. The open pin also admits
 // custom statuses of the active category, which the issue does not carry, so
 // it never drops a custom status (readyListingUndecided).
