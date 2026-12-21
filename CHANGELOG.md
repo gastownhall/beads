@@ -1759,8 +1759,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
 
-- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
-  workspace.** All three failed there with "not supported by the http
+- **From 1.4.1: `bd unclaim`, `bd duplicate` and `bd supersede` work on a
+  `bd connect` workspace.** All three failed there with "not supported by the http
   backend". `bd unclaim` now releases through the server's `issues.release`,
   so the server decides who holds the issue: a non-holder is refused with the
   same "is held by ...; coordinate with the holder" sentence as a local
@@ -1775,7 +1775,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not advertise `issues.release` or `issues.batchApply` the command refuses
   before sending any write, naming the missing token; against one without
   `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
-  the reason was not recorded. (#8796)
+  the reason was not recorded. (#8796; #8797, released in 1.4.1 as #8874)
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
