@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "doltsecure_test.go",
         "inject_test.go",
+        "kept_test.go",
         "private_test.go",
         "umask_other_test.go",
         "umask_unix_test.go",
