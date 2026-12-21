@@ -41,6 +41,21 @@ func TestShouldFlagTrackedFile_RuntimeArtifacts(t *testing.T) {
 		{".auto-import-issues.jsonl", true}, // GH#8318
 		{"dolt-mode-migration.json", true},  // GH#8318: migrate resume journal, absolute paths
 		{"dolt/noms/manifest", true},
+		{"dolt/root_password", true},   // the managed Dolt server's root password
+		{"server/root_password", true}, // ... in a proxied-server root elsewhere under .beads
+		{"root_password", true},
+		{"dolt/.root_password.123456", true}, // a leftover temp link to the password
+		{"server/.root_password.abc", true},
+		{"dolt/root_password.unbound-1700000000000000000", true}, // a moved-aside root_password
+		{".bd_root_passwordless_noticed", true},                  // a notice record in a proxied-server root at .beads
+		{"dolt/.bd_root_passwordless_noticed", true},             // ... in the default root
+		{"server/.bd_root_passwordless_noticed", true},           // ... in a root elsewhere under .beads
+		{"server/.bd_shared_root_noticed", true},
+		{"dolt/.bd_root_rebind_noticed", true},
+		{"server/..bd_root_passwordless_noticed.tmp-123", true}, // its temp file
+		{"server/..bd_shared_root_noticed.tmp-123", true},
+		{"..bd_root_rebind_noticed.tmp-9", true},
+		{".bd_shared_root", false}, // not a notice record
 		{"issues.jsonl", false},
 		{"config.json", false},
 		{"config.yaml", false},   // user config, tracked on purpose

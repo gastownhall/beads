@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 )
 
 const managedListenerHostRemediation = "set listener.host to 127.0.0.1 (or another 127.0.0.0/8 / ::1 " +
@@ -154,19 +155,10 @@ func resolveOrCreateConfig(beadsDir string) (string, error) {
 		return "", fmt.Errorf("ensureProxiedServerConfig: pick free port: %w", err)
 	}
 
-	// Beside the proxied root, as the server-mode directory is beside the
-	// data directory: .beads/dolt-server-files for the default root, and
-	// ~/.beads/shared-server/dolt-server-files for the shared one. Not in
-	// beadsDir: several repositories can share one root and so this one
-	// config (bd migrate dolt-mode from-shared-server-to-proxied-server roots
-	// each at the shared dolt directory), and the first to open would write
-	// its own .beads into the config the others run with. Absolute, because
-	// the server's working directory is the root.
-	filesDir, err := filepath.Abs(filepath.Join(filepath.Dir(root), doltserver.ServerFilesDirName))
-	if err != nil {
-		return "", fmt.Errorf("ensureProxiedServerConfig: resolve %s: %w", doltserver.ServerFilesDirName, err)
-	}
-	body, err := RenderConfig(port, filesDir)
+	// No secure_file_priv: the proxy child sets it in the launch snapshot to
+	// the root's private directory (server.DoltServer.Start), wherever the
+	// workspace is moved or copied later.
+	body, err := RenderGeneratedConfig(port)
 	if err != nil {
 		return "", fmt.Errorf("ensureProxiedServerConfig: render YAML: %w", err)
 	}
@@ -199,7 +191,9 @@ func resolveConfigWriteTarget(path string) string {
 // the proxied_server_client_info.json sidecar, not necessarily a flag.
 
 // ValidateConfig parses the config at path and applies
-// ValidateManagedServerConfigPolicy to it.
+// ValidateManagedServerConfigPolicy to it. It also refuses a config the proxy
+// child could not launch a confined server from (server.ErrFileConfinement),
+// so that the refusal comes before a child is spawned and says why.
 func ValidateConfig(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -215,11 +209,19 @@ func ValidateConfig(path string) error {
 	if err := ValidateManagedServerConfigPolicy(cfg); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the proxied-server config being validated
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := server.PreflightFileConfinement(os.Stderr, path, raw); err != nil {
+		return err
+	}
 	return nil
 }
 
 // ValidateManagedServerConfigPolicy enforces the trust boundary for the Dolt
-// child that Beads launches with root and an empty password: every listener
+// child that Beads launches (its root account's password is kept in the
+// server root, see server.RootPasswordFileName): every listener
 // the config can open must stay loopback-only, so the whole config is in
 // scope, not just listener.host. External proxied topology never calls this
 // validator because it launches no managed child.
@@ -339,7 +341,16 @@ func generatedProxiedServerLogLevel() servercfg.LogLevel {
 	return servercfg.LogLevel_Info
 }
 
-// RenderConfig renders Beads' default managed-local config listening on port.
+// RenderGeneratedConfig renders the config EnsureConfig writes for a new
+// proxied root: Beads' default managed-local config listening on port, with
+// no secure_file_priv, which the launch sets.
+func RenderGeneratedConfig(port int) ([]byte, error) {
+	return renderConfigAtLevel(port, generatedProxiedServerLogLevel(), "")
+}
+
+// RenderConfig renders Beads' default managed-local config listening on port,
+// as bd generated it before RenderGeneratedConfig (the launch replaces the
+// directory).
 //
 // serverFilesDir becomes system_variables.secure_file_priv: the only directory
 // the server's SQL may read files from (LOAD_FILE, LOAD DATA INFILE) or write

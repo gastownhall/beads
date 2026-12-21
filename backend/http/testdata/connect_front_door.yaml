@@ -851,6 +851,9 @@ commands:
         exit: 1
         words: 'operation "ListRemotes" not supported by the http backend'
         skip_embedded: true
+  - command: bd dolt secure-root
+    class: local-only
+    reason: sets the root password of the local proxied-server Dolt server (privileges file and root_password); never opens the issue store; never run by the matrix
   - command: bd dolt set
     cases:
       - id: dolt-set

@@ -235,6 +235,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too old, which it never is by then; it now says bd could not confirm the
   version and that `secure_file_priv` is not set.
 
+- **From 1.4.1: every Dolt server bd manages is confined to a private
+  `secure_file_priv` directory.** Proxied, server-mode and shared servers
+  run with `secure_file_priv` set to `~/.beads/secure-file-priv/<id>/files`,
+  a private directory bd creates and checks at every start, so SQL
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reach only
+  that directory. This replaces the `dolt-server-files` directory described
+  above. A proxied server gets the setting through a private launch copy of
+  its config (`proxy-child.launch-config.yaml` in the proxied root); bd does
+  not edit the config file. A running server keeps its old setting until it
+  restarts, so after upgrading, stop each Dolt server an older bd started,
+  once: `bd dolt stop` (the next command starts a proxied server again; in
+  server and shared-server mode, then run `bd dolt start`). Until then bd
+  warns once per command about a managed server that runs without the
+  setting, and `bd doctor --server` reports it in server and shared-server
+  mode. A managed server whose `dolt version` bd cannot read is now launched
+  from its generated config as well, leaving out only the config's
+  `archive_level`; it
+  used to be launched with command-line flags. What the setting does not
+  cover, and what bd refuses or warns about, is in
+  [Server config file](docs/architecture/dolt.md) and in the 1.4.1-rc.2
+  **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+
+- **From 1.4.1: new proxied-server workspaces get a Dolt root password;
+  existing ones opt in.** On a proxied-server workspace with a server root of
+  its own that bd creates (`bd init --proxied-server`, or the first start on
+  a server root no server has run on yet), bd creates a random password,
+  keeps it in `root_password` in the server root (`.beads/dolt/` by default,
+  mode `0600`) and sets it on the server's root account. bd presents it only
+  to its own server (literal `127.0.0.1`, and never with an auth method that
+  sends the password itself); embedders that open a workspace through the
+  `beads` package get this with no change. An existing workspace keeps its
+  passwordless root, so older bd keeps working on it; bd prints a one-time
+  notice for it. Opt it in with `bd dolt secure-root` once every bd that uses
+  it, and the bd Gas City runs it with (Gas City 1.5.2 or later), is 1.4.1
+  or later. After that every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+  earlier) fails there with `Error 1045 (28000): Access denied for user
+  'root'`; bd 1.3.x and earlier, which cannot use a 1.4.x proxy, first fail
+  while one runs (bd 1.3.x with `timeout waiting for proxy`). A workspace
+  that has the password keeps it, and bd never takes it off by itself, except
+  that `bd migrate from-proxied-server-to-server` and
+  `bd migrate from-proxied-server-to-shared-server` remove it before they
+  switch. `.beads/.gitignore` and `bd doctor` cover the file. The way back is
+  **Going back to an older bd** in the 1.4.1-rc.3 **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+  Server mode, shared-server mode and a proxied workspace whose root is the
+  shared server's data directory keep a passwordless root. The new command
+  changes bd's help tree.
+
+- **From 1.4.1: a project `.beads/.env` may no longer set
+  `BEADS_SHARED_SERVER_DIR`, `BEADS_PROXIED_SERVER_ROOT_PATH` or
+  `BEADS_DOLT_DATA_DIR`, nor `BEADS_DOLT_SECURE_FILE_PRIV`** (`keep` there
+  makes a proxied server keep its config's own `secure_file_priv`). bd
+  ignores them there with a warning; set them in your shell. A relative
+  `BEADS_SHARED_SERVER_DIR` is ignored too.
+
+- **A kept `secure_file_priv` is checked where the server would write.**
+  With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a config's own
+  `secure_file_priv` inside your home directory (other than under
+  `~/.beads`), inside the workspace or inside a git work tree. bd judged the
+  path as written once it was cleaned, so three kinds of value were
+  accepted: one with a `..` after a symlink (the system applies `..` after
+  following the link, and Dolt gets the value as written), a directory not
+  created yet reached through a symlink into your home directory or the
+  workspace, and on Windows a directory not created yet spelled with an 8.3
+  short name of your home directory. bd now refuses any value with a `..`
+  element. It resolves the deepest existing directory of the path through
+  its symlinks (on Windows, to its long name) and joins the rest back on. It
+  compares the home directory and the workspace in their resolved form too,
+  without regard to case on Windows. A Windows junction or mount point is
+  followed to where it leads. bd also compares every existing directory on
+  the path with your home directory, `~/.beads` and the workspace by
+  identity. bd also now refuses a value whose path runs through a
+  symlink it cannot resolve (dangling or looping), a directory it cannot
+  search, or a file used as a directory. A value that holds the workspace
+  (a directory above it, through which SQL could read and write the
+  repository and its `.beads`) or that holds `~/.beads` is refused, as one
+  that holds the home directory already was. And a value that is a leading
+  part of the text of the home directory's, `~/.beads`'s or the workspace's
+  path (`/home/m` for `/home/me`) is refused, since the server compares
+  paths as text (without regard to case on Windows and macOS). bd's own
+  directories, `~/.beads/private` (which holds the key bd binds its files
+  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` (or the
+  directory `BEADS_SHARED_SERVER_DIR` names) and the fallback directory
+  `<temp>/bd-<uid>` when it exists, are treated like the
+  home directory, with no `~/.beads` exception: a value that is one of
+  them, is inside one, holds one or is a leading part of one's text is
+  refused. For the same reason as the text comparison, bd now also warns
+  about a `secure_file_priv` in a directory other users can write (outside
+  Windows, and not when only your own private group can write it): a
+  directory created beside it whose name starts with its name counts as
+  inside it.
+
+- **The one-time notice for a passwordless proxied-server root is bound to
+  that root.** bd records that it has shown the notice in
+  `.bd_root_passwordless_noticed` in the server root. Any file of that name
+  kept the notice from being shown, including one committed to the
+  repository or copied from another root. The record now carries a MAC
+  under your per-user key over the server root's path, as the shared-root
+  record does; a record without a valid one is ignored, the notice is shown,
+  and the record is rewritten. The `.beads/.gitignore` bd writes for a new
+  workspace now ignores bd's notice records, and `bd doctor` flags tracked
+  copies of them.
+
 ### Added
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
