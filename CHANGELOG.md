@@ -248,9 +248,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once: `bd dolt stop` (the next command starts a proxied server again; in
   server and shared-server mode, then run `bd dolt start`). Until then bd
   warns once per command about a managed server that runs without the
-  setting, and `bd doctor` reports it in server and shared-server mode. A
-  managed server whose `dolt version` bd cannot read is now launched from its
-  generated config as well, leaving out only the config's `archive_level`; it
+  setting, and `bd doctor --server` reports it in server and shared-server
+  mode. A managed server whose `dolt version` bd cannot read is now launched
+  from its generated config as well, leaving out only the config's
+  `archive_level`; it
   used to be launched with command-line flags. What the setting does not
   cover, and what bd refuses or warns about, is in
   [Server config file](docs/architecture/dolt.md) and in the 1.4.1-rc.2
