@@ -46,6 +46,9 @@ func TestDepListOverHTTPStopsAtTheFirstRefusal(t *testing.T) {
 					}
 					refused.Add(1)
 					w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+					// A wait the client will not make: one refusal stays one request
+					// whether or not the client retries a 429.
+					w.Header().Set("Retry-After", "30")
 					w.WriteHeader(status)
 					_, _ = fmt.Fprintf(w, `{"status":%d,"code":"refused","title":"refused"}`, status)
 				}))
