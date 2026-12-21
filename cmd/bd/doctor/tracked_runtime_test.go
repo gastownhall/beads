@@ -53,7 +53,9 @@ func TestShouldFlagTrackedFile_RuntimeArtifacts(t *testing.T) {
 		{"server/.bd_shared_root_noticed", true},
 		{"dolt/.bd_root_rebind_noticed", true},
 		{"server/..bd_root_passwordless_noticed.tmp-123", true}, // its temp file
-		{".bd_shared_root", false},                              // not a notice record
+		{"server/..bd_shared_root_noticed.tmp-123", true},
+		{"..bd_root_rebind_noticed.tmp-9", true},
+		{".bd_shared_root", false}, // not a notice record
 		{"issues.jsonl", false},
 		{"config.json", false},
 		{"config.yaml", false},   // user config, tracked on purpose

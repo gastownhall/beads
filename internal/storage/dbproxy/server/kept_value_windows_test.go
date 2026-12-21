@@ -4,6 +4,7 @@ package server
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -95,4 +96,68 @@ func TestKeptValueRefusesWindowsSpellingsOfHome(t *testing.T) {
 		}
 		require.NoError(t, doltsecure.CheckKeptValue(filepath.Join(outside, "bd-not-yet"), "", ""))
 	})
+}
+
+// junction makes link a directory junction to target (cmd's mklink /J; no
+// privilege needed), or skips.
+func junction(t *testing.T, target, link string) {
+	t.Helper()
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot create a junction here: %v: %s", err, out)
+	}
+}
+
+// TestKeptValueThroughAJunction: a junction (which EvalSymlinks may not
+// follow) is judged by the identity of the directory it reaches: a value
+// through a junction into the home, existing or not, is refused, and one
+// through a junction to an ordinary directory is accepted, as 1.4.1 did.
+func TestKeptValueThroughAJunction(t *testing.T) {
+	t.Setenv(doltsecure.KeepEnv, "keep")
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	links := t.TempDir()
+	toHome := filepath.Join(links, "to-home")
+	junction(t, home, toHome)
+	require.NoError(t, os.Mkdir(filepath.Join(home, "sub"), 0o700))
+
+	for name, value := range map[string]string{
+		"the junction itself":                  toHome,
+		"an existing directory past it":        filepath.Join(toHome, "sub"),
+		"a missing tail past it":               filepath.Join(toHome, "bd-not-yet", "files"),
+		"a missing tail under an existing dir": filepath.Join(toHome, "sub", "bd-not-yet"),
+	} {
+		t.Run("into home: "+name, func(t *testing.T) {
+			err := doltsecure.CheckKeptValue(value, "", "")
+			require.Error(t, err, "%s reaches the home %s", value, home)
+			require.ErrorContains(t, err, "home directory")
+		})
+	}
+
+	t.Run("into the workspace", func(t *testing.T) {
+		ws := filepath.Join(t.TempDir(), "repo")
+		require.NoError(t, os.MkdirAll(ws, 0o700))
+		toWs := filepath.Join(links, "to-ws")
+		junction(t, ws, toWs)
+		err := doltsecure.CheckKeptValue(filepath.Join(toWs, "bd-not-yet"), ws, "")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "inside the workspace")
+	})
+
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	if rel, err := filepath.Rel(home, outside); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Skipf("the temp directory %s is inside the home %s here", outside, home)
+	}
+	toOutside := filepath.Join(links, "to-outside")
+	junction(t, outside, toOutside)
+	for name, value := range map[string]string{
+		"the junction itself":    toOutside,
+		"a missing tail past it": filepath.Join(toOutside, "bd-not-yet"),
+	} {
+		t.Run("elsewhere: "+name, func(t *testing.T) {
+			require.NoError(t, doltsecure.CheckKeptValue(value, "", ""))
+		})
+	}
 }

@@ -162,3 +162,95 @@ func TestCanonicalPath(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckKeptValueRefusesDotDot: the system applies ".." after following
+// the symlink before it, and dolt gets the value as written, so a value
+// with a ".." element is refused whatever it cleans to: <link to ~/sub>/../x
+// is ~/x to the server, not <links>/x.
+func TestCheckKeptValueRefusesDotDot(t *testing.T) {
+	home := keptHome(t)
+	sub := filepath.Join(home, "sub")
+	if err := os.MkdirAll(filepath.Join(home, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	links := t.TempDir()
+	toSub := filepath.Join(links, "to-sub")
+	symlinkOrSkip(t, sub, toSub)
+	sep := string(filepath.Separator)
+	for name, value := range map[string]string{
+		"an existing directory after a link":   toSub + sep + ".." + sep + "x",
+		"a missing tail after a link":          toSub + sep + ".." + sep + "not-yet" + sep + "files",
+		"a trailing ..":                        toSub + sep + "..",
+		"a .. under an ordinary directory too": filepath.Join(t.TempDir(), "a") + sep + ".." + sep + "b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantKeptRefusal(t, CheckKeptValue(value, "", ""), `has a ".." element`)
+		})
+	}
+	t.Run("a name that only starts with ..", func(t *testing.T) {
+		if err := CheckKeptValue(filepath.Join(t.TempDir(), "..not-a-parent"), "", ""); err != nil {
+			t.Fatalf("CheckKeptValue: %v; want it accepted", err)
+		}
+	})
+}
+
+// TestCheckKeptValueRefusesWhatItCannotReach: a value past an existing
+// component the system cannot go through (a file used as a directory, a
+// directory bd cannot search) is refused, not judged as if the rest did
+// not exist yet.
+func TestCheckKeptValueRefusesWhatItCannotReach(t *testing.T) {
+	keptHome(t)
+	t.Run("a file used as a directory", func(t *testing.T) {
+		f := filepath.Join(t.TempDir(), "a-file")
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(f, "files"), "", ""), "cannot be resolved")
+	})
+	t.Run("a directory bd cannot search", func(t *testing.T) {
+		skipOnWindows(t)
+		if os.Geteuid() == 0 {
+			t.Skip("root searches any directory")
+		}
+		locked := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		wantKeptRefusal(t, CheckKeptValue(filepath.Join(locked, "files"), "", ""), "cannot be resolved")
+	})
+}
+
+// TestCheckKeptValueResolvesTheConfigPath: a config spelled through a link
+// into the workspace is inside the workspace.
+func TestCheckKeptValueResolvesTheConfigPath(t *testing.T) {
+	keptHome(t)
+	ws := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "config.yaml"), []byte("x: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "ws-link")
+	symlinkOrSkip(t, ws, link)
+	err := CheckKeptValue(filepath.Join(t.TempDir(), "imports"), ws, filepath.Join(link, "config.yaml"))
+	wantKeptRefusal(t, err, "the config")
+	wantKeptRefusal(t, err, "inside the workspace")
+}
+
+// TestCheckKeptValueJudgesTheValueAsWritten: the value as written is judged
+// as well as resolved: one spelled inside the home is refused even when a
+// link in it leads out.
+func TestCheckKeptValueJudgesTheValueAsWritten(t *testing.T) {
+	home := keptHome(t)
+	out := filepath.Join(home, "link-out")
+	symlinkOrSkip(t, t.TempDir(), out)
+	wantKeptRefusal(t, CheckKeptValue(filepath.Join(out, "files"), "", ""), "inside your home directory")
+}

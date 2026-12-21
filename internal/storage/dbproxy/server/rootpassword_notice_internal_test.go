@@ -103,4 +103,54 @@ func TestPasswordlessNoticeRecordIsBound(t *testing.T) {
 		assert.Equal(t, planted, got)
 		assert.True(t, passwordlessNoticeShown(t, root), "a later run that shows advisories still says it")
 	})
+	t.Run("a record bound for another purpose", func(t *testing.T) {
+		noticeHome(t)
+		root := t.TempDir()
+		record := filepath.Join(root, passwordlessNoticeRecord)
+		require.NoError(t, managedroot.WritePrivateFileFunc(record, func(file os.FileInfo) []byte {
+			mac, err := managedroot.BindingMAC(managedroot.PurposeSharedRoot, root, file)
+			require.NoError(t, err)
+			return []byte(passwordlessNoticeHeader + mac + "\n")
+		}))
+		assert.True(t, passwordlessNoticeShown(t, root), "a shared-root MAC is not a notice record's")
+	})
+}
+
+// noticeKeyUnavailable makes this HOME's binding key unobtainable: bd's
+// private directory under ~/.beads is a file.
+func noticeKeyUnavailable(t *testing.T) {
+	t.Helper()
+	beads := filepath.Join(os.Getenv("HOME"), ".beads")
+	require.NoError(t, os.MkdirAll(beads, 0o700))
+	require.NoError(t, os.RemoveAll(filepath.Join(beads, "private")))
+	require.NoError(t, os.WriteFile(filepath.Join(beads, "private"), []byte("not a directory\n"), 0o600))
+	_, err := managedroot.BindingMAC(managedroot.PurposePasswordlessNotice, t.TempDir(), nil)
+	require.Error(t, err, "the binding key is still available")
+}
+
+// TestPasswordlessNoticeWithoutTheKey: without the binding key the notice
+// is given every time and nothing is written: no record is created and a
+// bound record already there is left as it is.
+func TestPasswordlessNoticeWithoutTheKey(t *testing.T) {
+	t.Run("no record is created", func(t *testing.T) {
+		noticeHome(t)
+		noticeKeyUnavailable(t)
+		root := t.TempDir()
+		assert.True(t, passwordlessNoticeShown(t, root))
+		assert.NoFileExists(t, filepath.Join(root, passwordlessNoticeRecord))
+		assert.True(t, passwordlessNoticeShown(t, root), "given again")
+	})
+	t.Run("a bound record is left as it is", func(t *testing.T) {
+		noticeHome(t)
+		root := t.TempDir()
+		require.True(t, passwordlessNoticeShown(t, root))
+		record := filepath.Join(root, passwordlessNoticeRecord)
+		before, err := os.ReadFile(record)
+		require.NoError(t, err)
+		noticeKeyUnavailable(t)
+		assert.True(t, passwordlessNoticeShown(t, root), "with no key to check it, the record does not count")
+		after, err := os.ReadFile(record)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	})
 }

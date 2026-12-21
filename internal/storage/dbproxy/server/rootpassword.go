@@ -503,8 +503,12 @@ func passwordlessNoticeRecorded(rootDir string) bool {
 }
 
 // recordPasswordlessNotice replaces rootDir's record with one bound to it.
-// Without the binding key it writes nothing, and the notice is given again.
+// Without the binding key it writes nothing (a record already there stays as
+// it is), and the notice is given again.
 func recordPasswordlessNotice(rootDir string) {
+	if _, err := managedroot.BindingMAC(managedroot.PurposePasswordlessNotice, rootDir, nil); err != nil {
+		return
+	}
 	_ = managedroot.WritePrivateFileFunc(filepath.Join(rootDir, passwordlessNoticeRecord), func(file os.FileInfo) []byte {
 		mac, err := managedroot.BindingMAC(managedroot.PurposePasswordlessNotice, rootDir, file)
 		if err != nil {

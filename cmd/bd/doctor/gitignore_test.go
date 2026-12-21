@@ -3643,6 +3643,9 @@ func TestGitignoreTemplate_IgnoresRootPassword(t *testing.T) {
 		".beads/.bd_root_passwordless_noticed", ".beads/server/.bd_root_passwordless_noticed",
 		".beads/server/.bd_shared_root_noticed", ".beads/dolt/.bd_root_rebind_noticed",
 		".beads/server/..bd_root_passwordless_noticed.tmp-123",
+		// Not also matched by *root_password*, so the pattern's own
+		// leading and trailing * are what ignore them.
+		".beads/server/..bd_shared_root_noticed.tmp-123", ".beads/..bd_root_rebind_noticed.tmp-9",
 	} {
 		cmd := gitCommand("check-ignore", "-q", rel)
 		cmd.Dir = repo
