@@ -73,9 +73,11 @@ the installing Go, so use Go 1.27.5 or newer there (see [1.4.1-rc.1]).
   root is the shared server's data directory keep a passwordless root in
   this release.
 - **A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
-  `BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` or
-  `BEADS_DOLT_SECURE_FILE_PRIV`.** bd ignores them there with a warning; set
-  them in your shell. A relative `BEADS_SHARED_SERVER_DIR` is ignored too.
+  `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`, nor the new
+  `BEADS_DOLT_SECURE_FILE_PRIV`** (`keep` there makes a proxied server keep
+  its config's own `secure_file_priv`). bd ignores them there with a
+  warning; set them in your shell. A relative `BEADS_SHARED_SERVER_DIR` is
+  ignored too.
 - **Settings in `.beads/http_target.json` can no longer weaken the http
   backend's transport security.** Its `allow_plaintext` is ignored, and
   `bd connect --allow-plaintext` covers connect's own handshake only: later
@@ -172,19 +174,23 @@ http backend no longer hold against a 1.4.1 `bd serve`: there
 
 ### Validation before promotion
 
-rc.3's release binaries passed upgrade drills from 1.3.3 through
-1.4.1-rc.2 on embedded, server, shared-server and proxied-server
-workspaces: existing proxied workspaces stayed passwordless with
-their privileges file unchanged, `bd dolt secure-root`, its re-run and the
-way back worked, new workspaces were secured and an rc.2-secured workspace
-stayed secured. gascity's RC Gate with bd 1.4.1-rc.3 on gc v1.5.3, `main`
-and `release/v1.6.0`
+rc.3's release binaries passed upgrade drills from 1.3.4, 1.4.0,
+1.4.1-rc.1 and 1.4.1-rc.2 on embedded, server, shared-server and
+proxied-server workspaces (and from 1.3.3 on embedded): existing proxied
+workspaces stayed passwordless with their privileges file unchanged,
+`bd dolt secure-root`, its re-run and the way back worked, new workspaces
+were secured and an rc.2-secured workspace stayed secured. gascity's RC
+Gate with bd 1.4.1-rc.3 on gc v1.5.3, `main` and `release/v1.6.0`
 ([run 50615798555](https://github.com/gastownhall/gascity/actions/runs/50615798555),
 [run 50615800942](https://github.com/gastownhall/gascity/actions/runs/50615800942),
 [run 50615803298](https://github.com/gastownhall/gascity/actions/runs/50615803298))
-had no new failures against its baseline runs, and gc main's proxied-native
-nightly lane passed on rc.3
-([run 50615805770](https://github.com/gastownhall/gascity/actions/runs/50615805770)).
+had no new failures against the rc.2 round's runs and controls: its red
+rows are the documented help-tree inventory change, the test branches' own
+version pins, and rows that were red before. The proxied-native lane of
+gc main's nightly passed on rc.3
+([run 50615805770](https://github.com/gastownhall/gascity/actions/runs/50615805770);
+that run's summary is red only because the test branch disabled the other
+nightly jobs).
 
 ## [1.4.1-rc.3] - 2026-12-20
 
