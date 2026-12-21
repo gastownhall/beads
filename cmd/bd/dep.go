@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -1086,6 +1088,41 @@ func warnDroppedDepEdges(ctx context.Context, reader issueops.EdgeReader, anchor
 	fmt.Fprintf(os.Stderr, "For raw edge records, run: bd dep list %s %s%s\n", arg, arg, note)
 }
 
+// depListBatchRefusal reports whether a failure in a multi-id `bd dep list` is
+// about the request rather than the one argument being resolved, so every
+// remaining argument would fail the same way:
+//
+//   - the command's context was cancelled or ran out (an interrupt, a deadline);
+//   - the server could not be reached or stopped answering (*wire.ConnectError);
+//   - the credential could not be obtained (*wire.CredentialError: a token
+//     command that failed);
+//   - the server refused the request: 401 (after the client's one refresh and
+//     retry), 403, 407, 429 or a 5xx.
+//
+// Skipping such a failure would repeat it once per remaining argument
+// (thousands, for a large batch, adding load to a server that is already
+// refusing, or a timeout each against one that is not answering) and then
+// print the arguments that got through as if they were the whole listing.
+func depListBatchRefusal(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var unreachable *wire.ConnectError
+	var credential *wire.CredentialError
+	if errors.As(err, &unreachable) || errors.As(err, &credential) {
+		return true
+	}
+	var problem *wire.ProblemError
+	if !errors.As(err, &problem) {
+		return false
+	}
+	switch problem.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusProxyAuthRequired, http.StatusTooManyRequests:
+		return true
+	}
+	return problem.Status >= http.StatusInternalServerError
+}
+
 var depListCmd = &cobra.Command{
 	Use:   "list [issue-id...]",
 	Short: "List dependencies or dependents of one or more issues",
@@ -1128,11 +1165,22 @@ Examples:
 		}
 
 		var resolved []depListAnchor
+		// Close every routed handle however the command ends, including a
+		// batch that stops part-way at a failure of the request.
+		defer func() {
+			for _, r := range resolved {
+				if r.result != nil {
+					r.result.Close()
+				}
+			}
+		}()
 		batchMode := len(args) > 1
 		for _, arg := range args {
 			routedResult, err := resolveAndGetIssueWithRouting(ctx, store, arg)
 			if err != nil {
-				if batchMode {
+				// A failure about the request rather than the argument ends
+				// the batch: every remaining argument would fail the same way.
+				if batchMode && !depListBatchRefusal(err) {
 					fmt.Fprintf(os.Stderr, "warning: resolving %s: %s (skipped)\n", arg, remedy.PrintedMessage(err))
 					continue
 				}
@@ -1162,13 +1210,6 @@ Examples:
 			fmt.Fprintln(os.Stderr, "no resolvable issues in batch")
 			return nil
 		}
-		defer func() {
-			for _, r := range resolved {
-				if r.result != nil {
-					r.result.Close()
-				}
-			}
-		}()
 
 		// The multi-id edge listing is on the EdgeReader role, not Relations:
 		// Relations is anchored on ONE issue, answers with the issues on the far
