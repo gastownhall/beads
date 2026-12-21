@@ -1741,8 +1741,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Agent instructions on a `bd connect` workspace describe the server, not a
-  local Dolt database.** The managed Beads section that `bd setup claude`
+- **From 1.4.1: agent instructions on a `bd connect` workspace describe the
+  server, not a local Dolt database.** The managed Beads section that `bd setup claude`
   (and the other `bd setup` targets, including a project Codex section)
   writes said "issues live in a local Dolt DB" and taught `bd dolt push`,
   neither of which holds on a workspace connected to a Beads server. In a
@@ -1753,9 +1753,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd prime`'s `bd unclaim` line now reads "Release your own claim (agent
   crashed); don't release another agent's work unless asked". `bd prime`
   lists neither `bd history` nor `bd close --claim-next`, so it needed no
-  http-specific filtering (gastownhall/gascity#10101).
+  http-specific filtering (gastownhall/gascity#10101). (#8869; released in
+  1.4.1 as #8870)
 
-- **`bd connect` ignores the workspace gate file in the project root.** Every
+- **From 1.4.1: `bd connect` ignores the workspace gate file in the project
+  root.** Every
   command on a workspace takes the gate at `<project>/.beads.gate.lock`, beside
   `.beads` rather than inside it, so a rename of `.beads` cannot split the
   lock, and `.beads/.gitignore` cannot reach it. `bd init` already adds
@@ -1767,9 +1769,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure to write them is a warning, not a failed connect. The lock keeps its path, so bd versions that
   share a workspace still fence each other. An existing connected workspace
   gets the pattern from the next `bd connect` to the same server, or by
-  adding `*.gate.lock*` to the project `.gitignore` by hand.
+  adding `*.gate.lock*` to the project `.gitignore` by hand. (#8868; released
+  in 1.4.1 as #8872)
 
-- **`bd connect` records the project's issue prefix in `.beads/config.yaml`.**
+- **From 1.4.1: `bd connect` records the project's issue prefix in
+  `.beads/config.yaml`.**
   Connect reads the project's `issue_prefix` from the server and writes it as
   `issue-prefix` when the workspace has none, so a tool that reads a
   workspace's prefix from that file (Gas City's `gc rig add --adopt`) finds the
@@ -1786,7 +1790,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (gastownhall/gascity#10101, item bd3). Upgrade every bd that shares a
   connected workspace together: an older bd reading the `config.yaml` this
   writes still sends its `issue-prefix` with `bd create --id` (and so refuses
-  every unforced explicit id) and still runs `bd repo` there.
+  every unforced explicit id) and still runs `bd repo` there. (#8871;
+  released in 1.4.1 as #8873)
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
