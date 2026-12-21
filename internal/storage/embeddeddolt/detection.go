@@ -13,6 +13,17 @@ func HasRepository(beadsDir string) bool {
 	return configfile.HasEmbeddedDoltRepository(beadsDir)
 }
 
+// ProbeRepository reports whether beadsDir holds an embedded Dolt repository
+// this adapter opens, for an open that must not create one. Where
+// HasRepository follows no symbolic link, it follows the ones the engine
+// follows (embeddeddolt itself, and a database's .dolt marker), and it
+// returns an error when it could not read what it needed, so an unreadable
+// store is not taken for a missing one. It is
+// configfile.ProbeEmbeddedDoltRepository.
+func ProbeRepository(beadsDir string) (bool, error) {
+	return configfile.ProbeEmbeddedDoltRepository(beadsDir)
+}
+
 // Databases names, sorted, the databases of beadsDir's embedded Dolt
 // repository: the non-symlink directories under embeddeddolt that pass
 // HasRepository's .dolt marker probe. It is empty when beadsDir holds none.

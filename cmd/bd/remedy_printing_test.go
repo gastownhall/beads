@@ -1044,7 +1044,7 @@ var remedyGuardedFuncs = map[string][]string{
 	},
 	// The open of a routed planning or target store (bd migrate-personal,
 	// bd create --repo, auto-routing).
-	"store_factory.go":          {"openDoltStoreFromConfig", "errNoRoutedEmbeddedDatabase"},
+	"store_factory.go":          {"openDoltStoreFromConfig", "refuseMissingEmbeddedDatabase", "errNoRoutedEmbeddedDatabase"},
 	"workspace_format_guard.go": {"handleWorkspaceGuardError"},
 }
 
