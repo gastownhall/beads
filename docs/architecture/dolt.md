@@ -520,8 +520,11 @@ A directory group-writable through your own primary group, with no other
 member, counts as yours (a umask of 002 with per-user groups); for any other
 group-writable directory bd says to run `chmod g-w` on it. bd creates
 `~/.beads` and its own directories 0700 whatever your umask, and removes group
-write from them when it finds it, with a one-time note. `HOME` must be an
-absolute path. bd does not
+write from them when it finds it, with a one-time note. With no usable home
+directory (`HOME` unset or relative, or a read-only home), bd keeps these
+directories under `bd-<uid>` in `$XDG_RUNTIME_DIR` (when it is a private
+directory of yours), else in an absolute `$TMPDIR`, else in `/tmp`; it must be
+a 0700 directory of your own. bd does not
 create `files` itself, and while it does not exist the server refuses those
 statements (`LOAD_FILE` returns `NULL`). The reason is who can reach the
 server: it runs as you with a passwordless `root` on a loopback port, and
@@ -532,7 +535,7 @@ statements. To use them yourself, create `files` and keep the files in it.
 A server an older bd started keeps running without the setting until it
 restarts. When bd connects to a server it manages that reports an empty
 `secure_file_priv`, it prints a warning once per command with the restart to
-run, and `bd doctor` reports it under SQL File Access.
+run, and `bd doctor --server` reports it under SQL File Access.
 
 The setting has limits, measured on Dolt 2.6.0:
 
@@ -567,7 +570,7 @@ that resolves (through symlinks) to `/`, to your home directory, a directory
 that holds it or anything inside it other than `~/.beads`, or to a place
 inside the workspace or any git work tree; it warns about one other users can
 write;
-`bd doctor` reports a wide value for a server-mode server too. A proxied
+`bd doctor --server` reports a wide value for a server-mode server too. A proxied
 server that is already running keeps the settings it started with until it
 restarts: `bd dolt stop` stops it, and the next `bd` command starts it again.
 
