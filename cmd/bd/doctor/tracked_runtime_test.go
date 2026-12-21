@@ -47,6 +47,13 @@ func TestShouldFlagTrackedFile_RuntimeArtifacts(t *testing.T) {
 		{"dolt/.root_password.123456", true}, // a leftover temp link to the password
 		{"server/.root_password.abc", true},
 		{"dolt/root_password.unbound-1700000000000000000", true}, // a moved-aside root_password
+		{".bd_root_passwordless_noticed", true},                  // a notice record in a proxied-server root at .beads
+		{"dolt/.bd_root_passwordless_noticed", true},             // ... in the default root
+		{"server/.bd_root_passwordless_noticed", true},           // ... in a root elsewhere under .beads
+		{"server/.bd_shared_root_noticed", true},
+		{"dolt/.bd_root_rebind_noticed", true},
+		{"server/..bd_root_passwordless_noticed.tmp-123", true}, // its temp file
+		{".bd_shared_root", false},                              // not a notice record
 		{"issues.jsonl", false},
 		{"config.json", false},
 		{"config.yaml", false},   // user config, tracked on purpose
