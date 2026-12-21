@@ -112,6 +112,7 @@ Install with `uv tool install git+https://github.com/jklenk/thread`. Built by [@
 ## Coordination Servers
 
 - **[BeadHub](https://github.com/beadhub/beadhub)** - Open-source coordination server for AI agent teams running beads. The `bdh` CLI is a transparent wrapper over `bd` that adds work claiming, file reservation, presence awareness, and inter-agent messaging (async mail and sync chat). Includes a web dashboard. Free hosted at beadhub.ai for open-source projects. Built by [@juanre](https://github.com/juanre). (Python/TypeScript)
+- **[bd-lite](https://github.com/ambervdberg/bd-lite)** - A lite variant of beads that runs on a small local server with SQLite instead of Dolt. `bd list` and `bd ready` run two to three times as fast as native beads, but it leaves out features like messages between agents, molecules, formulas, gates, Dolt sync and the GitHub, Jira and Linear syncs. Extras are a built-in web board and attachments on a bead: images, PDFs and Markdown files. You can switch a repo to bd-lite and back with one command. Install with `uv tool install bd-lite`. Built by [@ambervdberg](https://github.com/ambervdberg). (Python)
 
 ## Historical / Stale
 
