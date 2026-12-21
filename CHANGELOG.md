@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-21
+
+A patch release on [1.4.1] with three fixes to the HTTP transport. Only
+`bd connect` workspaces (the HTTP backend) are affected; embedded,
+server-mode, shared-server and proxied-server workspaces behave as in 1.4.1.
+
+1.4.2 adds no schema migration: the schema stays at v74 and the ignored
+schema at v31, so upgrading from 1.4.1 is a binary swap. Coming from 1.4.0
+or older, the [1.4.1] notes apply unchanged.
+
+### User-visible changes
+
+- **A multi-id `bd dep list` over `bd connect` exits 1 at a request-level
+  failure.** When a request fails for a reason that is not about the id
+  being listed (a refused credential, a 429 or 5xx after any retry, an
+  unreachable server, a failed token command), the command stops,
+  exits 1 and, with `--json`, prints an `{"error": …}` object instead of the
+  dependency array. 1.4.1 skipped the id and went on, so it printed a
+  silently incomplete list with exit 0. Scripts that run a batch
+  `bd dep list` should check its exit code. An id that does not resolve is
+  still skipped with a warning.
+- **Read retry budgets.** A read the server turns away with a 429 is now
+  retried, within a 10 s budget. The 503 retry budget is now 10 s as well,
+  down from up to 2×30 s: a `Retry-After` that would carry the waits past
+  10 s is not waited out, and the command fails at once with the server's
+  answer. Writes are still never resent.
+
+### Gas City
+
+- Gas City already reads most refused batched `bd dep list` runs as errors,
+  but a refusal whose message contains "not found" (for example a token
+  command that is not installed) is read as "no edges". The Gas City release
+  that treats every refused batched dep list as an error is planned for
+  gc 1.6.
+- 1.4.2 changes no command, flag or help text, so gc main and its
+  `release/v1.6.0` branch, which compare bd's help tree exactly, keep
+  matching a bd inventory generated from 1.4.1.
+
+### Release channels
+
+As for 1.4.1: npm (`@beads/bd`), PyPI (`beads-mcp`, the MCP server) and the
+`install.sh` and `install.ps1` scripts serve 1.4.2 once the release workflow
+publishes it. Homebrew's `beads` formula is not published by the release
+workflow; it follows once homebrew-core updates it. Release binaries are
+still built with Go 1.27.5.
+
 ### Fixed
 
 - **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
@@ -62,6 +108,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it never decides whether a retry happens. A `Retry-After` too large for a
   duration is clamped like any other value past the 30s bound instead of
   wrapping to a short or negative wait.
+
+### Documentation
+
+- `docs/recovery/upgrade.md` no longer says that 1.4.1 sets a root password
+  on every proxied-server workspace; it names the workspaces an older bd
+  cannot open (one 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one
+  secured with `bd dolt secure-root`).
 
 ## [1.4.1] - 2026-12-21
 

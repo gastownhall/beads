@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-This README is from the 1.4 release line. The [documentation](https://beads.gascity.com/) and the generated CLI reference cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0); the [CHANGELOG](CHANGELOG.md) lists what Beads 1.4.1 changes.
+This README is from the 1.4 release line. The [documentation](https://beads.gascity.com/) and the generated CLI reference cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0); the [CHANGELOG](CHANGELOG.md) lists what Beads 1.4.1 and 1.4.2 change.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
