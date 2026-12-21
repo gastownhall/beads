@@ -42,6 +42,10 @@ func TestParsePriority(t *testing.T) {
 		{"abc", -1}, // Not a number
 		{"P", -1},   // Just the prefix
 		{"PP1", -1}, // Double prefix
+		{"0.9", -1},
+		{"1.5", -1},
+		{"3x", -1},
+		{"P2abc", -1},
 	}
 
 	for _, tt := range tests {
