@@ -305,6 +305,11 @@ A cached context can be up to one window old, so it is never the last word:
   A server that has the capability reads that as absent, and one without it
   refuses the unknown member, so a template is never edited. An update
   decided from a live context sends the same request as before.
+- A cached copy that lacks `issues.update.allowTemplate` or
+  `issues.sweep.liveDependents` is checked against the server before
+  `bd label` or `bd set-state` drops its template stand-down, or an
+  unprotected sweep drops `protect_live_dependents: false`: a server that
+  gained either would read the shortened request differently.
 - An answer that says the server changed (an unsupported wire revision, a
   project mismatch, an unknown parameter, a 404 from the front door) drops
   the entry. A context read across a credential refresh is not stored.
@@ -314,20 +319,23 @@ Two things remain within one window:
 - A server that dropped a capability can be sent a request naming the member
   or route it gates. It refuses it, so the command fails visibly and the
   entry is dropped; the next command reads the server.
-- A server that gained `issues.update.closedBySession` or
-  `issues.update.labelPrefixes` can still be sent the older encoding: `bd
-  update -s closed` omits the session with its stderr notice, and the
-  state-label swap of `bd set-state` names the exact labels it read rather
-  than the prefix, so a label added between that read and the write
-  survives. Both are what every older server gets, not a wrong write.
+- A server that gained a capability whose absence only picks an older
+  route or encoding can still be sent the older one: batch get, batch
+  close, claim-next and a plain claim take their composed routes, a sorted
+  `bd list` sorts on the client, `bd update -s closed` omits the session
+  with its stderr notice, and the state-label swap of `bd set-state` names
+  the exact labels it read rather than the prefix, so a label added between
+  that read and the write survives. All are what every older server gets,
+  not a wrong write.
 
 A command that reads the server live, such as a claim or close checking the
 external-dependency policy, refreshes the entry. The policy cache
 (`BEADS_HTTP_POLICY_CACHE_TTL`) is refreshed only from a live read, so the
 two windows never add up.
 
-Entries nobody refreshed for a day, and the oldest beyond 256, are pruned at
-most once an hour.
+Entries nobody refreshed for a day (and day-old temp files an interrupted
+write left behind), and the oldest beyond 256, are pruned at most once an
+hour.
 
 ### Queries and repairs
 

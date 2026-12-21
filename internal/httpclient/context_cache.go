@@ -38,9 +38,9 @@ const ContextCacheTTLEnv = "BEADS_HTTP_CONTEXT_CACHE_TTL"
 // (wire.UpdateFlags.AllowTemplateExplicit). What this bounds is what remains:
 // how long a server that DROPPED a capability can be sent a request naming a
 // member or route it gates — which it refuses, failing that command visibly
-// and dropping the entry — and how long the two route choices
-// wire.ContextCache documents (closedBySession, labelPrefixes) can take the
-// older encoding for a server that has since gained the capability. Thirty
+// and dropping the entry — and how long a route or encoding choice whose
+// absence only selects the older, still-working leg (wire.ContextCache lists
+// them) can take that leg for a server that has since gained the capability. Thirty
 // seconds keeps that window to a rollout's own length while collapsing a busy
 // city's one-read-per-process into about one read per half minute per caller.
 const DefaultContextCacheTTL = 30 * time.Second
@@ -243,7 +243,9 @@ func (c *diskContextCache) maybePrune() {
 }
 
 // prune removes entries nobody has refreshed for contextCacheMaxAge, then the
-// oldest of what remains beyond contextCacheMaxEntries.
+// oldest of what remains beyond contextCacheMaxEntries. A temp file a store
+// left behind (atomicfile's ".~" prefix; the store died before its rename)
+// is removed at the same age and never counts toward the cap.
 func (c *diskContextCache) prune() {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -256,7 +258,8 @@ func (c *diskContextCache) prune() {
 	var kept []aged
 	cutoff := c.now().Add(-contextCacheMaxAge)
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+		leftover := strings.HasPrefix(entry.Name(), ".~")
+		if !entry.Type().IsRegular() || (!leftover && !strings.HasSuffix(entry.Name(), ".json")) {
 			continue
 		}
 		info, err := entry.Info()
@@ -265,6 +268,9 @@ func (c *diskContextCache) prune() {
 		}
 		if info.ModTime().Before(cutoff) {
 			_ = os.Remove(filepath.Join(c.dir, entry.Name()))
+			continue
+		}
+		if leftover {
 			continue
 		}
 		kept = append(kept, aged{entry.Name(), info.ModTime()})
@@ -332,11 +338,17 @@ type handshakeMemo interface {
 // sends `allow_template: false` explicitly
 // (wire.UpdateFlags.AllowTemplateExplicit): a server with the guard reads
 // that as absent, and one without it refuses the member as unknown, which
-// fails the update visibly and drops the cached entry.
+// fails the update visibly and drops the cached entry. A borrowed "absent"
+// answers a plain update (the client then runs the guard itself on a
+// pre-read, as a guarding server would), but not a stand-down
+// (AllowTemplate): stripping it is confirmed live first (toRefuse), since a
+// server that gained the token would refuse the stripped edit.
 //
-// Every other capability is either a refusal when absent, which is confirmed
-// live before it refuses (toRefuse), or a route or encoding choice whose
-// stale "present" the server refuses visibly (toChooseRoute).
+// Every other capability is either a refusal when absent, or a member left
+// off the wire when absent that a newer server would read differently
+// (issues.sweep.liveDependents), each confirmed live first (toRefuse), or a
+// route or encoding choice whose stale "present" the server refuses visibly
+// and whose stale "absent" takes a leg every server serves (toChooseRoute).
 var silentCapabilities = map[string]bool{
 	wire.CapDeleteContainmentCascade:    true,
 	wire.CapSweepRetainedTypes:          true,
@@ -356,9 +368,12 @@ const (
 	toChooseRoute capabilityUse = iota
 	// toRefuse precedes anything that refuses, or keeps a client-side refusal,
 	// when the capability is absent — including a refusal a caller outside
-	// this package makes from a prober's false. A borrowed "absent" is re-read
-	// live first: a server may have gained it since another process read the
-	// copy.
+	// this package makes from a prober's false — and anything that, on
+	// "absent", changes the request in a way a server that has the capability
+	// reads differently from what the caller meant (a stripped template
+	// stand-down, an omitted protect_live_dependents). A borrowed "absent" is
+	// re-read live first: a server may have gained it since another process
+	// read the copy.
 	toRefuse
 )
 

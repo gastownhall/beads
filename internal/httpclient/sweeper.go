@@ -171,11 +171,10 @@ func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.Sweep
 			return false, err
 		}
 	}
-	use := toChooseRoute
-	if req.ProtectLiveDependents {
-		use = toRefuse
-	}
-	if liveDependentsServed, err = s.store.servesCapability(ctx, wire.CapSweepLiveDependents, use); err != nil {
+	// toRefuse whatever the caller asked: an absent token either refuses (a
+	// protected sweep) or leaves the member off the wire, which a server that
+	// has since gained the token reads as protect-on (an unprotected sweep).
+	if liveDependentsServed, err = s.store.servesCapability(ctx, wire.CapSweepLiveDependents, toRefuse); err != nil {
 		return false, err
 	}
 	if req.ProtectLiveDependents && !liveDependentsServed {

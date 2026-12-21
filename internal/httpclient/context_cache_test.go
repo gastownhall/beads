@@ -27,6 +27,21 @@ func testContextCache(t *testing.T, dir, projectID string, now time.Time) *diskC
 	}
 }
 
+// userCacheEnv are the variables os.UserCacheDir reads: XDG_CACHE_HOME on
+// Linux and the BSDs, HOME on darwin ($HOME/Library/Caches) and LocalAppData
+// on Windows. Pointing all three at one directory keeps a test off the real
+// user cache on every platform.
+var userCacheEnv = []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"}
+
+// isolateUserCache points the user cache directory at a fresh temp dir for t.
+func isolateUserCache(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range userCacheEnv {
+		t.Setenv(name, dir)
+	}
+}
+
 func TestContextCacheRoundTripsUntilItAgesOut(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "http-context")
 	now := time.Now()
@@ -133,7 +148,7 @@ func TestContextCachePrunesEntriesNobodyRefreshed(t *testing.T) {
 }
 
 func TestNewContextCacheNeedsAProjectPinAndATTL(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	url := mustParseURL(t, "https://example.com")
 	if newContextCache(Target{BaseURL: url}) != nil {
 		t.Error("a workspace with no project pin got a context cache")
@@ -151,7 +166,12 @@ func TestNewContextCacheNeedsAProjectPinAndATTL(t *testing.T) {
 		}
 	}
 	t.Setenv(ContextCacheTTLEnv, "")
-	if c := newContextCache(Target{BaseURL: url, ExpectProjectID: "prj_a"}); c == nil || !strings.HasPrefix(c.dir, os.Getenv("XDG_CACHE_HOME")) {
+	// os.UserCacheDir, not XDG_CACHE_HOME: darwin and Windows ignore that.
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
+	if c := newContextCache(Target{BaseURL: url, ExpectProjectID: "prj_a"}); c == nil || c.dir != filepath.Join(base, "beads", "http-context") {
 		t.Errorf("context cache = %+v, want one under the user cache dir", c)
 	}
 }
@@ -239,7 +259,7 @@ func storeWithContextCache(t *testing.T, srv *httptest.Server, target Target) *S
 }
 
 func TestStoresInLaterProcessesShareOneContextRead(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	cs, srv := newCountingContextServer(t, `{"api_version":"v0","project_id":"prj_a","capabilities":["issues.list"]}`)
 	target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}
@@ -273,7 +293,7 @@ func TestStoresInLaterProcessesShareOneContextRead(t *testing.T) {
 }
 
 func TestAStoreRefusalFromACachedContextDropsIt(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	cs, srv := newCountingContextServer(t, `{"api_version":"v0","project_id":"prj_a","capabilities":["issues.list"]}`)
 	target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}

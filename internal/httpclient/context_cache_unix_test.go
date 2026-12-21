@@ -48,6 +48,36 @@ func TestContextCacheLoadDoesNotBlockOnAFIFO(t *testing.T) {
 	}
 }
 
+// With a writer attached, a FIFO's read would park rather than see EOF, so
+// O_NONBLOCK alone does not keep Load from hanging; Load must refuse the
+// entry for not being a regular file before it reads.
+func TestContextCacheLoadRefusesAFIFOWithAWriter(t *testing.T) {
+	c, path := storedContextCache(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// O_RDWR opens a FIFO without blocking and holds a writer on it.
+	writer, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() { _, ok := c.Load("bearer:one"); done <- ok }()
+	select {
+	case ok := <-done:
+		_ = writer.Close()
+		if ok {
+			t.Error("a FIFO was served as an entry")
+		}
+	case <-time.After(2 * time.Second):
+		_ = writer.Close() // the last writer gone, the parked read sees EOF
+		t.Fatal("Load blocked reading a FIFO with a writer attached")
+	}
+}
+
 func TestContextCacheLoadRefusesAnythingButAPrivateRegularFile(t *testing.T) {
 	t.Run("a symlink", func(t *testing.T) {
 		c, path := storedContextCache(t)

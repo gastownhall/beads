@@ -27,7 +27,8 @@ func (s *Store) IsBlockedBatch(ctx context.Context, ids []string) (map[string]bo
 // handshake: whether this server answers listBlockingAnnotations'
 // `is_blocked_column` (dependencies.blocking.isBlockedColumn).
 func (s *Store) ServesBlockedColumn(ctx context.Context) (bool, error) {
-	return s.servesCapability(ctx, wire.CapBlockingIsBlockedColumn, toChooseRoute)
+	// toRefuse: bd blocked --flags --raw refuses on a false (rawFlagsNeedTheColumn).
+	return s.servesCapability(ctx, wire.CapBlockingIsBlockedColumn, toRefuse)
 }
 
 var _ storage.BlockedColumnProber = (*Store)(nil)

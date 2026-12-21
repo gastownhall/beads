@@ -75,15 +75,16 @@ var (
 func TestMain(m *testing.M) {
 	// Stores opened through NewFromConfig attach the on-disk context and
 	// policy caches under the user cache directory. Point it at a throwaway
-	// directory so no test reads or writes the real one (os.UserCacheDir
-	// honors XDG_CACHE_HOME on Linux and the BSDs; a test that needs its own
-	// sets it again with t.Setenv).
+	// directory so no test reads or writes the real one, on every platform
+	// (userCacheEnv; a test that needs its own calls isolateUserCache).
 	cacheHome, err := os.MkdirTemp("", "httpclient-test-cache-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL: test cache dir: "+err.Error())
 		os.Exit(1)
 	}
-	_ = os.Setenv("XDG_CACHE_HOME", cacheHome)
+	for _, name := range userCacheEnv {
+		_ = os.Setenv(name, cacheHome)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(cacheHome)
 	if report := compositionWitness.report(); report != "" {

@@ -27,7 +27,10 @@ import (
 //   - A capability the cached body does not advertise is not refused from it.
 //     Preflight and ApplyBatch's batch limit ask the server again first
 //     (LiveHandshake), and so does every store-side refusal, so a server that
-//     gained a capability since is never refused for lacking it.
+//     gained a capability since is never refused for lacking it. So does a
+//     store about to leave off a member that a server with the capability
+//     would read differently (a template stand-down, an unprotected sweep's
+//     explicit protect_live_dependents: false).
 //   - A capability whose absence an older server does not refuse — one that
 //     changes what an accepted request does rather than whether it is accepted
 //     — is never acted on from a cached body either. The store re-reads the
@@ -48,14 +51,16 @@ import (
 //     server refuses it (unknown_parameter, or a 404 on a route the store
 //     then confirms live and reports as the missing capability); the command
 //     fails visibly and the entry is dropped.
-//   - Two capabilities whose absence only selects an older, still-working
-//     encoding are answered from the cached body: `bd update --status closed`
-//     then omits the closing session (and says so on stderr), and `bd
-//     set-state` names the exact labels it read rather than the dimension
-//     prefix (the pre-prefix shape, with its concurrent-writer race). Against
-//     a server that gained the capability since, the result is the one an
-//     older server would give: never a refusal, and never a request the
-//     server reads differently from what the client meant.
+//   - A capability whose absence only selects an older, still-working route
+//     or encoding is answered from the cached body: batch get, batch close,
+//     claim-next and a claim-only update take their composed fallbacks, a
+//     sorted list sorts client-side, `bd update --status closed` omits the
+//     closing session (and says so on stderr), and `bd set-state` names the
+//     exact labels it read rather than the dimension prefix (the pre-prefix
+//     shape, with its concurrent-writer race). Against a server that gained
+//     the capability since, the result is the one an older server would
+//     give: never a refusal, and never a request the server reads
+//     differently from what the client meant.
 type ContextCache interface {
 	// Load returns the cached body for identity while it is fresh.
 	Load(identity string) (apigen.ContextResponse, bool)

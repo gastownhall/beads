@@ -23,7 +23,7 @@ import (
 // store really borrowed the seed.
 func borrowingStore(t *testing.T, cached []string, live ...string) (*Store, *countingContextServer) {
 	t.Helper()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	cs, srv := newCountingContextServer(t, contextJSON("prj_a", live...))
 	target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}
@@ -204,7 +204,7 @@ func TestA404OnABorrowedRouteIsConfirmedLive(t *testing.T) {
 // The identity a handshake resolved is the one its entry is dropped under,
 // even after the provider has rotated to another token.
 func TestInvalidationUsesTheIdentityTheHandshakeRecorded(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	cs, srv := newCountingContextServer(t, contextJSON("prj_a", "issues.list"))
 	u := mustParseURL(t, srv.URL)
@@ -304,7 +304,7 @@ func TestTheContextCacheTTLIsCappedAndJittered(t *testing.T) {
 	if got := jitterContextCacheTTL(MaxContextCacheTTL, 0.9999); got != MaxContextCacheTTL {
 		t.Errorf("jitter at the cap = %v, want held to %v", got, MaxContextCacheTTL)
 	}
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	c := newContextCache(Target{BaseURL: mustParseURL(t, "https://example.com"), ExpectProjectID: "prj_a"})
 	if c == nil || c.ttl < 25500*time.Millisecond || c.ttl > 34500*time.Millisecond {

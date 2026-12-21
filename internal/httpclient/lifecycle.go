@@ -708,7 +708,14 @@ func setGatePatch(out map[string]any, patch issueops.IssuePatch) {
 // instead of applying it to a template; a request made on a live answer is
 // unchanged.
 func (l *httpLifecycle) applyTemplateGuardForServer(ctx context.Context, req issueops.UpdateRequest) (_ issueops.UpdateRequest, borrowed bool, _ error) {
-	served, borrowed, err := l.store.servesCapabilityFrom(ctx, wire.CapIssuesUpdateAllowTemplate, toChooseRoute)
+	// Stripping a stand-down on "absent" is not an encoding choice: a server
+	// that has since gained the token reads the stripped request as a guarded
+	// edit and refuses it. So that absence is confirmed live first.
+	use := toChooseRoute
+	if req.AllowTemplate {
+		use = toRefuse
+	}
+	served, borrowed, err := l.store.servesCapabilityFrom(ctx, wire.CapIssuesUpdateAllowTemplate, use)
 	if err != nil {
 		return req, false, err
 	}

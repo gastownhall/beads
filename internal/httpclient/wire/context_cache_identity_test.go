@@ -178,3 +178,58 @@ func TestAGateErrorOnALiveReReadDropsTheBorrowedSnapshot(t *testing.T) {
 		t.Error("the disk entry survived a gate error")
 	}
 }
+
+// A provider answering an empty identity with no error has no stable
+// identity, so nothing is loaded or stored for it.
+func TestAnEmptyCredentialIdentityIsNotCached(t *testing.T) {
+	cache := newMemContextCache()
+	cache.put(t, "", contextBody("v0", "proj-1", "issues.list"))
+	creds := &identifiedToken{staticToken: staticToken{tokens: []string{"t"}}, identity: ""}
+	c, rec := newTestClient(t, Options{ExpectProjectID: "proj-1"}, creds, serveContext(contextBody("v0", "proj-1", "issues.list")))
+	c.UseContextCache(cache)
+	snap, err := c.Handshake(ctx(t))
+	if err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	if snap.Cached() || cache.loads != 0 || cache.stores != 0 {
+		t.Errorf("cached=%v loads=%d stores=%d, want an empty identity kept off the cache", snap.Cached(), cache.loads, cache.stores)
+	}
+	if n := contextReads(rec); n != 1 {
+		t.Errorf("context reads = %d, want 1", n)
+	}
+}
+
+// unresolvableAfterFirst resolves its identity once, then cannot.
+type unresolvableAfterFirst struct {
+	staticToken
+	mu    sync.Mutex
+	calls int
+}
+
+func (u *unresolvableAfterFirst) CredentialIdentity(context.Context) (string, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.calls++
+	if u.calls == 1 {
+		return "id-1", nil
+	}
+	return "", errors.New("identity unavailable")
+}
+
+// An identity that cannot be resolved again after the read cannot be shown
+// to be the one the key was made under, so the body is not stored.
+func TestABodyIsNotStoredWhenTheIdentityCannotBeResolvedAfterTheRead(t *testing.T) {
+	cache := newMemContextCache()
+	creds := &unresolvableAfterFirst{staticToken: staticToken{tokens: []string{"t"}}}
+	c, _ := newTestClient(t, Options{ExpectProjectID: "proj-1"}, creds, serveContext(contextBody("v0", "proj-1", "issues.list")))
+	c.UseContextCache(cache)
+	if _, err := c.Handshake(ctx(t)); err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	if creds.calls < 2 {
+		t.Fatalf("identity asked %d times, want it re-checked after the read", creds.calls)
+	}
+	if cache.stores != 0 {
+		t.Errorf("stores = %d, want none under an identity unconfirmed after the read", cache.stores)
+	}
+}

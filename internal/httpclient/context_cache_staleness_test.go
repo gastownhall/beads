@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +25,11 @@ import (
 
 // templateServer is a bd serve stand-in for one template row, bd-1: it
 // answers the context, a GET of the row, and a PATCH. knowsAllowTemplate
-// says whether its updateIssue knows `allow_template` (a server without
-// issues.update.allowTemplate refuses the member as unknown, as v1.3.x did);
-// one that knows it but is asked for no stand-down refuses the edit.
+// says whether its updateIssue knows `allow_template`: a server without
+// issues.update.allowTemplate refuses the member as unknown and has no
+// template guard (as v1.3.x did); one that knows it guards the template and
+// refuses an edit not sent with `allow_template: true` (409
+// template_read_only), as bd serve does.
 type templateServer struct {
 	mu                 sync.Mutex
 	context            string
@@ -63,9 +66,13 @@ func newTemplateServer(t *testing.T, liveContext string, knowsAllowTemplate bool
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &members)
 			ts.patches = append(ts.patches, members)
-			_, sent := members["allow_template"]
-			if sent && !ts.knowsAllowTemplate {
+			allow, sent := members["allow_template"]
+			switch {
+			case sent && !ts.knowsAllowTemplate:
 				problem(http.StatusBadRequest, `{"status":400,"code":"invalid_argument","reason":"unknown_parameter","param":"allow_template"}`)
+				return
+			case ts.knowsAllowTemplate && string(allow) != "true":
+				problem(http.StatusConflict, `{"status":409,"code":"template_read_only","detail":"this issue is a template, and templates are read-only; pour it to create work"}`)
 				return
 			}
 			_, _ = io.WriteString(w, `{"changed":true,"revision":"3","issue":{"id":"bd-1","title":"edited","status":"open","is_template":true}}`)
@@ -82,7 +89,13 @@ func newTemplateServer(t *testing.T, liveContext string, knowsAllowTemplate bool
 // cache knob.
 func updateTemplate(t *testing.T, srv *httptest.Server, ttl string, cached []string) (error, Target) {
 	t.Helper()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	return updateTemplateWith(t, srv, ttl, cached, issueops.UpdateRequest{Actor: "writer", IssueID: "bd-1", Patch: issueops.IssuePatch{Title: set("edited")}})
+}
+
+// updateTemplateWith is updateTemplate for req, in a fresh user cache dir.
+func updateTemplateWith(t *testing.T, srv *httptest.Server, ttl string, cached []string, req issueops.UpdateRequest) (error, Target) {
+	t.Helper()
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, ttl)
 	target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}
 	if cached != nil {
@@ -99,7 +112,7 @@ func updateTemplate(t *testing.T, srv *httptest.Server, ttl string, cached []str
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = lc.Update(t.Context(), issueops.UpdateRequest{Actor: "writer", IssueID: "bd-1", Patch: issueops.IssuePatch{Title: set("edited")}})
+	_, err = lc.Update(t.Context(), req)
 	return err, target
 }
 
@@ -128,10 +141,10 @@ func TestABorrowedAllowTemplateSendsTheMemberAnOlderServerRefuses(t *testing.T) 
 			t.Error("the stale entry survived the unknown_parameter answer")
 		}
 	})
-	t.Run("server that has the token reads false as absent", func(t *testing.T) {
+	t.Run("server that has the token guards the explicit false", func(t *testing.T) {
 		ts, srv := newTemplateServer(t, contextJSON("prj_a", withToken...), true)
-		if err, _ := updateTemplate(t, srv, "", withToken); err != nil {
-			t.Fatalf("Update: %v", err)
+		if err, _ := updateTemplate(t, srv, "", withToken); !errors.Is(err, issueops.ErrTemplateReadOnly) {
+			t.Fatalf("err = %v, want the server's template refusal", err)
 		}
 		if len(ts.patches) != 1 || string(ts.patches[0]["allow_template"]) != "false" || ts.reads != 0 {
 			t.Errorf("patches=%v reads=%d, want allow_template:false and no context read", ts.patches, ts.reads)
@@ -139,8 +152,8 @@ func TestABorrowedAllowTemplateSendsTheMemberAnOlderServerRefuses(t *testing.T) 
 	})
 	t.Run("a live answer leaves the request unchanged", func(t *testing.T) {
 		ts, srv := newTemplateServer(t, contextJSON("prj_a", withToken...), true)
-		if err, _ := updateTemplate(t, srv, "off", nil); err != nil {
-			t.Fatalf("Update: %v", err)
+		if err, _ := updateTemplate(t, srv, "off", nil); !errors.Is(err, issueops.ErrTemplateReadOnly) {
+			t.Fatalf("err = %v, want the server's template refusal", err)
 		}
 		if len(ts.patches) != 1 || ts.reads != 1 {
 			t.Fatalf("patches=%d reads=%d, want one PATCH after one live read", len(ts.patches), ts.reads)
@@ -159,6 +172,112 @@ func TestABorrowedAllowTemplateSendsTheMemberAnOlderServerRefuses(t *testing.T) 
 			t.Errorf("reads=%d pre-reads=%d patches=%d, want 1, 1, 0", ts.reads, ts.gets, len(ts.patches))
 		}
 	})
+}
+
+// A stand-down (`bd label`, `bd set-state`: AllowTemplate) is stripped only
+// against a server without issues.update.allowTemplate, so a borrowed
+// "absent" is confirmed live first: a server that gained the token since
+// guards the template and would refuse the stripped edit in every process
+// until the entry aged out.
+func TestABorrowedAllowTemplateAbsenceIsConfirmedBeforeAStandDownIsStripped(t *testing.T) {
+	base := []string{"issues.list", "issues.get", "issues.update"}
+	withToken := append(append([]string{}, base...), wire.CapIssuesUpdateAllowTemplate)
+	standDown := issueops.UpdateRequest{Actor: "writer", IssueID: "bd-1", AllowTemplate: true, Patch: issueops.IssuePatch{Title: set("edited")}}
+
+	ts, srv := newTemplateServer(t, contextJSON("prj_a", withToken...), true)
+	err, target := updateTemplateWith(t, srv, "", base, standDown)
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if ts.reads != 1 {
+		t.Errorf("context reads = %d, want 1 (the borrowed absence confirmed live)", ts.reads)
+	}
+	if len(ts.patches) != 1 || string(ts.patches[0]["allow_template"]) != "true" {
+		t.Errorf("patches = %v, want one PATCH carrying allow_template:true", ts.patches)
+	}
+	if got, ok := newContextCache(target).Load(wire.AnonymousCredentialIdentity); !ok || !slices.Contains(got.Capabilities, wire.CapIssuesUpdateAllowTemplate) {
+		t.Errorf("cache entry = %v, %v; want it refreshed from the live read", got.Capabilities, ok)
+	}
+}
+
+// sweepServer answers the context (counting reads) and POST issues:sweep,
+// recording each sweep's members.
+type sweepServer struct {
+	mu     sync.Mutex
+	reads  int
+	bodies []map[string]json.RawMessage
+}
+
+func newSweepServer(t *testing.T, liveContext string) (*sweepServer, *httptest.Server) {
+	t.Helper()
+	ss := &sweepServer{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ss.mu.Lock()
+		defer ss.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == wire.PathContext:
+			ss.reads++
+			_, _ = io.WriteString(w, liveContext)
+		case r.Method == http.MethodPost && r.URL.Path == wire.PathIssuesSweep:
+			var members map[string]json.RawMessage
+			body, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(body, &members)
+			ss.bodies = append(ss.bodies, members)
+			raw, _ := json.Marshal(apigen.SweepResult{})
+			_, _ = w.Write(raw)
+		default:
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"status":404,"code":"not_found"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return ss, srv
+}
+
+// An unprotected sweep on a borrowed "absent" of issues.sweep.liveDependents
+// would leave protect_live_dependents off the wire, which a server that has
+// gained the token since reads as protect-on. So the absence is confirmed
+// live, and the member goes out as the caller asked.
+func TestAnUnprotectedSweepConfirmsABorrowedLiveDependentsAbsence(t *testing.T) {
+	live := []string{"issues.list", "issues.sweep", wire.CapSweepLiveDependents, wire.CapSweepRetainedTypes, wire.CapSweepRetainIDs}
+	for _, tc := range []struct {
+		name   string
+		cached []string
+		retain bool
+	}{
+		{"plain sweep", []string{"issues.list", "issues.sweep", wire.CapSweepRetainedTypes}, false},
+		{"retain-ids sweep", []string{"issues.list", "issues.sweep", wire.CapSweepRetainedTypes, wire.CapSweepRetainIDs}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateUserCache(t)
+			t.Setenv(ContextCacheTTLEnv, "")
+			ss, srv := newSweepServer(t, contextJSON("prj_a", live...))
+			target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}
+			newContextCache(target).Store(wire.AnonymousCredentialIdentity, apigen.ContextResponse{ApiVersion: "v0", ProjectId: "prj_a", Capabilities: tc.cached})
+			conn, err := DialWith(target, nil, DialOptions{HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.UseContextCache(newContextCache(target))
+			sw, err := New(target, conn, nil).Sweeper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sw.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepEphemeral, Actor: "gc", RetainIDs: tc.retain}); err != nil {
+				t.Fatalf("Sweep: %v", err)
+			}
+			if len(ss.bodies) != 1 {
+				t.Fatalf("sweeps = %d, want 1", len(ss.bodies))
+			}
+			if v, sent := ss.bodies[0]["protect_live_dependents"]; !sent || string(v) != "false" {
+				t.Errorf("protect_live_dependents sent=%v value=%s, want an explicit false", sent, v)
+			}
+			if ss.reads != 1 {
+				t.Errorf("context reads = %d, want 1", ss.reads)
+			}
+		})
+	}
 }
 
 // The molecule probers answer a refusal `bd close` makes from their false
@@ -182,26 +301,57 @@ func TestTheMoleculeProbersConfirmABorrowedAbsence(t *testing.T) {
 	wantOneLiveRead(t, s, cs)
 }
 
+// `bd blocked --flags --raw` refuses on the blocked-column prober's false, so
+// a borrowed "absent" is confirmed live before the prober answers it.
+func TestTheBlockedColumnProberConfirmsABorrowedAbsence(t *testing.T) {
+	s, cs := borrowingStore(t, []string{"issues.list"}, "issues.list", wire.CapBlockingIsBlockedColumn)
+	served, err := s.ServesBlockedColumn(t.Context())
+	if err != nil || !served {
+		t.Errorf("ServesBlockedColumn = %v, %v; want the live true", served, err)
+	}
+	wantOneLiveRead(t, s, cs)
+}
+
 // racingConn makes another goroutine's live re-read land right after the
-// store's read of the handshake memo.
+// store's first read of the handshake memo, whichever of the three reads that
+// is, so a store that took the body and the origin from two reads would pair
+// a borrowed body with a live origin.
 type racingConn struct {
 	*Conn
 	once sync.Once
 }
 
+func (r *racingConn) race(ctx context.Context) {
+	r.once.Do(func() { _, _ = r.Conn.LiveHandshake(ctx) })
+}
+
+func (r *racingConn) ServerContext(ctx context.Context) (*apigen.ContextResponse, error) {
+	res, err := r.Conn.ServerContext(ctx)
+	if err == nil {
+		r.race(ctx)
+	}
+	return res, err
+}
+
 func (r *racingConn) HandshakeContext(ctx context.Context) (*apigen.ContextResponse, bool, error) {
 	res, borrowed, err := r.Conn.HandshakeContext(ctx)
 	if err == nil {
-		r.once.Do(func() { _, _ = r.Conn.LiveHandshake(ctx) })
+		r.race(ctx)
 	}
 	return res, borrowed, err
+}
+
+func (r *racingConn) HeldServerContext() (*apigen.ContextResponse, bool) {
+	res, borrowed := r.Conn.HeldServerContext()
+	r.race(context.Background())
+	return res, borrowed
 }
 
 // servesCapability reads the body and whether it is borrowed from ONE
 // snapshot: a live re-read landing in between does not make the borrowed body
 // look live, so a silent capability is still confirmed against the server.
 func TestServesCapabilityReadsBodyAndOriginTogether(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	_, srv := newCountingContextServer(t, contextJSON("prj_a", "issues.list"))
 	target := Target{BaseURL: mustParseURL(t, srv.URL), ExpectProjectID: "prj_a"}
@@ -255,7 +405,7 @@ func TestThePolicyCacheStoresOnlyLiveAnswers(t *testing.T) {
 // the server rather than borrowing what the new token fetched.
 func TestAContextReadAcrossATokenRefreshIsNotCached(t *testing.T) {
 	clearCredentialEnvironment(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateUserCache(t)
 	t.Setenv(ContextCacheTTLEnv, "")
 	var mu sync.Mutex
 	var seen []string
@@ -384,6 +534,94 @@ func TestContextCachePruneIsThrottledAndCapped(t *testing.T) {
 	testContextCache(t, dir, "prj_a", now.Add(contextCachePruneEvery+time.Minute)).Store("bearer:three", apigen.ContextResponse{})
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("a store after the throttle window did not prune: %v", err)
+	}
+}
+
+// pruneDirWithAStaleEntry is a cache directory holding one entry nobody has
+// refreshed for longer than contextCacheMaxAge.
+func pruneDirWithAStaleEntry(t *testing.T, now time.Time) (dir, stale string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "http-context")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale = filepath.Join(dir, "stale.json")
+	if err := os.WriteFile(stale, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-2 * contextCacheMaxAge)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return dir, stale
+}
+
+// A prune stamp dated in the future (a clock stepped back) does not throttle
+// the prune, and is rewritten to now.
+func TestAFuturePruneStampDoesNotThrottle(t *testing.T) {
+	now := time.Now()
+	dir, stale := pruneDirWithAStaleEntry(t, now)
+	stamp := filepath.Join(dir, contextCachePruneStamp)
+	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := now.Add(24 * time.Hour)
+	if err := os.Chtimes(stamp, future, future); err != nil {
+		t.Fatal(err)
+	}
+	testContextCache(t, dir, "prj_a", now).Store("bearer:one", apigen.ContextResponse{})
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a stamp dated in the future throttled the prune (stale entry: %v)", err)
+	}
+	info, err := os.Lstat(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := info.ModTime().Sub(now); d > time.Second || d < -time.Second {
+		t.Errorf("stamp mtime = %v, want it rewritten to now", info.ModTime())
+	}
+}
+
+// Only a regular file at the stamp path throttles the prune.
+func TestANonRegularPruneStampDoesNotThrottle(t *testing.T) {
+	now := time.Now()
+	dir, stale := pruneDirWithAStaleEntry(t, now)
+	stamp := filepath.Join(dir, contextCachePruneStamp)
+	if err := os.Mkdir(stamp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stamp, now, now); err != nil {
+		t.Fatal(err)
+	}
+	testContextCache(t, dir, "prj_a", now).Store("bearer:one", apigen.ContextResponse{})
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a fresh directory at the stamp path throttled the prune (stale entry: %v)", err)
+	}
+}
+
+// A temp file a store left behind (it died between create and rename) is
+// pruned once it is as old as a stale entry, and never counts toward the cap;
+// a fresh one, which may be a store in progress, is left alone.
+func TestContextCachePrunesLeftoverTempFiles(t *testing.T) {
+	now := time.Now()
+	dir, _ := pruneDirWithAStaleEntry(t, now)
+	leftover := filepath.Join(dir, ".~abc.json.123")
+	inProgress := filepath.Join(dir, ".~def.json.456")
+	for _, p := range []string{leftover, inProgress} {
+		if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-2 * contextCacheMaxAge)
+	if err := os.Chtimes(leftover, old, old); err != nil {
+		t.Fatal(err)
+	}
+	testContextCache(t, dir, "prj_a", now).Store("bearer:one", apigen.ContextResponse{})
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Errorf("a day-old leftover temp file survived the prune: %v", err)
+	}
+	if _, err := os.Stat(inProgress); err != nil {
+		t.Errorf("a fresh temp file was pruned: %v", err)
 	}
 }
 
