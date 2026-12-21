@@ -492,7 +492,7 @@ func TestEmbeddedBatchUpdateKeys(t *testing.T) {
 		commitsBefore := embeddedDoltCommitCount(t, beadsDir, dbName)
 
 		script := "" +
-			"update " + a.ID + " defer=2099-05-01 due=2099-06-01 external_ref=gh-99 set_metadata=team=core set_metadata=points=5 unset_metadata=drop\n" +
+			"update " + a.ID + " defer=2099-05-01T00:00:00Z due=2099-06-01T00:00:00Z external_ref=gh-99 set_metadata=team=core set_metadata=points=5 unset_metadata=drop\n" +
 			"update " + b.ID + " defer= due=- external_ref=- metadata=\"{\\\"merged\\\":true,\\\"tag\\\":\\\"v1\\\"}\"\n" +
 			"update " + c.ID + " defer=- due= external_ref=\n" +
 			"update " + d.ID + " defer= status=blocked\n" +
@@ -509,11 +509,11 @@ func TestEmbeddedBatchUpdateKeys(t *testing.T) {
 		if gotA.Status != types.StatusDeferred {
 			t.Errorf("a.Status = %q, want deferred", gotA.Status)
 		}
-		if gotA.DeferUntil == nil || !strings.HasPrefix(gotA.DeferUntil.UTC().Format(time.RFC3339), "2099-05-01") {
-			t.Errorf("a.DeferUntil = %v, want 2099-05-01", gotA.DeferUntil)
+		if gotA.DeferUntil == nil || !gotA.DeferUntil.Equal(time.Date(2099, 5, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("a.DeferUntil = %v, want 2099-05-01T00:00:00Z", gotA.DeferUntil)
 		}
-		if gotA.DueAt == nil || !strings.HasPrefix(gotA.DueAt.UTC().Format(time.RFC3339), "2099-06-01") {
-			t.Errorf("a.DueAt = %v, want 2099-06-01", gotA.DueAt)
+		if gotA.DueAt == nil || !gotA.DueAt.Equal(time.Date(2099, 6, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("a.DueAt = %v, want 2099-06-01T00:00:00Z", gotA.DueAt)
 		}
 		if gotA.ExternalRef == nil || *gotA.ExternalRef != "gh-99" {
 			t.Errorf("a.ExternalRef = %v, want gh-99", gotA.ExternalRef)
