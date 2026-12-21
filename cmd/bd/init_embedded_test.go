@@ -125,16 +125,18 @@ func bdEnv(dir string) []string {
 		if strings.HasPrefix(e, "BEADS_") || strings.HasPrefix(e, "BD_") {
 			continue
 		}
-		// The user cache dir follows HOME below, so a developer's
-		// XDG_CACHE_HOME does not send the subprocess's on-disk caches
-		// (the HTTP context and policy caches) to their real one.
-		if strings.HasPrefix(e, "XDG_CACHE_HOME=") {
+		// The user cache dir follows HOME (LocalAppData on Windows) below,
+		// so a developer's XDG_CACHE_HOME does not send the subprocess's
+		// on-disk caches (the HTTP context and policy caches) to their
+		// real one.
+		if strings.HasPrefix(e, "XDG_CACHE_HOME=") || strings.HasPrefix(e, "LocalAppData=") {
 			continue
 		}
 		env = append(env, e)
 	}
 	return append(env,
 		"HOME="+dir,
+		"LocalAppData="+filepath.Join(dir, "AppData", "Local"),
 		"BEADS_DOLT_AUTO_START=0",
 		"BEADS_NO_DAEMON=1",
 		"BD_DISABLE_METRICS=1",
