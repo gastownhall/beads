@@ -97,9 +97,13 @@ func hookSectionEndLine() string {
 // must supervise bd rather than alarm+exec it, because the Go runtime catches
 // SIGALRM and takes no action (GH#7753). Only the Perl backend follows up with
 // SIGKILL (hookTimeoutKillAfterSeconds); under coreutils timeout a bd that
-// outlives the SIGTERM keeps the hook waiting. A process that ignores SIGTERM
-// can outlive the hook under either backend. When neither helper is available,
-// the generated hook warns that it is unbounded.
+// outlives the SIGTERM keeps the hook waiting, and a process that ignores
+// SIGTERM can outlive the hook. After a deadline the Perl backend also waits,
+// once it reaps bd, for bd's process group to empty, for at most
+// hookTimeoutKillAfterSeconds, and then sends the group SIGKILL: a descendant
+// that cleans up on SIGTERM gets that window, and one that ignores SIGTERM
+// does not outlive a bd that exits on it (GH#8799). When neither helper is
+// available, the generated hook warns that it is unbounded.
 // The default is 300 seconds (5 minutes) to accommodate chained hooks — e.g.
 // pre-commit framework pipelines that run linters, type-checkers, and builds
 // inside `bd hooks run` via the `.old` hook chain (GH#2732).
@@ -108,7 +112,11 @@ const hookTimeoutSeconds = 300
 
 // hookTimeoutKillAfterSeconds is how long the Perl backend waits after the
 // deadline SIGTERM before it sends SIGKILL to a bd that is still running, and
-// to its process group.
+// to its process group. It is also the most the Perl backend waits, once it
+// has reaped bd after the deadline, for the rest of bd's process group to
+// exit before it sends the group SIGKILL. The two waits add up: a bd that
+// exits just before the follow-up leaves its group up to twice this long
+// after the deadline.
 const hookTimeoutKillAfterSeconds = 2
 
 // generateHookSection returns the marked section content for a given hook name.
@@ -142,11 +150,17 @@ const hookTimeoutKillAfterSeconds = 2
 //   - The Perl fallback forks bd into a process group of its own and arms the
 //     alarm in the parent only; alarm+exec would hand SIGALRM to bd, which
 //     ignores it (GH#7753). On expiry it sends the group SIGTERM, then SIGKILL
-//     hookTimeoutKillAfterSeconds later if bd is still running, and exits 142
-//     once bd is reaped. A bd that exits before the deadline keeps its own
-//     status. SIGHUP, SIGINT and SIGTERM that reach the supervisor are passed
-//     on to the group: a Ctrl-C signals the terminal's process group, which no
-//     longer holds bd.
+//     hookTimeoutKillAfterSeconds later if bd is still running. Once bd is
+//     reaped after a deadline it polls the group (kill 0) every 0.1 s, for
+//     at most hookTimeoutKillAfterSeconds, so a descendant that cleans up on
+//     SIGTERM can finish. It exits 142 as soon as the group is empty, and
+//     otherwise sends the group SIGKILL, which reaches a descendant that
+//     ignored the SIGTERM (GH#8799), and exits 142. On Linux an unreaped
+//     zombie counts as a member, so where init does not reap (a container
+//     without one) the poll runs its full length. A bd that exits before the
+//     deadline keeps its own status. SIGHUP, SIGINT and SIGTERM that reach
+//     the supervisor are passed on to the group, also during that poll: a
+//     Ctrl-C signals the terminal's process group, which no longer holds bd.
 //   - A deadline the selected backend reports (coreutils 124, the Perl
 //     supervisor's 142) warns and continues, except on pre-commit and
 //     pre-push with a runnable foreign <hook>.old: bd runs that chain, so
@@ -219,12 +233,14 @@ func generateHookSection(hookName string) string {
 		"      if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; warn \"beads: cannot run $ARGV[0]: $!\\n\"; exit 127 }\n" +
 		"      my ($sig, $sent, $done) = (\"TERM\", 0, 0);\n" +
 		"      $SIG{ALRM} = sub { return if $done; kill $sig, -$pid; ($sig, $sent) = (\"KILL\", 1); alarm " + fmt.Sprintf("%d", hookTimeoutKillAfterSeconds) + " };\n" +
-		"      $SIG{$_} = sub { kill $_[0], -$pid unless $done } for qw(HUP INT TERM);\n" +
+		"      $SIG{$_} = sub { kill $_[0], -$pid if !$done || $sent } for qw(HUP INT TERM);\n" +
 		"      alarm $t;\n" +
 		"      $done = waitpid $pid, 0;\n" +
 		"      alarm 0;\n" +
-		"      exit 142 if $sent;\n" +
-		"      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);\n" +
+		"      exit($? & 127 ? 128 + ($? & 127) : $? >> 8) unless $sent;\n" +
+		"      for (1 .. " + fmt.Sprintf("%d", hookTimeoutKillAfterSeconds*10) + ") { kill 0, -$pid or exit 142; select undef, undef, undef, 0.1 }\n" +
+		"      kill \"KILL\", -$pid;\n" +
+		"      exit 142;\n" +
 		"    ' -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +
 		"      _bd_exit=0\n" +
 		"    else\n" +
