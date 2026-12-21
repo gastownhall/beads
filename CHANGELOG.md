@@ -1773,6 +1773,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that does not resolve (not found, ambiguous, a 400, 404 or 422 about the
   id) is still skipped with a warning.
 
+- **A `bd connect` workspace comes back to a read that a 429 turned away.**
+  A rate-limiting gateway in front of an HTTP store answers 429 with
+  `Retry-After` when a caller is over its budget, and the CLI failed the
+  command on it, including on the context read a process makes before its
+  first post-baseline request, which had no retry at all. A read (a GET, the
+  POST batch get, the context read) and the idempotent lease heartbeat are now
+  retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
+  was, and the context read is retried after either. Writes are still never
+  resent: the v0 wire carries no idempotency key a server could deduplicate a
+  resend by. The retry budget changes for 503s too: one read makes at most 3
+  attempts, as before, but the waits the server asked for (each
+  `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
+  none) may add up to at most 10s, where before each of the 2 retries honored
+  a `Retry-After` of up to 30s. Two of `bd serve`'s 5s contention answers still
+  fit; a `Retry-After` that would carry the total past 10s, such as a single
+  one above 10s, is not waited out, and the command fails at once with the
+  server's answer. Up to 1s of random jitter is added to each wait, outside
+  the 10s, so processes turned away together do not come back together, and
+  it never decides whether a retry happens. A `Retry-After` too large for a
+  duration is clamped like any other value past the 30s bound instead of
+  wrapping to a short or negative wait.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

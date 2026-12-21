@@ -961,6 +961,7 @@ go_test(
         "hooks_worktree_test.go",
         "http_holder_guard_test.go",
         "http_holder_guard_unit_test.go",
+        "http_read_retry_test.go",
         "human_embedded_test.go",
         "human_proxied_integration_test.go",
         "human_test.go",
