@@ -91,6 +91,9 @@ func gatherReadyInput(cmd *cobra.Command, resolveCap func(*cobra.Command) (int, 
 	in.ExcludeLabels, _ = cmd.Flags().GetStringSlice("exclude-label")
 	in.LabelPattern, _ = cmd.Flags().GetString("label-pattern")
 	in.LabelRegex, _ = cmd.Flags().GetString("label-regex")
+	if err := rejectEmptyLabelPatterns(cmd, in.LabelPattern, in.LabelRegex); err != nil {
+		return in, err
+	}
 	ctxTokens, ctxErr := ctxFromFlags(cmd)
 	if ctxErr != nil {
 		return in, HandleErrorRespectJSON("%v", ctxErr)

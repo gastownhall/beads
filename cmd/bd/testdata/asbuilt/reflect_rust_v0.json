@@ -1,0 +1,3722 @@
+{
+  "kind": "success",
+  "value": [
+    {
+      "memberName": "reflect",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/bdp/blob/main/specs/src/packs/stdlib/stdlib.lumen",
+        "scope": "uri"
+      },
+      "pure": true,
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "authority",
+            "required": false,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "memberType",
+            "required": false,
+            "type": {
+              "kind": "union",
+              "options": [
+                {
+                  "kind": "literal",
+                  "value": "type"
+                },
+                {
+                  "kind": "literal",
+                  "value": "operation"
+                },
+                {
+                  "kind": "literal",
+                  "value": "channel"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "health",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": []
+      }
+    },
+    {
+      "memberName": "getContext",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": []
+      }
+    },
+    {
+      "memberName": "listReadyWork",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "unassigned",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "exclude_type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_pattern",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label_regex",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata_field",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "has_metadata_key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_deferred",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "sort",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "limit",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "brief",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "getStats",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "skip_blocked",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listBlockedIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listDependencyCycles",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": []
+      }
+    },
+    {
+      "memberName": "getDependencyTree",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "root_id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "direction",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "max_depth",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "status",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "countReadyWork",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "unassigned",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "exclude_type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_pattern",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label_regex",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata_field",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "has_metadata_key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_deferred",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "status",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "all",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_templates",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_gates",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_infra",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "created_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "created_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata_field",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "has_metadata_key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "q",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "title",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "id",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "title_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "desc_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "notes_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "external_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "external_ref",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "spec",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label_pattern",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label_regex",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "updated_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "updated_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "closed_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "closed_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "defer_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "defer_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "due_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "due_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority_min",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority_max",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "empty_description",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_labels",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "exclude_type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_status",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "pinned",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_pinned",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "deferred",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "overdue",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "mol_type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "wisp_type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "sort",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "cursor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "limit",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "brief",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "createIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "title",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "description",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "design",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "acceptance_criteria",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "notes",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "issue_type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "status",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "owner",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "labels",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "estimated_minutes",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "external_ref",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "due_at",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "defer_until",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "sender",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_history",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "parent_id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "inherit_labels_from_parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "dependencies",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "await_type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "await_id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "timeout",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "waiters",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "waits_for",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_id_prefix",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "queryIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "q",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "all",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "sort",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "reverse",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "limit",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "countIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "status",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority_min",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority_max",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "title",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "title_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "desc_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "notes_contains",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "created_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "created_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "updated_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "updated_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "closed_after",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "closed_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "empty_description",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_labels",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata_field",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "include_ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "has_metadata_key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_infra",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "no_parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "exclude_type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_status",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "group_by",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "getIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_comments",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_dependents",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "brief_deps",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "updateIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "patch",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "claim",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_version",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_status",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_close_policy",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_assignee_transfer",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_notes_overwrite",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_claim_blocked",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "allow_template",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listRelatedIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "direction",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "addComment",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "author",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "text",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "claimIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "releaseIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "heartbeatIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "closeIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "reason",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "session",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_version",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "auto_close_molecule",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "advanceMolecule",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "auto_claim",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "reopenIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "reason",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_version",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "compareAndSetMetadata",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "value",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "sweepIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "tier",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "closed_before",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "pattern",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "protect_referenced",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "dry_run",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "protect_live_dependents",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "limit",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "retain_ids",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "deleteIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "ids",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "cascade",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "dry_run",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "expected_version",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "batchGetIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "ids",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "reclaimIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "older_than_seconds",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "ids",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "assignees",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "labels",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "labels_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_labels",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "any_replica",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "dry_run",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "batchCreateIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "items",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "applyBatch",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "items",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "provenance",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force_id_prefix",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "skip_per_edge_cycle_check",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "batchCloseIssues",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "items",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "session",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "force",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "auto_close_molecule",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "claimNextIssue",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "assignee",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "unassigned",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "exclude_type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_any",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "exclude_label",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "label_pattern",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "label_regex",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "priority",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "parent",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "metadata_field",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "has_metadata_key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_ephemeral",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "include_deferred",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "sort",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listSettings",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": []
+      }
+    },
+    {
+      "memberName": "getSetting",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "setSetting",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "value",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "unsetSetting",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listDependencies",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "issue_id",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "countDependencyEdges",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "issue_id",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "direction",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "type",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "status",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listBlockingAnnotations",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "issue_id",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          },
+          {
+            "name": "is_blocked",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "addDependencies",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "edges",
+            "type": {
+              "element": {
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
+              },
+              "kind": "array"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "removeDependency",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "actor",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "issue_id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "depends_on_id",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listMemories",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "search",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "rememberMemory",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "content",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "key",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "getMemory",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "forgetMemory",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "memberName": "listEvents",
+      "packageAuthority": {
+        "id": "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+        "rev": "c9d5848a9",
+        "scope": "uri"
+      },
+      "safe": true,
+      "signature": {
+        "async": "no",
+        "parameters": [
+          {
+            "name": "since",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          },
+          {
+            "name": "limit",
+            "type": {
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

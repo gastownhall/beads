@@ -691,6 +691,12 @@
     },
     {
       "schema": "BatchCloseRequest",
+      "member": "claim_next",
+      "type": "",
+      "required": false
+    },
+    {
+      "schema": "BatchCloseRequest",
       "member": "force",
       "type": "boolean",
       "required": false
@@ -706,6 +712,12 @@
       "schema": "BatchCloseRequest",
       "member": "session",
       "type": "string",
+      "required": false
+    },
+    {
+      "schema": "BatchCloseResponse",
+      "member": "claimed_next",
+      "type": "",
       "required": false
     },
     {
@@ -3375,6 +3387,12 @@
     {
       "schema": "IssuePatchBody",
       "member": "await_id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "IssuePatchBody",
+      "member": "closed_by_session",
       "type": "string",
       "required": false
     },
@@ -6330,6 +6348,15 @@
     {
       "schema": "param:listBlockingAnnotations",
       "member": "query:is_blocked",
+      "type": "boolean",
+      "required": false,
+      "style": "form",
+      "explode": true,
+      "default": "false"
+    },
+    {
+      "schema": "param:listBlockingAnnotations",
+      "member": "query:is_blocked_column",
       "type": "boolean",
       "required": false,
       "style": "form",
