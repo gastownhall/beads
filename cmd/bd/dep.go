@@ -1092,7 +1092,7 @@ func warnDroppedDepEdges(ctx context.Context, reader issueops.EdgeReader, anchor
 // about the request rather than the one argument being resolved, so every
 // remaining argument would fail the same way:
 //
-//   - the command's context was cancelled or ran out (an interrupt, a deadline);
+//   - the command's context was canceled or ran out (an interrupt, a deadline);
 //   - the server could not be reached or stopped answering (*wire.ConnectError);
 //   - the credential could not be obtained (*wire.CredentialError: a token
 //     command that failed);

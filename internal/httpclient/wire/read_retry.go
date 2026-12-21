@@ -78,7 +78,7 @@ func readRetryJitterDefault(n time.Duration) time.Duration {
 	if n <= 0 {
 		return 0
 	}
-	return rand.N(n)
+	return rand.N(n) // #nosec G404 -- retry jitter, not a secret
 }
 
 // readRetryJitter is readRetryJitterDefault, as a variable so a test can make

@@ -97,7 +97,7 @@ func countRequests(paths []string, want func(method, path string) bool) int {
 	return n
 }
 
-func runBD(bd, dir string, env []string, args ...string) (string, string, error) {
+func runBDBinary(bd, dir string, env []string, args ...string) (string, string, error) {
 	cmd := exec.Command(bd, args...)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -122,7 +122,7 @@ func TestHTTPReadRetriesARateLimitedRead(t *testing.T) {
 		"BEADS_HTTP_POLICY_CACHE_TTL=off")
 	mustRun := func(args ...string) string {
 		t.Helper()
-		stdout, stderr, err := runBD(bd, dir, env, args...)
+		stdout, stderr, err := runBDBinary(bd, dir, env, args...)
 		if err != nil {
 			t.Fatalf("bd %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
 		}
@@ -164,7 +164,7 @@ func TestHTTPReadRetriesARateLimitedRead(t *testing.T) {
 		{"show", []string{"show", created.ID, "--json"}, isShowRead, 0},
 	} {
 		gateway.arm(tc.limit)
-		stdout, stderr, err := runBD(bd, dir, env, tc.args...)
+		stdout, stderr, err := runBDBinary(bd, dir, env, tc.args...)
 		throttled, paths := gateway.sent()
 		t.Logf("bd %s: %d 429s served; requests: %s", tc.name, throttled, strings.Join(paths, ", "))
 		if err != nil {
