@@ -112,6 +112,11 @@ func TestProxiedCreatePolicy_InitOpensWithCreateEnabled(t *testing.T) {
 func TestProxiedCreatePolicy_OrdinaryCommandOpensWithCreateDisabled(t *testing.T) {
 	saveAndRestoreGlobals(t)
 	ensureCleanGlobalState(t)
+	// An earlier test that ran a command with --database leaves the flag
+	// variable set, and this test asserts that no override reaches the open.
+	oldDatabaseFlag := databaseFlag
+	databaseFlag = ""
+	t.Cleanup(func() { databaseFlag = oldDatabaseFlag })
 	captured := interceptProxiedOpens(t)
 	chdirTemp(t)
 
