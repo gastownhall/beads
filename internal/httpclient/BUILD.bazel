@@ -119,6 +119,7 @@ go_test(
         "composition_test.go",
         "conn_share_test.go",
         "context_cache_borrowed_test.go",
+        "context_cache_staleness_test.go",
         "context_cache_test.go",
         "context_cache_unix_test.go",
         "counts_test.go",
