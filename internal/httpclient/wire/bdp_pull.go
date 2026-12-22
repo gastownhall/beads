@@ -40,7 +40,7 @@ func (c *Client) Pull(ctx context.Context, channel, after string) (*EventStream,
 		if errors.As(err, &prob) && prob.Status == http.StatusUnauthorized {
 			retry, rerr := c.creds.Refresh(ctx)
 			if rerr != nil {
-				return nil, fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", OpPull, bdpServer, c.base.Redacted(), rerr)
+				return nil, &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", OpPull, bdpServer, c.base.Redacted(), rerr)}
 			}
 			if retry {
 				stream, err = c.dialStreamAs(ctx, hc, u, OpPull, true)

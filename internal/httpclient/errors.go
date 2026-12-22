@@ -99,6 +99,14 @@ func (s *Store) unsupportedCapability(op, capability string) error {
 	if s == nil {
 		return e
 	}
+	// Every refusal path confirms a borrowed snapshot against the server
+	// first (servesCapability), so this is the backstop for one that does
+	// not: a refusal read off a context another process cached must not
+	// repeat in the next process, so the entry is dropped and the next one
+	// asks the server. This dials nothing and calls no credential provider.
+	if inv, ok := s.wire.(contextCacheInvalidator); ok {
+		inv.InvalidateContextCache()
+	}
 	e.ServerURL = s.target.String()
 	if snap := s.cachedSnapshot(); snap != nil {
 		e.BdVersion = snap.BdVersion

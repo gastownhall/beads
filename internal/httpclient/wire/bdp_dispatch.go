@@ -122,7 +122,7 @@ func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	if res.status == http.StatusUnauthorized && c.creds != nil {
 		retry, err := c.creds.Refresh(ctx)
 		if err != nil {
-			return fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.bdpRoundTrip(ctx, cr, u, body); err != nil {

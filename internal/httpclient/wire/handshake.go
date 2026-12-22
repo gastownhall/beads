@@ -585,7 +585,14 @@ func IsBaseline(op string) bool { return baselineOps[op] }
 type Snapshot struct {
 	Context apigen.ContextResponse
 	caps    map[string]struct{}
+	// cached records a snapshot built from the cross-process ContextCache
+	// rather than read from the server by this process.
+	cached bool
 }
+
+// Cached reports whether the snapshot came from the cross-process context
+// cache rather than from a read this process made.
+func (s *Snapshot) Cached() bool { return s.cached }
 
 // Has reports whether the server advertised token.
 func (s *Snapshot) Has(token string) bool {
@@ -633,17 +640,104 @@ func (c *Client) GetContext(ctx context.Context) (apigen.ContextResponse, error)
 // no extra round trip. A FAILED handshake is not cached: a server that was down
 // when the first post-baseline command ran must not poison the rest of the
 // process.
+//
+// With a ContextCache attached (UseContextCache), a body another process read
+// recently stands in for the fetch, through the same gates; see ContextCache
+// for what may and may not be answered from it.
 func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 	c.handshake.mu.Lock()
 	defer c.handshake.mu.Unlock()
 	if c.handshake.snap != nil {
 		return c.handshake.snap, nil
 	}
+	key := c.resolveContextCacheKey(ctx)
+	if snap := c.loadCachedHandshake(key); snap != nil {
+		c.handshake.snap = snap
+		return snap, nil
+	}
+	return c.liveHandshakeLocked(ctx, key)
+}
 
-	body, err := c.GetContext(ctx)
+// LiveHandshake is Handshake for a caller that needs the server's present
+// answer: it never answers from the cross-process cache. A snapshot this
+// process already read from the server is reused; one that came from the
+// cache is replaced by a fresh read, which also refreshes the cache.
+func (c *Client) LiveHandshake(ctx context.Context) (*Snapshot, error) {
+	c.handshake.mu.Lock()
+	defer c.handshake.mu.Unlock()
+	if snap := c.handshake.snap; snap != nil && !snap.cached {
+		return snap, nil
+	}
+	return c.liveHandshakeLocked(ctx, c.resolveContextCacheKey(ctx))
+}
+
+// HeldHandshake returns the snapshot this client holds without dialing, or
+// nil before the first handshake. Snapshot.Cached reports whether it was
+// borrowed from the cross-process cache.
+func (c *Client) HeldHandshake() *Snapshot {
+	c.handshake.mu.Lock()
+	defer c.handshake.mu.Unlock()
+	return c.handshake.snap
+}
+
+// liveHandshakeLocked reads and gates the context. The caller holds
+// handshake.mu, which is what makes concurrent first handshakes one read, and
+// passes the cache key it resolved before the read (nil for no cache).
+//
+// The body is stored only under the identity of the credential that fetched
+// it. A read can outlive the credential it started with — a 401 refreshes the
+// token and retries (Client.do), and a provider may rotate a token between
+// RetryRead's attempts — so on success the identity is asked again, and a
+// read across a change is not stored at all (the next process reads the
+// server); the new identity is recorded for later invalidations.
+//
+// A failed read or gate drops the snapshot this client borrowed, if it holds
+// one, so no later decision in this process is taken from the copy it was
+// re-reading. It does not touch the disk entry on a failed READ (a transport
+// error or a refusal says nothing about the server's capabilities, and the
+// next process may borrow the entry again); a body that fails a GATE
+// invalidates it.
+func (c *Client) liveHandshakeLocked(ctx context.Context, key *contextCacheKey) (*Snapshot, error) {
+	// The context read is a read: one a busy or rate-limiting server turned
+	// away comes back, within RetryRead's bounds, rather than failing the
+	// whole command over a Retry-After of a second.
+	var body apigen.ContextResponse
+	err := RetryRead(ctx, func() error {
+		var err error
+		body, err = c.GetContext(ctx)
+		return err
+	})
 	if err != nil {
+		c.dropBorrowedLocked()
 		return nil, err
 	}
+	snap, err := c.gate(body)
+	if err != nil {
+		c.dropBorrowedLocked()
+		// Whatever an earlier process cached for this server is now known to
+		// be wrong.
+		if key != nil {
+			key.cache.Invalidate(key.identity)
+		}
+		return nil, err
+	}
+	c.handshake.snap = snap
+	if key != nil && c.credentialUnchanged(ctx, key) {
+		key.cache.Store(key.identity, body)
+	}
+	return snap, nil
+}
+
+// dropBorrowedLocked forgets a snapshot that came from the cross-process
+// cache. The caller holds handshake.mu.
+func (c *Client) dropBorrowedLocked() {
+	if c.handshake.snap != nil && c.handshake.snap.cached {
+		c.handshake.snap = nil
+	}
+}
+
+// gate applies the handshake's gates to body and indexes its capabilities.
+func (c *Client) gate(body apigen.ContextResponse) (*Snapshot, error) {
 	if body.ApiVersion != APIVersion {
 		return nil, c.relabel(&APIVersionError{ServerURL: c.base.Redacted(), Got: body.ApiVersion, Want: APIVersion})
 	}
@@ -680,8 +774,7 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 	for _, token := range body.Capabilities {
 		caps[token] = struct{}{}
 	}
-	c.handshake.snap = &Snapshot{Context: body, caps: caps}
-	return c.handshake.snap, nil
+	return &Snapshot{Context: body, caps: caps}, nil
 }
 
 // ServerContext is the handshake as the STORE's transport seam spells it: one
@@ -697,6 +790,33 @@ func (c *Client) ServerContext(ctx context.Context) (*apigen.ContextResponse, er
 		return nil, err
 	}
 	return &snap.Context, nil
+}
+
+// HandshakeContext is ServerContext together with whether the snapshot it
+// answers from was borrowed from the cross-process context cache. Both come
+// from ONE handshake snapshot, so a live re-read another goroutine makes in
+// between cannot pair a borrowed body with a "live" flag. The body is a copy.
+func (c *Client) HandshakeContext(ctx context.Context) (res *apigen.ContextResponse, borrowed bool, err error) {
+	snap, err := c.Handshake(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	body := snap.Context
+	return &body, snap.cached, nil
+}
+
+// HeldServerContext is the handshake this client already holds, without
+// dialing (nil before the first one), and whether it was borrowed from the
+// cross-process context cache rather than read by this process. The body is a
+// copy. It is what lets every store sharing the client read the ONE handshake
+// memo, so a live re-read made for any of them is seen by all.
+func (c *Client) HeldServerContext() (res *apigen.ContextResponse, borrowed bool) {
+	snap := c.HeldHandshake()
+	if snap == nil {
+		return nil, false
+	}
+	body := snap.Context
+	return &body, snap.cached
 }
 
 // Preflight applies the two-speed policy to op, and is the call every dispatch
@@ -722,6 +842,16 @@ func (c *Client) Preflight(ctx context.Context, op string) error {
 	}
 	if snap.Has(token) {
 		return nil
+	}
+	if snap.cached {
+		// Never refuse from a borrowed copy: the server may have gained the
+		// capability since another process read it.
+		if snap, err = c.LiveHandshake(ctx); err != nil {
+			return err
+		}
+		if snap.Has(token) {
+			return nil
+		}
 	}
 	// BdVersion is server-controlled and reaches the case-2 taxonomy text AND a
 	// per-id write sink that bypasses the display-layer strip, so its control runes

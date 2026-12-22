@@ -426,7 +426,14 @@ func (l *httpLifecycle) Update(ctx context.Context, req issueops.UpdateRequest) 
 		}
 	}
 	if req.Claim {
-		served, err := l.store.servesCapability(ctx, wire.CapIssuesUpdateClaim)
+		// A claim alone has a down-level route (claimWithoutUpdateClaim); a
+		// claim beside anything else is refused without the token, so that
+		// absence is confirmed against the server first.
+		use := toChooseRoute
+		if !isClaimOnlyUpdate(req) {
+			use = toRefuse
+		}
+		served, err := l.store.servesCapability(ctx, wire.CapIssuesUpdateClaim, use)
 		if err != nil {
 			return issueops.UpdateResult{}, err
 		}
@@ -435,12 +442,17 @@ func (l *httpLifecycle) Update(ctx context.Context, req issueops.UpdateRequest) 
 		}
 	}
 
-	req, err = l.applyTemplateGuardForServer(ctx, req)
+	req, guardBorrowed, err := l.applyTemplateGuardForServer(ctx, req)
 	if err != nil {
 		return issueops.UpdateResult{}, err
 	}
 
-	res, err := l.wire.UpdateIssue(ctx, req.IssueID, req.Actor, patch, updateGuards(req), updateFlags(req))
+	flags := updateFlags(req)
+	// The template guard was skipped on a borrowed "present": say
+	// allow_template:false out loud, so a server rolled back below the token
+	// refuses it rather than editing a template (silentCapabilities).
+	flags.AllowTemplateExplicit = guardBorrowed
+	res, err := l.wire.UpdateIssue(ctx, req.IssueID, req.Actor, patch, updateGuards(req), flags)
 	if err != nil {
 		return issueops.UpdateResult{}, gateFieldRefusal(err)
 	}
@@ -562,15 +574,18 @@ func (l *httpLifecycle) requirePersistenceMove(ctx context.Context, req issueops
 // (*wire.CapabilityError, which unwraps to *storage.ErrUnsupported with
 // Capability set), never a dropped member: a server without the token answers
 // the member as an unknown parameter at best.
+//
+// A snapshot borrowed from the cross-process context cache is confirmed
+// against the server before it refuses (servesCapability).
 func (s *Store) requireCapabilityBeforeDial(ctx context.Context, op, token string) error {
-	snap, err := s.snapshot(ctx)
+	served, err := s.servesCapability(ctx, token, toRefuse)
 	if err != nil {
 		return err
 	}
-	if snap != nil && slices.Contains(snap.Capabilities, token) {
+	if served {
 		return nil
 	}
-	return wire.NewCapabilityError(op, token, s.target.String(), snap)
+	return wire.NewCapabilityError(op, token, s.target.String(), s.cachedSnapshot())
 }
 
 // patchCarriesGates reports whether a patch names a gate member (await_id,
@@ -596,7 +611,7 @@ func patchCarriesLabelPrefixes(patch issueops.IssuePatch) bool {
 // (issues.update.labelPrefixes). `bd set-state` asks before it writes its
 // event, and against a server that does not sends the exact labels it read.
 func (s *Store) ServesLabelPrefixPatch(ctx context.Context) (bool, error) {
-	return s.servesCapability(ctx, wire.CapIssuesUpdateLabelPrefixes)
+	return s.servesCapability(ctx, wire.CapIssuesUpdateLabelPrefixes, toChooseRoute)
 }
 
 var _ storage.LabelPrefixPatchProber = (*Store)(nil)
@@ -607,7 +622,7 @@ var _ storage.LabelPrefixPatchProber = (*Store)(nil)
 // closed` asks before it builds the patch, and against a server that does not
 // omits the session and says so on stderr.
 func (s *Store) ServesClosedBySessionPatch(ctx context.Context) (bool, error) {
-	return s.servesCapability(ctx, wire.CapIssuesUpdateClosedBySession)
+	return s.servesCapability(ctx, wire.CapIssuesUpdateClosedBySession, toChooseRoute)
 }
 
 var _ storage.ClosedBySessionPatchProber = (*Store)(nil)
@@ -685,27 +700,41 @@ func setGatePatch(out map[string]any, patch issueops.IssuePatch) {
 // clears AllowTemplate, which that server has no guard to stand down. A row
 // the pre-read cannot find goes out unchanged: the server's own not-found
 // answer is the one to report.
-func (l *httpLifecycle) applyTemplateGuardForServer(ctx context.Context, req issueops.UpdateRequest) (issueops.UpdateRequest, error) {
-	snap, err := l.store.snapshot(ctx)
-	if err != nil {
-		return req, err
+//
+// borrowed reports that the guard was left to the server on the word of a
+// snapshot borrowed from the cross-process context cache. The caller then
+// sends `allow_template` explicitly (wire.UpdateFlags.AllowTemplateExplicit),
+// so a server that has since lost the token refuses the request visibly
+// instead of applying it to a template; a request made on a live answer is
+// unchanged.
+func (l *httpLifecycle) applyTemplateGuardForServer(ctx context.Context, req issueops.UpdateRequest) (_ issueops.UpdateRequest, borrowed bool, _ error) {
+	// Stripping a stand-down on "absent" is not an encoding choice: a server
+	// that has since gained the token reads the stripped request as a guarded
+	// edit and refuses it. So that absence is confirmed live first.
+	use := toChooseRoute
+	if req.AllowTemplate {
+		use = toRefuse
 	}
-	if snap != nil && slices.Contains(snap.Capabilities, wire.CapIssuesUpdateAllowTemplate) {
-		return req, nil
+	served, borrowed, err := l.store.servesCapabilityFrom(ctx, wire.CapIssuesUpdateAllowTemplate, use)
+	if err != nil {
+		return req, false, err
+	}
+	if served {
+		return req, borrowed, nil
 	}
 	if req.AllowTemplate {
 		req.AllowTemplate = false
-		return req, nil
+		return req, false, nil
 	}
 	before, err := l.store.GetIssue(ctx, req.IssueID)
 	if errors.Is(err, storage.ErrNotFound) {
 		// GetIssue answers a miss with ErrNotFound, like the local stores.
-		return req, nil
+		return req, false, nil
 	}
 	if err != nil {
-		return req, err
+		return req, false, err
 	}
-	return req, storageops.AuthorizeTemplateUpdate(before, req)
+	return req, false, storageops.AuthorizeTemplateUpdate(before, req)
 }
 
 // Close dials POST issues/{id}:close.
@@ -1281,14 +1310,15 @@ func wirePriority(priority int, useDefault bool) (*int, error) {
 // costs no handshake.
 //
 // The decision assumes the create reaches the build that answered the
-// handshake. The handshake is fetched once per Store and cached for its life
-// (one command, in cmd/bd), so a create that lands on an older build — a
-// server rolled back under a live Store, or mixed builds behind one URL —
-// still goes out with the member absent, and that server stores P0 with no
-// error on either side. A capability that gates a member an older server
-// refuses is loud on a stale handshake (the `has_spawner` that
-// refuseUnservedDepAddLineage gates draws a 400); this one gates the ABSENCE
-// of a member every server already reads, so nothing refuses it.
+// handshake. A capability that gates a member an older server refuses is loud
+// on a stale handshake (the `has_spawner` that refuseUnservedDepAddLineage
+// gates draws a 400); this one gates the ABSENCE of a member every server
+// already reads, so nothing refuses it. It is therefore a silent capability
+// (silentCapabilities): a handshake borrowed from the cross-process context
+// cache never answers it, and the server is read live first. What remains is
+// the window of one command's own handshake — a server rolled back under a
+// live Store, or mixed builds behind one URL — in which a create can still
+// land on an older build with the member absent.
 func (s *Store) pinCreateDefaultPriority(ctx context.Context, priorities ...**int) error {
 	var absent []**int
 	for _, p := range priorities {
@@ -1299,11 +1329,11 @@ func (s *Store) pinCreateDefaultPriority(ctx context.Context, priorities ...**in
 	if len(absent) == 0 {
 		return nil
 	}
-	snap, err := s.snapshot(ctx)
+	served, err := s.servesCapability(ctx, wire.CapIssuesCreateDefaultPriority, toChooseRoute)
 	if err != nil {
 		return err
 	}
-	if snap != nil && slices.Contains(snap.Capabilities, wire.CapIssuesCreateDefaultPriority) {
+	if served {
 		return nil
 	}
 	for _, p := range absent {

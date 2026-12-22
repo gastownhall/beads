@@ -452,6 +452,7 @@ func TestHandshakeAcceptsTheMatchingServer(t *testing.T) {
 // default dialer, and the lazy handshake behind the workspace-identity probe.
 func TestOpenThroughTheDefaultDialerReachesTheServer(t *testing.T) {
 	clearCredentialEnvironment(t)
+	isolateUserCache(t)
 	server := &contextServer{body: v0Context("proj-1")}
 	srv := server.start(t)
 

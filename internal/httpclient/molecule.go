@@ -3,7 +3,6 @@ package httpclient
 import (
 	"context"
 	"net/http"
-	"slices"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -11,32 +10,28 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-// servesCapability reports whether the server advertises token. It forces the
-// one lazy handshake the store owns and returns that handshake's error rather
-// than reading a failure as "not served": every caller below is a write whose
-// two legs both dial, so a handshake that cannot be had means the write cannot
-// be attempted at all (servesBatchClose's reasoning).
-func (s *Store) servesCapability(ctx context.Context, token string) (bool, error) {
-	snap, err := s.snapshot(ctx)
-	if err != nil {
-		return false, err
-	}
-	return snap != nil && slices.Contains(snap.Capabilities, token), nil
-}
-
 // ServesMoleculeAutoClose implements storage.MoleculeAutoCloseProber from the
 // handshake: whether this server runs CloseRequest.AutoCloseMolecule.
+//
+// It is a toRefuse check: `bd close` keeps its client-side assignee refusal
+// and drops AutoCloseMolecule on "absent", so a borrowed "absent" is
+// confirmed live first. Every caller is in `bd close`, whose live policy
+// probe has usually read the context already, so this costs no extra read.
 func (s *Store) ServesMoleculeAutoClose(ctx context.Context) (bool, error) {
-	return s.servesCapability(ctx, wire.CapCloseAutoCloseMolecule)
+	return s.servesCapability(ctx, wire.CapCloseAutoCloseMolecule, toRefuse)
 }
 
 var _ storage.MoleculeAutoCloseProber = (*Store)(nil)
 
 // ServesMoleculeAdvance implements storage.MoleculeAdvanceProber from the
 // handshake: whether this server serves issues.advanceMolecule.
+//
+// It is a toRefuse check: `bd close --continue` refuses on "absent", and that
+// refusal is built in cmd/bd, where no capability backstop drops the cached
+// entry, so a borrowed "absent" is confirmed live first.
 func (s *Store) ServesMoleculeAdvance(ctx context.Context) (bool, error) {
 	token, _ := wire.CapabilityFor(wire.OpAdvanceMolecule)
-	return s.servesCapability(ctx, token)
+	return s.servesCapability(ctx, token, toRefuse)
 }
 
 var _ storage.MoleculeAdvanceProber = (*Store)(nil)
@@ -52,14 +47,7 @@ func (s *Store) requireAutoCloseMolecule(ctx context.Context, op string, request
 	if !requested {
 		return nil
 	}
-	served, err := s.servesCapability(ctx, wire.CapCloseAutoCloseMolecule)
-	if err != nil {
-		return err
-	}
-	if !served {
-		return s.unsupportedCapability(op, wire.CapCloseAutoCloseMolecule)
-	}
-	return nil
+	return s.requireCapability(ctx, op, wire.CapCloseAutoCloseMolecule)
 }
 
 // MoleculeStepper serves the advance-a-molecule role on
@@ -84,12 +72,8 @@ func (m *httpMoleculeStepper) Advance(ctx context.Context, req issueops.AdvanceR
 		return issueops.AdvanceResult{}, err
 	}
 	token, _ := wire.CapabilityFor(wire.OpAdvanceMolecule)
-	served, err := m.store.servesCapability(ctx, token)
-	if err != nil {
+	if err := m.store.requireCapability(ctx, "MoleculeStepper.Advance", token); err != nil {
 		return issueops.AdvanceResult{}, err
-	}
-	if !served {
-		return issueops.AdvanceResult{}, m.store.unsupportedCapability("MoleculeStepper.Advance", token)
 	}
 
 	path, err := wire.IssueMethodPath(req.ClosedStepID, wire.MethodAdvanceMolecule)
@@ -109,7 +93,7 @@ func (m *httpMoleculeStepper) Advance(ctx context.Context, req issueops.AdvanceR
 		Body:    body,
 		IssueID: req.ClosedStepID,
 	}, &res); err != nil {
-		return issueops.AdvanceResult{}, err
+		return issueops.AdvanceResult{}, m.store.confirmRouteServed(ctx, err, "MoleculeStepper.Advance", token)
 	}
 	closed := res.ClosedStep
 	out := issueops.AdvanceResult{

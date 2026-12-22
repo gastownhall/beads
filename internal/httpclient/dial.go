@@ -128,14 +128,8 @@ func responseHeaderTimeout(opt time.Duration) (time.Duration, error) {
 	if raw == "" {
 		return 0, nil
 	}
-	if strings.EqualFold(raw, "off") {
-		return -1, nil
-	}
-	d, err := time.ParseDuration(raw)
+	d, err := parseDurationKnob(raw, 0)
 	if err != nil {
-		d, err = time.ParseDuration(raw + "s")
-	}
-	if err != nil || d < 0 {
 		return 0, fmt.Errorf("%s=%q: want a non-negative duration such as 15s or 30, or off", ResponseHeaderTimeoutEnv, raw)
 	}
 	if d == 0 {
@@ -163,6 +157,18 @@ type Conn struct {
 
 func (c *Conn) ServerContext(ctx context.Context) (*apigen.ContextResponse, error) {
 	snap, err := c.Handshake(ctx)
+	if err != nil {
+		return nil, err
+	}
+	body := snap.Context
+	return &body, nil
+}
+
+// LiveServerContext is ServerContext never answered from the cross-process
+// context cache (wire.Client.LiveHandshake): what a caller that needs the
+// server's present answer asks.
+func (c *Conn) LiveServerContext(ctx context.Context) (*apigen.ContextResponse, error) {
+	snap, err := c.LiveHandshake(ctx)
 	if err != nil {
 		return nil, err
 	}

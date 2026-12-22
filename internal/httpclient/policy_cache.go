@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/steveyegge/beads/internal/atomicfile"
@@ -73,18 +72,8 @@ func newPolicyCache(target Target) *policyCache {
 }
 
 func policyCacheTTL() time.Duration {
-	raw := strings.TrimSpace(os.Getenv(PolicyCacheTTLEnv))
-	if raw == "" {
-		return DefaultPolicyCacheTTL
-	}
-	if strings.EqualFold(raw, "off") {
-		return 0
-	}
-	d, err := time.ParseDuration(raw)
+	d, err := parseDurationKnob(os.Getenv(PolicyCacheTTLEnv), DefaultPolicyCacheTTL)
 	if err != nil {
-		d, err = time.ParseDuration(raw + "s")
-	}
-	if err != nil || d < 0 {
 		return 0
 	}
 	return d

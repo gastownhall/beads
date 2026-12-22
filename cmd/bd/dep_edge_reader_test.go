@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
@@ -192,7 +195,10 @@ func TestDepListExactLocalPassIsOneRead(t *testing.T) {
 	}
 	store := &edgeReaderStore{reader: reader}
 
-	known := readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "", "bd-9", "bd-2"}, "")
+	known, err := readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "", "bd-9", "bd-2"}, "")
+	if err != nil {
+		t.Fatalf("readExactLocalDepListEdges: %v", err)
+	}
 
 	if len(reader.calls) != 1 || strings.Join(reader.calls[0], ",") != "bd-1,bd-9,bd-2" {
 		t.Fatalf("role calls = %v, want one for [bd-1 bd-9 bd-2]", reader.calls)
@@ -217,7 +223,7 @@ func TestDepListExactLocalPassIsOneRead(t *testing.T) {
 func TestDepListExactLocalPassForwardsTheTypeFilter(t *testing.T) {
 	reader := &recordingTypeEdgeReader{}
 	store := &edgeReaderStore{reader: reader}
-	readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "bd-2"}, "tracks")
+	_, _ = readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "bd-2"}, "tracks")
 	if len(reader.types) != 1 || reader.types[0] != types.DependencyType("tracks") {
 		t.Fatalf("role was handed types %v, want the one --type named", reader.types)
 	}
@@ -229,19 +235,158 @@ func TestDepListExactLocalPassForwardsTheTypeFilter(t *testing.T) {
 func TestDepListExactLocalPassYieldsOnFailure(t *testing.T) {
 	ctx := context.Background()
 	args := []string{"bd-1", "bd-2"}
-	if known := readExactLocalDepListEdges(ctx, nil, args, ""); known != nil {
-		t.Errorf("nil store: known = %v, want nil", known)
+	if known, err := readExactLocalDepListEdges(ctx, nil, args, ""); known != nil || err != nil {
+		t.Errorf("nil store: known = %v, err = %v, want nil and nil", known, err)
 	}
-	if known := readExactLocalDepListEdges(ctx, &edgeReaderStore{err: errors.New("no edge reader")}, args, ""); known != nil {
-		t.Errorf("accessor failure: known = %v, want nil", known)
+	if known, err := readExactLocalDepListEdges(ctx, &edgeReaderStore{err: errors.New("no edge reader")}, args, ""); known != nil || err != nil {
+		t.Errorf("accessor failure: known = %v, err = %v, want nil and nil", known, err)
 	}
 	failing := &edgeReaderStore{reader: &fakeEdgeReader{err: errors.New("dependency table is unreachable")}}
-	if known := readExactLocalDepListEdges(ctx, failing, args, ""); known != nil {
-		t.Errorf("read failure: known = %v, want nil", known)
+	if known, err := readExactLocalDepListEdges(ctx, failing, args, ""); known != nil || err != nil {
+		t.Errorf("read failure: known = %v, err = %v, want nil and nil", known, err)
+	}
+	// A not-found from the server is about the ids, not the request: still the
+	// per-argument path's to report.
+	notFound := &edgeReaderStore{reader: &fakeEdgeReader{err: &wire.ProblemError{Status: http.StatusNotFound}}}
+	if known, err := readExactLocalDepListEdges(ctx, notFound, args, ""); known != nil || err != nil {
+		t.Errorf("404: known = %v, err = %v, want nil and nil", known, err)
 	}
 	untouched := &fakeEdgeReader{}
-	if known := readExactLocalDepListEdges(ctx, &edgeReaderStore{reader: untouched}, []string{"", ""}, ""); known != nil || len(untouched.calls) != 0 {
-		t.Errorf("only empty arguments: known = %v, role calls = %v, want nil and none", known, untouched.calls)
+	if known, err := readExactLocalDepListEdges(ctx, &edgeReaderStore{reader: untouched}, []string{"", ""}, ""); known != nil || err != nil || len(untouched.calls) != 0 {
+		t.Errorf("only empty arguments: known = %v, err = %v, role calls = %v, want nil, nil and none", known, err, untouched.calls)
+	}
+}
+
+// depListRequestFailures are failures about the request rather than any one
+// argument: every remaining argument of a batch would fail the same way.
+func depListRequestFailures() []struct {
+	name string
+	err  error
+} {
+	problem := func(status int) error { return &wire.ProblemError{Op: "readEdges", Status: status} }
+	return []struct {
+		name string
+		err  error
+	}{
+		{"401", problem(http.StatusUnauthorized)},
+		{"403", problem(http.StatusForbidden)},
+		{"407", problem(http.StatusProxyAuthRequired)},
+		{"429", problem(http.StatusTooManyRequests)},
+		{"500", problem(http.StatusInternalServerError)},
+		{"503", problem(http.StatusServiceUnavailable)},
+		{"unreachable", &wire.ConnectError{Op: "readEdges", ServerURL: "http://127.0.0.1:1", Err: errors.New("connection refused")}},
+		{"stalled", &wire.ConnectError{Op: "readEdges", ServerURL: "http://127.0.0.1:1", Err: context.DeadlineExceeded}},
+		{"interrupted mid-request", &wire.ConnectError{Op: "readEdges", ServerURL: "http://127.0.0.1:1", Err: context.Canceled}},
+		{"interrupted", fmt.Errorf("resolving: %w", context.Canceled)},
+		{"deadline", context.DeadlineExceeded},
+		{"token command failed", &wire.CredentialError{Err: errors.New("readEdges: authorizing the request to bd serve at http://127.0.0.1:1: credential command failed: exit status 1")}},
+		{"token command failed after a 401", fmt.Errorf("lookup: %w", &wire.CredentialError{Err: errors.New("readEdges: refreshing the credential for bd serve at http://127.0.0.1:1: credential command failed: exit status 1")})},
+	}
+}
+
+// depListArgumentFailures are failures about the one argument: a batch skips
+// it and goes on.
+func depListArgumentFailures() []struct {
+	name string
+	err  error
+} {
+	problem := func(status int) error { return &wire.ProblemError{Op: "listIssues", Status: status} }
+	return []struct {
+		name string
+		err  error
+	}{
+		{"400", problem(http.StatusBadRequest)},
+		{"404", problem(http.StatusNotFound)},
+		{"422", problem(http.StatusUnprocessableEntity)},
+		{"untyped", errors.New("no issue matches")},
+	}
+}
+
+// TestDepListExactLocalPassReturnsAServerRefusal: when the one batched read
+// fails for a reason about the request itself (a refusal, an unreachable
+// server, a failed credential, a canceled command), the per-argument fallback
+// would earn the same failure once per argument. It is returned instead, so
+// the command fails once.
+func TestDepListExactLocalPassReturnsAServerRefusal(t *testing.T) {
+	for _, tc := range depListRequestFailures() {
+		store := &edgeReaderStore{reader: &fakeEdgeReader{err: tc.err}}
+		known, err := readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "bd-2"}, "")
+		if known != nil || !errors.Is(err, tc.err) {
+			t.Errorf("%s: known = %v, err = %v, want nil and the failure", tc.name, known, err)
+		}
+	}
+	for _, tc := range depListArgumentFailures() {
+		store := &edgeReaderStore{reader: &fakeEdgeReader{err: tc.err}}
+		known, err := readExactLocalDepListEdges(context.Background(), store, []string{"bd-1", "bd-2"}, "")
+		if known != nil || err != nil {
+			t.Errorf("%s: known = %v, err = %v, want nil and nil (the per-argument path reports it)", tc.name, known, err)
+		}
+	}
+}
+
+// refusingResolverStore answers every id lookup with err, counting the calls.
+// It claims exact-id-only lookup, as the http backend does, so each argument
+// costs one lookup. Any other storage call reaches the nil embedded store;
+// resolveWith turns that panic into a test failure naming the gap.
+type refusingResolverStore struct {
+	storage.DoltStorage
+	err   error
+	calls int
+}
+
+func (s *refusingResolverStore) ExactIDLookupOnly() bool { return true }
+
+func (s *refusingResolverStore) SearchIssues(context.Context, string, types.IssueFilter) ([]*types.Issue, error) {
+	s.calls++
+	return nil, s.err
+}
+
+// resolveWith runs resolveDepListAnchors in batch mode against s, failing the
+// test cleanly if the resolver calls a storage method s does not stub.
+func (s *refusingResolverStore) resolveWith(t *testing.T, args []string) (resolved []depListAnchor, err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("resolveDepListAnchors called a storage method refusingResolverStore does not stub: %v", r)
+		}
+	}()
+	return resolveDepListAnchors(context.Background(), s, args, true, nil)
+}
+
+// TestDepListBatchStopsAtAServerRefusal is the regression for the per-argument
+// path's amplification: a batch skipped any argument that failed to resolve,
+// so a server refusing the credential (or rate-limiting, or not answering) got
+// the same request once per argument, and the caller got a partial listing and
+// a zero exit. A failure of the request ends the batch at the first argument.
+func TestDepListBatchStopsAtAServerRefusal(t *testing.T) {
+	for _, tc := range depListRequestFailures() {
+		store := &refusingResolverStore{err: tc.err}
+		resolved, err := store.resolveWith(t, []string{"bd-1", "bd-2", "bd-3"})
+		if err == nil {
+			t.Errorf("%s: the batch skipped a failure of the request; want the command's error", tc.name)
+		}
+		if len(resolved) != 0 {
+			t.Errorf("%s: resolved = %d anchors, want none", tc.name, len(resolved))
+		}
+		if store.calls != 1 {
+			t.Errorf("%s: %d lookups, want 1: the failure must stop the batch at the first argument", tc.name, store.calls)
+		}
+	}
+}
+
+// TestDepListBatchStillSkipsAnArgumentItCannotResolve pins the other side: a
+// failure that is about the argument is still a skipped argument, and the
+// batch goes on to the next one.
+func TestDepListBatchStillSkipsAnArgumentItCannotResolve(t *testing.T) {
+	for _, tc := range depListArgumentFailures() {
+		store := &refusingResolverStore{err: tc.err}
+		resolved, err := store.resolveWith(t, []string{"bd-1", "bd-2"})
+		if err != nil {
+			t.Errorf("%s: resolveDepListAnchors: %v", tc.name, err)
+		}
+		if len(resolved) != 0 || store.calls != 2 {
+			t.Errorf("%s: resolved = %d, lookups = %d; want both arguments tried and skipped", tc.name, len(resolved), store.calls)
+		}
 	}
 }
 

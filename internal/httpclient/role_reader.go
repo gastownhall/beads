@@ -5,7 +5,6 @@ package httpclient
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -119,19 +118,12 @@ var tokenedListFilters = []struct {
 // this is the one handshake a tokened request costs, and a request without
 // any of these members never asks for it.
 func (r httpReader) refuseUnservedListFilters(ctx context.Context, req issueops.ListRequest) error {
-	var snap *apigen.ContextResponse
 	for _, f := range tokenedListFilters {
 		if !f.set(req) {
 			continue
 		}
-		if snap == nil {
-			var err error
-			if snap, err = r.store.snapshot(ctx); err != nil {
-				return err
-			}
-		}
-		if snap == nil || !slices.Contains(snap.Capabilities, f.token) {
-			return r.store.unsupportedCapability("Reader.List", f.token)
+		if err := r.store.requireCapability(ctx, "Reader.List", f.token); err != nil {
+			return err
 		}
 	}
 	return nil

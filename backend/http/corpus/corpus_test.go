@@ -500,10 +500,15 @@ var corpusCommonEnv = []string{
 // learn the server's external-dependency policy depends on that cache
 // (httpclient/policy_cache.go, 5m by default), and a part that ran past the
 // default would see its later shapes send a request its earlier ones did not.
+// The context cache is off for the opposite reason: with it on, whether a
+// shape reads GET /v0/beads/context would depend on how long ago the previous
+// one ran (httpclient/context_cache.go, 30s by default), so every served
+// process reads the context itself, as it does with no cache at all.
 func servedEnv(proxyAddr string) []string {
 	return append([]string{
 		"BEADS_HTTP_TOKEN=" + proxyAddr + "=" + corpusToken,
 		httpclient.PolicyCacheTTLEnv + "=24h",
+		httpclient.ContextCacheTTLEnv + "=off",
 	}, corpusCommonEnv...)
 }
 

@@ -4,6 +4,8 @@ package httpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
@@ -72,8 +75,16 @@ var getenv = os.Getenv
 // difference between a broken token command and an unauthenticated request is
 // exactly what nobody notices.
 //
-// The resolved token is held in memory for the life of the provider and is
-// never logged: the only place it appears is the Authorization header.
+// The resolved token is held in memory and is never logged: the only place it
+// appears is the Authorization header. A static token (the env rung, the
+// credentials file, a token command that reports no expiry) is held for the
+// life of the provider. A token with a reported lifetime (a token command's
+// expirationTimestamp or expires_in) is resolved again once it is within
+// creds.ExpirySkew of expiring, so a long-running command — a thousand-id batch
+// read, a watch — does not present a token it already knows is stale. Those
+// proactive re-resolves are at least minReresolveInterval apart, and one that
+// fails while the held token has not yet expired keeps the held token; a 401
+// (Refresh) is never throttled.
 type BearerProvider struct {
 	// base is the server this provider authorizes against; the env rungs match
 	// their host pattern against it. endpoint renders it for the posture warning
@@ -90,6 +101,14 @@ type BearerProvider struct {
 	mu       sync.Mutex
 	resolved bool
 	token    string
+	// expiry is when token stops being usable, as its rung reported it; zero for
+	// a static token.
+	expiry time.Time
+	// resolvedAt is when the ladder was last walked (successfully, or by a
+	// proactive re-resolve that failed); the next proactive re-resolve waits
+	// minReresolveInterval after it. now is the clock, time.Now outside tests.
+	resolvedAt time.Time
+	now        func() time.Time
 	// source is the provenance slug of the rung that yielded token — the env var
 	// name, the token-command env var, or credentialsFileSourceName — so a 401 can
 	// name which credential the server refused (design D7). Never the token.
@@ -98,7 +117,7 @@ type BearerProvider struct {
 
 // NewBearerProvider builds the default provider for base.
 func NewBearerProvider(base *url.URL) *BearerProvider {
-	p := &BearerProvider{warnTo: os.Stderr}
+	p := &BearerProvider{warnTo: os.Stderr, now: time.Now}
 	if base == nil {
 		return p
 	}
@@ -150,6 +169,12 @@ func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error
 // clients, drop old — and a client that rolled mid-flight 401s once. Re-walking
 // the ladder is what "rolled" means on this side, since every rung is re-read.
 //
+// A token command's cached result is dropped first when it is the token just
+// refused: the command cache trusts the helper's reported expiry, and a server
+// that refused the token before then (a revoked key, an over-reported lifetime,
+// a clock that disagrees) would otherwise get the identical token back here,
+// and the one retry would be skipped.
+//
 // A credential that did not change is not retried. Sending the same token that
 // was just refused would turn a clear 401 into a second one, and the one retry
 // the wire client allows is spent for nothing.
@@ -157,30 +182,85 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	fresh, source, err := p.resolve(ctx)
+	if p.resolved && p.source == TokenCommandEnv {
+		commandTokenSource{Var: TokenCommandEnv, Base: p.base}.invalidate(p.token)
+	}
+	fresh, source, expiry, err := p.resolve(ctx)
 	if err != nil {
 		return false, err
 	}
 	changed := !p.resolved || fresh != p.token
-	p.token, p.source, p.resolved = fresh, source, true
+	p.token, p.source, p.expiry, p.resolved = fresh, source, expiry, true
+	p.resolvedAt = p.clock()
 	// A ladder that now resolves to nothing has nothing to retry with either:
 	// an unauthenticated retry against a server that just answered 401 is a
 	// round trip whose answer is already known.
 	return changed && fresh != "", nil
 }
 
+// minReresolveInterval is the least time between two proactive re-resolves of a
+// token near its expiry. A helper that keeps answering with a token already
+// inside creds.ExpirySkew (one that hands back its own cached token until it
+// lapses, an expiry in the past, a client clock running fast) would otherwise
+// be run on every request.
+const minReresolveInterval = 5 * time.Second
+
 func (p *BearerProvider) current(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now := p.clock()
 	if p.resolved {
-		return p.token, nil
+		if !(creds.Credential{Expiry: p.expiry}).NeedsRefresh(now) {
+			return p.token, nil
+		}
+		if now.Sub(p.resolvedAt) < minReresolveInterval {
+			return p.token, nil
+		}
 	}
-	token, source, err := p.resolve(ctx)
+	token, source, expiry, err := p.resolve(ctx)
+	if err != nil {
+		// A proactive refresh that fails while the held token has not expired
+		// keeps it: the server may well still accept it, and failing the request
+		// would turn a helper's brief hiccup into an outage. The next attempt
+		// waits minReresolveInterval.
+		if p.resolved && now.Before(p.expiry) {
+			p.resolvedAt = now
+			return p.token, nil
+		}
+		return "", err
+	}
+	p.token, p.source, p.expiry, p.resolved = token, source, expiry, true
+	p.resolvedAt = now
+	return p.token, nil
+}
+
+// clock is p.now, or time.Now for a provider built without NewBearerProvider.
+func (p *BearerProvider) clock() time.Time {
+	if p.now == nil {
+		return time.Now()
+	}
+	return p.now()
+}
+
+// CredentialIdentity satisfies wire.CredentialIdentifier: a digest of the
+// resolved token, so two processes holding the same token share a cached
+// context and a rotated token starts its own. No token is the anonymous
+// identity. The digest is domain-separated and only ever hashed again into a
+// cache file name; the token itself is never persisted.
+//
+// It is as cheap as wire.CredentialIdentifier requires once the token is
+// resolved: the first call resolves it (which may run the token command, as
+// the first Authorize would anyway) and every later one answers from memory.
+func (p *BearerProvider) CredentialIdentity(ctx context.Context) (string, error) {
+	token, err := p.current(ctx)
 	if err != nil {
 		return "", err
 	}
-	p.token, p.source, p.resolved = token, source, true
-	return p.token, nil
+	if token == "" {
+		return wire.AnonymousCredentialIdentity, nil
+	}
+	sum := sha256.Sum256([]byte("beads-http-credential-identity\x00" + token))
+	return "bearer:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Source names the ladder rung the current credential came from, in the terms an
@@ -209,21 +289,22 @@ func (p *BearerProvider) Source() string {
 
 // resolve walks the ladder. The caller holds mu, so a burst of concurrent
 // requests runs the token command once rather than once each. It returns the
-// resolved token and the provenance slug of the rung that yielded it (empty for
-// both when the ladder is unconfigured).
-func (p *BearerProvider) resolve(ctx context.Context) (token, source string, err error) {
+// resolved token, the provenance slug of the rung that yielded it, and the
+// token's expiry (empty, empty and zero when the ladder is unconfigured; zero
+// expiry for a static token).
+func (p *BearerProvider) resolve(ctx context.Context) (token, source string, expiry time.Time, err error) {
 	cred, ok, err := creds.ResolveLadder(ctx,
 		envTokenSource{Var: TokenEnv, Base: p.base},
 		commandTokenSource{Var: TokenCommandEnv, Base: p.base},
 		credentialsFileTokenSource{Host: p.host, Port: p.port},
 	)
 	if err != nil {
-		return "", "", err
+		return "", "", time.Time{}, err
 	}
 	if !ok {
-		return "", "", nil
+		return "", "", time.Time{}, nil
 	}
-	return cred.Value, cred.Source, nil
+	return cred.Value, cred.Source, cred.Expiry, nil
 }
 
 // warnInsecure fires once per provider, and only when a token is actually
@@ -287,6 +368,17 @@ func (s commandTokenSource) Resolve(ctx context.Context) (creds.Credential, bool
 		return creds.Credential{}, false, err
 	}
 	return creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
+}
+
+// invalidate drops refused from the token command's cache, so the next Resolve
+// runs the helper. A variable that no longer names this server, or no longer
+// parses, has nothing cached under it to drop.
+func (s commandTokenSource) invalidate(refused string) {
+	command, ok, err := scopedEnvValue(s.Var, "command", s.Base)
+	if err != nil || !ok {
+		return
+	}
+	creds.CommandSource{Command: command}.Invalidate(refused)
 }
 
 // scopedEnvValue reads one of the env rungs, which take CAFileEnv's host-scoped
