@@ -100,7 +100,7 @@ func TestDepListOverHTTPBehindARateLimiter(t *testing.T) {
 		"BEADS_HTTP_POLICY_CACHE_TTL=off")
 	mustRun := func(args ...string) string {
 		t.Helper()
-		stdout, stderr, err := runBD(bd, dir, env, args...)
+		stdout, stderr, err := runBDBinary(bd, dir, env, args...)
 		if err != nil {
 			t.Fatalf("bd %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
 		}
