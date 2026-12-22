@@ -117,7 +117,7 @@ func newContextCache(target Target) *diskContextCache {
 		// string is written to the entry.
 		url:       target.BaseURL.Redacted(),
 		projectID: target.ExpectProjectID,
-		ttl:       jitterContextCacheTTL(ttl, rand.Float64()),
+		ttl:       jitterContextCacheTTL(ttl, rand.Float64()), //nolint:gosec // G404: TTL jitter spreads expiries; it needs no crypto rand
 		now:       time.Now,
 	}
 }
