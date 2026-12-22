@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,9 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 // isBackupAutoEnabled returns whether backup should run.
@@ -38,7 +41,69 @@ func isBackupAutoEnabled() bool {
 	if usesSQLServer() {
 		return false
 	}
-	return primeHasGitRemote()
+	return backupHasGitRemote()
+}
+
+// backupHasGitRemote probes the workspace repository that holds the beads
+// store: the -C target, else the cwd's own work tree when the store belongs to
+// that repository, else RepoContext.RepoRoot, even when the process cwd is
+// outside git (GH#5742). It falls back to primeHasGitRemote when no workspace
+// RepoRoot is resolved or when the caller's cwd owns a boundary-rejected
+// workspace (GH#4927).
+var backupHasGitRemote = func() bool {
+	if ws := primeWorkspaceDir(); ws != "" {
+		return dirHasGitRemote(ws)
+	}
+	rc, err := beads.GetRepoContext()
+	if err != nil {
+		var noRoot *beads.NoRepoRootError
+		if !errors.As(err, &noRoot) {
+			return backupRepoContextErrorFallback()
+		}
+		rc, err = beads.GetRepoContextAllowingNoGit()
+		if err != nil {
+			return primeHasGitRemote()
+		}
+	}
+	// Every work tree of a repository shares its remotes, so ask the cwd's own.
+	// RepoRoot is no substitute: in a linked worktree of a bare repository it
+	// is the directory holding the bare repository, which is not a repository.
+	if rc != nil && !rc.IsRedirected && rc.CWDRepoRoot != "" {
+		return dirHasGitRemote(rc.CWDRepoRoot)
+	}
+	if rc == nil || rc.RepoRoot == "" {
+		return primeHasGitRemote()
+	}
+	return dirHasGitRemote(rc.RepoRoot)
+}
+
+// backupRepoContextErrorFallback handles non-NoRepoRootError GetRepoContext
+// failures ("no .beads directory found" and SEC-003 unsafe-location paths).
+// Walk-found or cwd-owned workspaces keep the GH#4927 cwd probe so legitimate
+// workspaces under /usr/src, /opt, /var, /root, or /private keep auto-backup,
+// while an explicit foreign BEADS_DIR never keys off an unrelated cwd repo.
+func backupRepoContextErrorFallback() bool {
+	beadsDir := beads.FindBeadsDir()
+	if beadsDir == "" {
+		return primeHasGitRemote()
+	}
+	if cwd, err := os.Getwd(); err == nil && utils.PathsEqual(beads.FindBeadsDirFrom(cwd), beadsDir) {
+		return primeHasGitRemote()
+	}
+	return false
+}
+
+func dirHasGitRemote(dir string) bool {
+	if has, ok := git.HasRemoteInProcess(dir); ok {
+		return has
+	}
+	cmd := exec.CommandContext(context.Background(), "git", "-c", "core.hooksPath=", "-c", "core.fsmonitor=false", "remote")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return len(strings.TrimSpace(string(out))) > 0
 }
 
 // backupAutoStatusNote returns the parenthetical `bd backup status`
