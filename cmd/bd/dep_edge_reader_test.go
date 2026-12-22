@@ -304,7 +304,7 @@ func depListArgumentFailures() []struct {
 
 // TestDepListExactLocalPassReturnsAServerRefusal: when the one batched read
 // fails for a reason about the request itself (a refusal, an unreachable
-// server, a failed credential, a cancelled command), the per-argument fallback
+// server, a failed credential, a canceled command), the per-argument fallback
 // would earn the same failure once per argument. It is returned instead, so
 // the command fails once.
 func TestDepListExactLocalPassReturnsAServerRefusal(t *testing.T) {

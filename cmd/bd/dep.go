@@ -1029,7 +1029,7 @@ func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter s
 // nothing all come back Missing here. Any failure returns nil for the same
 // reason — the per-argument path then decides and reports, as it did before —
 // except a failure of the request itself (depListBatchRefusal: a refusal, an
-// unreachable server, a failed credential, a cancelled command). That one is
+// unreachable server, a failed credential, a canceled command). That one is
 // returned: it says nothing about any one argument, and the per-argument path
 // would earn it again once per argument.
 func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, args []string, typeFilter string) (map[string]issueops.AnchorEdges, error) {
@@ -1075,7 +1075,7 @@ func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, 
 // about the request rather than the one argument being resolved, so every
 // remaining argument would fail the same way:
 //
-//   - the command's context was cancelled or ran out (an interrupt, a deadline);
+//   - the command's context was canceled or ran out (an interrupt, a deadline);
 //   - the server could not be reached or stopped answering (*wire.ConnectError);
 //   - the credential could not be obtained (*wire.CredentialError: a token
 //     command that failed);
