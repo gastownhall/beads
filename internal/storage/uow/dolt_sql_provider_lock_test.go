@@ -291,6 +291,7 @@ func expectFreshBootstrapThroughFirstMigrationStatement(mock sqlmock.Sqlmock, da
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, 5).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	expectDatabaseExistsProbe(mock, database, false)
 	mock.ExpectExec(regexp.QuoteMeta("CREATE DATABASE `" + database + "`")).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("USE `" + database + "`")).
@@ -327,9 +328,10 @@ func TestInitSchemaAttemptRetryableFailureDiscardsPinnedSession(t *testing.T) {
 	mock.ExpectClose()
 
 	p := &doltSQLProvider{
-		defaultBranch:  defaultBranch,
-		db:             db,
-		serverEndpoint: "tcp:127.0.0.1:3306",
+		defaultBranch:   defaultBranch,
+		db:              db,
+		serverEndpoint:  "tcp:127.0.0.1:3306",
+		createIfMissing: true,
 	}
 	preparer := &bootstrapPreparer{provider: p, database: "beads"}
 	err = p.initSchemaAttempt(context.Background(), "beads", preparer)
@@ -489,7 +491,7 @@ func TestInitSchemaAttemptDiscardsSessionOnFailure(t *testing.T) {
 			db.SetMaxOpenConns(1)
 			tt.script(mock)
 
-			p := &doltSQLProvider{defaultBranch: defaultBranch, db: db, serverEndpoint: "tcp:127.0.0.1:3306"}
+			p := &doltSQLProvider{defaultBranch: defaultBranch, db: db, serverEndpoint: "tcp:127.0.0.1:3306", createIfMissing: true}
 			if tt.provider != nil {
 				tt.provider(p)
 			}
