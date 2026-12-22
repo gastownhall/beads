@@ -2082,6 +2082,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **`bd ready` pins the join order of its stale-blocked read on Dolt.** The
+  read that finds rows whose `is_blocked` flag no longer has an edge behind it
+  now carries a join hint, so Dolt looks up each flagged row's own edges by
+  `issue_id`. Without it the planner sometimes chose to join through the edge
+  table's type index instead, a plan seen in slow first `bd ready` runs after a
+  large import. The ids the read returns are unchanged.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
