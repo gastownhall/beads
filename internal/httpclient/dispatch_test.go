@@ -185,3 +185,47 @@ func TestDispatchRetryStopsWhenTheContextIsDone(t *testing.T) {
 		t.Errorf("Do called %d times; the deadline should have stopped the first backoff", server.calls)
 	}
 }
+
+// rateLimitedThenOK answers the first limitedCount Do calls with a 429, the
+// shape a rate-limiting front door answers, and succeeds after.
+type rateLimitedThenOK struct {
+	limitedCount int
+	calls        int
+}
+
+func (r *rateLimitedThenOK) do(_ context.Context, req wire.Request, _ any) error {
+	r.calls++
+	if r.calls <= r.limitedCount {
+		return &wire.ProblemError{Op: req.Op, Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", RetryAfter: time.Millisecond}
+	}
+	return nil
+}
+
+// TestDispatchRetriesReadsOnRateLimit: a read a 429 turned away comes back
+// within the same bounds as a busy one.
+func TestDispatchRetriesReadsOnRateLimit(t *testing.T) {
+	server := &rateLimitedThenOK{limitedCount: 2}
+	s := retryTestStore(t, server.do)
+	if err := s.dispatch(context.Background(), readRequest(), nil); err != nil {
+		t.Fatalf("dispatch: %v, want the rate-limited read retried", err)
+	}
+	if server.calls != 3 {
+		t.Errorf("Do called %d times, want 3", server.calls)
+	}
+}
+
+// TestDispatchDoesNotRetryWritesOnRateLimit: the v0 wire has no idempotency
+// key, so a write is sent once whatever the answer.
+func TestDispatchDoesNotRetryWritesOnRateLimit(t *testing.T) {
+	server := &rateLimitedThenOK{limitedCount: 1}
+	s := retryTestStore(t, server.do)
+	write := wire.Request{Op: wire.OpClaimIssue, Method: http.MethodPost, Path: "/v0/beads/issues/bd-1:claim"}
+	err := s.dispatch(context.Background(), write, nil)
+	var prob *wire.ProblemError
+	if !errors.As(err, &prob) || !prob.RateLimited() {
+		t.Fatalf("dispatch = %v, want the 429 unretried", err)
+	}
+	if server.calls != 1 {
+		t.Errorf("Do called %d times, want 1", server.calls)
+	}
+}

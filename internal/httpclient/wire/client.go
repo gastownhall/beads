@@ -402,7 +402,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 			// Fail closed: a credential source that errored is not a license to
 			// send the stale one again, and it is certainly not a license to
 			// send none.
-			return fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, body); err != nil {
@@ -725,7 +725,7 @@ func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
-			return fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)}
 		}
 	}
 	return nil
