@@ -119,7 +119,7 @@ func TestTeamServerMode_Integration(t *testing.T) {
 	})
 
 	// Provision the database the way bts would (a normal, migrating open).
-	provisioner, err := h.openProvider(ctx, database, false, "")
+	provisioner, err := h.openProvider(ctx, database, false, "", WithCreateIfMissing(true))
 	require.NoError(t, err)
 	require.NoError(t, provisioner.Close(ctx))
 
@@ -275,7 +275,7 @@ func TestPlainProxiedServerMode_ForeignProjectIdentityRefused_Integration(t *tes
 	const owner = "project-owning-this-db"
 
 	// Another project's beads database on the same server.
-	provisioner, err := h.openProvider(ctx, database, false, "")
+	provisioner, err := h.openProvider(ctx, database, false, "", WithCreateIfMissing(true))
 	require.NoError(t, err)
 	require.NoError(t, provisioner.Close(ctx))
 
@@ -327,7 +327,7 @@ func TestPlainProxiedExcursionIdentity_Integration(t *testing.T) {
 
 	t.Run("matching identity opens unchanged", func(t *testing.T) {
 		const database = "beads_mine_too"
-		provisioner, err := h.openProvider(ctx, database, false, "")
+		provisioner, err := h.openProvider(ctx, database, false, "", WithCreateIfMissing(true))
 		require.NoError(t, err)
 		require.NoError(t, provisioner.Close(ctx))
 		direct := h.directDB(t, database)
@@ -340,19 +340,23 @@ func TestPlainProxiedExcursionIdentity_Integration(t *testing.T) {
 		assert.Equal(t, mine, readProjectID(t, ctx, direct))
 	})
 
-	t.Run("absent database keeps the existing open paths", func(t *testing.T) {
+	t.Run("absent database is refused and mints no identity", func(t *testing.T) {
 		p, err := h.openProvider(ctx, "beads_absent_preview", false, mine, WithPreview())
 		require.Error(t, err, "preview still refuses to create a database")
 		assert.Nil(t, p)
 		assert.Contains(t, err.Error(), "--dry-run")
 		assert.NotContains(t, err.Error(), "PROJECT IDENTITY MISMATCH")
 
-		const database = "beads_absent_created"
+		const database = "beads_absent_refused"
 		p, err = h.openProvider(ctx, database, false, mine)
-		require.NoError(t, err, "the ordinary open still creates the database")
-		require.NoError(t, p.Close(ctx))
-		assert.Empty(t, readProjectID(t, ctx, h.directDB(t, database)),
-			"the guard must not mint or adopt an identity")
+		require.Error(t, err, "the ordinary open refuses to create the database")
+		assert.Nil(t, p)
+		assert.Contains(t, err.Error(), `database "beads_absent_refused" not found on Dolt server`)
+		assert.NotContains(t, err.Error(), "PROJECT IDENTITY MISMATCH")
+		var count int
+		require.NoError(t, h.directDB(t, "").QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?", database).Scan(&count))
+		assert.Zero(t, count, "a refused open creates nothing, so no identity is minted")
 	})
 
 	t.Run("non-beads database opens repeatedly", func(t *testing.T) {
