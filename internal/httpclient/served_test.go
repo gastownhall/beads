@@ -151,7 +151,7 @@ func startServedComposition() (*servedComposition, func(), error) {
 	if err != nil {
 		return fail(err)
 	}
-	transport, err := wire.New(base, nil, servedWireOptions(compositionWitness, wire.Options{}))
+	transport, err := wire.New(servedBase(base), nil, servedWireOptions(compositionWitness, wire.Options{}))
 	if err != nil {
 		return fail(fmt.Errorf("build the wire client: %w", err))
 	}
@@ -297,7 +297,7 @@ func (c *servedComposition) tamperedClient(t *testing.T, tamper func(*wire.Reque
 	if err != nil {
 		t.Fatalf("parse the composition base URL: %v", err)
 	}
-	transport, err := wire.New(base, nil, servedWireOptions(newServedWitness(t, "tamperedClient"), wire.Options{}))
+	transport, err := wire.New(servedBase(base), nil, servedWireOptions(newServedWitness(t, "tamperedClient"), wire.Options{}))
 	if err != nil {
 		t.Fatalf("build a second wire client: %v", err)
 	}

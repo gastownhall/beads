@@ -3204,13 +3204,15 @@ paths:
         Nothing has asked for it.
 
 
-        `closed_by_session` and `close_reason` — written under first-close-wins
-        by `{id}:close`, which a patch write would bypass. A `status` that
-        crosses into the done category still answers to close POLICY here; it
-        does not acquire the close's semantics, and that includes its close
-        guards: a patch is never refused `issue_pinned` or `not_assignee`.
-        That is why `{id}:close` remains the operation to reach for when what
-        you mean is "close this".
+        `close_reason` — written under first-close-wins by `{id}:close`,
+        which a patch write would bypass. A `status` that crosses into the
+        done category still answers to close POLICY here; it does not acquire
+        the close's semantics, and that includes its close guards: a patch is
+        never refused `issue_pinned` or `not_assignee`. That is why
+        `{id}:close` remains the operation to reach for when what you mean is
+        "close this". (`closed_by_session` IS a patch member, behind
+        `issues.update.closedBySession`, and it is a plain write rather than
+        the close's first-close-wins one: see `IssuePatchBody`.)
 
 
         `created_at`, `created_by` — `POST /v0/beads/issues` withholds them for
@@ -4116,10 +4118,12 @@ paths:
         answers to three guards, in this order. A template refuses with
         `409` / `template_read_only` and has no bypass. A pinned issue (the
         `pinned` flag or the `pinned` status) refuses with `409` /
-        `issue_pinned`. An issue assigned to someone other than `actor`
-        (compared separator-insensitively; an unassigned issue is closable by
-        anyone) refuses with `409` / `not_assignee`, carrying the holder in
-        `assignee`. `force` bypasses the pin and the assignee guard. They are
+        `issue_pinned`. An issue claimed by someone other than `actor` — its
+        `assignee` set and its status `in_progress` or `hooked`; compared
+        separator-insensitively — refuses with `409` / `not_assignee`,
+        carrying the holder in `assignee`. An unassigned issue, and one whose
+        `assignee` is a name on an issue in any other status (a label, not a
+        claim), is closable by anyone. `force` bypasses the pin and the assignee guard. They are
         the guards `bd close` applies, and they are the ROLE's, so every close
         operation — this one, `POST /v0/beads/issues:batchClose` and a
         `close` item of `POST /v0/beads/issues:batchApply` — applies them
@@ -4567,9 +4571,13 @@ paths:
         ## What it selects, in order
 
 
-        The closed rows of `tier`, then `pattern`, then the two protections —
-        pinned beads are never swept and `protect_referenced` holds back beads
-        another live bead cites. The ORDER is part of the answer: `skipped`
+        The closed rows of `tier`, then `pattern`, then the protections, in
+        this order — pinned beads are never swept, a bead of a type named in
+        `types.retained` is held back unless the request sets `retain_ids`,
+        `protect_live_dependents` holds back beads a live bead depends on, and
+        `protect_referenced` then holds back beads another live bead cites. So
+        a closed bead that a live bead both depends on and cites is counted in
+        `skipped.live_dependent`. The ORDER is part of the answer: `skipped`
         counts what the request actually reached, so a pinned bead the pattern
         excluded is not counted as protected.
 
@@ -5486,16 +5494,17 @@ paths:
         ## What this operation does not publish
 
 
-        NO COMPOSED CLAIM. The role can claim the next ready issue in the same
-        transaction once the closes land, and that member is deliberately not
-        published here — expressing it would require a second, BODY-shaped
-        spelling of the ready-filter vocabulary that
-        `GET /v0/beads/ready` and `POST /v0/beads/issues:claimNext` both express
-        as query parameters, and two spellings of one predicate eventually
-        disagree. A client that wants both sends the two requests; what it loses
-        is the single transaction, which is a real loss and is named here rather
-        than papered over. It is additive later, once there is one shape for a
-        ready filter in a body.
+        A COMPOSED CLAIM, behind `issues.batchClose.claimNext`. The role can
+        claim the next ready issue in the same transaction once the closes
+        land, and `claim_next` carries that request: `listReadyWork`'s filter
+        vocabulary spelled as an object (`ClaimNextFilter`) and decoded by the
+        same function the query string goes through, so the two front doors
+        admit the same filters and refuse the same malformed values. The
+        claimed row comes back on `claimed_next`. It is one member rather than
+        a second request because `bd close <ids> --claim-next` promises one
+        transaction, and two requests cannot keep that promise. A server that
+        does not advertise the token answers `unknown_parameter` for
+        `claim_next`, so a client checks the token first.
 
 
         NO PER-ITEM PRECONDITION. There is no counterpart here to a
@@ -5533,7 +5542,13 @@ paths:
             oversized body, an unknown body or item member, an `actor` refused
             by the rules `ClaimRequest.actor` states, an `items` that is absent,
             empty or longer than 100, an item that is not an object or carries
-            no `id`, or a `reason`/`session` longer than the column holds.
+            no `id`, a `reason`/`session` longer than the column holds, a
+            `claim_next` that is not an object or carries a member or value
+            `ClaimNextFilter` does not admit, or a `claim_next` filter the
+            store refuses: a `metadata_field` or `has_metadata_key` key the
+            query layer cannot spell, or a `label_regex` the database cannot
+            compile (`param` names `claim_next.<member>`; nothing was closed or
+            claimed).
           x-bd-codes: [invalid_argument]
           content:
             application/problem+json:
@@ -6530,6 +6545,34 @@ paths:
             `dependencies.blocking.isBlocked` capability token; a server
             that predates it answers `400` with `param: "is_blocked"` and
             `reason: "unknown_parameter"`.
+
+
+            A server that applies the external-dependency policy (it
+            advertises `policy.external_dependencies`) answers the POLICY's
+            flag: an unsatisfied `external:` blocker sets it as well, as it
+            keeps the issue out of the ready set. `is_blocked_column` asks
+            for the column alone.
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: is_blocked_column
+          in: query
+          description: >-
+            `true` makes each `is_blocked` the issue's stored is_blocked
+            column ITSELF rather than the external-dependency policy's flag:
+            an unsatisfied `external:` blocker, which the column never
+            records, does not set it. `blocked_by` is unaffected and stays
+            the decoration this operation answers. On a server that does
+            not apply the policy the column is what `is_blocked` answers
+            already, and this changes nothing. It qualifies `is_blocked`:
+            sent without `is_blocked=true` it is a `400`
+            `invalid_argument` with `param: "is_blocked_column"`, `reason:
+            "invalid_value"`. Absent or `false` answers exactly as before.
+            Behind the `dependencies.blocking.isBlockedColumn` capability
+            token; a server that predates it answers `400` with `param:
+            "is_blocked_column"` and `reason: "unknown_parameter"`, so a
+            client sends it only to a server that advertises the token.
           required: false
           schema:
             type: boolean
@@ -8252,10 +8295,33 @@ components:
         # --- added by IssueWithCounts ---
         dependency_count:
           type: integer
-          description: Number of issues this one depends on.
+          description: >-
+            Outgoing `blocks` edges: how many issues this one depends on
+            through a `blocks` dependency edge. Edge types other than
+            `blocks` — a `parent-child` child, a `discovered-from` or
+            `relates-to` link — are NOT counted, and no status filter is
+            applied: this is an edge cardinality, not a number of open
+            dependencies. It can therefore differ from the same-named
+            detail field on `getIssue`, which counts every edge type, and a
+            row's `dependencies` array can hold more records than this
+            number because that array carries every outgoing edge type.
+            For every-type detail cardinalities read `getIssue`; for a
+            count over explicitly chosen edge types and directions use
+            `countDependencyEdges`.
         dependent_count:
           type: integer
-          description: Number of issues that depend on this one.
+          description: >-
+            Incoming `blocks` edges: how many issues depend on this one
+            through a `blocks` dependency edge. Edge types other than
+            `blocks` — a `parent-child` child, a `discovered-from` or
+            `relates-to` link — are NOT counted, and no status filter is
+            applied: this is an edge cardinality, not a number of open
+            dependents, so an epic whose children are its dependents reads
+            0 here. It can therefore differ from the same-named detail
+            field on `getIssue`, which counts every edge type. For
+            every-type detail cardinalities read `getIssue`; for a count
+            over explicitly chosen edge types and directions use
+            `countDependencyEdges`.
         comment_count:
           type: integer
         comments_omitted:
@@ -8379,9 +8445,33 @@ components:
         dependency_count:
           type: integer
           format: int64
+          description: >-
+            Every-type detail cardinality: how many DISTINCT issues this one
+            depends on, over every edge type — `blocks`, `parent-child`,
+            `discovered-from` and the rest — with every status included. An
+            edge stored in both the durable and the wisp dependency planes
+            counts once, and edges whose far end has no row in this database
+            are still counted (see `unresolvable_dependencies`). This is NOT
+            the number the same-named work row field reports: that one counts
+            outgoing `blocks` edges only, so the two can differ for the same
+            issue. `countDependencyEdges` answers a different question again —
+            a per-direction sum of edge rows over explicitly chosen types —
+            and is not guaranteed to equal this count.
         dependent_count:
           type: integer
           format: int64
+          description: >-
+            Every-type detail cardinality: how many DISTINCT issues depend
+            on this one, over every edge type — `blocks`, `parent-child`,
+            `discovered-from` and the rest — with every status included. An
+            edge stored in both the durable and the wisp dependency planes
+            counts once, and edges whose far end has no row in this database
+            are still counted (see `unresolvable_dependents`). This is NOT
+            the number the same-named work row field reports: that one counts
+            incoming `blocks` edges only, so the two can differ for the same
+            issue. `countDependencyEdges` answers a different question again —
+            a per-direction sum of edge rows over explicitly chosen types —
+            and is not guaranteed to equal this count.
         comment_count:
           type: integer
           format: int64
@@ -9052,7 +9142,11 @@ components:
             The issue's stored, transitive is_blocked flag — present only when
             the request carried `is_blocked=true` (capability
             `dependencies.blocking.isBlocked`) and the id names a row. Its
-            absence never means "not blocked".
+            absence never means "not blocked". Where the server applies the
+            external-dependency policy it is the policy's flag unless the
+            request also carried `is_blocked_column=true` (capability
+            `dependencies.blocking.isBlockedColumn`), which makes it the
+            stored column itself.
 
     # ---------------------------------------------------------------------
     # Envelope schemas. Almost all of these have no canonical Go type behind
@@ -9241,7 +9335,10 @@ components:
             `POST /v0/beads/issues:batchClose` accept `auto_close_molecule`
             and answer `auto_closed_molecule` and
             `molecule_auto_close_refusal` rather than a `400` naming the
-            member unknown, `issues.list.search`, which announces that
+            member unknown, `issues.batchClose.claimNext`, which announces
+            that `POST /v0/beads/issues:batchClose` accepts `claim_next` and
+            answers `claimed_next` rather than a `400` naming the member
+            unknown, `issues.list.search`, which announces that
             `GET /v0/beads/issues` accepts `q`, `bd search`'s free text (see
             that parameter), rather than silently answering
             `unknown_parameter`, `issues.list.noAssignee`,
@@ -9294,7 +9391,16 @@ components:
             `PATCH /v0/beads/issues/{id}`'s `patch` accepts
             `remove_label_prefixes` and an `issues:batchApply` update item's
             label patch accepts `remove_prefixes` (see `IssuePatchBody` and
-            `ApplyLabelPatch`), rather than a `400` naming the member unknown.
+            `ApplyLabelPatch`), rather than a `400` naming the member unknown,
+            and `issues.update.closedBySession`, which announces that
+            `PATCH /v0/beads/issues/{id}`'s `patch` accepts
+            `closed_by_session` (see `IssuePatchBody`) rather than a `400`
+            naming the member unknown,
+            and `dependencies.blocking.isBlockedColumn`, which announces that
+            `GET /v0/beads/dependencies/blocking` accepts `is_blocked_column`
+            and answers each `is_blocked` as the stored column rather than
+            the external-dependency policy's flag (see that parameter)
+            rather than answering `unknown_parameter`.
             One behavior token is
             CONDITIONAL rather than build-level: `policy.external_dependencies`
             announces that this server's ready, blocked-listing, claim,
@@ -10085,7 +10191,7 @@ components:
             recorded in history either.
         protect_live_dependents:
           type: boolean
-          default: false
+          default: true
           description: >-
             Skip a closed candidate that a LIVE (not-done) bead depends on
             through a parent/child, tracks, or blocks edge, so closing a
@@ -10093,6 +10199,19 @@ components:
             points at. Protection is TRANSITIVE and crosses the ephemeral/durable
             plane boundary. Behind the `issues.sweep.liveDependents` behavior
             token: an older server answers `unknown_parameter` for this name.
+
+
+            It defaults on, on every tier, for the reason `protect_referenced`
+            does: `bd prune` and `bd purge` ask for it on every run and have no
+            flag that turns it off, so a caller that omits the member must not
+            delete the closed parent of an open bead that neither command
+            deletes. Sending `protect_live_dependents: false` buys the
+            unprotected sweep. Not every server that advertises the token has
+            this default: 1.4.0-rc.1 through 1.4.0-rc.4, and any later release
+            cut without this change, read an absent member as `false`. No
+            capability tells the two apart (only `bd_version` does, as for any
+            behavioral change tied to a release), so a caller that depends on
+            either answer sends the member.
         limit:
           type: integer
           format: int64
@@ -10241,8 +10360,8 @@ components:
           type: integer
           description: >-
             Candidates protected by `protect_live_dependents`. Always 0 when
-            that member is false or absent. Present only behind the
-            `issues.sweep.liveDependents` behavior token.
+            that member is false; an absent member is `true`. Present only
+            behind the `issues.sweep.liveDependents` behavior token.
         retention_required:
           type: integer
           description: >-
@@ -12587,6 +12706,79 @@ components:
         listing this replaces answers with counts, and a client swapping the
         composed pair for this operation should not lose a field doing it.
 
+    ClaimNextFilter:
+      type: object
+      additionalProperties: false
+      description: >-
+        The filter that chooses `BatchCloseRequest.claim_next`'s issue. Its
+        members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE —
+        every member here has the meaning the `listReadyWork` parameter of the
+        same name documents, and a value this server cannot decode is refused
+        the same way that operation refuses it. It excludes `limit`, the page
+        bound a claim has no use for, and `sort`: this server takes the ready
+        front in `priority` order, the order `bd close --claim-next` claims in
+        on every local backend. An unknown member is a `400`.
+      properties:
+        assignee:
+          type: string
+          description: As `listReadyWork`'s `assignee` parameter.
+        unassigned:
+          type: boolean
+          description: As `listReadyWork`'s `unassigned` parameter.
+        type:
+          type: string
+          description: As `listReadyWork`'s `type` parameter.
+        exclude_type:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `exclude_type` parameter.
+        label:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `label` parameter.
+        label_any:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `label_any` parameter.
+        exclude_label:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `exclude_label` parameter.
+        label_pattern:
+          type: string
+          description: As `listReadyWork`'s `label_pattern` parameter.
+        label_regex:
+          type: string
+          description: As `listReadyWork`'s `label_regex` parameter.
+        priority:
+          type: integer
+          description: As `listReadyWork`'s `priority` parameter.
+        parent:
+          type: string
+          description: As `listReadyWork`'s `parent` parameter.
+        metadata_field:
+          type: array
+          items:
+            type: string
+          description: >-
+            As `listReadyWork`'s `metadata_field` parameter: `key=value`
+            equality, split on the first `=`. An invalid key is a `400`.
+        has_metadata_key:
+          type: string
+          description: As `listReadyWork`'s `has_metadata_key` parameter.
+        include_ephemeral:
+          type: boolean
+          default: false
+          description: As `listReadyWork`'s `include_ephemeral` parameter.
+        include_deferred:
+          type: boolean
+          default: false
+          description: As `listReadyWork`'s `include_deferred` parameter.
+
     BatchCloseRequest:
       type: object
       additionalProperties: false
@@ -12630,6 +12822,37 @@ components:
             and it never bypasses existence: an id that names nothing refuses
             whether or not this is set. It is request-wide because the flag
             that spells it is.
+        claim_next:
+          allOf:
+            - $ref: '#/components/schemas/ClaimNextFilter'
+          description: >-
+            When present, claim the next ready issue after the closes land, in
+            the SAME transaction, and ONLY when at least one item actually
+            closed — a batch whose items were all already closed or refused
+            mutated nothing and earns no claim. The claimed row is returned in
+            `claimed_next`. Absent skips it entirely. The claim is made for
+            `actor`, as `POST /v0/beads/issues:claimNext` makes one.
+
+
+            Behind the `issues.batchClose.claimNext` behavior token: a server
+            that does not advertise it answers `unknown_parameter` for this
+            member, and a client checks the token before sending one.
+
+
+            The atomicity is why it is a member of this body: `bd close <ids>
+            --claim-next` has to land the claim inside the closes'
+            transaction, and a second request cannot. The filter is
+            `listReadyWork`'s vocabulary spelled as an object, decoded by the
+            same function the query string goes through, so the two front doors
+            admit the same members and refuse the same malformed values. A
+            malformed `claim_next` is a `400` naming `claim_next.<member>`, and
+            the batch never ran. So is a filter the store refuses: a
+            `metadata_field` or `has_metadata_key` key the query layer cannot
+            spell, or a `label_regex` the database cannot compile. The
+            database compiles `label_regex` only when the claim's scan runs,
+            inside the closes' transaction, which then rolls back. A batch
+            that closes nothing runs no scan, so there a pattern the database
+            cannot compile is not refused.
         auto_close_molecule:
           type: boolean
           default: false
@@ -12682,6 +12905,16 @@ components:
             Exactly one entry per requested item, in REQUEST ORDER — including
             for items that refused, so a client walks this against its own
             argument list without matching ids back up.
+        claimed_next:
+          allOf:
+            - $ref: '#/components/schemas/IssueWithCounts'
+          description: >-
+            Behind the `issues.batchClose.claimNext` behavior token. The row a
+            requested `claim_next` won, hydrated with its counts in the same
+            transaction that committed the closes. Present only when
+            `claim_next` was sent, at least one item actually closed, and a
+            ready issue was eligible; absent otherwise, and the absence is the
+            whole signal — `ClaimNextResponse.claimed`'s rule.
 
     CloseOutcome:
       type: object
@@ -12949,7 +13182,7 @@ components:
             OPT-IN, because an orchestrator may run its own molecule
             lifecycle. A root that its close policy refuses (a live blocker)
             or a close guard refuses (a template, a pinned root, a root
-            assigned to another actor) stays open, is named in
+            another actor has claimed) stays open, is named in
             `molecule_auto_close_refusal`, and never fails this close. Any
             other failure of the root close, such as a storage error, fails
             this close with it.
@@ -13005,8 +13238,8 @@ components:
             With `issues.close.autoCloseMolecule` and `auto_close_molecule`:
             why the molecule root this close completed stayed open — the
             root's own close policy refused it (a live blocker on the root),
-            or a close guard did (a template, a pinned root, a root assigned
-            to another actor). Prose; absent when nothing was refused. `auto_closed_molecule`,
+            or a close guard did (a template, a pinned root, a root another
+            actor has claimed). Prose; absent when nothing was refused. `auto_closed_molecule`,
             beside it, is the root the close also closed, absent when none
             was.
     ReopenIssueRequest:
@@ -13539,6 +13772,23 @@ components:
             `issues.update.labelPrefixes`: a server that predates the member
             answers it with a `400` naming it unknown, so a client that does
             not see the token refuses the update before the dial.
+        closed_by_session:
+          type: string
+          maxLength: 255
+          description: >-
+            The working session that closed the issue, read back as the
+            issue's `closed_by_session` — what `bd update --status closed`
+            records from `--session` or the caller's ambient session. A PLAIN
+            write, as the direct route's update makes it: it is not
+            first-close-wins (that is `{id}:close`'s `session`) and it is not
+            restricted to a patch that also closes; bd itself sends it only
+            beside a `status` in the done category. Not nullable; the same
+            bounds as close's `session` (the column's width, no control
+            characters), and a value past them is a `400` naming this member.
+            Requires the behavior token `issues.update.closedBySession`: a
+            server that predates the member answers it with a `400` naming it
+            unknown, so a client that does not see the token must not send it
+            (bd omits the session and says so on stderr).
         estimated_minutes:
           type: integer
           nullable: true

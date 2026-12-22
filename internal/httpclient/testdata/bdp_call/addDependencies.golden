@@ -1,0 +1,28 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: addDependencies
+POST /sys/packages/asbuilt/addDependencies/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "edges",
+      "value": [
+        {
+          "depends_on_id": "bd-2",
+          "issue_id": "bd-1",
+          "type": "blocks"
+        }
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -14,7 +14,7 @@ Accept-Encoding: gzip
 Authorization: Bearer <BEADS_HTTP_TOKEN>
 Bd-Project-Id: proj-v0-wire-golden
 Bd-Wire-Revision: 2
-Content-Length: 124
+Content-Length: 156
 Content-Type: application/json
 User-Agent: bd-http-backend/v0
 
@@ -22,6 +22,7 @@ User-Agent: bd-http-backend/v0
   "actor": "golden-actor",
   "closed_before": "2026-01-02T03:04:05Z",
   "dry_run": true,
+  "protect_live_dependents": false,
   "protect_referenced": false,
   "tier": "ephemeral"
 }
