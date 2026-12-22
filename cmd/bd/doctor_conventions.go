@@ -1,14 +1,21 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/validation"
+	"github.com/steveyegge/beads/issueops"
 )
 
-// runConventionsCheck runs a composite conventions check: lint, stale, and orphans.
+// runConventionsCheck runs a composite conventions check: lint, stale, orphans, and shadow-blocked descendants.
 // All findings are advisory (warning, never error) - conventions are a choice.
 func runConventionsCheck(path string) error {
 	// doctor opts out of PersistentPreRun DB init via skipStoreAnnotation, so
@@ -29,6 +36,7 @@ func runConventionsCheck(path string) error {
 	checks = append(checks, lintChecks...)
 	checks = append(checks, runConventionsStale()...)
 	checks = append(checks, runConventionsOrphans(path)...)
+	checks = append(checks, runConventionsShadowBlocked()...)
 
 	if jsonOutput {
 		overallOK := true
@@ -225,4 +233,243 @@ func runConventionsOrphans(path string) []doctorCheck {
 		Fix:      "bd orphans",
 		Category: "Conventions",
 	}}
+}
+
+type shadowBlockedGroup struct {
+	parentID string
+	count    int
+}
+
+// runConventionsShadowBlocked checks for ready-eligible issues hidden from bd ready solely by an inherited parent/ancestor block.
+func runConventionsShadowBlocked() []doctorCheck {
+	const checkName = "conventions.shadow_blocked"
+	if store == nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  "database not available",
+			Category: "Conventions",
+		}}
+	}
+
+	ctx := getRootContext()
+	lister, err := store.BlockedLister()
+	if err != nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  fmt.Sprintf("error checking blocked issues: %v", err),
+			Category: "Conventions",
+		}}
+	}
+	blocked, err := lister.ListBlocked(ctx, issueops.BlockedRequest{})
+	if err != nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  fmt.Sprintf("error checking blocked issues: %v", err),
+			Category: "Conventions",
+		}}
+	}
+
+	ids := make([]string, 0, len(blocked.Items))
+	blockedSet := make(map[string]bool, len(blocked.Items))
+	for _, item := range blocked.Items {
+		if item == nil || item.ID == "" {
+			continue
+		}
+		if !blockedSet[item.ID] {
+			blockedSet[item.ID] = true
+			ids = append(ids, item.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusOK,
+			Message:  "no descendants hidden from bd ready by blocked parents",
+			Category: "Conventions",
+		}}
+	}
+
+	customStatuses, err := store.GetCustomStatusesDetailed(ctx)
+	if err != nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  fmt.Sprintf("error reading custom statuses: %v", err),
+			Category: "Conventions",
+		}}
+	}
+	activeCustom := make(map[types.Status]bool)
+	for _, cs := range types.CustomStatusesByCategory(customStatuses, types.CategoryActive) {
+		activeCustom[types.Status(cs.Name)] = true
+	}
+
+	edgeReader, err := store.EdgeReader()
+	if err != nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  fmt.Sprintf("error reading dependency edges: %v", err),
+			Category: "Conventions",
+		}}
+	}
+	edgeRes, err := edgeReader.ReadEdges(ctx, issueops.EdgeReadRequest{IDs: ids})
+	if err != nil {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusWarning,
+			Message:  fmt.Sprintf("error reading dependency edges: %v", err),
+			Category: "Conventions",
+		}}
+	}
+
+	blockingTargets := make(map[string]map[string]bool, len(edgeRes.Anchors))
+	parentTargets := make(map[string][]string, len(edgeRes.Anchors))
+	for _, anchor := range edgeRes.Anchors {
+		for _, edge := range anchor.Edges {
+			if edge == nil || edge.DependsOnID == "" {
+				continue
+			}
+			if edge.Type.IsBlockingEdge() {
+				targets := blockingTargets[anchor.ID]
+				if targets == nil {
+					targets = make(map[string]bool)
+					blockingTargets[anchor.ID] = targets
+				}
+				targets[edge.DependsOnID] = true
+			} else if edge.Type == types.DepParentChild {
+				if !slices.Contains(parentTargets[anchor.ID], edge.DependsOnID) {
+					parentTargets[anchor.ID] = append(parentTargets[anchor.ID], edge.DependsOnID)
+				}
+			}
+		}
+	}
+
+	now := time.Now()
+	shadowParents := make(map[string][]string)
+	var shadowReadyIDs []string
+	seenShadowReady := make(map[string]bool)
+
+	for _, item := range blocked.Items {
+		if item == nil || item.ID == "" {
+			continue
+		}
+		directTargets := blockingTargets[item.ID]
+		hasActiveDirectBlocker := false
+		for _, blockerID := range item.BlockedBy {
+			if directTargets[blockerID] {
+				hasActiveDirectBlocker = true
+				break
+			}
+		}
+		if hasActiveDirectBlocker {
+			continue
+		}
+
+		parents := parentTargets[item.ID]
+		if len(parents) == 0 {
+			continue
+		}
+		var activeParents []string
+		for _, p := range parents {
+			if blockedSet[p] {
+				activeParents = append(activeParents, p)
+			}
+		}
+		if len(activeParents) == 0 {
+			continue
+		}
+
+		shadowParents[item.ID] = activeParents
+		if !readyDefaultListingDrops(&item.Issue, activeCustom, now) && !seenShadowReady[item.ID] {
+			seenShadowReady[item.ID] = true
+			shadowReadyIDs = append(shadowReadyIDs, item.ID)
+		}
+	}
+
+	hiddenByAncestor := make(map[string]map[string]bool)
+	hiddenCount := 0
+	for _, id := range shadowReadyIDs {
+		roots := resolveBlockingAncestors(id, shadowParents)
+		if len(roots) > 0 {
+			hiddenCount++
+		}
+		for _, rootID := range roots {
+			desc := hiddenByAncestor[rootID]
+			if desc == nil {
+				desc = make(map[string]bool)
+				hiddenByAncestor[rootID] = desc
+			}
+			desc[id] = true
+		}
+	}
+
+	if hiddenCount == 0 {
+		return []doctorCheck{{
+			Name:     checkName,
+			Status:   statusOK,
+			Message:  "no descendants hidden from bd ready by blocked parents",
+			Category: "Conventions",
+		}}
+	}
+
+	groups := make([]shadowBlockedGroup, 0, len(hiddenByAncestor))
+	for parentID, desc := range hiddenByAncestor {
+		groups = append(groups, shadowBlockedGroup{
+			parentID: parentID,
+			count:    len(desc),
+		})
+	}
+	slices.SortFunc(groups, func(a, b shadowBlockedGroup) int {
+		if a.count != b.count {
+			return cmp.Compare(b.count, a.count)
+		}
+		return cmp.Compare(a.parentID, b.parentID)
+	})
+
+	const maxSummaryParents = 5
+	limit := min(len(groups), maxSummaryParents)
+	parts := make([]string, 0, limit+1)
+	for _, g := range groups[:limit] {
+		parts = append(parts, fmt.Sprintf("%s: %d", printedIssueID(g.parentID), g.count))
+	}
+	if len(groups) > maxSummaryParents {
+		parts = append(parts, fmt.Sprintf("+%d more", len(groups)-maxSummaryParents))
+	}
+
+	parentArg, note := remedy.CommandArg(runtime.GOOS, groups[0].parentID, "<parent-id>")
+	return []doctorCheck{{
+		Name:     checkName,
+		Status:   statusWarning,
+		Message:  fmt.Sprintf("%d blocked parent(s) hide %d descendant(s) from bd ready (%s)", len(groups), hiddenCount, strings.Join(parts, ", ")),
+		Detail:   "Hidden descendants carry no direct active blockers of their own; unblocking the parent restores them to bd ready",
+		Fix:      fmt.Sprintf("bd blocked --parent %s%s", parentArg, note),
+		Category: "Conventions",
+	}}
+}
+
+// resolveBlockingAncestors walks up shadowParents from id and returns the
+// ancestors where the inherited block starts: those with no shadow parent of
+// their own. A parent cycle with no such ancestor yields none.
+func resolveBlockingAncestors(id string, shadowParents map[string][]string) []string {
+	visited := map[string]bool{id: true}
+	queue := slices.Clone(shadowParents[id])
+	var roots []string
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		if visited[curr] {
+			continue
+		}
+		visited[curr] = true
+		next := shadowParents[curr]
+		if len(next) == 0 {
+			roots = append(roots, curr)
+			continue
+		}
+		queue = append(queue, next...)
+	}
+	return roots
 }
