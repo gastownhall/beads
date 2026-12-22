@@ -160,11 +160,26 @@ func ValidateTemplate(issueType types.IssueType, description string) error {
 	return nil
 }
 
+func isPostCompletionSection(issueType types.IssueType, heading string) bool {
+	switch issueType {
+	case types.TypeSpike:
+		return headingKey(heading) == "findings"
+	case types.TypeDecision:
+		switch headingKey(heading) {
+		case "decision", "rationale", "alternatives considered":
+			return true
+		}
+	}
+	return false
+}
+
 // LintIssue checks an existing issue for missing template sections.
 // Unlike ValidateTemplate, this operates on a full Issue struct.
 // It checks both Description and AcceptanceCriteria fields.
 // A non-empty AcceptanceCriteria field satisfies the "Acceptance Criteria"
 // (or "Success Criteria" for epics) requirement without needing a heading. (GH#2468)
+// Post-completion sections on spike and decision issues are required only when
+// the issue is closed.
 // Returns nil if the issue passes validation or has no requirements.
 func LintIssue(issue *types.Issue) error {
 	if issue == nil {
@@ -175,21 +190,24 @@ func LintIssue(issue *types.Issue) error {
 		text = text + "\n" + issue.AcceptanceCriteria
 	}
 	err := ValidateTemplate(issue.IssueType, text)
-	if err == nil || issue.AcceptanceCriteria == "" {
-		return err
+	if err == nil {
+		return nil
 	}
 
-	// A non-empty AcceptanceCriteria field satisfies "Acceptance Criteria"
-	// or "Success Criteria" requirements even without the heading text.
 	templateErr, ok := err.(*TemplateError)
 	if !ok {
 		return err
 	}
 	var remaining []MissingSection
 	for _, m := range templateErr.Missing {
-		heading := strings.ToLower(strings.TrimPrefix(m.Heading, "## "))
-		if heading == "acceptance criteria" || heading == "success criteria" {
-			continue // satisfied by the dedicated field
+		if issue.AcceptanceCriteria != "" {
+			heading := headingKey(m.Heading)
+			if heading == "acceptance criteria" || heading == "success criteria" {
+				continue // satisfied by the dedicated field
+			}
+		}
+		if issue.Status != types.StatusClosed && isPostCompletionSection(issue.IssueType, m.Heading) {
+			continue
 		}
 		remaining = append(remaining, m)
 	}
