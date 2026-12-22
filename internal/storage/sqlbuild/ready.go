@@ -106,13 +106,16 @@ func OwnReadyAffectingEdgeSQL(tables FilterTables, alias string) string {
 // issue_id, so its cost follows the flagged rows rather than the dependency
 // table: dolt plans it as a range over idx_issues_is_blocked (wisps:
 // idx_wisps_is_blocked) and a lookup join on the dependency table's issue_id
-// keys. It visits every flagged row even when none is stale, the common case:
+// keys. The hint pins that join; without it dolt sometimes joins through the
+// dependency table's type index instead.
+//
+// It visits every flagged row even when none is stale, the common case:
 // on dolt 2.6 with 50k issues and 200k dependencies it took 30-50 ms at 666
 // flagged rows and about 430 ms at 15,000. Folding the same test into the
 // ready WHERE instead put a scan of every ready-affecting edge behind each
 // ready statement and cost the page query 2-4x once any row was flagged.
 func StaleBlockedIDsSQL(tables FilterTables) string {
-	return fmt.Sprintf("SELECT t.id FROM %s t WHERE t.is_blocked = 1 AND NOT %s",
+	return fmt.Sprintf("SELECT /*+ JOIN_ORDER(t, d) LOOKUP_JOIN(t, d) */ t.id FROM %s t WHERE t.is_blocked = 1 AND NOT %s",
 		tables.Main, OwnReadyAffectingEdgeSQL(tables, "t"))
 }
 

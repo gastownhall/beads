@@ -28,7 +28,7 @@ func deferredParentProbeRegex(issueTable string) string {
 // staleBlockedQueryRegex matches sqlbuild.StaleBlockedIDsSQL for one table
 // family: the read of its stale-flagged rows every ready path makes.
 func staleBlockedQueryRegex(table string) string {
-	return `^SELECT t\.id FROM ` + table + ` t WHERE t\.is_blocked = 1 AND NOT EXISTS`
+	return `^SELECT /\*\+ JOIN_ORDER\(t, d\) LOOKUP_JOIN\(t, d\) \*/ t\.id FROM ` + table + ` t WHERE t\.is_blocked = 1 AND NOT EXISTS`
 }
 
 func deferredChildrenQueryRegex(depTable, issueTable string) string {

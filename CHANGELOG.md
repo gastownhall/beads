@@ -1741,6 +1741,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd ready` pins the join order of its stale-blocked read on Dolt.** The
+  read that finds rows whose `is_blocked` flag no longer has an edge behind it
+  now carries a join hint, so Dolt looks up each flagged row's own edges by
+  `issue_id`. Without it the planner sometimes chose to join through the edge
+  table's type index instead, a plan seen in slow first `bd ready` runs after a
+  large import. The ids the read returns are unchanged.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

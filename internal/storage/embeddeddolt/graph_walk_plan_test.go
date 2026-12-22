@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -91,8 +92,9 @@ func assertRecursiveMembersAreLookups(t *testing.T, plan string) {
 
 // TestGraphWalkPlansHonorJoinHints proves the engine honors the
 // JOIN_ORDER/LOOKUP_JOIN hints the per-edge reachability walks, the ancestor
-// walk that seeds a parent-child edge's recompute, and the batched
-// blocked-state recompute carry — not just that the text is there. Without
+// walk that seeds a parent-child edge's recompute, the batched blocked-state
+// recompute, and bd ready's stale-blocked reads carry — not just that the text
+// is there. Without
 // them the embedded planner already plans the cycle walk's (statistics-less)
 // wisp_dependencies member as a scan join, and the recompute's legs can be
 // driven from an index scan of every open row (the sql-server flip described
@@ -265,6 +267,83 @@ func TestGraphWalkPlansHonorJoinHints(t *testing.T) {
 			t.Fatal("recorded no statement that reads a dangling wisp edge")
 		}
 	})
+
+	// The two stale-blocked reads of bd ready (sqlbuild.StaleBlockedIDsSQL).
+	// Without the hint the engine plans the wisps read over this fixture as a
+	// plain join on the edge table's type index; the issues read is a lookup
+	// join here either way. The probe that precedes them wraps the same text in
+	// EXISTS, whose plan EXPLAIN does not print. In each family one flagged row
+	// has no edge and one has a blocks edge, and the text with and without the
+	// hint must return the same ids.
+	t.Run("stale-blocked reads", func(t *testing.T) {
+		stale := map[string]string{"issues": id(0), "wisps": wispPlanID("wp", 0)}
+		blocked := map[string]string{"issues": wispEdgeHolders("wp")[0], "wisps": wispPlanID("wp", 1)}
+		for _, st := range []recordedStatement{
+			{"INSERT INTO wisp_dependencies (id, issue_id, depends_on_wisp_id, type, created_by, created_at, metadata) VALUES (?, ?, ?, 'blocks', 'fixture', '2026-01-01 00:00:00', '{}')",
+				[]any{"wp-stale-control", blocked["wisps"], wispPlanID("wp", 2)}},
+			{"DELETE FROM dependencies WHERE issue_id = ?", []any{stale["issues"]}},
+			{"UPDATE issues SET is_blocked = id IN (?, ?)", []any{stale["issues"], blocked["issues"]}},
+			{"UPDATE wisps SET is_blocked = id IN (?, ?)", []any{stale["wisps"], blocked["wisps"]}},
+		} {
+			if _, err := tx.ExecContext(ctx, st.query, st.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := &statementRecorder{DBTX: tx}
+		if _, err := issueops.GetReadyWorkWithCountsInTx(ctx, rec, types.WorkFilter{Limit: 10}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tables := range []issueops.FilterTables{issueops.IssuesFilterTables, issueops.WispsFilterTables} {
+			checked := 0
+			for _, st := range rec.stmts {
+				if strings.Contains(st.query, "EXISTS (SELECT 1 FROM wisps)") ||
+					!strings.Contains(st.query, "FROM "+tables.Main+" t WHERE t.is_blocked = 1 AND NOT EXISTS") {
+					continue
+				}
+				checked++
+				plain := recordedStatement{query: joinHint.ReplaceAllString(st.query, ""), args: st.args}
+				for _, read := range []recordedStatement{st, plain} {
+					if got := selectIDs(t, tx, read); len(got) != 1 || got[0] != stale[tables.Main] {
+						t.Errorf("stale-blocked ids = %v, want [%s]\n%s", got, stale[tables.Main], read.query)
+					}
+				}
+				plan := explainPlan(t, tx, st)
+				for _, want := range []string{"LeftOuterLookupJoin", "IndexedTableAccess(" + tables.Dependencies + ")", "keys: t.id"} {
+					if !strings.Contains(plan, want) {
+						t.Errorf("the %s read has no %q in its plan:\n%s", tables.Main, want, plan)
+					}
+				}
+			}
+			if checked != 1 {
+				t.Errorf("recorded %d stale-blocked reads of %s, want 1", checked, tables.Main)
+			}
+		}
+	})
+}
+
+// joinHint matches an optimizer hint comment and the space after it.
+var joinHint = regexp.MustCompile(`/\*\+[^*]*\*/ `)
+
+// selectIDs runs a one-column read and returns its values.
+func selectIDs(t *testing.T, tx *sql.Tx, st recordedStatement) []string {
+	t.Helper()
+	rows, err := tx.QueryContext(context.Background(), st.query, st.args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, st.query)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // assertWispsReadByKey fails a plan that reads wisps any way but a lookup by
