@@ -76,7 +76,7 @@ func ensurePrivateCacheDir(dir string, create bool) error {
 		return fmt.Errorf("%s: not owned by the current user", dir)
 	}
 	if st.mode.Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a directory needs its search bit; 0700 is owner-only
 			return fmt.Errorf("%s: open to group or others and cannot be tightened: %w", dir, err)
 		}
 	}
