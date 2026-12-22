@@ -3,17 +3,20 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/timeparsing"
 	"github.com/steveyegge/beads/internal/types"
 	publicops "github.com/steveyegge/beads/issueops"
 )
@@ -54,8 +57,19 @@ Grammar (one command per line):
   dep remove <from-id> <to-id>
   #comment  (blank lines and '# ...' comments are ignored)
 
-Supported 'update' keys: status, priority, title, assignee, force
+Supported 'update' keys: status, priority, title, assignee, defer, due,
+  external_ref, metadata, set_metadata, unset_metadata, force
 'assignee=', 'assignee=-' and a whitespace-only assignee clear the assignee.
+'defer=<expr>' sets defer_until (and status=deferred for future dates unless
+  status= is also given); 'defer=' or 'defer=-' clears defer_until (and
+  restores status=open when the issue is deferred, unless status= is given).
+'due=<expr>' sets due_at; 'due=' or 'due=-' clears due_at.
+'external_ref=<val>' sets external_ref; 'external_ref=' or 'external_ref=-'
+  clears external_ref.
+'metadata=<json>' merges a JSON object (or @file.json) into metadata; quote
+  inline JSON with escaped quotes (metadata="{\"k\":\"v\"}").
+'set_metadata=<key>=<val>' and 'unset_metadata=<key>' are repeatable and
+  cannot be combined with 'metadata=' on the same line.
 Supported dependency types: see 'bd dep add --help' (default: blocks)
 
 'force' is not a field. An update whose status moves the issue into closed
@@ -171,21 +185,30 @@ normal 'bd' subcommands for interactive/read operations.`,
 		// failing line — the contract is the same on both backends; only the
 		// transaction primitive differs (uow.RunTx there, transact here), and
 		// both wrap a per-op dispatch that shares this file's parser.
+		//
+		// Resolve relative timestamps and @file metadata payloads once before
+		// opening the transaction (and after --dry-run) so retries on
+		// serialization conflicts commit stable inputs without holding a
+		// transaction open across file I/O.
 		var results []batchOpResult
-		if proxied {
-			results, err = runBatchProxiedServer(ctx, ops, commitMsg)
-		} else {
-			results = make([]batchOpResult, 0, len(ops))
-			err = transact(ctx, store, commitMsg, func(tx storage.Transaction) error {
-				for _, op := range ops {
-					res, rerr := runBatchOp(ctx, tx, op)
-					if rerr != nil {
-						return fmt.Errorf("line %d (%s): %w", op.line, op.raw, rerr)
+		ops, err = prepareBatchOps(ops, time.Now())
+		if err == nil {
+			if proxied {
+				results, err = runBatchProxiedServer(ctx, ops, commitMsg)
+			} else {
+				err = transact(ctx, store, commitMsg, func(tx storage.Transaction) error {
+					attemptResults := make([]batchOpResult, 0, len(ops))
+					for _, op := range ops {
+						res, rerr := runBatchOp(ctx, tx, op)
+						if rerr != nil {
+							return fmt.Errorf("line %d (%s): %w", op.line, op.raw, rerr)
+						}
+						attemptResults = append(attemptResults, res)
 					}
-					results = append(results, res)
-				}
-				return nil
-			})
+					results = attemptResults
+					return nil
+				})
+			}
 		}
 		if err != nil {
 			if jsonOutput {
@@ -229,6 +252,50 @@ type batchOp struct {
 	raw  string   // original source line (for error messages)
 	cmd  string   // canonical command name, e.g. "close", "update", "dep.add"
 	args []string // remaining tokens
+
+	preparedUpdate   map[string]interface{}
+	clearDeferStatus bool
+}
+
+func prepareBatchOps(ops []batchOp, now time.Time) ([]batchOp, error) {
+	prepared := make([]batchOp, len(ops))
+	for i, op := range ops {
+		if op.cmd == "update" && op.preparedUpdate == nil {
+			if len(op.args) < 2 {
+				return nil, fmt.Errorf("line %d (%s): update requires <id> and at least one key=value", op.line, op.raw)
+			}
+			updates, clearDeferStatus, err := parseBatchUpdateKVs(op.args[1:], now)
+			if err != nil {
+				return nil, fmt.Errorf("line %d (%s): %w", op.line, op.raw, err)
+			}
+			op.preparedUpdate = updates
+			op.clearDeferStatus = clearDeferStatus
+		}
+		prepared[i] = op
+	}
+	return prepared, nil
+}
+
+func cloneBatchUpdateMap(src map[string]interface{}) map[string]interface{} {
+	dst := make(map[string]interface{}, len(src)+1)
+	for k, v := range src {
+		switch val := v.(type) {
+		case json.RawMessage:
+			dst[k] = append(json.RawMessage(nil), val...)
+		case []string:
+			dst[k] = append([]string(nil), val...)
+		default:
+			dst[k] = v
+		}
+	}
+	return dst
+}
+
+func (op batchOp) updateForAttempt() (map[string]interface{}, bool, error) {
+	if op.preparedUpdate != nil {
+		return cloneBatchUpdateMap(op.preparedUpdate), op.clearDeferStatus, nil
+	}
+	return parseBatchUpdateKVs(op.args[1:], time.Now())
 }
 
 // batchOpResult is emitted per executed op for JSON reporting.
@@ -377,9 +444,18 @@ func runBatchOp(ctx context.Context, tx storage.Transaction, op batchOp) (batchO
 			return result, fmt.Errorf("update requires <id> and at least one key=value")
 		}
 		id := op.args[0]
-		updates, err := parseUpdateKVs(op.args[1:])
+		updates, clearDeferStatus, err := op.updateForAttempt()
 		if err != nil {
 			return result, err
+		}
+		if clearDeferStatus {
+			cur, err := tx.GetIssue(ctx, id)
+			if err != nil {
+				return result, err
+			}
+			if cur != nil && cur.Status == types.StatusDeferred {
+				updates["status"] = string(types.StatusOpen)
+			}
 		}
 		if err := tx.UpdateIssue(ctx, id, updates, actorName); err != nil {
 			return result, err
@@ -475,16 +551,43 @@ func batchDepAddEdge(args []string) (*types.Dependency, error) {
 	}, nil
 }
 
+func isBatchClearValue(v string) bool {
+	t := strings.TrimSpace(v)
+	return t == "" || t == "-"
+}
+
 // parseUpdateKVs walks a slice of "key=value" tokens and builds the updates
 // map accepted by storage.Transaction.UpdateIssue. Only a small, documented
 // subset of fields is allowed — anything else is a hard error so typos in
 // scripts never silently drop updates.
 func parseUpdateKVs(kvs []string) (map[string]interface{}, error) {
+	updates, _, err := parseBatchUpdateKVs(kvs, time.Now())
+	return updates, err
+}
+
+type batchDeferMode int
+
+const (
+	batchDeferUnchanged batchDeferMode = iota
+	batchDeferClear
+	batchDeferNonFuture
+	batchDeferFuture
+)
+
+func parseBatchUpdateKVs(kvs []string, now time.Time) (map[string]interface{}, bool, error) {
 	updates := make(map[string]interface{}, len(kvs))
+	var (
+		explicitStatus bool
+		deferMode      batchDeferMode
+		hasMetadata    bool
+		mergedMetadata json.RawMessage
+		setMetadata    []string
+		unsetMetadata  []string
+	)
 	for _, kv := range kvs {
 		eq := strings.IndexByte(kv, '=')
 		if eq <= 0 {
-			return nil, fmt.Errorf("update: expected key=value, got %q", kv)
+			return nil, false, fmt.Errorf("update: expected key=value, got %q", kv)
 		}
 		key := strings.TrimSpace(kv[:eq])
 		value := kv[eq+1:]
@@ -494,35 +597,116 @@ func parseUpdateKVs(kvs []string) (map[string]interface{}, error) {
 				// IsValid excludes custom statuses; the transaction layer will
 				// re-validate. Still reject blatantly empty values here.
 				if strings.TrimSpace(value) == "" {
-					return nil, fmt.Errorf("update: status cannot be empty")
+					return nil, false, fmt.Errorf("update: status cannot be empty")
 				}
 			}
 			updates["status"] = value
+			explicitStatus = true
 		case "priority":
 			p, err := strconv.Atoi(value)
 			if err != nil {
-				return nil, fmt.Errorf("update: invalid priority %q: %w", value, err)
+				return nil, false, fmt.Errorf("update: invalid priority %q: %w", value, err)
 			}
 			updates["priority"] = p
 		case "title":
 			if strings.TrimSpace(value) == "" {
-				return nil, fmt.Errorf("update: title cannot be empty")
+				return nil, false, fmt.Errorf("update: title cannot be empty")
 			}
 			updates["title"] = value
 		case "assignee":
 			updates["assignee"] = normalizeAssigneeInput(value)
+		case "defer":
+			if isBatchClearValue(value) {
+				updates["defer_until"] = nil
+				deferMode = batchDeferClear
+			} else {
+				t, err := timeparsing.ParseRelativeTime(value, now)
+				if err != nil {
+					return nil, false, fmt.Errorf("update: invalid defer format %q. %s", value, deferUntilFormatHint)
+				}
+				updates["defer_until"] = t
+				if t.After(now) {
+					deferMode = batchDeferFuture
+				} else {
+					deferMode = batchDeferNonFuture
+				}
+			}
+		case "due":
+			if isBatchClearValue(value) {
+				updates["due_at"] = nil
+			} else {
+				t, err := timeparsing.ParseRelativeTime(value, now)
+				if err != nil {
+					return nil, false, fmt.Errorf("update: invalid due format %q. %s", value, deferUntilFormatHint)
+				}
+				updates["due_at"] = t
+			}
+		case "external_ref":
+			if isBatchClearValue(value) {
+				updates["external_ref"] = nil
+			} else {
+				updates["external_ref"] = value
+			}
+		case "metadata":
+			meta, err := readMetadataFlag(value)
+			if err != nil {
+				return nil, false, fmt.Errorf("update: %w", err)
+			}
+			if hasMetadata {
+				meta, err = storage.MergeMetadataJSON(mergedMetadata, meta)
+				if err != nil {
+					return nil, false, fmt.Errorf("update: %w", err)
+				}
+			}
+			hasMetadata = true
+			mergedMetadata = meta
+		case "set_metadata":
+			metaKey, _, ok := strings.Cut(value, "=")
+			if !ok || metaKey == "" {
+				return nil, false, fmt.Errorf("update: invalid set_metadata %q: expected key=value", value)
+			}
+			if err := storage.ValidateMetadataKey(metaKey); err != nil {
+				return nil, false, fmt.Errorf("update: %w", err)
+			}
+			setMetadata = append(setMetadata, value)
+		case "unset_metadata":
+			if err := storage.ValidateMetadataKey(value); err != nil {
+				return nil, false, fmt.Errorf("update: %w", err)
+			}
+			unsetMetadata = append(unsetMetadata, value)
 		case "force":
 			// Not a field: the override for close policy on a status that
 			// crosses into done, spelled as a token because a batch script has
 			// no flags. The write funnel pops it before validating fields.
 			force, err := strconv.ParseBool(value)
 			if err != nil {
-				return nil, fmt.Errorf("update: invalid force %q: %w", value, err)
+				return nil, false, fmt.Errorf("update: invalid force %q: %w", value, err)
 			}
 			updates[issueops.OpForceClosePolicy] = force
 		default:
-			return nil, fmt.Errorf("update: unsupported key %q (allowed: status, priority, title, assignee, force)", key)
+			return nil, false, fmt.Errorf("update: unsupported key %q (allowed: status, priority, title, assignee, defer, due, external_ref, metadata, set_metadata, unset_metadata, force)", key)
 		}
 	}
-	return updates, nil
+	if hasMetadata && (len(setMetadata) > 0 || len(unsetMetadata) > 0) {
+		return nil, false, fmt.Errorf("update: cannot combine metadata with set_metadata or unset_metadata")
+	}
+	if hasMetadata {
+		updates[issueops.OpMergeMetadata] = mergedMetadata
+	}
+	if len(setMetadata) > 0 {
+		updates[issueops.OpSetMetadata] = setMetadata
+	}
+	if len(unsetMetadata) > 0 {
+		updates[issueops.OpUnsetMetadata] = unsetMetadata
+	}
+	var clearDeferStatus bool
+	if !explicitStatus {
+		switch deferMode {
+		case batchDeferClear:
+			clearDeferStatus = true
+		case batchDeferFuture:
+			updates["status"] = string(types.StatusDeferred)
+		}
+	}
+	return updates, clearDeferStatus, nil
 }

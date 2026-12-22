@@ -50,6 +50,24 @@ type batchParityOutcome struct {
 	// dep remove closes the loop on the edge the batch added.
 	removeCode int
 	cDepsAfter int
+
+	// Extended update keys: defer, due, external_ref, metadata, set_metadata, unset_metadata.
+	extSetCode          int
+	cStatusAfterDefer   types.Status
+	cHasDefer           bool
+	cHasDue             bool
+	cExtRef             string
+	cMetaSummary        string
+	aHasStaleDefer      bool
+	extClearCode        int
+	cStatusAfterClear   types.Status
+	cClearedAll         bool
+	cMetaAfterMerge     string
+	aStatusAfterClear   types.Status
+	aDeferCleared       bool
+	extRollbackCode     int
+	extRollbackNamesLn  bool
+	cStatusAfterBadLine types.Status
 }
 
 // TestProxiedServerBatchParity is the cross-mode oracle for `bd batch` ported
@@ -165,6 +183,55 @@ func TestProxiedServerBatchParity(t *testing.T) {
 		}
 		got.cDepsAfter = len(env.depList(t, c))
 
+		// 7. Extended update keys: set defer, due, external_ref, and incremental metadata
+		// on C (open -> deferred), and set defer + explicit status=in_progress on A.
+		extSet := fmt.Sprintf(""+
+			"update %s defer=2099-05-01 due=2099-06-01 external_ref=gh-500 set_metadata=team=core set_metadata=drop=old set_metadata=pts=3\n"+
+			"update %s defer=2099-05-01 status=in_progress\n", c, a)
+		stdout, stderr, code = env.runStdin(t, extSet, "batch")
+		got.extSetCode = code
+		if code != 0 {
+			t.Fatalf("[%s] batch extended set failed with exit %d\nstdout:\n%s\nstderr:\n%s", env.mode, code, stdout, stderr)
+		}
+		rowC := env.show(t, c)
+		got.cStatusAfterDefer = rowC.Status
+		got.cHasDefer = rowC.DeferUntil != nil
+		got.cHasDue = rowC.DueAt != nil
+		if rowC.ExternalRef != nil {
+			got.cExtRef = *rowC.ExternalRef
+		}
+		got.cMetaSummary = canonicalMetadataString(t, rowC.Metadata)
+		got.aHasStaleDefer = env.show(t, a).DeferUntil != nil
+
+		// 8. Clear defer/due/external_ref and merge JSON metadata object, plus
+		// unset_metadata on a separate line. Clearing defer on deferred C restores
+		// status=open; clearing defer on in_progress A preserves status=in_progress.
+		extClear := fmt.Sprintf(""+
+			"update %s defer= due=- external_ref=- metadata=\"{\\\"merged\\\":true}\"\n"+
+			"update %s unset_metadata=drop\n"+
+			"update %s defer=-\n", c, c, a)
+		stdout, stderr, code = env.runStdin(t, extClear, "batch")
+		got.extClearCode = code
+		if code != 0 {
+			t.Fatalf("[%s] batch extended clear failed with exit %d\nstdout:\n%s\nstderr:\n%s", env.mode, code, stdout, stderr)
+		}
+		rowC = env.show(t, c)
+		got.cStatusAfterClear = rowC.Status
+		got.cClearedAll = rowC.DeferUntil == nil && rowC.DueAt == nil && rowC.ExternalRef == nil
+		got.cMetaAfterMerge = canonicalMetadataString(t, rowC.Metadata)
+		rowA = env.show(t, a)
+		got.aStatusAfterClear = rowA.Status
+		got.aDeferCleared = rowA.DeferUntil == nil
+
+		// 9. Rollback when a later line has an invalid timestamp or metadata conflict.
+		extBad := fmt.Sprintf(""+
+			"update %s status=blocked\n"+
+			"update %s metadata=\"{\\\"x\\\":1}\" set_metadata=y=2\n", c, a)
+		stdout, stderr, code = env.runStdin(t, extBad, "batch")
+		got.extRollbackCode = code
+		got.extRollbackNamesLn = strings.Contains(stdout+stderr, "line 2")
+		got.cStatusAfterBadLine = env.show(t, c).Status
+
 		outcomes[env.mode] = got
 
 		// Per-mode absolute expectations: parity with a shared bug is still a bug.
@@ -216,6 +283,29 @@ func TestProxiedServerBatchParity(t *testing.T) {
 		if got.cDepsAfter != 0 {
 			t.Errorf("[%s] batch dep remove: %d edges left on C, want 0", env.mode, got.cDepsAfter)
 		}
+		if got.cStatusAfterDefer != types.StatusDeferred || !got.cHasDefer || !got.cHasDue || got.cExtRef != "gh-500" {
+			t.Errorf("[%s] extended set on C: status=%q hasDefer=%v hasDue=%v ext=%q",
+				env.mode, got.cStatusAfterDefer, got.cHasDefer, got.cHasDue, got.cExtRef)
+		}
+		if !got.aHasStaleDefer {
+			t.Errorf("[%s] expected A to carry defer_until after defer+status=in_progress", env.mode)
+		}
+		if got.cStatusAfterClear != types.StatusOpen || !got.cClearedAll {
+			t.Errorf("[%s] extended clear on C: status=%q clearedAll=%v, want open/true",
+				env.mode, got.cStatusAfterClear, got.cClearedAll)
+		}
+		if got.cMetaAfterMerge != `{"merged":true,"pts":3,"team":"core"}` {
+			t.Errorf("[%s] C metadata after merge+unset = %s, want {\"merged\":true,\"pts\":3,\"team\":\"core\"}",
+				env.mode, got.cMetaAfterMerge)
+		}
+		if got.aStatusAfterClear != types.StatusInProgress || !got.aDeferCleared {
+			t.Errorf("[%s] A after defer=-: status=%q deferCleared=%v, want in_progress/true",
+				env.mode, got.aStatusAfterClear, got.aDeferCleared)
+		}
+		if got.extRollbackCode == 0 || !got.extRollbackNamesLn || got.cStatusAfterBadLine != types.StatusOpen {
+			t.Errorf("[%s] extended rollback: code=%d namesLine=%v cStatus=%q, want non-zero/true/open",
+				env.mode, got.extRollbackCode, got.extRollbackNamesLn, got.cStatusAfterBadLine)
+		}
 	}
 
 	assertBatchParity(t, outcomes["classic"], outcomes["proxied"])
@@ -251,6 +341,22 @@ func assertBatchParity(t *testing.T, classic, proxied batchParityOutcome) {
 		{"B status after grammar error", classic.badGrammarBStatus, proxied.badGrammarBStatus},
 		{"dep-remove exit code", classic.removeCode, proxied.removeCode},
 		{"C dependency count after remove", classic.cDepsAfter, proxied.cDepsAfter},
+		{"extended-set exit code", classic.extSetCode, proxied.extSetCode},
+		{"C status after defer", classic.cStatusAfterDefer, proxied.cStatusAfterDefer},
+		{"C has defer_until", classic.cHasDefer, proxied.cHasDefer},
+		{"C has due_at", classic.cHasDue, proxied.cHasDue},
+		{"C external_ref", classic.cExtRef, proxied.cExtRef},
+		{"C metadata after set", classic.cMetaSummary, proxied.cMetaSummary},
+		{"A has defer_until with in_progress", classic.aHasStaleDefer, proxied.aHasStaleDefer},
+		{"extended-clear exit code", classic.extClearCode, proxied.extClearCode},
+		{"C status after clear", classic.cStatusAfterClear, proxied.cStatusAfterClear},
+		{"C cleared defer/due/ext", classic.cClearedAll, proxied.cClearedAll},
+		{"C metadata after merge+unset", classic.cMetaAfterMerge, proxied.cMetaAfterMerge},
+		{"A status after defer=-", classic.aStatusAfterClear, proxied.aStatusAfterClear},
+		{"A defer cleared", classic.aDeferCleared, proxied.aDeferCleared},
+		{"extended-rollback exit code", classic.extRollbackCode, proxied.extRollbackCode},
+		{"extended-rollback names line 2", classic.extRollbackNamesLn, proxied.extRollbackNamesLn},
+		{"C status after extended rollback", classic.cStatusAfterBadLine, proxied.cStatusAfterBadLine},
 	}
 	for _, f := range fields {
 		if f.classic != f.proxied {
@@ -399,4 +505,20 @@ func lastNonEmptyLine(s string) string {
 		}
 	}
 	return ""
+}
+
+func canonicalMetadataString(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 {
+		return "{}"
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal metadata %s: %v", string(raw), err)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal metadata: %v", err)
+	}
+	return string(b)
 }

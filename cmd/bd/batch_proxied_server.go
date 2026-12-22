@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -37,6 +38,11 @@ import (
 func runBatchProxiedServer(ctx context.Context, ops []batchOp, commitMsg string) ([]batchOpResult, error) {
 	if uowProvider == nil {
 		return nil, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+	var err error
+	ops, err = prepareBatchOps(ops, time.Now())
+	if err != nil {
+		return nil, err
 	}
 	// Explicit commit point, like `transact` on the direct route: the commit
 	// carries the caller's message whatever dolt.auto-commit says (GH#4995).
@@ -81,7 +87,7 @@ func runBatchOpUOW(ctx context.Context, uw uow.UnitOfWork, op batchOp) (batchOpR
 		if len(op.args) > 1 {
 			reason = strings.Join(op.args[1:], " ")
 		}
-		resolved, isWisp, err := batchResolveOpTarget(ctx, uw, id)
+		target, isWisp, err := batchResolveOpTarget(ctx, uw, id)
 		if err != nil {
 			return result, err
 		}
@@ -91,9 +97,9 @@ func runBatchOpUOW(ctx context.Context, uw uow.UnitOfWork, op batchOp) (batchOpR
 		// in the command's help and is contract, not oversight).
 		params := domain.CloseIssueParams{Reason: reason}
 		if isWisp {
-			_, err = issues.CloseWisp(ctx, resolved, params, actorName)
+			_, err = issues.CloseWisp(ctx, target.ID, params, actorName)
 		} else {
-			_, err = issues.CloseIssue(ctx, resolved, params, actorName)
+			_, err = issues.CloseIssue(ctx, target.ID, params, actorName)
 		}
 		if err != nil {
 			return result, err
@@ -106,18 +112,21 @@ func runBatchOpUOW(ctx context.Context, uw uow.UnitOfWork, op batchOp) (batchOpR
 			return result, fmt.Errorf("update requires <id> and at least one key=value")
 		}
 		id := op.args[0]
-		updates, err := parseUpdateKVs(op.args[1:])
+		updates, clearDeferStatus, err := op.updateForAttempt()
 		if err != nil {
 			return result, err
 		}
-		resolved, isWisp, err := batchResolveOpTarget(ctx, uw, id)
+		target, isWisp, err := batchResolveOpTarget(ctx, uw, id)
 		if err != nil {
 			return result, err
+		}
+		if clearDeferStatus && target.Status == types.StatusDeferred {
+			updates["status"] = string(types.StatusOpen)
 		}
 		if isWisp {
-			err = issues.UpdateWisp(ctx, resolved, updates, actorName)
+			err = issues.UpdateWisp(ctx, target.ID, updates, actorName)
 		} else {
-			err = issues.UpdateIssue(ctx, resolved, updates, actorName)
+			err = issues.UpdateIssue(ctx, target.ID, updates, actorName)
 		}
 		if err != nil {
 			return result, err
@@ -212,10 +221,10 @@ func runBatchOpUOW(ctx context.Context, uw uow.UnitOfWork, op batchOp) (batchOpR
 // the plane that row lives in, inside this transaction. A missing id is an
 // error, which rolls the whole batch back — the same verdict the classic path
 // reaches when its store call cannot find the row.
-func batchResolveOpTarget(ctx context.Context, uw uow.UnitOfWork, id string) (string, bool, error) {
+func batchResolveOpTarget(ctx context.Context, uw uow.UnitOfWork, id string) (*types.Issue, bool, error) {
 	issue, isWisp, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
-	return issue.ID, isWisp, nil
+	return issue, isWisp, nil
 }

@@ -1575,6 +1575,7 @@ go_test(
         "//internal/storage/dolt",
         "//internal/storage/doltutil",
         "//internal/storage/domain",
+        "//internal/storage/domain/db",
         "//internal/storage/embeddeddolt",
         "//internal/storage/externaldeps",
         "//internal/storage/fs",
