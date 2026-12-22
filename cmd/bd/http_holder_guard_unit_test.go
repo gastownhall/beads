@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
@@ -92,5 +93,111 @@ func TestReassignServerRefusalNamesTheHolder(t *testing.T) {
 		if got != nil {
 			t.Errorf("%s: reassignServerRefusal = %v, want nil", name, got)
 		}
+	}
+}
+
+// servedClaimProblem is the error the wire's code table hands back for a 409
+// claim refusal: a *wire.ProblemError whose Err is the conflict rebuilt from
+// the problem's extension members, wrapping the bare sentinel.
+func servedClaimProblem(code string, conflict *issueops.ClaimConflictError, detail string) error {
+	return &wire.ProblemError{
+		Op:        "updateIssue",
+		ServerURL: "http://127.0.0.1:1/beads/api/v0/projects/prj_a",
+		Status:    409,
+		Code:      code,
+		Detail:    detail,
+		Err:       conflict,
+	}
+}
+
+func TestClaimConflictRefusalRendersTheEmbeddedStoresWords(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+		ok   bool
+	}{
+		{
+			name: "in-progress holder",
+			err: servedClaimProblem("already_claimed", &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusInProgress, Err: issueops.ErrAlreadyClaimed,
+			}, "issue is claimed by another actor"),
+			want: "issue already claimed by sp_bob",
+			ok:   true,
+		},
+		{
+			// The producer's holder-steering copy for an OPEN issue someone
+			// else is assigned: no release command named (wy-yuclk).
+			name: "open issue assigned to another",
+			err: servedClaimProblem("already_claimed", &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusOpen, Err: issueops.ErrAlreadyClaimed,
+			}, "issue is claimed by another actor"),
+			want: `issue already claimed: already assigned to "sp_bob" — coordinate with the holder; if their claim is abandoned (crashed agent), lease expiry will surface it for bd reclaim`,
+			ok:   true,
+		},
+		{
+			// A wrapped problem (a caller's own %w framing) still renders.
+			name: "wrapped",
+			err: fmt.Errorf("updateIssue: %w", servedClaimProblem("already_claimed", &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusInProgress, Err: issueops.ErrAlreadyClaimed,
+			}, "")),
+			want: "issue already claimed by sp_bob",
+			ok:   true,
+		},
+		{
+			// No `assignee` member: nothing to say beyond the wire text.
+			name: "holder not sent",
+			err: servedClaimProblem("already_claimed", &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Status: types.StatusInProgress, Err: issueops.ErrAlreadyClaimed,
+			}, "issue is claimed by another actor"),
+		},
+		{
+			// not_claimable keeps the wire's detail, which can carry the policy
+			// reason the bare status copy would drop.
+			name: "not claimable",
+			err: servedClaimProblem("not_claimable", &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Status: types.StatusClosed, Err: issueops.ErrNotClaimable,
+			}, "blocked by an unsatisfied dependency"),
+		},
+		{
+			// A local store's conflict already carries the producer's prose and
+			// is printed as it is.
+			name: "local conflict",
+			err: &issueops.ClaimConflictError{
+				IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusInProgress,
+				Err: fmt.Errorf("%w%s%s", storage.ErrAlreadyClaimed, storage.ClaimedByFragment, "sp_bob"),
+			},
+		},
+		{
+			name: "unrelated problem",
+			err:  &wire.ProblemError{Op: "updateIssue", Status: 409, Code: "conflict", Err: errors.New("x")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := claimConflictRefusal(tc.err)
+			if ok != tc.ok || got != tc.want {
+				t.Errorf("claimConflictRefusal() = %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestClaimConflictRefusalMatchesTheLocalRefusal holds the composed copy to
+// the producer's: the local conflict's Error() for an in-progress foreign
+// holder is ErrAlreadyClaimed + ClaimedByFragment + holder, and the http
+// rendering must be the same bytes, so `bd update --claim` prints one line on
+// either backend.
+func TestClaimConflictRefusalMatchesTheLocalRefusal(t *testing.T) {
+	local := &issueops.ClaimConflictError{
+		IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusInProgress,
+		Err: fmt.Errorf("%w%s%s", storage.ErrAlreadyClaimed, storage.ClaimedByFragment, "sp_bob"),
+	}
+	served := servedClaimProblem("already_claimed", &issueops.ClaimConflictError{
+		IssueID: "hg-eff", Assignee: "sp_bob", Status: types.StatusInProgress, Err: issueops.ErrAlreadyClaimed,
+	}, "issue is claimed by another actor")
+	got, ok := claimConflictRefusal(served)
+	if !ok || got != local.Error() {
+		t.Errorf("http rendering %q (ok=%v), local refusal %q", got, ok, local.Error())
 	}
 }

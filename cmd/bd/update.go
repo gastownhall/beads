@@ -656,6 +656,13 @@ pointless).`,
 				} else if refusal, ok := claimBlockedRefusal(updateErr); ok {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
+				} else if text, ok := claimConflictRefusal(updateErr); claimFlag && ok {
+					// A claim a bd serve refused to another holder, in the
+					// embedded store's words. Spelled with remedy.PrintedText,
+					// the local route's printer, so both routes print the
+					// same bytes whatever the holder's name holds.
+					failureText = "updating issue: " + text
+					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedText(text))
 				} else if refusal := reassignServerRefusal(reassigns, issueStore, id, issue, updateErr); refusal != nil {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
@@ -1015,7 +1022,9 @@ func errStrayFlagValuePositional(args []string) error {
 // report is a single compact JSON line — the last line on stderr — so
 // callers can parse which IDs failed while stdout keeps the plain
 // array-of-updated-issues success shape. In text mode the individual errors
-// were already printed inline; this adds a summary naming every failed ID.
+// were already printed inline; for a batch (more than one id) this adds a
+// summary naming every failed ID, and for a single id it adds nothing, so a
+// one-id failure is one line (the --json report is emitted for one id too).
 func reportUpdateFailures(failures []updateIDFailure, total int) error {
 	msg := fmt.Sprintf("%d of %d issues failed to update", len(failures), total)
 	if jsonOutput {
@@ -1041,7 +1050,10 @@ func reportUpdateFailures(failures []updateIDFailure, total int) error {
 		} else {
 			fmt.Fprintln(os.Stderr, string(data))
 		}
-	} else {
+	} else if total > 1 {
+		// The text summary is for a batch only, the rule reportCloseFailures
+		// follows: every failure path has already printed its own inline
+		// line, which for one id says everything the summary would repeat.
 		fmt.Fprintf(os.Stderr, "Error: %s\n", msg)
 		for _, f := range failures {
 			fmt.Fprintf(os.Stderr, "  %s: %s\n", f.ID, remedy.PrintedText(f.Error))

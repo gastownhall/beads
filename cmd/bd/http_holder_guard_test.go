@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -372,6 +373,115 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// A claim lost to another holder is refused by the server, whose
+	// already_claimed problem names the holder; the CLI prints it as ONE line
+	// in the embedded store's words, not as the wire diagnostic ("bd serve at
+	// <url> answered 409 ...") plus a one-of-one batch summary.
+	t.Run("update --claim lost to the holder", func(t *testing.T) {
+		id := claimed(t, "held for a lost claim")
+
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "update", id, "--claim")
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Fatalf("a lost claim exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, "/issues/"+id) {
+			t.Errorf("the lost claim never reached the server: the CLI refused it on its own\nstderr:\n%s", stderr)
+		}
+		want := "Error updating " + id + ": issue already claimed by " + aliceSubject + "\n"
+		if stderr != want {
+			t.Errorf("the lost claim's stderr =\n%q\nwant exactly\n%q", stderr, want)
+		}
+		if strings.Contains(stderr, "bd serve at") {
+			t.Errorf("the lost claim still prints the wire diagnostic:\n%s", stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the lost claim %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		// --json: the per-id failure carries the same words, prefixed as the
+		// local route's failure is.
+		_, stderr, err = bob.run(t, bd, "update", id, "--claim", "--json")
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Fatalf("a lost --json claim exited %d (%v), want 1\nstderr:\n%s", code, err, stderr)
+		}
+		lines := strings.Split(strings.TrimRight(stderr, "\n"), "\n")
+		var report struct {
+			Failed []struct {
+				ID            string `json:"id"`
+				Error         string `json:"error"`
+				GuardMismatch bool   `json:"guard_mismatch"`
+			} `json:"failed"`
+		}
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &report); err != nil || len(report.Failed) != 1 {
+			t.Fatalf("the lost --json claim's last stderr line is not a one-failure report (%v):\n%s", err, stderr)
+		}
+		if got, want := report.Failed[0].Error, "updating issue: issue already claimed by "+aliceSubject; got != want || report.Failed[0].ID != id || report.Failed[0].GuardMismatch {
+			t.Errorf("failed[0] = %+v, want id %s, error %q, no guard mismatch", report.Failed[0], id, want)
+		}
+	})
+
+	t.Run("update --claim of an open issue assigned to another", func(t *testing.T) {
+		const holder = "carol-agent"
+		out := alice.mustRun(t, bd, "create", "assigned, not claimed", "--type", "task", "--assignee", holder, "--json")
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &created); err != nil || created.ID == "" {
+			t.Fatalf("parse create: %v\n%s", err, out)
+		}
+		id := created.ID
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != holder {
+			t.Fatalf("created %s = %s/%q, want open/%q", id, status, assignee, holder)
+		}
+
+		_, stderr, err := bob.run(t, bd, "update", id, "--claim")
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Fatalf("a claim of an assigned row exited %d (%v), want 1\nstderr:\n%s", code, err, stderr)
+		}
+		want := "Error updating " + id + `: issue already claimed: already assigned to "` + holder + `" — coordinate with the holder; if their claim is abandoned (crashed agent), lease expiry will surface it for bd reclaim` + "\n"
+		if stderr != want {
+			t.Errorf("the refused claim's stderr =\n%q\nwant exactly\n%q", stderr, want)
+		}
+	})
+
+	// Byte parity with the embedded route for a holder whose name carries
+	// U+202E, a format rune neither the wire's decode strip nor the terminal
+	// strip removes: both routes must spell it the same way, escaped.
+	t.Run("update --claim lost to a bidi-override holder matches the embedded route", func(t *testing.T) {
+		const holder = "sp_e2e-\u202eholder"
+		const loser = "e2e-claim-loser"
+		mallory := newHolderGuardClient(t, bd, upstream, "mallory", holder, "local-mallory")
+		httpID := mallory.create(t, bd, "held by a bidi-override name")
+		mallory.mustRun(t, bd, "update", httpID, "--claim", "--json")
+		_, httpErr, err := bob.run(t, bd, "update", httpID, "--claim")
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Fatalf("the http lost claim exited %d (%v), want 1\nstderr:\n%s", code, err, httpErr)
+		}
+
+		localDir, _, _ := bdInit(t, bd)
+		localID := bdCreate(t, bd, localDir, "held by a bidi-override name").ID
+		if _, stderr, exit := bdRunStreams(t, bd, localDir, "update", localID, "--claim", "--actor", holder); exit != 0 {
+			t.Fatalf("the embedded holder's claim exited %d\nstderr:\n%s", exit, stderr)
+		}
+		_, localErr, exit := bdRunStreams(t, bd, localDir, "update", localID, "--claim", "--actor", loser)
+		if exit != 1 {
+			t.Fatalf("the embedded lost claim exited %d, want 1\nstderr:\n%s", exit, localErr)
+		}
+
+		gotHTTP := strings.ReplaceAll(httpErr, httpID, "<id>")
+		gotLocal := strings.ReplaceAll(localErr, localID, "<id>")
+		if gotHTTP != gotLocal {
+			t.Errorf("the lost claim over http prints\n%q\nbut the embedded route prints\n%q", gotHTTP, gotLocal)
+		}
+		if strings.ContainsRune(httpErr, '\u202e') {
+			t.Errorf("the holder's U+202E reached the terminal unescaped:\n%q", httpErr)
+		}
+		if n := strings.Count(httpErr, "\n"); n != 1 {
+			t.Errorf("the lost claim printed %d lines, want 1:\n%q", n, httpErr)
+		}
+	})
+
 	// No CLI command releases over http today (`bd unclaim` reaches
 	// UnclaimIssue, which the http backend does not serve), so the release
 	// rule is pinned at the server, through each person's gateway: the
@@ -403,4 +513,17 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 			t.Errorf("after the holder's release %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
+}
+
+// holderGuardExitCode is the exit status of a bd run: 0 for success, the
+// process's code for an exit error, -1 for a process that did not run.
+func holderGuardExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }

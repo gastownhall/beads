@@ -1754,6 +1754,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warns with the bead ID and the `bd linear sync --pull --milestones --issues
   <bead-id>` command to rerun.
 
+- **A claim lost on a `bd connect` workspace names its holder, in one line.**
+  `bd update --claim` of a bead another actor holds printed the wire
+  diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
+  409 already_claimed: issue is claimed by another actor`, although the
+  server's refusal names the holder. It now prints the line a local workspace
+  prints, `Error updating <id>: issue already claimed by <holder>` (for an
+  open bead assigned to someone else, the local route's "already assigned to"
+  copy), composed from the problem's `assignee` and `issue_status` members,
+  and `--json`'s `failed[].error` carries the same words. A refusal that names
+  no holder keeps the wire text. The exit code is unchanged.
+
+- **A `bd update` of one id that fails prints one line.** Text mode no longer
+  adds the `Error: 1 of 1 issues failed to update` summary, which repeated the
+  inline refusal, as `bd close` already does for one id. A batch of more than
+  one id still ends with the summary, `--json` still emits its failure report
+  for one id, and the exit codes (1, or 13 for a guard mismatch) are
+  unchanged.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

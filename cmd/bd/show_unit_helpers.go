@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -90,6 +92,53 @@ func reassignServerRefusal(reassigns bool, st storage.DoltStorage, id string, be
 		return nil
 	}
 	return serverReassignRefusal(id, before, err)
+}
+
+// claimConflictRefusal renders a claim a bd serve refused because another
+// actor holds the issue in the words the embedded store's claim uses, so `bd
+// update --claim` on an http workspace (`bd connect`) prints the same line as
+// on a local one:
+//
+//	Error updating <id>: issue already claimed by <holder>
+//
+// Over the wire the refusal arrives as a *wire.ProblemError, whose Error() is
+// the wire diagnostic ("updateIssue: bd serve at <url> answered 409
+// already_claimed: issue is claimed by another actor"), wrapping the
+// *issueops.ClaimConflictError the code table rebuilds from the problem's
+// `assignee` and `issue_status` members. That rebuilt conflict wraps the BARE
+// sentinel: the wire layer deliberately does not recompose the server's copy
+// (L-claim-prose, pinned by internal/httpclient's
+// TestServedClaimConflictCarriesTypedMembersWithoutTheProse). The copy is
+// composed here instead, at display time, from the typed members, with the
+// selection the producer (internal/storage/issueops.ClaimIssueInTx) makes for a
+// foreign holder:
+//
+//   - a foreign holder of an OPEN issue gets the holder-steering copy, which
+//     never names a release command (wy-yuclk);
+//   - any other foreign holder gets "<ErrAlreadyClaimed> by <holder>".
+//
+// Only already_claimed with an `assignee` member is rewritten. A not_claimable
+// refusal keeps the wire's text, whose detail can carry what the status alone
+// does not. It answers false for anything that is not a served claim conflict
+// naming its holder, including a local store's conflict, whose wrapped refusal
+// already carries the producer's prose. The text is unescaped: the caller
+// prints it through remedy.PrintedText.
+func claimConflictRefusal(err error) (string, bool) {
+	var problem *wire.ProblemError
+	if !errors.As(err, &problem) {
+		return "", false
+	}
+	var conflict *publicops.ClaimConflictError
+	if !errors.As(err, &conflict) {
+		return "", false
+	}
+	if conflict.Err != storage.ErrAlreadyClaimed || conflict.Assignee == "" {
+		return "", false
+	}
+	if conflict.Status == types.StatusOpen {
+		return fmt.Sprintf("%s: already assigned to %q — coordinate with the holder; if their claim is abandoned (crashed agent), lease expiry will surface it for bd reclaim", storage.ErrAlreadyClaimed, conflict.Assignee), true
+	}
+	return storage.ErrAlreadyClaimed.Error() + storage.ClaimedByFragment + conflict.Assignee, true
 }
 
 // ifRevisionAlreadyStale reports whether issue's own already-read RowVersion
