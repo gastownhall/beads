@@ -10,11 +10,11 @@ import (
 	"runtime/debug"
 	"strings"
 
-	embeddeddoltversion "github.com/dolthub/dolt/go/cmd/dolt/doltversion"
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
@@ -73,7 +73,7 @@ var versionCmd = &cobra.Command{
 				"build":                           Build,
 				"latest_schema_migration":         schema.LatestVersion(),
 				"latest_ignored_schema_migration": schema.LatestIgnoredVersion(),
-				"embedded_dolt_version":           embeddeddoltversion.Version,
+				"embedded_dolt_version":           embeddeddolt.EngineVersion(),
 			}
 			if commit != "" {
 				result["commit"] = commit
@@ -131,7 +131,7 @@ func embeddedDoltBehindCLINote(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return embeddedDoltNote(path, cli.Version, embeddeddoltversion.Version)
+	return embeddedDoltNote(path, cli.Version, embeddeddolt.EngineVersion())
 }
 
 // embeddedDoltNote is embeddedDoltBehindCLINote's decision, separated so it is
