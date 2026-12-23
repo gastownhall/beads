@@ -47,13 +47,21 @@ func TestEmbeddedMigrateRepairedDependenciesIDColumnCommitsAtomicallyWithVersion
 	// key shape (0043 has run, so the uk_dep_* unique keys are present) but
 	// its surrogate id column and primary key are gone -- a different
 	// historical migration path than this repo's 0043, which adds them.
-	if _, err := conn.ExecContext(ctx, "ALTER TABLE dependencies DROP PRIMARY KEY"); err != nil {
-		closeConn()
-		t.Fatalf("drop dependencies primary key: %v", err)
-	}
-	if _, err := conn.ExecContext(ctx, "ALTER TABLE dependencies DROP COLUMN id"); err != nil {
-		closeConn()
-		t.Fatalf("drop dependencies.id: %v", err)
+	// The foreign keys are dropped first and re-added last, as
+	// migrations/README.md says: Dolt 2.9.0 refuses to drop a primary key a
+	// foreign key was built on (Error 1553).
+	for _, stmt := range []string{
+		"ALTER TABLE dependencies DROP FOREIGN KEY fk_dep_issue",
+		"ALTER TABLE dependencies DROP FOREIGN KEY fk_dep_issue_target",
+		"ALTER TABLE dependencies DROP PRIMARY KEY",
+		"ALTER TABLE dependencies DROP COLUMN id",
+		"ALTER TABLE dependencies ADD CONSTRAINT fk_dep_issue FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+		"ALTER TABLE dependencies ADD CONSTRAINT fk_dep_issue_target FOREIGN KEY (depends_on_issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			closeConn()
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "CALL DOLT_ADD('-A')"); err != nil {
 		closeConn()

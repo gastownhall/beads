@@ -24,13 +24,15 @@ set -euo pipefail
 # and the #4566 fresh-bootstrap heal at risk on 2.3.x. Raise this pin only
 # once a Dolt release is confirmed clean by that same measurement.
 #
-# 2.6.0 is that release. Measured 2026-10-24: 0/500 on one server and 0/1000
-# across 50 fresh servers of 20 databases each, and the embedded engine
-# (go.mod's dolthub/dolt/go at the v2.6.0 release) 0/100, 0/400 across 20
-# fresh opens. The regression hits databases created soon after a server
-# starts, so measure across fresh servers: that day 2.3.1, the positive
-# control, measured 0/300 on one server but 31/600 across 30 fresh servers.
-# Earlier, on one server: 2026-10-21 2.3.1 4/300, 2.4.2 0/250, 2.5.0 0/500,
+# 2.9.0 is that release. Measured 2026-12-23 on darwin/arm64: 0/1000 across
+# 50 fresh servers of 20 databases each, and the embedded engine (go.mod's
+# dolthub/dolt/go at the v2.9.0 release, with dolthub/driver v2.9.0) 0/100
+# on one open and 0/400 across 20 fresh opens. The regression hits databases
+# created soon after a server starts, so measure across fresh servers: on
+# 2026-10-24 2.3.1, the positive control, measured 0/300 on one server but
+# 31/600 across 30 fresh servers, while 2.6.0 measured 0/500 on one server,
+# 0/1000 across 50 fresh servers and embedded 0/100, 0/400. Earlier, on one
+# server: 2026-10-21 2.3.1 4/300, 2.4.2 0/250, 2.5.0 0/500,
 # 2.5.1 0/500, embedded 2.5.1 0/100; 2026-10-10 2.4.1 0/250. The pin tracks
 # that embedded engine, so the CLI, the container and embedded mode run the
 # same Dolt, and doltversion.RequiredMin (2.6.0), the oldest dolt bd runs
@@ -46,7 +48,7 @@ set -euo pipefail
 # on issues fails on fk_comp_snap_issue, other writes with "table has unknown
 # fields"). docs/architecture/dolt.md, "Which Dolt version to install", has
 # the dated measurements.
-readonly version="2.6.0"
+readonly version="2.9.0"
 readonly max_attempts=3
 readonly retry_delay_seconds=5
 
@@ -94,8 +96,8 @@ sudo install -m 0755 "$workdir/dolt-${os}-${arch}/bin/dolt" /usr/local/bin/dolt
 # Fail loudly if PATH resolves to some other dolt: a stale runner-image copy
 # earlier on PATH would silently put the suite back on an unpinned binary.
 # No `| head` here: pipefail turns dolt's SIGPIPE into a failed install.
-# Compare the version token exactly rather than as a substring: `*"2.6.0"*`
-# also matches 12.6.0 and 2.6.0-rc1, so a substring test would wave through
+# Compare the version token exactly rather than as a substring: `*"2.9.0"*`
+# also matches 12.9.0 and 2.9.0-rc1, so a substring test would wave through
 # releases the pin exists to keep out.
 installed="$(dolt version)"
 installed="${installed%%$'\n'*}"
