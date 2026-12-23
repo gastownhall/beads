@@ -129,6 +129,7 @@ type credhelperProvider struct {
 	Name string `json:"name"`
 }
 type credhelperCredential struct {
+	Resource            string              `json:"resource,omitempty"`
 	Provider            *credhelperProvider `json:"provider,omitempty"`
 	APIVersion          string              `json:"apiVersion"`
 	Kind                string              `json:"kind"`
@@ -141,6 +142,7 @@ type credhelperCredential struct {
 }
 
 type credhelperStatus struct {
+	Resource            string              `json:"resource,omitempty"`
 	Provider            *credhelperProvider `json:"provider,omitempty"`
 	APIVersion          string              `json:"apiVersion"`
 	Kind                string              `json:"kind"`
@@ -574,6 +576,53 @@ func kindFilePrefix(kind string) string {
 	return "?"
 }
 
+// Authored examples are stricter than production, which ignores unusable
+// display metadata and only requires an exact echo for new-login helpers.
+func checkSuccessFixture(raw []byte) (bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, err
+	}
+	if err := checkCredhelperCase(credhelperObjectKeys(raw), []string{"provider", "resource"}); err != nil {
+		return false, err
+	}
+	if value, ok := fields["resource"]; ok {
+		var resource string
+		if err := json.Unmarshal(value, &resource); err != nil {
+			return false, err
+		}
+		u, err := url.Parse(resource)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || strings.ContainsAny(resource, "?#") {
+			return false, errors.New("invalid resource echo")
+		}
+	}
+	value, ok := fields["provider"]
+	if !ok {
+		return false, nil
+	}
+	var provider credhelperProvider
+	if err := decodeStrict(value, &provider); err != nil {
+		return false, err
+	}
+	if err := checkCredhelperCase(credhelperObjectKeys(value), []string{"id", "name"}); err != nil {
+		return false, err
+	}
+	if !credhelperProviderID.MatchString(provider.ID) || strings.TrimSpace(provider.Name) == "" || strings.IndexFunc(provider.Name, unicode.IsControl) >= 0 {
+		return false, errors.New("invalid provider metadata")
+	}
+	return fields["resource"] != nil, nil
+}
+
+var credhelperProviderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func TestCredhelperSuccessFixtureMetadata(t *testing.T) {
+	for _, bad := range []string{`{"provider":null}`, `{"provider":{"name":"Label"}}`, `{"provider":{"id":"abc"}}`, `{"provider":{"id":"bad id","name":"Label"}}`, `{"provider":{"id":"abc","name":"  "}}`, `{"provider":{"ID":"abc","name":"Label"}}`, `{"provider":{"id":"abc","name":"Label","extra":1}}`, `{"resource":null}`, `{"resource":"relative"}`} {
+		if _, err := checkSuccessFixture([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestCredhelperValidFixturesConform(t *testing.T) {
 	seen := map[string]bool{}
 	for name, raw := range readCredhelperFixtures(t, "valid") {
@@ -600,6 +649,15 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 			if err := decodeStrict(bytes.TrimSpace(raw), target); err != nil {
 				t.Fatalf("valid fixture has a member the spec does not define: %v", err)
 			}
+			if f.kind == "Credential" || f.kind == "Status" {
+				complete, err := checkSuccessFixture(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if complete {
+					seen[f.kind+"/provider+resource"] = true
+				}
+			}
 			seen[f.kind] = true
 			if f.action != "" {
 				seen[f.kind+"/"+f.action] = true
@@ -611,7 +669,7 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 	}
 	want := []string{
 		"CredentialRequest/get", "CredentialRequest/login", "CredentialRequest/logout",
-		"Credential", "Status", "CredentialError",
+		"Credential", "Status", "CredentialError", "Credential/provider+resource", "Status/provider+resource",
 	}
 	for code := range credhelperErrorCodes {
 		want = append(want, "CredentialError/"+code)
