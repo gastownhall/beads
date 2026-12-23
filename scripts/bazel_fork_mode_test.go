@@ -76,6 +76,8 @@ evil-endpoint) sign ro oss-fork grpcs://elsewhere.example:443 ;;
 000) echo "curl: (7) Failed to connect to rbe-mint.ops.gascity.com port 8444" >&2; exit 7 ;;
 403-artifact) reply 403 "$(jq -c '{error: "not found: /repos/gastownhall/beads/actions/artifacts/\(.artifact_id)"}' <<<"$data")" ;;
 403-other-artifact) reply 403 "$(jq -c '{error: "not found: /repos/gastownhall/beads/actions/artifacts/1\(.artifact_id)"}' <<<"$data")" ;;
+403-artifact-zip) reply 403 "$(jq -c '{error: "not found: /repos/gastownhall/beads/actions/artifacts/\(.artifact_id)/zip"}' <<<"$data")" ;;
+403-other-artifact-zip) reply 403 "$(jq -c '{error: "not found: /repos/gastownhall/beads/actions/artifacts/1\(.artifact_id)/zip"}' <<<"$data")" ;;
 *) reply "$answer" "{\"error\": \"stub answer $answer\"}" ;;
 esac
 `
@@ -273,7 +275,7 @@ func TestSetupBazelForkCredential(t *testing.T) {
 	}
 	wantBody := map[string]any{"repo": "beads", "run_id": 4242.0, "run_attempt": 2.0, "pr": 7123.0, "job": "bazel-test", "artifact_id": 99.0}
 	for _, tier := range []string{"ro", "rw"} {
-		for _, answer := range []string{tier, "429-then-" + tier, "502-then-" + tier, "000-then-" + tier, "403-artifact-then-" + tier} {
+		for _, answer := range []string{tier, "429-then-" + tier, "502-then-" + tier, "000-then-" + tier, "403-artifact-then-" + tier, "403-artifact-zip-then-" + tier} {
 			got, logs, err := cert(t, answer, tier)
 			if err != nil {
 				t.Errorf("cert %s (mint %s): %v\n%s", tier, answer, err, logs)
@@ -331,6 +333,10 @@ func TestSetupBazelForkCredential(t *testing.T) {
 		// The retry is for the artifact this request names (99), not for any
 		// id that ends in it.
 		{"403-other-artifact", "ro", 1, "not found: /repos/gastownhall/beads/actions/artifacts/199"},
+		// The same for the artifact's download, which the mint reads after
+		// its metadata.
+		{"403-artifact-zip", "ro", 4, "not found: /repos/gastownhall/beads/actions/artifacts/99/zip"},
+		{"403-other-artifact-zip", "ro", 1, "not found: /repos/gastownhall/beads/actions/artifacts/199/zip"},
 		{"409", "ro", 1, "rbe-fork mint refused (HTTP 409)"},
 		{"429", "ro", 4, "rbe-fork mint refused (HTTP 429)"},
 		{"503", "rw", 1, "rbe-fork mint refused (HTTP 503)"},
