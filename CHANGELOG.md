@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An embedded workspace whose `metadata.json` names a database it does not
+  hold is refused.** bd created the named database, empty, beside the real
+  one: `bd list` answered `No issues found.` with exit 0, and a later write
+  imported `issues.jsonl` into the new database and was missing once the name
+  was corrected. A `metadata.json` without `dolt_database` did the same with
+  `beads`, and so did a stale `BEADS_DOLT_SERVER_DATABASE`. bd now exits 1
+  before opening anything and names the databases the workspace holds. A
+  workspace that holds no database yet opens as before. (GH#4381)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

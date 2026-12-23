@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -80,4 +81,58 @@ func metadatalessSelectionRemedy(beadsDir string) string {
 	return fmt.Sprintf("  - Restore %s from a backup or from version control, if you keep it there\n"+
 		"  - Or select an existing database for this command: BEADS_DOLT_SERVER_DATABASE=<name> bd ...",
 		remedy.PrintedValue(filepath.Join(beadsDir, configfile.ConfigFileName)))
+}
+
+// requireConfiguredEmbeddedDatabase refuses the embedded database cfg names for
+// beadsDir when the store holds others but not that one: opening it would create
+// it, empty. An empty store passes, and so does a directory of that name bd does
+// not recognize as a database, which the open reports on itself.
+func requireConfiguredEmbeddedDatabase(beadsDir string, cfg *configfile.Config) error {
+	database := cfg.GetDoltDatabase()
+	root := filepath.Join(beadsDir, "embeddeddolt")
+	existing := servedEmbeddedDatabases(root)
+	if len(existing) == 0 {
+		return nil
+	}
+	for _, name := range []string{database, sanitizeDBName(database)} {
+		if slices.ContainsFunc(existing, func(have string) bool { return strings.EqualFold(have, name) }) {
+			return nil
+		}
+		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			return nil
+		}
+	}
+	metadataPath := remedy.PrintedValue(filepath.Join(beadsDir, configfile.ConfigFileName))
+	source := metadataPath
+	fix := fmt.Sprintf("  - Set dolt_database in %s to the database that holds your issues, or restore the file from a known-good copy\n"+
+		"  - If the file is right and this store is an old one, move %s aside whole (do not delete it) and run bd bootstrap", metadataPath, remedy.PrintedValue(root))
+	// Redirects and routed opens set the variable themselves, so it is only
+	// blamed for a name metadata.json does not give.
+	if os.Getenv("BEADS_DOLT_SERVER_DATABASE") != "" && cfg.DoltDatabase != database {
+		source = "BEADS_DOLT_SERVER_DATABASE"
+		fix = "  - Unset BEADS_DOLT_SERVER_DATABASE, or set it to a database the workspace holds\n" +
+			"  - If you did not set it, bd took it from the metadata.json beside a .beads/redirect: correct dolt_database there"
+	}
+	return fmt.Errorf("%s selects the embedded database %s, but %s holds only: %s; refusing to create an empty database.\n%s",
+		source, remedy.PrintedValue(database), remedy.PrintedValue(root), remedy.PrintedList(existing, ", "), fix)
+}
+
+// servedEmbeddedDatabases names, sorted, the databases Dolt serves from root.
+// Unlike embeddeddolt.Databases it follows a symlinked root and a symlinked
+// .dolt, as Dolt does; Dolt does not follow a symlinked database directory.
+func servedEmbeddedDatabases(root string) []string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var databases []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if marker, err := os.ReadDir(filepath.Join(root, entry.Name(), ".dolt")); err == nil && len(marker) > 0 {
+			databases = append(databases, entry.Name())
+		}
+	}
+	return databases
 }

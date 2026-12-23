@@ -2223,6 +2223,12 @@ var rootCmd = &cobra.Command{
 			if err := resolveDoltServerConnection(rootCtx, beadsDir, cfg, doltCfg); err != nil {
 				return HandleError("%v", err)
 			}
+			_, registered := backends.Lookup(cfg.GetBackend())
+			if !doltCfg.ServerMode && !doltCfg.ProxiedServer && !globalFlag && !registered {
+				if err := requireConfiguredEmbeddedDatabase(beadsDir, cfg); err != nil {
+					return HandleError("%v", err)
+				}
+			}
 		} else if cfgErr == nil {
 			logConfigDiscovery(beadsDir, "config discovery")
 			// Load returned (nil, nil) — no config file found. The database
