@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -108,6 +109,34 @@ func (b loginBook) save(file string) error {
 func keyringService(scope string) string {
 	return fmt.Sprintf("bd.http.%x", sha256.Sum256([]byte(scope)))
 }
+
+// Read the literal path once. Never retain it or surface filesystem errors.
+func readTokenFile(path string) (string, error) {
+	invalid := remoteProblem("invalid", "expected a private regular token file with one bearer token (up to 65536 bytes)")
+	if path == "" || path == "-" || (runtime.GOOS != "linux" && runtime.GOOS != "darwin") {
+		return "", invalid
+	}
+	f, err := openPersonalFile(path)
+	if err != nil {
+		return "", invalid
+	}
+	defer func() { _ = f.Close() }()
+	// Allow one final CRLF and probe one byte beyond that limit.
+	data, err := io.ReadAll(io.LimitReader(f, 65536+3))
+	defer clear(data)
+	if err != nil {
+		return "", invalid
+	}
+	token := string(data)
+	if line, ok := strings.CutSuffix(token, "\n"); ok {
+		token = strings.TrimSuffix(line, "\r")
+	}
+	if checkBearer(token) != nil {
+		return "", invalid
+	}
+	return token, nil
+}
+
 func checkBearer(s string) error {
 	if s == "" || len(s) > 65536 || strings.IndexFunc(s, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 		return fmt.Errorf("expected one non-empty bearer token without whitespace")
@@ -371,7 +400,10 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 		candidate = stagedLogin{scope: scope, account: rand.Text()}
 		if report.provider == nil {
 			candidate.source.Env, _ = cmd.Flags().GetString("token-env")
-			if candidate.source.Env == "" {
+			if cmd.Flags().Changed("token-file") {
+				path, _ := cmd.Flags().GetString("token-file")
+				candidate.token, err = readTokenFile(path)
+			} else if candidate.source.Env == "" {
 				stdin, _ := cmd.Flags().GetBool("with-token")
 				candidate.token, err = readLoginToken(cmd, stdin)
 			} else {
@@ -731,10 +763,11 @@ func addRemoteAuthCommands(root *cobra.Command) {
 		if op.name == "login" {
 			c.Flags().String("provider", "bearer", "Authentication provider (see bd remote providers)")
 			c.Flags().Bool("with-token", false, "Read a token from stdin and save in the OS keyring")
+			c.Flags().String("token-file", "", "Read a private token file and save in the OS keyring")
 			c.Flags().String("token-env", "", "Read a BD_TOKEN_ variable on every request")
 			c.Flags().Bool("browser", false, "Reserved, configure browser login in the helper")
 			c.Flags().Bool("device", false, "Reserved, configure device login in the helper")
-			c.MarkFlagsMutuallyExclusive("browser", "device", "with-token", "token-env")
+			c.MarkFlagsMutuallyExclusive("browser", "device", "with-token", "token-env", "token-file")
 			// Preserve Cobra's flag groups for help and completion. Report invalid
 			// combinations through the same JSON envelope as other preflight errors.
 			c.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -759,6 +792,14 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 		return nil, remoteProblem("invalid", "use remote names or --all, not both")
 	}
 	if cmd.Name() == "login" {
+		if cmd.Flags().Changed("token-file") {
+			if !explicitName || all {
+				return nil, remoteProblem("invalid", "--token-file requires exactly one explicit remote name")
+			}
+			if cmd.Flags().Changed("provider") {
+				return nil, remoteProblem("invalid", "choose only one login method")
+			}
+		}
 		if cmd.Flags().Changed("token-env") {
 			variable, _ := cmd.Flags().GetString("token-env")
 			if !tokenVariable.MatchString(variable) {

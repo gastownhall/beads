@@ -396,7 +396,7 @@ func selectProvider(cmd *cobra.Command, entry config.NamedRemote, scope string) 
 	if err != nil {
 		return nil, "", err
 	}
-	input := cmd.Flags().Changed("token-env") || cmd.Flags().Changed("with-token")
+	input := cmd.Flags().Changed("token-file") || cmd.Flags().Changed("token-env") || cmd.Flags().Changed("with-token")
 	if !cmd.Flags().Changed("provider") {
 		switch {
 		case input:

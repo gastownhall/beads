@@ -7194,11 +7194,12 @@ bd remote login
   runnable: true
   annotations: {bd:skip_store="1"}
   flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
-  flag --browser type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Reserved, configure browser login in the helper"
-  flag --device type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Reserved, configure device login in the helper"
+  flag --browser type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure browser login in the helper"
+  flag --device type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure device login in the helper"
   flag --provider type=string default="bearer" usage="Authentication provider (see bd remote providers)"
-  flag --token-env type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Read a BD_TOKEN_ variable on every request"
-  flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Read a token from stdin and save in the OS keyring"
+  flag --token-env type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a BD_TOKEN_ variable on every request"
+  flag --token-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a private token file and save in the OS keyring"
+  flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a token from stdin and save in the OS keyring"
 
 bd remote logout
   use: "logout [NAME...]"

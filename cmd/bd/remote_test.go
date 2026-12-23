@@ -98,6 +98,14 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(false, "unknown provider", "remote", "login", "work", "--provider", "missing")
 	check(false, "non-empty bearer token", "remote", "login", "work", "--provider", "bearer", "--with-token")
 	check(false, "exactly one", "remote", "login", "work", "personal", "--with-token")
+	for _, args := range [][]string{nil, {"--all"}, {"work", "personal"}, {"work", "work"}} {
+		check(false, "exactly one", append([]string{"remote", "login", "--token-file", "missing"}, args...)...)
+	}
+	for _, args := range [][]string{{"--with-token"}, {"--token-env", "BD_TOKEN_WORK"}, {"--provider", "bearer"}, {"--device"}, {"--browser"}} {
+		check(false, "choose only one", append([]string{"remote", "login", "work", "--token-file", "missing"}, args...)...)
+	}
+	check(false, "private regular", "remote", "login", "work", "--token-file=")
+	check(false, "private regular", "remote", "login", "work", "--token-file", "missing", "--json")
 	check(true, "Logged in to", "remote", "login", "work", "--provider", "bearer", "--token-env", "BD_TOKEN_WORK")
 	check(true, "Logged in to", "remote", "login", "personal", "--token-env", "BD_TOKEN_HOME")
 	check(true, "IDENTITY", "remote", "whoami", "--all")
@@ -286,6 +294,10 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	keyring.MockInit()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer denied-token" {
+			w.WriteHeader(401)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer sample-token" && r.Header.Get("Authorization") != "Bearer second-token" {
 			t.Error("missing candidate bearer")
 			w.WriteHeader(401)
@@ -337,7 +349,15 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	if err := registry.Save(); err != nil {
 		t.Fatal(err)
 	}
-	cmd.SetIn(strings.NewReader("second-token\n"))
+	cmd = &cobra.Command{Use: "login"}
+	tokenPath := filepath.Join(t.TempDir(), "private-canary")
+	cmd.Flags().String("token-file", "", "")
+	if err := cmd.Flags().Set("token-file", tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("second-token\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := runBearerAction(cmd, "one", &bearerReport{Name: "one", entry: shared}); err != nil {
 		t.Fatal(err)
 	}
@@ -355,8 +375,8 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	if v, err := read(); err != nil || v != "sample-token" {
 		t.Fatal("shared login changed")
 	}
+	testTokenFileRollback(t, cmd, tokenPath, file, latest.Remotes["one"], "denied-token", "login check failed")
 	testLoginRollback(t, scope, prior, file)
-	testRegistryConflict(t, latest)
 	if err := runBearerAction(&cobra.Command{Use: "logout"}, report.Name, report); err != nil {
 		t.Fatal(err)
 	}
@@ -370,6 +390,75 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	if _, err := after(); err == nil {
 		t.Fatal("logged out credential available")
 	}
+	keyring.MockInitWithError(fmt.Errorf("private-canary"))
+	testTokenFileRollback(t, cmd, tokenPath, file, latest.Remotes["one"], "sample-token", "OS keyring")
+	testRegistryConflict(t, latest)
+}
+
+func testTokenFileRollback(t *testing.T, cmd *cobra.Command, path, file string, entry config.NamedRemote, value, want string) {
+	t.Helper()
+	before, err := os.ReadFile(file)
+	if err != nil || strings.Contains(string(before), "private-canary") || strings.Contains(string(before), "second-token") {
+		t.Fatal("unsafe login book")
+	}
+	if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = runBearerAction(cmd, "one", &bearerReport{Name: "one", entry: entry})
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private-canary") || strings.Contains(err.Error(), value) {
+		t.Fatalf("expected redacted %s failure", want)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("failed import changed login book")
+	}
+	latest, err := config.LoadPersonalRemotes()
+	if err != nil || latest.Remotes["one"] != entry {
+		t.Fatal("failed import replaced working login")
+	}
+}
+
+func TestNamedRemoteTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private-canary")
+	refuse := func(name string) {
+		t.Helper()
+		if value, err := readTokenFile(name); err == nil || value != "" || strings.Contains(err.Error(), "canary") {
+			t.Fatal("unsafe file accepted or disclosed")
+		}
+	}
+	for _, name := range []string{"", "-", dir, path} {
+		refuse(name)
+	}
+	for _, value := range []string{"", "canary\n\n", "canary\r", " canary", "canary\x00", "canary\r\nnext", strings.Repeat("a", 65537), strings.Repeat("a", 65536) + "\r\nx"} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		refuse(path)
+	}
+	for _, end := range []string{"", "\n", "\r\n"} {
+		value := strings.Repeat("a", 65536)
+		if err := os.WriteFile(path, []byte(value+end), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readTokenFile(path); err != nil || got != value {
+			t.Fatal("valid token file refused")
+		}
+	}
+	link := path + ".link"
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	refuse(link)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	refuse(path)
+	fifo := path + ".fifo"
+	if err := exec.CommandContext(t.Context(), "mkfifo", "-m", "600", fifo).Run(); err != nil {
+		t.Fatal(err)
+	}
+	refuse(fifo)
 }
 
 func TestNamedRemoteScope(t *testing.T) {

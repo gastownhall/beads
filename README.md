@@ -254,8 +254,12 @@ alone cannot confirm a credential. A successful login does not guarantee
 permission for every operation.
 
 Login prompts for a bearer token and saves it in the OS keyring. Use
-`--with-token` for standard input or `--token-env` to save only the name of
-a caller-provided variable. A newly registered name starts anonymous, even
+`--with-token` for standard input. On Linux and macOS,
+`bd remote login docs --token-file PATH` imports one token from a private
+regular file you own (mode 0600 or 0400, no symlinks). The token may be up
+to 65536 bytes plus one optional LF or CRLF. Only the OS keyring stores the
+imported token. The client forgets the path and leaves your file unchanged.
+Use `--token-env BD_TOKEN_DOCS` to save only the variable name. A newly registered name starts anonymous, even
 if another name or a direct URL connection already has a login at the same
 address. Sign in to each name separately. Replacing one login leaves other
 names on their existing credentials. `whoami` shows the remote, provider
