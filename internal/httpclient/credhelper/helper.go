@@ -272,9 +272,10 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Token is a credential a helper supplied.
 type Token struct {
-	Value   string
-	Expires time.Time // zero: none reported (cached for 60 s)
-	Subject string    // sanitized, for display only
+	Provider ProviderInfo
+	Value    string
+	Expires  time.Time // zero: none reported (cached for 60 s)
+	Subject  string    // sanitized, for display only
 	// ReuseUntil is when bd's process cache stops handing this token out:
 	// the reported expiry minus the skew, or the default lifetime after the
 	// run. A holder that keeps the token (BearerProvider) resolves again from
@@ -284,8 +285,9 @@ type Token struct {
 
 // Session is what login or logout reported.
 type Session struct {
-	Subject string
-	Expires time.Time
+	Provider ProviderInfo
+	Subject  string
+	Expires  time.Time
 }
 
 // call runs one helper action with version negotiation.

@@ -124,22 +124,28 @@ type credhelperRequest struct {
 	Client             *credhelperClient    `json:"client"`
 }
 
+type credhelperProvider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 type credhelperCredential struct {
-	APIVersion          string `json:"apiVersion"`
-	Kind                string `json:"kind"`
-	AccessToken         string `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
-	TokenType           string `json:"token_type,omitempty"`
-	ExpirationTimestamp string `json:"expirationTimestamp,omitempty"`
-	ExpiresIn           *int64 `json:"expires_in,omitempty"`
-	Scope               string `json:"scope,omitempty"`
-	Subject             string `json:"subject,omitempty"`
+	Provider            *credhelperProvider `json:"provider,omitempty"`
+	APIVersion          string              `json:"apiVersion"`
+	Kind                string              `json:"kind"`
+	AccessToken         string              `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
+	TokenType           string              `json:"token_type,omitempty"`
+	ExpirationTimestamp string              `json:"expirationTimestamp,omitempty"`
+	ExpiresIn           *int64              `json:"expires_in,omitempty"`
+	Scope               string              `json:"scope,omitempty"`
+	Subject             string              `json:"subject,omitempty"`
 }
 
 type credhelperStatus struct {
-	APIVersion          string `json:"apiVersion"`
-	Kind                string `json:"kind"`
-	Subject             string `json:"subject,omitempty"`
-	ExpirationTimestamp string `json:"expirationTimestamp,omitempty"`
+	Provider            *credhelperProvider `json:"provider,omitempty"`
+	APIVersion          string              `json:"apiVersion"`
+	Kind                string              `json:"kind"`
+	Subject             string              `json:"subject,omitempty"`
+	ExpirationTimestamp string              `json:"expirationTimestamp,omitempty"`
 }
 
 type credhelperError struct {

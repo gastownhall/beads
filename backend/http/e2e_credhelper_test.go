@@ -343,6 +343,9 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 			check(true, account, "remote", "login", name, "--provider", account, "--json")
 			dir := configs[account]["dir"]
 			before := helperCalls(t, dir)
+			check(true, "AUTH", "remote", "list")
+			check(true, "providerName", "remote", "show", name, "--json")
+			check(true, "Configuration:", "remote", "show", name)
 			read(name, true, account)
 			if helperCalls(t, dir) != before+1 {
 				t.Fatal("expected a single get per CLI read")
@@ -429,7 +432,7 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 		configs["reader"]["token"] = "canary-reader"
 		writeHelperCatalog(t, ws, srv.URL, configs)
 		read(proto+"reader", false, "")
-		check(true, "Logged in to "+proto+"reader via reader", "remote", "login", proto+"reader", "--provider", "reader")
+		check(true, "Logged in to "+proto+"reader via ", "remote", "login", proto+"reader", "--provider", "reader")
 		check(true, "local binding only", "remote", "logout", proto+"reader")
 		read(proto+"reader", false, "")
 	}

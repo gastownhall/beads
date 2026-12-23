@@ -182,6 +182,8 @@ func checkNewRemote(r *config.PersonalRemotes, name string) error {
 
 // Keep the public projection separate from configuration and account handles.
 type remoteView struct {
+	remoteDisplay
+	LoginState       string `json:"loginState,omitempty"`
 	Name             string `json:"name"`
 	URI              string `json:"uri"`
 	Scope            string `json:"scope,omitempty"`
@@ -245,7 +247,8 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 		if !entry.Verified {
 			entry.Protocol = ""
 		}
-		rows = append(rows, remoteView{Name: name, URI: entry.URL, Scope: entry.Scope, Protocol: entry.Protocol, Project: entry.Project, Provider: provider, Default: name == r.Default, DirectoryDefault: name == directoryName})
+		display, state := savedDisplay(entry)
+		rows = append(rows, remoteView{remoteDisplay: display, LoginState: state, Name: name, URI: entry.URL, Scope: entry.Scope, Protocol: entry.Protocol, Project: entry.Project, Provider: provider, Default: name == r.Default, DirectoryDefault: name == directoryName})
 	}
 	if jsonOutput {
 		if list {
@@ -256,25 +259,57 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 		}
 		return outputJSON(rows[0])
 	}
+	if quietFlag {
+		return nil
+	}
+	table := newRemoteTable()
+	if list && len(rows) > 0 {
+		fmt.Fprintln(table, "NAME\tAUTH\tDEFAULT\tENDPOINT")
+	}
 	for _, row := range rows {
 		protocol := row.Protocol
 		if protocol == "" {
 			protocol = "auto"
 		}
-		marker := ""
-		if row.Default {
-			marker = " (user default)"
+		marker := "-"
+		if row.Default && row.DirectoryDefault {
+			marker = "user, directory"
+		} else if row.Default {
+			marker = "user"
+		} else if row.DirectoryDefault {
+			marker = "directory"
 		}
-		if row.DirectoryDefault {
-			marker += " (directory default)"
+		provider := row.remoteDisplay.Name
+		if provider == "" {
+			provider = "-"
 		}
-		fmt.Printf("%s\t%s\t%s%s\n", row.Name, row.URI, protocol, marker)
-		if !list && row.Provider != "" {
-			fmt.Printf("Provider: %s\n", row.Provider)
+		if list {
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", row.Name, provider, marker, row.URI)
+			continue
 		}
-		if !list && row.Project != "" {
-			fmt.Printf("Project: %s\n", row.Project)
+		project, configuration, identity := row.Project, row.Provider, "unknown"
+		if project == "" {
+			project = "-"
 		}
+		if configuration == "" {
+			configuration = "-"
+		}
+		if row.Subject != "" {
+			identity = row.Subject + " (helper-reported)"
+		}
+		login := "signed out"
+		if row.LoginState == "signedIn" {
+			login = "signed in"
+		} else if row.LoginState == "unavailable" {
+			login = "unavailable"
+		}
+		fmt.Fprintf(table, "Remote:\t%s\nEndpoint:\t%s\nProtocol:\t%s\nDefault:\t%s\nProject:\t%s\nProvider:\t%s\nConfiguration:\t%s\nIdentity:\t%s\nLogin:\t%s\n", row.Name, row.URI, protocol, marker, project, provider, configuration, identity, login)
+		if row.Grant != "" {
+			fmt.Fprintf(table, "Grant:\t%s\n", row.Grant)
+		}
+	}
+	if err := table.Flush(); err != nil {
+		return err
 	}
 	if !list && len(rows) == 0 {
 		fmt.Println("No default remote")

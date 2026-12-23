@@ -31,11 +31,12 @@ import (
 // The resource address never includes an identity. Only the user selects
 // the account. The keyring address is independent of the remote's name.
 type remoteAccount struct {
-	Resource string `json:"resource,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Handle   string `json:"handle,omitempty"`
-	Pin      string `json:"provider_digest,omitempty"`
-	Env      string `json:"token_env,omitempty"`
+	Display  remoteDisplay `json:"display,omitzero"`
+	Resource string        `json:"resource,omitempty"`
+	Provider string        `json:"provider,omitempty"`
+	Handle   string        `json:"handle,omitempty"`
+	Pin      string        `json:"provider_digest,omitempty"`
+	Env      string        `json:"token_env,omitempty"`
 }
 type remoteLogins struct {
 	Default  string                   `json:"default,omitempty"`
@@ -46,7 +47,7 @@ type loginBook struct {
 	Scopes  map[string]*remoteLogins `json:"scopes"`
 }
 type loginSelection struct {
-	subject        atomic.Pointer[string]
+	metadata       atomic.Pointer[remoteDisplay]
 	quiet          bool
 	external       *remoteAccount
 	scope, account string
@@ -213,8 +214,8 @@ func verifyLogin(target httpclient.Target, scope, token string, entry *config.Na
 		}
 		return remoteProblem(code, "login check failed at %s, check the token, service URL, TLS and project pin", scope)
 	}
-	if subject := selection.subject.Load(); report != nil && subject != nil && *subject != "" {
-		report.Subject = authSanitize(*subject)
+	if d := selection.metadata.Load(); report != nil && d != nil {
+		report.observe(d.Info, d.Subject)
 	}
 	return probe.pin(entry)
 }
@@ -333,6 +334,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 	if cmd.Name() != "login" {
 		report.Provider = entry.Provider
 		if known {
+			report.remoteDisplay = previous.display()
 			report.Provider = previous.Provider
 			if report.Provider == "" {
 				report.Provider = "bearer"
@@ -351,10 +353,8 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 				return err
 			}
 			report.State, report.Provider = "configured", previous.Provider
-			if token.Subject != "" {
-				report.State = "identity unknown"
-				report.Subject = authSanitize(token.Subject)
-			}
+			report.Subject = ""
+			report.observe(token.Provider, token.Subject)
 		default:
 			report.State, report.Provider = "configured", "bearer"
 		}
@@ -362,6 +362,9 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 	}
 
 	var candidate stagedLogin
+	if cmd.Name() == "login" {
+		report.remoteDisplay = providerDisplay(report.provider)
+	}
 	if cmd.Name() == "login" {
 		// Opaque bearers give no evidence of account equivalence. Even a
 		// re-login gets a new handle, never an update to a shared secret.
@@ -500,6 +503,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 				return err
 			}
 		}
+		candidate.source.Display = report.remoteDisplay
 		if named {
 			entry.Account = candidate.account
 			entry.Provider = candidate.source.Provider
@@ -624,7 +628,7 @@ func (row *remoteLogins) forget(scope, account string, saveBook func() error, re
 }
 
 type bearerReport struct {
-	Subject      string
+	remoteDisplay
 	HelperAction string
 	provider     *providerSpec
 	Name         string
@@ -647,6 +651,12 @@ func (row bearerReport) public(op string, revoke bool) map[string]any {
 	if row.Failure != nil {
 		out["error"] = row.Failure
 	}
+	if row.Failure == nil {
+		row.add(out)
+		if row.Provider != "" {
+			out["provider"] = row.Provider
+		}
+	}
 	switch op {
 	case "login":
 		if row.Failure == nil {
@@ -668,6 +678,16 @@ func (row bearerReport) public(op string, revoke bool) map[string]any {
 			state = "signedOut"
 		}
 		out["state"] = state
+		login := "signedOut"
+		if row.Failure != nil {
+			login = "unavailable"
+		} else if row.State == "configured" {
+			login = "signedIn"
+			if row.Subject != "" {
+				out["helperSubject"] = row.Subject
+			}
+		}
+		out["loginState"] = login
 	}
 	return out
 }
@@ -925,7 +945,7 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 		if result, ok := signedOut[row.Name]; ok {
 			prior := result.row
 			row.State, row.Affected, row.Directories = prior.State, prior.Affected, prior.Directories
-			row.Provider, row.Subject = row.entry.Provider, prior.Subject
+			row.Provider, row.remoteDisplay = row.entry.Provider, prior.remoteDisplay
 			if row.Provider == "" {
 				row.Provider = prior.Provider
 			}
@@ -939,6 +959,10 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 		}
 		return err
 	})
+	table := newRemoteTable()
+	if !jsonOutput && !quietFlag && cmd.Name() == "whoami" {
+		fmt.Fprintln(table, "REMOTE\tPROVIDER\tIDENTITY\tSOURCE")
+	}
 	for i := range rows {
 		row := &rows[i]
 		if row.HelperAction == "cleanupUnavailable" {
@@ -952,26 +976,33 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", row.Name, row.Failure)
 				continue
 			}
+			if quietFlag {
+				continue
+			}
+			label := row.remoteDisplay.Name
+			if label == "" {
+				label = row.Provider
+			}
+			if label == "" {
+				label = "-"
+			}
 			switch cmd.Name() {
 			case "whoami":
-				provider := row.Provider
-				if provider == "" {
-					provider = "none"
-				}
-				identity := "unknown"
+				identity, source := "unknown", "unknown"
 				if row.Subject != "" {
-					identity = fmt.Sprintf("helper-reported subject %q", row.Subject)
+					identity, source = row.Subject, "helper-reported"
 				}
-				fmt.Printf("Remote: %s\nProvider: %s\nIdentity: %s", row.Name, provider, identity)
-				if row.State == "signed out" || row.State == "no saved selection" {
-					fmt.Printf("\nLogin: %s", row.State)
-				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", row.Name, label, identity, source)
+				continue
 			case "login", "logout":
 				verb := "Logged in to"
 				if cmd.Name() == "logout" {
 					verb = "Logged out of"
 				}
-				fmt.Printf("%s %s via %s", verb, row.Name, row.Provider)
+				fmt.Printf("%s %s via %s", verb, row.Name, label)
+				if label != row.Provider {
+					fmt.Printf(" (%s)", row.Provider)
+				}
 				if row.Subject != "" {
 					fmt.Printf(" (helper-reported subject %q)", row.Subject)
 				}
@@ -988,6 +1019,9 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 			}
 			fmt.Println()
 		}
+	}
+	if err := table.Flush(); err != nil {
+		return err
 	}
 	if jsonOutput {
 		out := make([]map[string]any, 0, len(rows))
