@@ -137,7 +137,15 @@ func TestRequireConfiguredEmbeddedDatabase(t *testing.T) {
 				}
 			},
 		},
-		{name: "configured database missing", databases: []string{"myproj"}, configured: "oldname", wantErr: []string{"metadata.json selects", "oldname", "holds only: myproj", "Set dolt_database"}},
+		{
+			name: "empty marker under another name is not a database", configured: "myproj",
+			layout: func(t *testing.T, beadsDir string) {
+				if err := os.MkdirAll(filepath.Join(beadsDir, "embeddeddolt", "partial", ".dolt"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{name: "configured database missing", databases: []string{"myproj"}, configured: "oldname", wantErr: []string{"metadata.json selects", "oldname", "holds only: myproj", "Set dolt_database", "bd bootstrap"}},
 		{name: "configured database missing beside several", databases: []string{"myproj", "second"}, configured: "beads", wantErr: []string{"beads", "holds only: myproj, second"}},
 		{name: "no dolt_database", databases: []string{"myproj"}, wantErr: []string{"metadata.json selects", "beads", "holds only: myproj"}},
 		{name: "configured database missing behind a linked root", layout: linkedRoot, configured: "oldname", wantErr: []string{"oldname", "holds only: myproj"}},

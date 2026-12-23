@@ -472,4 +472,14 @@ func TestEmbeddedConfiguredDatabaseMissingRefuses(t *testing.T) {
 		run := runBDMetadataless(t, bd, dir, []string{"BEADS_DOLT_SERVER_DATABASE=nope"}, "list", "--json")
 		assertRefused(t, run, beadsDir, "BEADS_DOLT_SERVER_DATABASE", "nope", "realdb")
 	})
+
+	// A routed create opens its target through the store factory, not the root
+	// pre-run, which only sees the healthy workspace it runs in.
+	t.Run("routed target", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "healthy")
+		target, targetBeadsDir, _ := bdInit(t, bd, "--prefix", "realdb")
+		setConfiguredDatabase(t, targetBeadsDir, "oldname")
+		run := runBDMetadataless(t, bd, dir, nil, "create", "--repo", target, "Routed to a stale name")
+		assertRefused(t, run, targetBeadsDir, "metadata.json selects", "oldname", "realdb")
+	})
 }

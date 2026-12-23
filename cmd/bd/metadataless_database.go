@@ -104,7 +104,8 @@ func requireConfiguredEmbeddedDatabase(beadsDir string, cfg *configfile.Config) 
 	}
 	metadataPath := remedy.PrintedValue(filepath.Join(beadsDir, configfile.ConfigFileName))
 	source := metadataPath
-	fix := fmt.Sprintf("  - Set dolt_database in %s to the database that holds your issues, or restore the file from a known-good copy", metadataPath)
+	fix := fmt.Sprintf("  - Set dolt_database in %s to the database that holds your issues, or restore the file from a known-good copy\n"+
+		"  - If the file is right and this store is an old one, move %s aside whole (do not delete it) and run bd bootstrap", metadataPath, remedy.PrintedValue(root))
 	// Redirects and routed opens set the variable themselves, so it is only
 	// blamed for a name metadata.json does not give.
 	if os.Getenv("BEADS_DOLT_SERVER_DATABASE") != "" && cfg.DoltDatabase != database {

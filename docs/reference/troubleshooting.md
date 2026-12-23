@@ -104,6 +104,13 @@ to 1.4.2 create an empty database of that name instead, so `bd list` reports
 or restore the file from a known-good copy. If `BEADS_DOLT_SERVER_DATABASE` is
 set, it overrides `dolt_database`: correct or unset it.
 
+If `metadata.json` is right and the local store is the old one, for example
+after a teammate re-initialized the project, leave the file alone. Move the
+whole `.beads/embeddeddolt/` directory out of `.beads/`, not only the database
+inside it, and keep it until you have checked the result. Then run
+`bd bootstrap --dry-run` to see what it would restore from, and `bd bootstrap`
+to rebuild the store.
+
 ### Database locked
 
 Let active operations finish and close any clients still using the database.
