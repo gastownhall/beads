@@ -95,6 +95,7 @@ go_test(
         "//internal/formula",
         "//internal/testutil/bazeltest",
         "//scripts/internal/testbash",
+        "@com_github_dolthub_dolt_go//cmd/dolt/doltversion",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	embeddeddoltversion "github.com/dolthub/dolt/go/cmd/dolt/doltversion"
 	"gopkg.in/yaml.v3"
 
 	"github.com/steveyegge/beads/internal/doltversion"
@@ -1644,6 +1645,30 @@ func TestPinnedDoltCLIMatchesContainerImage(t *testing.T) {
 	if cliVersion != imageVersion || cliVersion != pullVersion || cliVersion != bazelVersion {
 		t.Errorf("dolt pins disagree: CLI %s, DoltDockerImage %s, pull-dolt-image.sh %s, tools/bazel/dolt.bzl %s",
 			cliVersion, imageVersion, pullVersion, bazelVersion)
+	}
+}
+
+// TestEmbeddedDoltEngineMatchesPinnedCLI holds the Dolt engine bd links in
+// (go.mod's dolthub/dolt/go, whose release Dolt records as
+// cmd/dolt/doltversion.Version) to the CLI pin (scripts/ci/install-dolt.sh),
+// which TestPinnedDoltCLIMatchesContainerImage holds to the container and
+// tools/bazel/dolt.bzl. Embedded mode runs only that engine, so a pin that
+// moves without it tests CLI and container modes against a Dolt that
+// embedded users never get; scripts/ci/check-dolt-pin-freshness.sh, which
+// reads DOLT_VERSION, then reports the wrong release as embedded.
+func TestEmbeddedDoltEngineMatchesPinnedCLI(t *testing.T) {
+	root := sourceRepoRoot(t)
+
+	installer, err := os.ReadFile(filepath.Join(root, "scripts", "ci", "install-dolt.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliVersion := captureOne(t, `(?m)^readonly version="([0-9]+\.[0-9]+\.[0-9]+)"$`, string(installer), "scripts/ci/install-dolt.sh")
+
+	if embeddeddoltversion.Version != cliVersion {
+		t.Errorf("bd embeds Dolt %s (go.mod's github.com/dolthub/dolt/go) but scripts/ci/install-dolt.sh pins the Dolt CLI at %s; "+
+			"raise go.mod's dolthub/dolt/go (and dolthub/driver) and the CLI, container and Bazel pins together",
+			embeddeddoltversion.Version, cliVersion)
 	}
 }
 

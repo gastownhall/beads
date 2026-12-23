@@ -1,0 +1,28 @@
+name: "Dolt pin freshness"
+
+# Fails when the Dolt release bd embeds (and pins for its CLI, container and
+# Bazel tests) has fallen behind a stable Dolt release that has been out for
+# the grace period. See scripts/ci/check-dolt-pin-freshness.sh.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1' # Weekly on Monday at 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  dolt-pin-freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check the Dolt pin against Dolt releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/ci/check-dolt-pin-freshness.sh
