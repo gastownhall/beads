@@ -1907,6 +1907,9 @@ commands:
   - command: bd remote show
     class: local-only
     reason: 'inspects one personal registration'
+  - command: bd remote status
+    class: local-only
+    reason: 'inspects a personal selection and optionally checks protected access without opening a workspace store'
   - command: bd remote whoami
     class: local-only
     reason: 'reports local login settings without contacting the service'
