@@ -126,6 +126,7 @@ var ccEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // ccConfig is a validated client_credentials section. It holds no secret,
 // only where the secret is.
 type ccConfig struct {
+	mount      string
 	where      string // "the credentials file <path> [<section>]"
 	endpoint   *url.URL
 	clientID   string
@@ -188,7 +189,7 @@ func parseClientCredentials(sec *configfile.CredentialsSection, where string) (c
 		return fail("unknown key %s", quoteKeys(unknown))
 	}
 
-	cfg := ccConfig{where: where, authMethod: oauth.AuthClientSecretBasic, cache: "disk"}
+	cfg := ccConfig{mount: sec.NamedMount, where: where, authMethod: oauth.AuthClientSecretBasic, cache: "disk"}
 	_, cfg.hasPassword = keys["password"]
 
 	raw, ok := keys["token_endpoint"]
@@ -438,6 +439,7 @@ func ccReuseFor(lifetime time.Duration) time.Duration {
 // the disk store's is per private dir (auth/cc/hmac.key), so every bd process
 // computes the same key; the process store's is per process.
 type ccKey struct {
+	mount                                                            string
 	issuer, endpoint, clientID, secretMAC, scope, audience, resource string
 }
 
@@ -468,6 +470,7 @@ func (c ccConfig) key(secret, hmacKey []byte) ccKey {
 // bd auth logout match disk entries on, since neither reads the secret.
 func (c ccConfig) sectionKey() ccKey {
 	return ccKey{
+		mount:    c.mount,
 		endpoint: c.endpoint.String(),
 		clientID: c.clientID,
 		scope:    c.scope,

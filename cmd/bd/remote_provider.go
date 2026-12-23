@@ -1,0 +1,416 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/credhelper"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+)
+
+var errHelperInteraction = remoteProblem("unavailable", "helper needs interaction, run bd remote login NAME --provider ID")
+var errUnknownProvider = remoteProblem("unsupported", "unknown provider, run bd remote providers")
+var errProvider = remoteProblem("unavailable", "external authentication failed, check the installed provider")
+var errTrust = remoteProblem("untrusted", "check the local authentication catalog, permissions, digests and resource policy")
+
+type providerSpec struct {
+	method, source string
+	section        *httpclient.NamedSection
+	ID             string            `json:"id"`
+	Helper         string            `json:"helper"`
+	Config         map[string]string `json:"config"`
+	Resources      []string          `json:"resources"`
+}
+
+func (p providerSpec) pin() string {
+	data, _ := json.Marshal(p)
+	if p.source != "" {
+		data = append(data, []byte("\x00"+p.source+"\x00"+p.method)...)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func providerCatalog() ([]providerSpec, error) {
+	if config.IsDotenvKey("HOME") || config.IsDotenvKey("XDG_CONFIG_HOME") {
+		return nil, errTrust
+	}
+	root, err := config.UserConfigDir()
+	if err != nil || !filepath.IsAbs(root) {
+		return nil, errTrust
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return nil, errTrust
+	}
+	file := ""
+	var info os.FileInfo
+	for _, candidate := range []string{filepath.Join(root, "bd", "authn.json"), filepath.Join(home, ".config", "bd", "authn.json")} {
+		if candidate == file {
+			continue
+		}
+		st, statErr := os.Lstat(candidate)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return nil, errTrust
+		}
+		if file != "" && !os.SameFile(info, st) {
+			return nil, remoteProblem("conflict", "found two authentication catalogs, keep only one")
+		}
+		file, info = candidate, st
+	}
+	if file == "" {
+		return nil, nil
+	}
+	dir := filepath.Dir(file)
+	if !info.Mode().IsRegular() || !providerOwner(info) || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
+		return nil, errTrust
+	}
+	if parent, err := os.Lstat(dir); err != nil || !parent.IsDir() || !providerOwner(parent) || parent.Mode().Perm()&0022 != 0 {
+		return nil, errTrust
+	}
+	f, err := openPersonalFile(file)
+	if err != nil {
+		return nil, errTrust
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errTrust
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return nil, errTrust
+	}
+	var entries []providerSpec
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&entries) != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errTrust
+	}
+	seen := map[string]bool{}
+	for i := range entries {
+		p := &entries[i]
+		if p.ID == "linked-bearer" || !personalName.MatchString(p.ID) || seen[p.ID] || len(p.Resources) == 0 || strings.TrimSpace(p.Config["account"]) == "" || filepath.Clean(p.Helper) != p.Helper {
+			return nil, errTrust
+		}
+		if _, err := credhelper.ParseSection(p.ID, map[string]string{"helper": p.Helper}, nil, nil); err != nil {
+			return nil, errTrust
+		}
+		for j, raw := range p.Resources {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return nil, errTrust
+			}
+			canonical, err := httpclient.LoginScope(u)
+			if err != nil || strings.Contains(raw, "#") {
+				return nil, errTrust
+			}
+			p.Resources[j] = canonical
+		}
+		seen[p.ID] = true
+	}
+	return entries, nil
+}
+
+func installedProvider(id, resource, pin string) (providerSpec, error) {
+	entries, err := allProviders(resource)
+	if err != nil {
+		return providerSpec{}, err
+	}
+	for _, p := range entries {
+		if p.ID == id {
+			if p.section == nil && !filepath.IsAbs(p.Helper) {
+				if config.IsDotenvKey("PATH") {
+					return providerSpec{}, errTrust
+				}
+				cfg := credhelper.Config{Where: p.ID, Helper: p.Helper}
+				p.Helper, err = cfg.Executable()
+				if err != nil {
+					return providerSpec{}, errProvider
+				}
+			}
+			if !slices.Contains(p.Resources, resource) || pin != "" && p.pin() != pin {
+				return providerSpec{}, errTrust
+			}
+			return p, nil
+		}
+	}
+	if pin != "" {
+		return providerSpec{}, errProvider
+	}
+	return providerSpec{}, errUnknownProvider
+}
+
+// Helper state belongs to the configured account, never to a remote alias.
+func (p providerSpec) account(resource string) remoteAccount {
+	return remoteAccount{Resource: resource, Provider: p.ID, Pin: p.pin(), Handle: fmt.Sprintf("%x", sha256.Sum256([]byte(p.identity())))}
+}
+
+func (a remoteAccount) installed(scope string) (providerSpec, error) {
+	p, err := installedProvider(a.Provider, scope, a.Pin)
+	if err != nil {
+		return p, err
+	}
+	u, err := url.Parse(a.Resource)
+	if err != nil {
+		return p, errTrust
+	}
+	canonical, err := httpclient.LoginScope(u)
+	if err != nil || canonical != scope || a != p.account(a.Resource) {
+		return p, errTrust
+	}
+	return p, nil
+}
+
+func (a remoteAccount) helper(scope string) (credhelper.Config, credhelper.Target, error) {
+	var cfg credhelper.Config
+	var target credhelper.Target
+	p, err := a.installed(scope)
+	if err != nil {
+		return cfg, target, err
+	}
+	u, err := url.Parse(scope)
+	if err != nil || u.Port() == "" {
+		return cfg, target, errTrust
+	}
+	host := u.Hostname()
+	target.Origin = u.Scheme + "://" + net.JoinHostPort(host, u.Port())
+	target.Resource = target.Origin + u.EscapedPath()
+	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		target.Resource = u.Scheme + "://" + host + u.EscapedPath()
+	}
+	cfg = credhelper.Config{Helper: p.Helper, Keys: p.Config, Where: p.ID}
+	return cfg, target, nil
+}
+
+func helperError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	var e *credhelper.Error
+	if errors.As(err, &e) {
+		selection := selectedLogin.Load()
+		if diagnostic := e.Diagnostic(); diagnostic != "" && (selection == nil || !selection.quiet) {
+			fmt.Fprintln(os.Stderr, "credential helper:", diagnostic)
+		}
+		switch e.Code {
+		case credhelper.CodeInteractionRequired:
+			return errHelperInteraction
+		case credhelper.CodeAccessDenied:
+			return remoteProblem("rejected", "helper denied access")
+		case credhelper.CodeUnsupportedVersion:
+			return remoteProblem("unsupported", "helper does not support beads.credential/v1")
+		case credhelper.CodeInvalidRequest:
+			return remoteProblem("invalid", "helper rejected the request, check its local configuration")
+		}
+	}
+	return errProvider
+}
+
+func (a remoteAccount) session(ctx context.Context, scope string, login bool) (bool, error) {
+	p, err := a.installed(scope)
+	if err != nil {
+		return false, err
+	}
+	if p.section != nil {
+		if err := p.section.Session(ctx, login); err != nil {
+			return false, helperError(err)
+		}
+		return true, nil
+	}
+	cfg, target, err := a.helper(scope)
+	if err != nil {
+		return false, err
+	}
+	action := credhelper.Logout
+	if login {
+		action = credhelper.Login
+	}
+	_, err = action(ctx, cfg, target)
+	var e *credhelper.Error
+	if errors.As(err, &e) && e.Code == credhelper.CodeUnsupportedAction {
+		return false, nil
+	}
+	return err == nil, helperError(err)
+}
+
+func (a remoteAccount) get(ctx context.Context, scope string, info wire.RefreshInfo) (credhelper.Token, error) {
+	p, err := a.installed(scope)
+	if err != nil {
+		return credhelper.Token{}, err
+	}
+	if p.section != nil {
+		value, e := p.section.Resolve(ctx, strings.TrimPrefix(info.Refused, "Bearer "))
+		if e != nil || checkBearer(value) != nil {
+			return credhelper.Token{}, errProvider
+		}
+		return credhelper.Token{Value: value}, nil
+	}
+	cfg, t, err := a.helper(scope)
+	if err != nil {
+		return credhelper.Token{}, err
+	}
+	if refused, ok := strings.CutPrefix(info.Refused, "Bearer "); ok && refused != "" {
+		t.Refresh = true
+		t.RefusedSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(refused)))
+		if c := info.Challenge; c != nil {
+			t.Challenge = credhelper.FilterChallenge(c.Scheme, c.Realm, c.Error, c.Scope, c.ResourceMetadata)
+		}
+	}
+	token, err := credhelper.Resolve(ctx, cfg, t)
+	if err != nil {
+		return credhelper.Token{}, helperError(err)
+	}
+	if checkBearer(token.Value) != nil {
+		return credhelper.Token{}, errProvider
+	}
+	return token, nil
+}
+
+func externalBearer(base *url.URL) func(context.Context, wire.RefreshInfo) (string, error) {
+	sel := selectedLogin.Load()
+	if sel == nil || sel.external == nil {
+		return nil
+	}
+	return func(ctx context.Context, info wire.RefreshInfo) (string, error) {
+		scope, err := httpclient.LoginScope(base)
+		if err != nil || scope != sel.scope {
+			return "", errTrust
+		}
+		token, err := sel.external.get(ctx, scope, info)
+		return token.Value, err
+	}
+}
+
+func eligibleProviders(scope string) ([]providerSpec, string, error) {
+	entries, err := allProviders(scope)
+	if err != nil {
+		return nil, "", err
+	}
+	linked := "bearer"
+	var eligible []providerSpec
+	for _, p := range entries {
+		if p.ID == "bearer" {
+			linked = "linked-bearer"
+		}
+		if scope == "" || slices.Contains(p.Resources, scope) {
+			eligible = append(eligible, p)
+		}
+	}
+	return eligible, linked, nil
+}
+
+func selectProvider(cmd *cobra.Command, entry config.NamedRemote, scope string) (*providerSpec, string, error) {
+	id, _ := cmd.Flags().GetString("provider")
+	browser, _ := cmd.Flags().GetBool("browser")
+	device, _ := cmd.Flags().GetBool("device")
+	if browser || device {
+		return nil, "", remoteProblem("unsupported", "method selection is unsupported, use --provider and configure the helper locally")
+	}
+	entries, linked, err := eligibleProviders(scope)
+	if err != nil {
+		return nil, "", err
+	}
+	input := cmd.Flags().Changed("token-env") || cmd.Flags().Changed("with-token")
+	if !cmd.Flags().Changed("provider") {
+		switch {
+		case input:
+			id = linked
+		case entry.Provider != "":
+			id = entry.Provider
+		case entry.Account != "" || len(entries) == 0:
+			id = linked
+		default:
+			ids := []string{linked}
+			for _, p := range entries {
+				ids = append(ids, p.ID)
+			}
+			slices.Sort(ids)
+			return nil, "", remoteProblem("ambiguous", "choose --provider from %s", strings.Join(ids, ", "))
+		}
+		if !input && entry.Provider != "" && id == linked {
+			return nil, "", errProvider
+		}
+	}
+	if id == linked {
+		return nil, linked, nil
+	}
+	p, err := installedProvider(id, scope, "")
+	if err != nil {
+		if !cmd.Flags().Changed("provider") && errors.Is(err, errUnknownProvider) {
+			err = errProvider
+		}
+		return nil, "", err
+	}
+	if input {
+		return nil, "", remoteProblem("unsupported", "helpers manage credentials directly")
+	}
+	return &p, id, nil
+}
+
+// The registry lock spans lookup and activation. Two concurrent first logins
+// must not both decide it is safe to mutate the same helper session.
+func (row *remoteLogins) prepareHelper(ctx context.Context, scope, resource string, candidate *stagedLogin, report *bearerReport) (bool, error) {
+	p := report.provider
+	candidate.source = p.account(resource)
+	bound := false
+	for key, existing := range row.Accounts {
+		if existing.Handle != candidate.source.Handle {
+			continue
+		}
+		// A rotated password is inert until explicit login verifies it. Never
+		// repin the old handle in place: other aliases must stay signed out.
+		if p.method == "password" && existing.Provider == p.ID && existing.Pin != candidate.source.Pin {
+			bound = true
+			continue
+		}
+		prior, err := existing.installed(scope)
+		if err != nil {
+			return false, err
+		}
+		if !maps.Equal(prior.Config, p.Config) {
+			return false, remoteProblem("conflict", "account already bound with different settings, select a separate account or log out first")
+		}
+		bound = true
+		// Preserve each provider label and its own configuration pin.
+		if existing.Provider == p.ID {
+			candidate.source, candidate.account = existing, key
+		}
+	}
+	// The protected probe performs get. Never call login on a bound account.
+	if bound {
+		return true, nil
+	}
+	supported, err := candidate.source.session(ctx, scope, true)
+	if err != nil {
+		return false, err
+	}
+	report.HelperAction = "login"
+	if !supported {
+		report.HelperAction = "loginUnsupported"
+	}
+	return false, nil
+}

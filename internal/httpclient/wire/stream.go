@@ -166,7 +166,7 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 	if err != nil && c.creds != nil {
 		var prob *ProblemError
 		if errors.As(err, &prob) && prob.Status == http.StatusUnauthorized {
-			retry, rerr := c.refreshAfter401(ctx, prob.Challenge, sentAuth)
+			ctx, retry, rerr := c.refreshAfter401(ctx, prob.Challenge, sentAuth)
 			if rerr != nil {
 				// Fail closed, exactly as Do does: a credential source that errored
 				// is not a license to send the stale one again.

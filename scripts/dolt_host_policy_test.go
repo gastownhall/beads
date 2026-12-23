@@ -52,6 +52,7 @@ var isLocalHostStringCallers = map[string]string{
 	"cmd/bd/backup_auto.go:clientServerShareFilesystem":       "whether client and server share a filesystem",
 	"cmd/bd/create.go:refuseUninitializableTarget":            "dolt.mode-empty branch repeats mode inference",
 	"cmd/bd/foreign_workspace.go:targetSelectsServerMode":     "a foreign target's server intent repeats mode inference",
+	"cmd/bd/connect.go:requiresPlaintextConsent":              "Shared HTTP connection plaintext guard (not a Dolt host)",
 }
 
 // isLoopbackFiles may call IsLoopback(): they check the bind address of a

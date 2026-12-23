@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -215,7 +216,7 @@ type wireResponse struct {
 	Scope               string   `json:"scope"`
 	Subject             string   `json:"subject"`
 	Error               string   `json:"error"`
-	ErrorDescription    string   `json:"error_description"`
+	ErrorDescription    *string  `json:"error_description"`
 	Supported           []string `json:"supported"`
 }
 
@@ -297,6 +298,11 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 		}
 		return response{kind: kindStatus, subject: Sanitize(w.Subject), expiry: exp}, nil
 	default: // kindError
+		for _, name := range top {
+			if strings.EqualFold(name, "access_token") {
+				return response{}, protoErr("a CredentialError never carries a token")
+			}
+		}
 		if w.Error == "" {
 			return response{}, protoErr("a CredentialError without error")
 		}
@@ -304,18 +310,24 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 			return response{}, protoErr("unknown error code")
 		}
 		if unsupportedVersion {
-			if len(w.Supported) == 0 {
-				return response{}, protoErr("unsupported_version without supported")
+			if !slices.Contains(w.Supported, w.APIVersion) {
+				return response{}, protoErr("unsupported_version without supported response version")
 			}
 			for _, v := range w.Supported {
 				if !apiVersionRE().MatchString(v) {
 					return response{}, protoErr("a supported entry is not a beads.credential version")
 				}
 			}
-		} else if w.Supported != nil {
+		} else if slices.Contains(top, "supported") {
 			return response{}, protoErr("supported is only sent with unsupported_version")
 		}
-		return response{kind: kindError, code: w.Error, description: Sanitize(w.ErrorDescription), supported: w.Supported}, nil
+		var description string
+		if w.ErrorDescription != nil {
+			description = Sanitize(*w.ErrorDescription)
+		} else if slices.Contains(top, "error_description") {
+			return response{}, protoErr("error_description must be a string")
+		}
+		return response{kind: kindError, code: w.Error, description: description, supported: w.Supported}, nil
 	}
 }
 
