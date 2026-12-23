@@ -50,6 +50,7 @@ import (
 )
 
 type request struct {
+	Resource           string            `json:"resource"`
 	APIVersion         string            `json:"apiVersion"`
 	Action             string            `json:"action"`
 	Refresh            bool              `json:"refresh"`
@@ -79,6 +80,39 @@ func main() {
 		os.Exit(1)
 	}
 	n := record(cfg["dir"], raw)
+	if cfg["mode"] == "onboard" {
+		if cfg["newLogin"] != "true" || cfg["account"] != cfg["alpha"] && cfg["account"] != cfg["beta"] {
+			answerError("invalid_request", "account")
+			os.Exit(1)
+		}
+		fault, _ := os.ReadFile(filepath.Join(cfg["dir"], "fault"))
+		stage := req.Action
+		if req.Refresh {
+			stage = "refresh"
+		}
+		if string(fault) == "unsupported" && stage == "login" {
+			answerError("unsupported_action", "unsupported")
+			os.Exit(1)
+		}
+		out := map[string]string{"apiVersion": req.APIVersion, "kind": "Status", "resource": req.Resource}
+		if req.Action == "get" {
+			out["kind"] = "Credential"
+			out["access_token"] = "canary-" + cfg["account"]
+			if req.Refresh {
+				out["access_token"] = "canary-replacement"
+			}
+		}
+		switch string(fault) {
+		case stage + "-missing":
+			delete(out, "resource")
+		case stage + "-wrong":
+			out["resource"] = req.Resource + "/"
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if _, err := os.Stat(filepath.Join(cfg["dir"], "pause-"+req.Action)); cfg["dir"] != "" && err == nil {
 		time.Sleep(time.Minute)
 	}

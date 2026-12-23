@@ -17,3 +17,5 @@ func openPersonalFile(path string) (*os.File, error) {
 	defer func() { _ = dir.Close() }()
 	return dir.Open(filepath.Base(path))
 }
+
+func trustedLoginExecutable(os.FileInfo) bool { return false }

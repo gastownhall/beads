@@ -350,6 +350,21 @@ Protect the executable, dependencies and state directory. The client
 pins the local mapping, not executable contents. Older child-provider
 catalogs must be replaced. No service or project can install a helper.
 
+To trust a helper to onboard a new endpoint, add a separate entry to
+the personal catalog. The helper must implement
+[new endpoint login](engdocs/design/credential-helper-v1.md#new-endpoint-login).
+
+```json
+{"id":"studio","helper":"/opt/company/bin/bd-credential-studio","newLogin":true,"config":{"state":"/private/studio"}}
+```
+
+Run `bd remote providers docs` to check applicability, then
+`bd remote login docs --provider studio`. This requires one explicit
+registration. The helper must independently allow that endpoint and
+isolate each account. Omit `resources`, `config.account` and
+`config.newLogin` from this entry. Existing endpoint-specific profiles
+retain their restrictions.
+
 Choose an eligible ID with `--provider` when several are available. Later
 logins use the saved selection. Token input selects the linked provider.
 Use separate `config.account` values for separate identities. The helper

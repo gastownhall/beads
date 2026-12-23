@@ -194,6 +194,7 @@ func encodeRequest(r request, where string) ([]byte, error) {
 
 // response is a helper's answer after it passed the reader rules.
 type response struct {
+	resource string
 	provider ProviderInfo
 	kind     string
 	// Credential
@@ -208,6 +209,7 @@ type response struct {
 }
 
 type wireResponse struct {
+	Resource            json.RawMessage `json:"resource"`
 	Provider            json.RawMessage `json:"provider"`
 	APIVersion          string          `json:"apiVersion"`
 	Kind                string          `json:"kind"`
@@ -287,7 +289,9 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 	}
 	switch w.Kind {
 	case kindCredential:
-		return parseCredential(w, now)
+		r, err := parseCredential(w, now)
+		r.resource = replyResource(top, w.Resource)
+		return r, err
 	case kindStatus:
 		for _, name := range top {
 			if strings.EqualFold(name, "access_token") {
@@ -298,7 +302,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 		if err != nil {
 			return response{}, err
 		}
-		return response{kind: kindStatus, provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
+		return response{kind: kindStatus, resource: replyResource(top, w.Resource), provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
 	default: // kindError
 		for _, name := range top {
 			if strings.EqualFold(name, "access_token") {
@@ -531,4 +535,19 @@ func parseProvider(raw json.RawMessage, secret string) ProviderInfo {
 		return ProviderInfo{}
 	}
 	return p.Safe()
+}
+
+// Ordinary helpers may omit the extension. Only an exact top-level member
+// can supply evidence for an explicitly enabled new login.
+func replyResource(names []string, raw json.RawMessage) string {
+	var resource string
+	for _, name := range names {
+		if name != "resource" && strings.EqualFold(name, "resource") {
+			return ""
+		}
+	}
+	if json.Unmarshal(raw, &resource) != nil {
+		return ""
+	}
+	return resource
 }

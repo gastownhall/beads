@@ -93,7 +93,7 @@ through a shell, so nothing secret or user-controlled is on the command line.
 | Action | Required | When bd runs it |
 |---|---|---|
 | `get` | yes | Whenever bd needs a token for the section's origin and has no cached one, and once more after a 401 (see [Caching and refresh](#caching-and-refresh)). |
-| `login` | no | Only from `bd auth login <url>`. |
+| `login` | no | From `bd auth login <url>` or explicit named remote login. |
 | `logout` | no | Only from `bd auth logout <url>`. |
 
 A helper that does not implement `login` or `logout` answers
@@ -114,7 +114,7 @@ many or too long `helper.<key>` values), with an error naming the section.
 | stdout | captured: the response | captured: the response |
 | stderr | captured: the first 4 KiB kept, the rest read and discarded so the helper never blocks on a full pipe; control characters stripped; appended to bd's error on failure | the user's terminal |
 
-Routine commands never prompt. Only `login`, run by `bd auth login`, may
+Routine commands never prompt. Only `login` may
 interact with the user. A `get` that needs the user MUST answer
 `interaction_required` rather than wait for input.
 
@@ -274,6 +274,31 @@ every v1 response. The legacy command-rung parser reads `token` before
 `access_token` and reads `username` as a credential username, so a response
 carrying either would mean one thing to this protocol and another to an older
 bd. A helper MUST NOT send them, and bd refuses a response that does.
+
+### New endpoint login
+
+A user may explicitly trust a local helper for onboarding at registered
+endpoints. This mode requires an absolute executable and the client
+invocation `bd remote login NAME --provider ID` with exactly one name.
+Defaults, directory connections, multi-name requests and service replies
+cannot start it. It inherits no credentials from an existing profile.
+
+For this mode the client adds two strings to the helper request's `config`.
+Set `newLogin` to `"true"` and derive `account` as `"bd-"` followed by
+the lowercase hexadecimal SHA-256 digest of the UTF-8 local configuration
+ID, one NUL byte and the UTF-8 request `resource`. The helper must check
+the exact resource independently, refuse unsupported destinations and
+keep sessions separate by resource and account. Never reuse a credential
+from another destination.
+
+For an unbound account, require a successful interactive `login` before
+`get`. An unsupported login fails. The login `Status` and every `Credential`
+(including refresh and later reads) must include a top-level string
+`resource` equal to the request resource after JSON decoding. Compare
+without further normalization. On mismatch or omission stop before using
+the response. Only save a binding after protected service acceptance.
+An existing binding may use noninteractive verification without another
+interactive login. Ordinary profiles need no echo.
 
 ### `Credential` (from `get`, exit 0)
 
