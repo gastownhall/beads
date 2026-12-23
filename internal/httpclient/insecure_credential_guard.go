@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // AllowInsecureCredentialEnv opts an entire process into sending a credential
@@ -103,27 +104,59 @@ type insecureCredentialGuard struct {
 }
 
 func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Request) error {
+	// A provider that would mint its credential first (a client_credentials
+	// section sends the client secret to a token endpoint) is refused before
+	// it mints: the token could never be sent here anyway.
+	if m, ok := g.inner.(interface{ mintsCredential() bool }); ok && m.mintsCredential() {
+		return g.refusal(req)
+	}
 	before := len(req.Header)
 	if err := g.inner.Authorize(ctx, req); err != nil {
 		return err
 	}
 	if len(req.Header) > before {
-		if !g.consultEnv {
-			return fmt.Errorf(
-				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential (what `bd connect --allow-plaintext` records for a workspace) to accept the risk knowingly for this server; an explicitly supplied credential takes no plaintext grant from the environment",
-				g.endpoint, req.URL.Hostname())
-		}
-		return fmt.Errorf(
-			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, run `bd connect --allow-plaintext` to accept the risk knowingly for this server, or set %s=1 to override",
-			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv)
+		return g.refusal(req)
 	}
 	return nil
+}
+
+// refusal is the error for a credential bound for a plain-http,
+// non-loopback target.
+func (g *insecureCredentialGuard) refusal(req *http.Request) error {
+	if !g.consultEnv {
+		return fmt.Errorf(
+			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential (what `bd connect --allow-plaintext` records for a workspace) to accept the risk knowingly for this server; an explicitly supplied credential takes no plaintext grant from the environment",
+			g.endpoint, req.URL.Hostname())
+	}
+	return fmt.Errorf(
+		"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, run `bd connect --allow-plaintext` to accept the risk knowingly for this server, or set %s=1 to override",
+		g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv)
 }
 
 // Refresh delegates unchanged: a refused request never reaches a 401, so this
 // guard has nothing of its own to add here.
 func (g *insecureCredentialGuard) Refresh(ctx context.Context) (bool, error) {
 	return g.inner.Refresh(ctx)
+}
+
+// RefreshChallenge forwards the 401 details to an inner provider that takes
+// them (wire.ChallengeRefresher), else delegates to its Refresh, so wrapping a
+// provider never hides the refused credential from it.
+func (g *insecureCredentialGuard) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	if cr, ok := g.inner.(wire.ChallengeRefresher); ok {
+		return cr.RefreshChallenge(ctx, info)
+	}
+	return g.inner.Refresh(ctx)
+}
+
+// UnauthenticatedHint forwards the inner provider's hint, if it gives one, so
+// wrapping the default ladder keeps its hint and wrapping anything else adds
+// none.
+func (g *insecureCredentialGuard) UnauthenticatedHint() string {
+	if h, ok := g.inner.(interface{ UnauthenticatedHint() string }); ok {
+		return h.UnauthenticatedHint()
+	}
+	return ""
 }
 
 // Source forwards the inner provider's provenance report, structurally
@@ -134,4 +167,23 @@ func (g *insecureCredentialGuard) Source() string {
 		return r.Source()
 	}
 	return ""
+}
+
+func (g *insecureCredentialGuard) UsesCredentialHelper() bool {
+	inner, ok := g.inner.(interface{ UsesCredentialHelper() bool })
+	return ok && inner.UsesCredentialHelper()
+}
+
+func (g *insecureCredentialGuard) RefreshForRetry(ctx context.Context, info wire.RefreshInfo) (context.Context, bool, error) {
+	if inner, ok := g.inner.(wire.RetryRefresher); ok {
+		return inner.RefreshForRetry(ctx, info)
+	}
+	retry, err := g.RefreshChallenge(ctx, info)
+	return ctx, retry, err
+}
+
+func (g *insecureCredentialGuard) Rejected(header string) {
+	if observer, ok := g.inner.(wire.RejectionObserver); ok {
+		observer.Rejected(header)
+	}
 }

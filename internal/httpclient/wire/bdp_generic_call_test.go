@@ -122,3 +122,22 @@ func TestBDPGenericCallErrors(t *testing.T) {
 		t.Error("a v0 client should refuse Call")
 	}
 }
+
+func TestNamedCallProfile(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated"}`)
+	})
+	args := []CallArgument{{Name: "count", Value: 2}, {Name: "item", Value: json.RawMessage(`{"id":"a"}`)}}
+	_, _ = c.CallNamed(t.Context(), "sys/packages/core/create", args)
+	if rec.count() != 1 {
+		t.Fatalf("sent %d calls", rec.count())
+	}
+	if body := string(rec.at(t, 0).body); body != `{"arguments":{"count":2,"item":{"id":"a"}}}` {
+		t.Fatalf("wrong profile: %s", body)
+	}
+	if _, err := c.CallNamed(t.Context(), "sys/packages/core/create", append(args, args[0])); err == nil || rec.count() != 1 {
+		t.Fatal("sent duplicate fields")
+	}
+}

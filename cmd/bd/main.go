@@ -33,6 +33,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/initprocs"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/migration"
@@ -1415,6 +1416,9 @@ var rootCmd = &cobra.Command{
 		// per-command context and losing Ctrl-C entirely.
 		setRootContext(setupGracefulShutdown())
 
+		// A credential helper's request names the bd that sent it.
+		credhelper.ClientVersion = Version
+
 		// Initialize OTel. Telemetry is opt-in — initTelemetry is a noop
 		// unless BD_OTEL_ENABLED=true or a legacy BD_OTEL_* selector is set.
 		// Must run before any DB access so SQL spans nest under the command
@@ -1435,6 +1439,9 @@ var rootCmd = &cobra.Command{
 		debug.SetVerbose(verboseFlag)
 		debug.SetQuiet(quietFlag)
 
+		if cmd.Root().PersistentFlags().Changed("remote") && hasLocalSelector(cmd) {
+			return HandleErrorRespectJSON("choose one of -R, -C, --db, --database, --global or --scope")
+		}
 		if err := applyChangeDirSelection(); err != nil {
 			return err
 		}
@@ -1444,6 +1451,12 @@ var rootCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
+		if err := selectPersonalRemote(cmd, args); err != nil {
+			return err
+		}
+		if path := commandRegistryPath(cmd); strings.HasPrefix(path, "remote ") || selectedRemoteContext != nil || qualifiedReads != nil {
+			return nil
+		}
 		loadSelectionEnvironment()
 
 		// Apply viper configuration if flags weren't explicitly set
@@ -2924,10 +2937,13 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
-			flushBatchCommitOnShutdown()
 			cancel()
+			credhelper.KillAll()
+			flushBatchCommitOnShutdown()
 			// On second signal, force exit
 			<-sigCh
+			credhelper.KillAll()
+			credhelper.RestoreTerminals()
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)

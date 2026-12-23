@@ -284,6 +284,18 @@ commands:
         env: [BD_AUDIT_ENABLED=1]
         args: [audit, record, '--kind', tool_call, '--tool-name', fd-front-door, '--exit-code', '0']
         compare: exit
+  - command: bd auth login
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs the login step of the credentials-file method for the workspace''s server (a helper''s login action in the foreground, or one client_credentials mint at the token endpoint) and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth logout
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs a helper''s logout action, or deletes bd''s own client_credentials cache entries for the section, and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth status
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): reads the workspace''s http_target.json, the env credential rungs and the credentials file, and sends nothing; --check sends the workspace''s handshake once (GET /v0/beads/context over v0; over bdp the getContext call, or BDP discovery when the service offers no v0 operations), retried at most once after a 401. cmd/bd/auth_test.go pins it against httptest servers'
+  - command: bd auth token
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): prints the bearer the credential ladder resolves for the workspace''s server; refuses a terminal without --force, and without a <url> refuses a non-terminal. cmd/bd/auth_test.go pins its rules'
   - command: bd backup init
     cases:
       - id: backup-init
@@ -781,6 +793,9 @@ commands:
         args: [diff, main, main, '--json']
         exit: 1
         words: 'operation "Diff" not supported by the http backend'
+  - command: bd disconnect
+    class: local-only
+    reason: clears a personal directory selection or the workspace HTTP activation
   - command: bd doctor
     class: local-only
     reason: 'checks the local installation (annotated bd:skip_store); it makes no request to the server'
@@ -1868,6 +1883,36 @@ commands:
         class: works
         args: [remember, FD remembered, '--key', fdremember, '--json']
         verify: [[recall, fdremember, '--json']]
+  - command: bd remote add
+    class: local-only
+    reason: 'registers a URL in personal config without dialing it'
+  - command: bd remote default
+    class: local-only
+    reason: 'reads or changes the personal fallback outside workspaces'
+  - command: bd remote list
+    class: local-only
+    reason: 'lists personal registrations without opening a store'
+  - command: bd remote login
+    class: local-only
+    reason: 'probes the selected service handshake and saves local credential settings without accessing issues'
+  - command: bd remote logout
+    class: local-only
+    reason: 'forgets local credentials without contacting the service'
+  - command: bd remote providers
+    class: local-only
+    reason: 'lists linked client authentication providers'
+  - command: bd remote remove
+    class: local-only
+    reason: 'removes a personal registration'
+  - command: bd remote show
+    class: local-only
+    reason: 'inspects one personal registration'
+  - command: bd remote status
+    class: local-only
+    reason: 'inspects a personal selection and optionally checks protected access without opening a workspace store'
+  - command: bd remote whoami
+    class: local-only
+    reason: 'reports local login settings without contacting the service'
   - command: bd rename
     cases:
       - id: rename

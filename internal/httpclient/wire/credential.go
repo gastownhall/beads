@@ -48,3 +48,77 @@ type CredentialProvider interface {
 	// and retrying it again would only turn a clear refusal into a loop.
 	Refresh(ctx context.Context) (retry bool, err error)
 }
+
+// RefreshInfo is what the client knows about a 401 when it asks the provider
+// to refresh.
+type RefreshInfo struct {
+	// Challenge is the server's WWW-Authenticate challenge (the Bearer one when
+	// it offered several). It is nil when the 401 carried no challenge, or none
+	// that parsed. Its values are server-controlled hints, never configuration.
+	Challenge *Challenge
+	// Refused is the exact Authorization header value the refused attempt
+	// carried, "" if it carried none. A provider compares it with what it would
+	// send next: by the time it is asked, another request may already have
+	// refreshed, so its own current credential is not necessarily the one the
+	// server refused.
+	Refused string
+}
+
+// ChallengeRefresher is the optional, preferred half of a CredentialProvider:
+// when a provider implements it, a 401 calls RefreshChallenge instead of
+// Refresh. Its contract is Refresh's: retry=true re-issues the request once
+// through Authorize, an error fails closed, and the error must not carry the
+// credential.
+type ChallengeRefresher interface {
+	RefreshChallenge(ctx context.Context, info RefreshInfo) (retry bool, err error)
+}
+
+// RetryRefresher binds the refreshed credential to this retry alone.
+// A short-lived credential may already be outside the normal cache window.
+type RetryRefresher interface {
+	RefreshForRetry(context.Context, RefreshInfo) (context.Context, bool, error)
+}
+
+func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refused string) (context.Context, bool, error) {
+	info := RefreshInfo{Challenge: challenge, Refused: refused}
+	if rr, ok := c.creds.(RetryRefresher); ok {
+		return rr.RefreshForRetry(ctx, info)
+	}
+	if cr, ok := c.creds.(ChallengeRefresher); ok {
+		retry, err := cr.RefreshChallenge(ctx, info)
+		return ctx, retry, err
+	}
+	retry, err := c.creds.Refresh(ctx)
+	return ctx, retry, err
+}
+
+// annotate401 attaches the client-side facts to a final 401: the rung the
+// refused credential came from, or that no credential was sent at all.
+func (c *Client) annotate401(prob *ProblemError, sentAuth string) {
+	prob.CredentialSource = credentialSource(c.creds)
+	prob.NoCredential = sentAuth == ""
+	if h, ok := c.creds.(unauthenticatedHinter); ok {
+		prob.Hint = stripControlRunes(h.UnauthenticatedHint())
+	}
+}
+
+// unauthenticatedHinter is the optional half of a CredentialProvider that
+// knows how its credential is configured, and so what an operator should
+// check after a final 401. The default bearer ladder returns
+// UnauthenticatedHint; a provider an embedder or a gateway build supplies
+// gives no hint, so a 401 never points its user at settings it does not read.
+type unauthenticatedHinter interface {
+	UnauthenticatedHint() string
+}
+
+// RejectionObserver forgets only the exact credential a server refused.
+// Unlike refresh, this also runs for a final 401 and must never replay or mint.
+type RejectionObserver interface{ Rejected(string) }
+
+func (c *Client) observeRejection(resp *http.Response, req *http.Request) {
+	if resp.StatusCode == http.StatusUnauthorized {
+		if observer, ok := c.creds.(RejectionObserver); ok {
+			observer.Rejected(req.Header.Get("Authorization"))
+		}
+	}
+}

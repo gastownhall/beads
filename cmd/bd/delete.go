@@ -192,7 +192,12 @@ Force: Delete and orphan dependents
 				}
 				return HandleError("previewing deletion: %v", err)
 			}
-			if jsonOutput || isQuiet() {
+			// The remote delete role already returned the exact preview. Its
+			// backend cannot enumerate the local graph for additional hints.
+			if selectedLogin.Load() != nil && !jsonOutput && !isQuiet() && !dryRun {
+				fmt.Println("To confirm, repeat the same remote selection and IDs with --force.")
+			}
+			if jsonOutput || isQuiet() || selectedLogin.Load() != nil {
 				return outputDeletionPreview([]string{issueID}, map[string]*types.Issue{issueID: issue}, false, dryRun, &result, nil, jsonOutput)
 			}
 			return renderSingleDeletePreview(ctx, activeStore, issueID, issue, dryRun, result)
@@ -467,7 +472,9 @@ func deleteBatchReporting(issueIDs []string, force, dryRun, cascade, jsonOutput 
 		}
 		if !dryRun && !jsonOutput && !isQuiet() {
 			fmt.Printf("\n%s\n", ui.RenderWarn("This operation cannot be undone!"))
-			if cascade {
+			if selectedLogin.Load() != nil {
+				fmt.Println("To confirm, repeat the same remote selection and IDs with --force.")
+			} else if cascade {
 				fmt.Printf("To proceed with cascade deletion, run: %s\n",
 					ui.RenderWarn("bd delete "+strings.Join(resolvedIDs, " ")+" --cascade --force"))
 			} else {
@@ -673,6 +680,9 @@ func readIssueIDsFromFile(filename string) ([]string, error) {
 		// Skip empty lines and comments
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		if strings.HasPrefix(line, "//") {
+			return nil, fmt.Errorf("use positional arguments for qualified delete IDs")
 		}
 		ids = append(ids, line)
 	}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -73,6 +74,8 @@ type Target struct {
 	// the sidecar is v0, so every sidecar written before the flag keeps
 	// working.
 	Protocol string
+	// ProtocolPreference records the requested mode independently of the verified wire. Empty for older connections.
+	ProtocolPreference string
 	// V0NotOffered records that `bd connect --protocol bdp` found a BDP
 	// service offering none of bd's v0 operations (a native BDP server). The
 	// workspace is connected to it all the same; every v0-backed command is
@@ -126,8 +129,9 @@ type targetFile struct {
 	// JSON key should read that way on disk.
 	AllowPlaintext bool `json:"allow_plaintext,omitempty"`
 	// Protocol mirrors Target.Protocol; absent is v0, and v0 is written as
-	// absent, so a v0 connect writes the sidecar it always did.
-	Protocol string `json:"protocol,omitempty"`
+	// absent. The optional preference records how the wire was chosen.
+	Protocol           string `json:"protocol,omitempty"`
+	ProtocolPreference string `json:"protocol_preference,omitempty"`
 	// V0NotOffered mirrors Target.V0NotOffered.
 	V0NotOffered bool `json:"v0_not_offered,omitempty"`
 }
@@ -160,10 +164,21 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	u, err := url.Parse(f.URL)
 	if err != nil {
+		// url.Error repeats the input, userinfo and all; an "@" may
+		// introduce a credential, so such a url is not repeated at all.
+		if strings.Contains(f.URL, "@") {
+			return Target{}, fmt.Errorf("parsing url in %s: the url does not parse (not shown: it contains \"@\", which may carry a credential)", TargetFileName)
+		}
 		return Target{}, fmt.Errorf("parsing url in %s: %w", TargetFileName, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return Target{}, fmt.Errorf("url in %s has scheme %q; want http or https", TargetFileName, u.Scheme)
+	}
+	if u.Host == "" {
+		// An opaque url ("https:alice:pw@host") parses with no host and no
+		// userinfo; it is not repeated, since what follows the scheme may
+		// be a credential.
+		return Target{}, fmt.Errorf("url in %s names no host (not shown); re-run `bd connect <url>` with scheme://host", TargetFileName)
 	}
 	if err := checkNoUserinfo(u); err != nil {
 		return Target{}, err
@@ -176,6 +191,7 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	return Target{
 		Protocol:                f.Protocol,
+		ProtocolPreference:      f.ProtocolPreference,
 		V0NotOffered:            f.V0NotOffered,
 		BaseURL:                 u,
 		ExpectProjectID:         f.ExpectProjectID,
@@ -227,11 +243,12 @@ func SaveTarget(beadsDir string, t Target) error {
 		return err
 	}
 	f := targetFile{
-		ExpectProjectID: t.ExpectProjectID,
-		API:             "v0",
-		CAFile:          t.CAFile,
-		PreviousBackend: t.PreviousBackend,
-		AllowPlaintext:  t.AllowInsecureCredential,
+		ProtocolPreference: t.ProtocolPreference,
+		ExpectProjectID:    t.ExpectProjectID,
+		API:                "v0",
+		CAFile:             t.CAFile,
+		PreviousBackend:    t.PreviousBackend,
+		AllowPlaintext:     t.AllowInsecureCredential,
 	}
 	switch p, err := wire.ParseProtocol(t.Protocol); {
 	case err != nil:

@@ -175,8 +175,235 @@ Dolt in server mode. Use HTTPS for remote connections.
 
 Run [`bd connect <url>`](docs/cli-reference/connect.md) in your workspace,
 then `bd ready` to see the server's queue. `bd connect --clear` switches back.
+`bd auth status` shows which credential bd would send the server;
+`bd auth login` and `bd auth logout` run the login and logout of a
+credentials-file method (a credential helper, or OAuth client credentials).
 
 See [HTTP setup, credentials and command limitations](engdocs/cli-compatibility.md#http-compatibility-credentials-timeouts-and-sdk-details).
+
+### Personal remotes (unreleased)
+
+Register a service with a case-sensitive name, then select it with `-R NAME`
+or `BD_REMOTE`. Use `bd connect NAME` to select it for the current directory
+and its subdirectories. This uses the registration and its current login
+without creating a workspace. A nested workspace or Git repository stops
+inheritance. Run `bd connect` to see which directory owns an inherited
+connection. Disconnect it from that directory. The user fallback applies
+outside workspaces.
+
+```sh
+bd remote add work https://example.org/issues --protocol v0
+bd remote add docs https://example.org/docs --protocol bdp
+bd remote login work
+bd remote login docs --token-env BD_TOKEN_DOCS
+
+bd connect docs
+bd context
+bd list
+bd -R work show bd-123
+bd disconnect
+
+bd remote default work
+bd remote default
+bd remote default --clear
+```
+
+`bd connect URL` still attaches a service directly to a workspace. Run
+`bd disconnect` (or `bd connect --clear`) before switching between a name
+and a URL. Disconnecting leaves the registration and login intact.
+
+For a BDP service that requires named Call arguments, use
+`bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
+This sends one object and never retries the Call. The default array
+encoding remains available without the flag.
+
+Use `bd show //work/bd-42 //docs/notes/a@r2` to read named destinations
+in order. Relative IDs use the selected service. A qualified write such
+as `bd update //work/bd-42 --title "New title"` must have one destination.
+Use `bd bdp get //docs/notes/a@r2` for a specific revision. A missing
+revision fails without retrying current. Qualified reads reject replies
+with a different ID or requested revision before printing any results.
+In reflected `ref<T>` arguments
+the same notation supplies the public endpoint URI, ID and revision.
+The operation stays on its selected service. Plain strings stay literal.
+
+`bd delete //work/bd-42` previews issue deletion where the service offers
+the Beads delete operation. Use `--force` to confirm. Pass qualified IDs
+positionally, without `--from-file`. To retire a BDP resource instead,
+preview with `bd bdp delete //docs/notes/a --dry-run` and use `--force`
+to request deletion. Services may support only one of these operations.
+
+Registration works offline. Both `bd remote add NAME URL` and `bd connect URL`
+accept `--protocol auto` (the default), `--protocol bdp` or `--protocol v0`.
+Auto tries v0 first for Beads compatibility. It can try BDP if the v0 route,
+method or representation is unsupported. Authentication and TLS failures
+stop detection. An explicit wire selection stays on that wire.
+
+`bd remote list` shows NAME, AUTH, DEFAULT, PROTOCOL and ENDPOINT.
+`bd remote show NAME` distinguishes a pending choice from a verified protocol.
+JSON includes `protocolPreference` when known and only reports `protocol`
+after verification. Older verified entries may lack the original preference.
+The client pins the verified protocol,
+the Beads project ID and the BDP scope URI when the service supplies them.
+A changed pin blocks use. Check the destination before removing and
+registering it again. `bd remote providers NAME` checks local bearer
+eligibility offline. It makes no claim about live service support.
+
+With `--json`, a failed preflight returns an `error` object with a code and
+message. A referenced removal includes `userDefault` and `directories`.
+After preflight, login, logout and whoami return results in selection
+order. Cancellation preserves completed results and marks unprocessed
+rows `cancelled`. Any failed row gives a nonzero exit status.
+
+A rejected login leaves the previous selection in place. For BDP, a
+401 or 403 on the capabilities read stops login even if discovery is
+public. A legacy service can confirm login through its existing context
+operation if capabilities are otherwise unavailable. Public discovery
+alone cannot confirm a credential. A successful login does not guarantee
+permission for every operation.
+
+Login prompts for a bearer token and saves it in the OS keyring. Use
+`--with-token` for standard input. On Linux and macOS,
+`bd remote login docs --token-file PATH` imports one token from a private
+regular file you own (mode 0600 or 0400, no symlinks). The token may be up
+to 65536 bytes plus one optional LF or CRLF. Only the OS keyring stores the
+imported token. The client forgets the path and leaves your file unchanged.
+Use `--token-env BD_TOKEN_DOCS` to save only the variable name. A newly registered name starts anonymous, even
+if another name or a direct URL connection already has a login at the same
+address. Sign in to each name separately. Replacing one login leaves other
+names on their existing credentials. `whoami` shows the remote, provider
+and any helper-reported subject. It cannot verify the principal. Logout forgets the local credential without revoking it on the server.
+Removing a remote leaves credentials intact. To forget the credential too,
+log out before removal. Use `bd remote remove NAME --force` to clear all
+defaults pointing to that name.
+
+### Named logins from the credentials file
+
+Keep `~/.config/beads/credentials` private (mode 0600). To select the
+existing `[host:port]` section for one registered URL, use
+`bd remote login docs --provider credentials`. This reserved ID requires
+explicit selection on first use. A named login never falls back to a
+host password or an environment token.
+
+You can configure additional accounts in the same file. The provider ID
+in a section header is independent of the remote name. For example, these
+two providers can both serve a remote registered at `https://example.org/team`.
+
+```ini
+[remote "personal"]
+endpoint = https://example.org/team
+method = helper
+helper = /opt/company/bin/bd-credential-work
+helper.account = personal
+
+[remote "builder"]
+endpoint = https://example.org/team
+method = client_credentials
+token_endpoint = https://issuer.example.org/token
+client_id = build-agent
+client_secret_file = /absolute/private/path/to/secret
+resource = https://audience.example.org/
+```
+
+`endpoint` pins the service mount. `resource` is the independent OAuth
+parameter. For a static bearer, use only `password` alongside `endpoint`.
+After rotating the password, sign in explicitly to verify it. If the
+provider changed or disappeared, logout clears the local selection and
+warns when it could not clean up a session or grant. Keep secret files private. Machine grants use the configured cache policy
+and separate entries per service mount. Logout clears shared bindings
+and matching grants while preserving the configured credentials.
+
+```sh
+bd remote login docs --provider builder
+bd remote status docs --json
+bd remote status docs --check --json
+```
+
+Status shows the method, credential source and available cache diagnostics
+offline. A cache hit describes local state. Use `--check` to verify that
+the service accepts the selected credential for protected access.
+Use `bd remote whoami docs` for identity information. The existing
+`bd auth` commands continue to use their usual credential ladder.
+
+### Local authentication providers
+
+The linked bearer provider works without installation. For an external
+provider on macOS or Linux, install a trusted executable implementing
+[beads.credential/v1](https://github.com/gastownhall/beads/blob/fac8f9107897d8bd51cd23bc1197f2767b5c70a8/engdocs/design/credential-helper-v1.md).
+See the [remote contract](https://github.com/gastownhall/bdp/blob/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/packages/remote/v0.1.0/src/remote.lumen.md).
+Configure an owner-only file (mode 0600) in `$XDG_CONFIG_HOME/bd/authn.json`
+or `~/.config/bd/authn.json`. Use only one location.
+
+```json
+[
+  {
+    "id": "work",
+    "helper": "/opt/company/bin/bd-credential-work",
+    "resources": ["https://example.org:443/team"],
+    "config": {"account": "alice"}
+  }
+]
+```
+
+```sh
+bd remote add docs https://example.org/team
+bd remote providers docs
+bd remote login docs --provider work
+bd remote whoami docs
+bd remote logout docs
+```
+
+Use an absolute executable path or a trusted short name resolved as
+`bd-credential-NAME` on PATH. List exact resource URLs including the
+mount path. The helper receives a lowercase scheme and host. Its `origin`
+always includes the port. Its `resource` omits default ports and preserves
+the exact mount, including a trailing slash. Configuration values are
+nonsecret strings. The helper runs as you and can read your files.
+Protect the executable, dependencies and state directory. The client
+pins the local mapping, not executable contents. Older child-provider
+catalogs must be replaced. No service or project can install a helper.
+
+To trust a helper to onboard a new endpoint, add a separate entry to
+the personal catalog. The helper must implement
+[new endpoint login](engdocs/design/credential-helper-v1.md#new-endpoint-login).
+
+```json
+{"id":"studio","helper":"/opt/company/bin/bd-credential-studio","newLogin":true,"config":{"state":"/private/studio"}}
+```
+
+Run `bd remote providers docs` to check applicability, then
+`bd remote login docs --provider studio`. This requires one explicit
+registration. The helper must independently allow that endpoint and
+isolate each account. Omit `resources`, `config.account` and
+`config.newLogin` from this entry. Existing endpoint-specific profiles
+retain their restrictions.
+
+Choose an eligible ID with `--provider` when several are available. Later
+logins use the saved selection. Token input selects the linked provider.
+Use separate `config.account` values for separate identities. The helper
+must isolate sessions by resource and account.
+
+To share a session, log in another name at the same endpoint with the same
+helper and account. The client checks access with noninteractive `get`.
+It refuses conflicting helper settings. If the helper needs interaction,
+run `bd remote logout NAME` first. **Logout signs out all aliases of that
+account.** A second logout reports that no login is available.
+
+To replace a working login, select another account. A rejected replacement
+leaves the old binding intact. Clean up unused sessions with the helper.
+Only explicit logout requests helper logout.
+
+Login can prompt through the helper. Configure its interaction method
+there. If login is unsupported, the client tries the required `get`
+action and verifies the result before binding. Unsupported logout removes
+only the local binding. Neither action proves issuer revocation.
+A subject shown by `whoami` comes from the helper. The service principal
+remains unknown in JSON. Helper tokens are cached in memory only.
+
+This preview uses explicit configuration. The planned 1.6 OAuth discovery
+stage uses RFC 9728 and RFC 8414, with the STS as the sole advertised
+authorization server in Cloud.
+
 
 ## 🧹 Compacting Claude Rules
 

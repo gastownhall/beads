@@ -14,6 +14,10 @@ func TestConnectProtocolAliases(t *testing.T) {
 		bad   bool
 	}{
 		{nil, "", false, false},
+		{[]string{"--protocol", "auto"}, "auto", true, false},
+		{[]string{"--protocol", "auto", "--bdp"}, "", true, true},
+		{[]string{"--v0", "--protocol", "auto"}, "", true, true},
+		{[]string{"--protocol="}, "", true, true},
 		{[]string{"--bdp"}, "bdp", true, false},
 		{[]string{"--v0"}, "v0", true, false},
 		{[]string{"--protocol", "bdp"}, "bdp", true, false},

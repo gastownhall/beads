@@ -96,11 +96,18 @@ func CallOnlyReads(op string) bool {
 // refreshing the credential, as every request is, because a call refused
 // for its credential never ran.
 func (c *Client) Call(ctx context.Context, op string, args []CallArgument) (*CallResult, error) {
-	res, err := c.call(ctx, op, args)
+	res, err := c.call(ctx, op, args, false)
 	return res, c.relabel(err)
 }
 
-func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*CallResult, error) {
+// CallNamed explicitly selects the named-object profile. Only one
+// transmission is permitted, even on a credential rejection.
+func (c *Client) CallNamed(ctx context.Context, op string, args []CallArgument) (*CallResult, error) {
+	res, err := c.call(ctx, op, args, true)
+	return res, c.relabel(err)
+}
+
+func (c *Client) call(ctx context.Context, op string, args []CallArgument, named bool) (*CallResult, error) {
 	if c.protocol != ProtocolBDP {
 		return nil, fmt.Errorf("call %s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
 	}
@@ -111,7 +118,18 @@ func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*Cal
 	if args == nil {
 		args = []CallArgument{}
 	}
-	body, err := json.Marshal(CallRequest{Arguments: args, IdempotencyKey: NewIdempotencyKey()})
+	var request any = CallRequest{Arguments: args, IdempotencyKey: NewIdempotencyKey()}
+	if named {
+		fields := make(map[string]any, len(args))
+		for _, a := range args {
+			if _, ok := fields[a.Name]; ok {
+				return nil, fmt.Errorf("duplicate named argument %q", a.Name)
+			}
+			fields[a.Name] = a.Value
+		}
+		request = map[string]any{"arguments": fields}
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, fmt.Errorf("call %s: encoding the call: %w", path, err)
 	}
@@ -128,8 +146,8 @@ func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*Cal
 	if err != nil {
 		return nil, err
 	}
-	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+	if !named && res.status == http.StatusUnauthorized && c.creds != nil {
+		ctx, retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			return nil, fmt.Errorf("call %s: refreshing the credential for the %s at %s: %w", path, bdpServer, c.base.Redacted(), err)
 		}

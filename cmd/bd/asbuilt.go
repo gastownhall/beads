@@ -439,7 +439,7 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 // (wire.ParseRef). Every other value goes on as the string it is.
 func asbuiltArgValue(t json.RawMessage, s string) (any, error) {
 	if wire.IsRefType(t) {
-		return wire.ParseRef(s)
+		return typedReference(t, s)
 	}
 	return s, nil
 }
@@ -455,7 +455,7 @@ func asbuiltArrayValue(t json.RawMessage, values []string) (any, error) {
 	}
 	refs := make([]wire.Ref, 0, len(values))
 	for _, v := range values {
-		r, err := wire.ParseRef(v)
+		r, err := typedReference(arr.Element, v)
 		if err != nil {
 			return nil, err
 		}

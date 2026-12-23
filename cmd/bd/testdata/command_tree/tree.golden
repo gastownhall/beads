@@ -23,6 +23,7 @@ bd
   persistent-flag --no-color type=bool default="false" usage="Disable color output (also: NO_COLOR=1 or CLICOLOR=0)"
   persistent-flag --quiet -q type=bool default="false" usage="Suppress non-essential output (errors only)"
   persistent-flag --readonly type=bool default="false" usage="Read-only mode: block write operations (for worker sandboxes)"
+  persistent-flag --remote -R type=string default="" usage="Use a named service for this command"
   persistent-flag --sandbox type=bool default="false" usage="Sandbox mode: disables Dolt auto-push"
   persistent-flag --verbose -v type=bool default="false" usage="Enable verbose/debug output"
   flag --version -V type=bool default="false" usage="Print version information"
@@ -387,6 +388,240 @@ bd audit record
   flag --stdin type=bool default="false" usage="Read a JSON object from stdin (must match audit.Entry schema)"
   flag --tool-name type=string default="" usage="Tool name (tool_call)"
 
+bd auth
+  use: "auth"
+  short: "Inspect and manage the credential bd sends to an HTTP server"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+  long:
+    | Inspect and manage the credential bd sends to an HTTP server (bd serve, or a
+    | hosted beads service).
+    |
+    | Every http request takes its bearer from one ladder, highest rung first,
+    | and the first rung that is configured for the server wins:
+    |
+    |   1. BEADS_HTTP_TOKEN=host[:port]=<token>
+    |   2. BEADS_HTTP_TOKEN_COMMAND=host[:port]=<command that prints a token>
+    |   3. the credentials file's [host:port] section (BEADS_CREDENTIALS_FILE,
+    |      else ~/.config/beads/credentials): a password key, or a method key
+    |   4. nothing: no Authorization header is sent
+    |
+    | bd auth status shows which rung would be used, and why the others are not.
+    | bd auth token prints the token itself, for scripts and debugging.
+    | bd auth login and bd auth logout run the credentials-file method's login
+    | and logout (a credential helper's, or a client_credentials mint and cache).
+    |
+    | All four act on the server this workspace is connected to (.beads/http_target.json,
+    | written by bd connect), or on the <url> given.
+
+bd auth login
+  use: "login [<url>]"
+  short: "Log in to a server with the credentials file's method"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log in to a server with the method its credentials-file section selects.
+    |
+    | bd auth login resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and finds the rung of the credential ladder that would supply its
+    | credential (see bd auth --help). For the credentials file's section:
+    |
+    |   method = helper              runs the helper's login action. The helper
+    |                                runs in bd's foreground process group with
+    |                                your terminal, so it can prompt (a device
+    |                                code, a browser) and receives Ctrl-C itself.
+    |                                bd has no timeout for it. An interrupted bd
+    |                                sends it SIGINT, kills it 0.5s later if it
+    |                                is still running, and restores the terminal
+    |                                settings it had before the helper started.
+    |                                Because it shares bd's process group, bd
+    |                                stops only the helper process, not what the
+    |                                helper started (a browser, a poller): a
+    |                                helper must stop its own children.
+    |   method = client_credentials  mints one access token, whatever is cached,
+    |                                to prove the client id and secret work now.
+    |                                The token is kept for the next bd command
+    |                                only when the disk token cache is in use
+    |                                (token_cache = disk, the default, and a
+    |                                cache directory bd can trust); with
+    |                                token_cache = process it ends with this
+    |                                command. It is not interactive.
+    |
+    | A token in BEADS_HTTP_TOKEN or BEADS_HTTP_TOKEN_COMMAND, or a static password
+    | in the section, has nothing to log in to: bd says how the credential is
+    | configured and exits 3. With no section for the server, bd shows one to add
+    | and exits 1.
+    |
+    | bd never prints a token or a secret, and never takes one on its command line.
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the credentials file has no section
+    |      for it (the error shows one to add), the section is broken or names a
+    |      method this bd does not support, the method failed, or (logout) bd's
+    |      token cache could not be fully cleared
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured)
+    |
+    | Examples:
+    |   bd auth login                               # the workspace's server
+    |   bd auth login https://bd.example.com        # any server
+    |   bd auth login --json
+
+bd auth logout
+  use: "logout [<url>]"
+  short: "Log out of a server: end the method's session or drop its cached tokens"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log out of a server with the method its credentials-file section selects.
+    |
+    | bd auth logout resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) like bd auth login. For the credentials file's section:
+    |
+    |   method = helper              runs the helper's logout action, in a process
+    |                                group of its own with no terminal, killed
+    |                                after 30s or when bd is interrupted. What it
+    |                                ends is up to the helper.
+    |   method = client_credentials  drops this process's token and deletes every
+    |                                entry of bd's token cache (auth/cc/ beside the
+    |                                credentials file) made with the section's
+    |                                configuration, including entries a secret
+    |                                that has since been rotated left behind. It
+    |                                reads no secret and contacts no server. If
+    |                                bd cannot trust the cache directory or an
+    |                                entry in it, it removes nothing it cannot
+    |                                check, warns, and exits 1.
+    |
+    | bd deletes only files it owns: never the credentials file, a client secret
+    | file or anything a helper stores. A token in BEADS_HTTP_TOKEN or
+    | BEADS_HTTP_TOKEN_COMMAND, or a static password, cannot be logged out of:
+    | unset or edit it (bd says which, and exits 3). While such a variable hides
+    | a credentials-file section, bd auth logout does not touch that section:
+    | its cached tokens stay until the variable is unset and bd auth logout is
+    | run again.
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the credentials file has no section
+    |      for it (the error shows one to add), the section is broken or names a
+    |      method this bd does not support, the method failed, or (logout) bd's
+    |      token cache could not be fully cleared
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured)
+    |
+    | Examples:
+    |   bd auth logout                              # the workspace's server
+    |   bd auth logout https://bd.example.com       # any server
+
+bd auth status
+  use: "status [<url>]"
+  short: "Show which credential bd would send to a server, without sending it"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Show which credential bd would send to a server, without sending it.
+    |
+    | bd auth status resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and walks the credential ladder: BEADS_HTTP_TOKEN, then
+    | BEADS_HTTP_TOKEN_COMMAND, then the credentials file's [host:port] section. It
+    | reports the rung that would be used, and for every rung whether it is unset,
+    | scoped to another server, configured, or broken. For the credentials file it
+    | names the file, the section spelling that matched, and the method (a
+    | password, or a method key); a password that a method makes this bd ignore,
+    | or an unsupported method, is reported as a warning. What is known about a
+    | cached token is shown too.
+    |
+    | It never prints a token or a secret, never runs BEADS_HTTP_TOKEN_COMMAND or a
+    | method, and sends nothing, unless --check is given. A bearer bound for a
+    | plain-http server that is not loopback, which bd refuses to send without
+    | --allow-plaintext (bd connect) or BEADS_HTTP_ALLOW_INSECURE=1, is reported
+    | as an error.
+    |
+    | --check makes one authenticated request with the credential the ladder
+    | resolves (running the token command or method if that is the rung in use),
+    | retried at most once after a 401 if the ladder then yields a different
+    | credential (a read whose response headers stall is also replayed once, as on
+    | every command), and reports whether the server accepted it or, if it refused
+    | it, which credential was refused and the server's challenge. The request is
+    | the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
+    | getContext call, or BDP discovery (GET of the service url) for a BDP
+    | service that offers no v0 operations. Text the server sends back is shown
+    | with any credential bd sent removed.
+    |
+    | --json prints one object with a stable schema (schema_version 1): url,
+    | origin, target_source, target_file, active, rungs[] (rung, state, shadowed,
+    | variable, host_pattern, file, cache, error, warnings), plaintext_refused,
+    | error, and with --check a check object (request, accepted, status, detail,
+    | challenge). An env rung scoped to another server does not show its pattern.
+    |
+    | Exit status:
+    |   0  the ladder resolves (a credential, or none), and with --check the server
+    |      accepted the request
+    |   1  the server could not be resolved, a configured rung is broken or the
+    |      credential would be refused as plaintext (bd would fail every
+    |      request), or --check could not complete
+    |   2  --check: the server refused the credential (401)
+    |
+    | Examples:
+    |   bd auth status                              # the workspace's server
+    |   bd auth status https://bd.example.com       # any server
+    |   bd auth status --check                      # and ask the server
+    |   bd auth status --json
+  flag --check type=bool default="false" usage="make one authenticated request and report whether the server accepts the credential"
+
+bd auth token
+  use: "token [<url>]"
+  short: "Print the bearer token bd would send to a server"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Print the bearer token bd would send to a server, for scripts and debugging.
+    |
+    | bd auth token walks the same credential ladder every http request does
+    | (see bd auth --help), running BEADS_HTTP_TOKEN_COMMAND or a method if that
+    | is the rung in use, and prints the token on stdout followed by a newline. It
+    | always names the resolved server and the rung on stderr, never the token.
+    | bd never logs the token.
+    |
+    | Safety rules:
+    |   - stdout is a terminal: refused unless --force, which prints it with a
+    |     warning (a token on screen ends up in scrollback and screen shares).
+    |   - no <url>: the server comes from the workspace's .beads/http_target.json,
+    |     which a cloned repository can supply, so a script could be handed the
+    |     token for a server it did not choose. Without <url> the token is printed
+    |     only to a terminal (and so only with --force); scripts name the server.
+    |
+    | --json prints {"origin", "source", "token"} instead.
+    |
+    | Exit status: 0 on success; 1 when the server cannot be resolved, no
+    | credential is configured for it, a rung fails, or a safety rule refuses.
+    |
+    | Examples:
+    |   curl -H "Authorization: Bearer $(bd auth token https://bd.example.com)" ...
+    |   bd auth token --force                       # look at it, on a terminal
+  flag --force type=bool default="false" usage="print the token even when stdout is a terminal"
+
 bd backup
   use: "backup"
   short: "Back up your beads database"
@@ -647,6 +882,7 @@ bd bdp call
     |
   flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
   flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
 
 bd bdp create
   use: "create --type <type> [--properties <json>] [--set-property K=V ...]"
@@ -1015,6 +1251,7 @@ bd call
     |
   flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
   flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
   flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd children
@@ -1612,16 +1849,20 @@ bd conflicts show
   flag --table type=string default="" usage="Restrict to one conflicted table (default: all)"
 
 bd connect
-  use: "connect [url]"
-  short: "Attach this workspace to a remote bd serve over HTTP"
+  use: "connect [NAME|URL]"
+  short: "Connect this directory to a named remote or a service URL"
   group: "setup"
   hidden: false
   runnable: true
   annotations: {bd:skip_store="1"}
   long:
-    | Attach this workspace to a remote bd serve over HTTP.
+    | Connect this directory to a named remote or a service URL.
     |
-    | bd connect verifies the server first (a handshake: api_version, wire
+    | A name selects an existing registration and its login for this directory.
+    | No workspace is created. Use bd disconnect before switching between a
+    | named connection and a URL. With no argument, inspect the connection.
+    |
+    | For a URL, bd connect verifies the server first (a handshake: api_version, wire
     | revision, and — when --expect-project-id is given — workspace identity) and
     | writes nothing until that succeeds. On success it writes the per-user
     | activation sidecar (.beads/http_target.json, never git-tracked) and sets this
@@ -1644,7 +1885,7 @@ bd connect
     | DIFFERENT url starts that grant over; it is never carried forward to a
     | server it was not given for.
     |
-    | With no url, bd connect changes nothing and reports what this workspace is
+    | With no argument and no named connection, bd connect changes nothing and reports what this workspace is
     | connected to: the url, the protocol, and for bdp the BDP version and spec
     | revision the service's discovery document names (or why it could not be
     | fetched, or why bd cannot speak that version). A
@@ -1653,7 +1894,7 @@ bd connect
     |
     | --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
     | serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
-    | service. Without --protocol, bd detects it: it tries v0 first, and when the
+    | service. With --protocol auto or no flag, bd tries v0 first. When the
     | url is not a bd serve but answers BDP discovery, it connects over bdp and
     | says it detected it. Over bdp the handshake is BDP discovery, which follows a
     | 307 to the same host (a canonical url redirecting to its version's url)
@@ -1666,6 +1907,8 @@ bd connect
     | --protocol bdp and --protocol v0.
     |
     | Examples:
+    |   bd connect work                                          # use a registered service here
+    |   bd disconnect                                            # undo the directory connection
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
     |   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
@@ -1677,10 +1920,10 @@ bd connect
   flag --allow-plaintext type=bool default="false" usage="allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server"
   flag --bdp type=bool default="false" usage="same as --protocol bdp"
   flag --ca-file type=string default="" usage="trust ONLY this PEM file for this server (resolved and recorded as an absolute path)"
-  flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
+  flag --clear type=bool default="false" usage="disconnect this directory (same as bd disconnect)"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
-  flag --protocol type=string default="" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected"
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0"
   flag --v0 type=bool default="false" usage="same as --protocol v0"
 
 bd context
@@ -2189,6 +2432,14 @@ bd diff
     |   bd diff main feature-branch   # Compare main to feature branch
     |   bd diff HEAD~5 HEAD           # Show changes in last 5 commits
     |   bd diff abc123 def456         # Compare two specific commits
+
+bd disconnect
+  use: "disconnect"
+  short: "Disconnect this directory from a named remote or service URL"
+  group: "setup"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
 
 bd doctor
   use: "doctor [path]"
@@ -6907,6 +7158,93 @@ bd remember
     |   bd remember dolt-phantoms        # bare existing key: reads it (= bd recall)
   flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
   flag --key type=string default="" usage="Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
+
+bd remote
+  use: "remote"
+  short: "Manage personal HTTP and BDP services"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+
+bd remote add
+  use: "add NAME URL"
+  short: "Register a personal service without contacting it"
+  hidden: false
+  runnable: true
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0 on first use"
+
+bd remote default
+  use: "default [NAME]"
+  short: "Inspect, select or clear the user fallback"
+  hidden: false
+  runnable: true
+  flag --clear type=bool default="false" usage="Clear the selected default"
+
+bd remote list
+  use: "list"
+  short: "List personal services"
+  hidden: false
+  runnable: true
+
+bd remote login
+  use: "login [NAME...]"
+  short: "Verify and save a login for a remote service"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --browser type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure browser login in the helper"
+  flag --device type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure device login in the helper"
+  flag --provider type=string default="bearer" usage="Authentication provider (see bd remote providers)"
+  flag --token-env type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a BD_TOKEN_ variable on every request"
+  flag --token-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a private token file and save in the OS keyring"
+  flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a token from stdin and save in the OS keyring"
+
+bd remote logout
+  use: "logout [NAME...]"
+  short: "Forget saved logins without removing remote registrations"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --revoke type=bool default="false" usage="Request issuer revocation as well as local logout (unsupported by bearer)"
+
+bd remote providers
+  use: "providers [NAME]"
+  short: "List available authentication providers"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+
+bd remote remove
+  use: "remove NAME"
+  short: "Forget a personal service"
+  hidden: false
+  runnable: true
+  flag --force type=bool default="false" usage="Clear all user and directory defaults naming this remote"
+
+bd remote show
+  use: "show NAME"
+  short: "Inspect a personal service"
+  hidden: false
+  runnable: true
+
+bd remote status
+  use: "status [NAME]"
+  short: "Inspect a login or verify protected access"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --check type=bool default="false" usage="Verify protected access without prompting"
+
+bd remote whoami
+  use: "whoami [NAME...]"
+  short: "Inspect saved logins (opaque bearer identity is unknown)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
 
 bd rename
   use: "rename <old-id> <new-id>"
