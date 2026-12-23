@@ -88,7 +88,8 @@ const sidecarGoldenEveryMember = `{
   "api": "v0",
   "ca_file": "//certs.example/beads/serve-ca.pem",
   "previous_backend": "dolt",
-  "allow_plaintext": true
+  "allow_plaintext": true,
+  "protocol_preference": "auto"
 }`
 
 // sidecarMembersV0NeverWrites declares, each with its reason, the targetFile
@@ -98,7 +99,7 @@ const sidecarGoldenEveryMember = `{
 // TestSaveTargetV0SidecarBytesAreFrozen when some v0 connection writes it,
 // or here when none does.
 var sidecarMembersV0NeverWrites = map[string]string{
-	"protocol":       "written only for a bdp connection: SaveTarget writes v0 as an absent member, so a v0 sidecar's bytes are unchanged (TestTargetProtocolRoundTrips)",
+	"protocol":       "written only for a bdp connection: SaveTarget writes v0 as an absent member, independent of protocol_preference (TestTargetProtocolRoundTrips)",
 	"v0_not_offered": "written only for a bdp connection to a service offering no v0 operations (TestTargetProtocolRoundTrips)",
 }
 
@@ -186,8 +187,18 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 }`,
 		},
 		{
+			name:   "forced_v0",
+			target: Target{BaseURL: mustParseURL(t, "https://bd.example.com"), ProtocolPreference: "v0"},
+			want: `{
+  "url": "https://bd.example.com",
+  "api": "v0",
+  "protocol_preference": "v0"
+}`,
+		},
+		{
 			name: "every_member",
 			target: Target{
+				ProtocolPreference:      "auto",
 				BaseURL:                 mustParseURL(t, "https://bd.example.com:8443/team-a"),
 				ExpectProjectID:         "proj-1",
 				CAFile:                  sidecarGoldenCAFile,
@@ -205,6 +216,10 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 			got, err := os.ReadFile(TargetPath(dir))
 			if err != nil {
 				t.Fatalf("reading the sidecar: %v", err)
+			}
+			loaded, err := LoadTarget(dir)
+			if err != nil || loaded.ProtocolPreference != tc.target.ProtocolPreference {
+				t.Fatalf("LoadTarget preference = %q, %v, want %q", loaded.ProtocolPreference, err, tc.target.ProtocolPreference)
 			}
 			if string(got) != tc.want {
 				t.Errorf("SaveTarget wrote a v0 %s other than the frozen one.\n--- want ---\n%s\n--- got ---\n%s\n"+

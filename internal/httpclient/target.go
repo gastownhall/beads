@@ -129,7 +129,7 @@ type targetFile struct {
 	// JSON key should read that way on disk.
 	AllowPlaintext bool `json:"allow_plaintext,omitempty"`
 	// Protocol mirrors Target.Protocol; absent is v0, and v0 is written as
-	// absent, so a v0 connect writes the sidecar it always did.
+	// absent. The optional preference records how the wire was chosen.
 	Protocol           string `json:"protocol,omitempty"`
 	ProtocolPreference string `json:"protocol_preference,omitempty"`
 	// V0NotOffered mirrors Target.V0NotOffered.
