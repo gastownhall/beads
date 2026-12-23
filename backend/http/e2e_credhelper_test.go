@@ -2,6 +2,7 @@ package bdhttp_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -435,5 +436,140 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 		check(true, "Logged in to "+proto+"reader via ", "remote", "login", proto+"reader", "--provider", "reader")
 		check(true, "local binding only", "remote", "logout", proto+"reader")
 		read(proto+"reader", false, "")
+	}
+}
+
+// Exercise onboarding with no preconfigured resources or accounts. Only a
+// validated reply may send a credential, including on the single 401 retry.
+func TestE2E_CredentialHelperNewLogin(t *testing.T) {
+	bin, ws, dir := buildBD(t), t.TempDir(), t.TempDir()
+	exe, err := bazeltest.RunfileEnv(credHelperFakeEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	reject := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		if reject {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"code":"unauthorized"}`)
+			return
+		}
+		fmt.Fprint(w, `{"api_version":"v0","wire_revision":2,"project_id":"test-project"}`)
+	}))
+	defer srv.Close()
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(seen) }
+	account := func(mount string) string {
+		return fmt.Sprintf("bd-%x", sha256.Sum256([]byte("studio\x00"+srv.URL+mount)))
+	}
+	config := map[string]string{"dir": dir, "mode": "onboard", "alpha": account("/a"), "beta": account("/b")}
+	studio := map[string]any{"id": "studio", "helper": exe, "newLogin": true, "config": config}
+	office := map[string]any{"id": "office", "helper": exe, "resources": []string{srv.URL + "/a"}, "config": map[string]string{"mode": "get-only", "token": "canary-writer", "account": "office"}}
+	catalog := filepath.Join(ws, ".config", "bd")
+	if err := os.MkdirAll(catalog, 0700); err != nil {
+		t.Fatal(err)
+	}
+	save := func() {
+		t.Helper()
+		b, e := json.Marshal([]any{studio, office})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(catalog, "authn.json"), b, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	save()
+	check := func(ok bool, want string, args ...string) {
+		t.Helper()
+		r := runBD(t, bin, ws, nil, append([]string{"remote"}, args...)...)
+		noTokenInOutput(t, args[0], r)
+		if (r.code == 0) != ok || !strings.Contains(r.stdout+r.stderr, want) {
+			t.Fatalf("%v: %d %s %s", args, r.code, r.stdout, r.stderr)
+		}
+	}
+	fault := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "fault"), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"a", "b"} {
+		check(true, name, "add", name, srv.URL+"/"+name, "--protocol", "v0")
+	}
+	check(true, "New login", "providers")
+	check(true, `"newLogin": true`, "providers", "a", "--json")
+	check(true, "a", "default", "a")
+	check(false, "NAME", "login", "--provider", "studio")
+	check(false, "--provider", "login", "a")
+	check(false, "providers b", "login", "b", "--provider", "office")
+	check(false, "providers b", "login", "b", "--provider", "missing")
+	check(false, "exactly one name", "login", "a", "b", "--provider", "studio")
+	check(false, "exactly one name", "login", "--all", "--provider", "studio")
+	if count() != 0 || helperCalls(t, dir) != 0 {
+		t.Fatal("implicit activation")
+	}
+	check(true, "office", "login", "a", "--provider", "office", "--json")
+	for _, mode := range []string{"unsupported", "login-missing", "login-wrong", "get-missing", "get-wrong"} {
+		fault(mode)
+		before, calls := count(), helperCalls(t, dir)
+		check(false, "", "login", "a", "--provider", "studio")
+		if count() != before {
+			t.Fatal(mode + ": unverified credential reached service")
+		}
+		if !strings.HasPrefix(mode, "get") && helperCalls(t, dir) != calls+1 {
+			t.Fatal("get after rejected login")
+		}
+		check(true, "office", "status", "a", "--check", "--json")
+	}
+	fault("")
+	for _, name := range []string{"a", "b"} {
+		before := helperCalls(t, dir)
+		check(true, "studio", "login", name, "--provider", "studio", "--json")
+		if helperCalls(t, dir) != before+2 {
+			t.Fatal("expected fresh login then get")
+		}
+		mu.Lock()
+		ok := seen[len(seen)-1] == "Bearer canary-"+account("/"+name)
+		mu.Unlock()
+		if !ok {
+			t.Fatal("wrong derived account")
+		}
+	}
+	before := helperCalls(t, dir)
+	check(true, "studio", "login", "a", "--provider", "studio", "--json")
+	if helperCalls(t, dir) != before+1 {
+		t.Fatal("bound account was mutated")
+	}
+	mu.Lock()
+	reject = true
+	mu.Unlock()
+	for _, mode := range []string{"refresh-wrong", "refresh-missing"} {
+		fault(mode)
+		n := count()
+		calls := helperCalls(t, dir)
+		check(false, "", "status", "a", "--check")
+		if count() != n+1 || helperCalls(t, dir) != calls+2 {
+			t.Fatal(mode + ": invalid refresh replayed or skipped")
+		}
+	}
+	mu.Lock()
+	reject = false
+	mu.Unlock()
+	fault("")
+	check(true, "a", "logout", "a", "--json")
+	check(false, "", "status", "a", "--check")
+	check(true, "accepted", "status", "b", "--check")
+	config["changed"] = "yes"
+	save()
+	before = helperCalls(t, dir)
+	check(false, "", "status", "b", "--check")
+	if helperCalls(t, dir) != before {
+		t.Fatal("changed template activated")
 	}
 }

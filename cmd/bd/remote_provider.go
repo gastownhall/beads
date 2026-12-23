@@ -25,11 +25,13 @@ import (
 )
 
 var errHelperInteraction = remoteProblem("unavailable", "helper needs interaction, run bd remote login NAME --provider ID")
-var errUnknownProvider = remoteProblem("unsupported", "unknown provider, run bd remote providers")
+var errWrongEndpoint = remoteProblem("untrusted", "provider is not configured for this endpoint, run bd remote providers NAME")
+var errUnknownProvider = remoteProblem("unsupported", "unknown provider, run bd remote providers NAME")
 var errProvider = remoteProblem("unavailable", "external authentication failed, check the installed provider")
 var errTrust = remoteProblem("untrusted", "check the local authentication catalog, permissions, digests and resource policy")
 
 type providerSpec struct {
+	NewLogin       bool `json:"newLogin,omitempty"`
 	method, source string
 	section        *httpclient.NamedSection
 	ID             string            `json:"id"`
@@ -108,7 +110,23 @@ func providerCatalog() ([]providerSpec, error) {
 	seen := map[string]bool{}
 	for i := range entries {
 		p := &entries[i]
-		if p.ID == "linked-bearer" || !personalName.MatchString(p.ID) || seen[p.ID] || len(p.Resources) == 0 || strings.TrimSpace(p.Config["account"]) == "" || filepath.Clean(p.Helper) != p.Helper {
+		if p.ID == "linked-bearer" || !personalName.MatchString(p.ID) || seen[p.ID] || filepath.Clean(p.Helper) != p.Helper {
+			return nil, errTrust
+		}
+		if p.NewLogin {
+			if !filepath.IsAbs(p.Helper) || p.Resources != nil {
+				return nil, errTrust
+			}
+			for k := range p.Config {
+				if strings.EqualFold(k, "account") || strings.EqualFold(k, "newLogin") {
+					return nil, errTrust
+				}
+			}
+			st, e := os.Stat(p.Helper)
+			if e != nil || !st.Mode().IsRegular() || !trustedLoginExecutable(st) || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 {
+				return nil, remoteProblem("untrusted", "new login requires a trusted absolute helper executable, check bd remote providers NAME")
+			}
+		} else if len(p.Resources) == 0 || strings.TrimSpace(p.Config["account"]) == "" {
 			return nil, errTrust
 		}
 		if _, err := credhelper.ParseSection(p.ID, map[string]string{"helper": p.Helper}, nil, nil); err != nil {
@@ -147,8 +165,19 @@ func installedProvider(id, resource, pin string) (providerSpec, error) {
 					return providerSpec{}, errProvider
 				}
 			}
-			if !slices.Contains(p.Resources, resource) {
-				return providerSpec{}, errTrust
+			if p.NewLogin {
+				_, target, e := p.helper(resource)
+				if e != nil {
+					return providerSpec{}, e
+				}
+				p.Config = maps.Clone(p.Config)
+				if p.Config == nil {
+					p.Config = map[string]string{}
+				}
+				p.Config["account"] = fmt.Sprintf("bd-%x", sha256.Sum256([]byte(p.ID+"\x00"+target.Resource)))
+				p.Config["newLogin"] = "true"
+			} else if !slices.Contains(p.Resources, resource) {
+				return providerSpec{}, errWrongEndpoint
 			}
 			if p.method == "password" {
 				mac, e := p.section.PasswordPin(pin == "")
@@ -208,7 +237,7 @@ func (p providerSpec) helper(scope string) (credhelper.Config, credhelper.Target
 		}
 		target.Resource = u.Scheme + "://" + host + u.EscapedPath()
 	}
-	cfg = credhelper.Config{Helper: p.Helper, Keys: p.Config, Where: p.ID}
+	cfg = credhelper.Config{Helper: p.Helper, Keys: p.Config, Where: p.ID, RequireResource: p.NewLogin}
 	return cfg, target, nil
 }
 
@@ -267,6 +296,9 @@ func (a remoteAccount) session(ctx context.Context, scope string, login bool, re
 	}
 	var e *credhelper.Error
 	if errors.As(err, &e) && e.Code == credhelper.CodeUnsupportedAction {
+		if login && p.NewLogin {
+			return false, remoteProblem("unsupported", "new login requires helper login support, run bd remote providers NAME")
+		}
 		return false, nil
 	}
 	return err == nil, helperError(err)
@@ -346,7 +378,7 @@ func eligibleProviders(scope string) ([]providerSpec, string, error) {
 		if p.ID == "bearer" {
 			linked = "linked-bearer"
 		}
-		if scope == "" || slices.Contains(p.Resources, scope) {
+		if p.NewLogin || scope == "" || slices.Contains(p.Resources, scope) {
 			eligible = append(eligible, p)
 		}
 	}
@@ -395,6 +427,9 @@ func selectProvider(cmd *cobra.Command, entry config.NamedRemote, scope string) 
 		}
 		return nil, "", err
 	}
+	if p.NewLogin && !cmd.Flags().Changed("provider") {
+		return nil, "", remoteProblem("invalid", "new login requires remote login NAME --provider ID")
+	}
 	if input {
 		return nil, "", remoteProblem("unsupported", "helpers manage credentials directly")
 	}
@@ -421,7 +456,7 @@ func (row *remoteLogins) prepareHelper(ctx context.Context, scope, resource stri
 		if err != nil {
 			return false, err
 		}
-		if !maps.Equal(prior.Config, p.Config) {
+		if prior.NewLogin != p.NewLogin || !maps.Equal(prior.Config, p.Config) {
 			return false, remoteProblem("conflict", "account already bound with different settings, select a separate account or log out first")
 		}
 		bound = true

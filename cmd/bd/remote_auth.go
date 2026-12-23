@@ -753,6 +753,7 @@ func addRemoteAuthCommands(root *cobra.Command) {
 }
 
 func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
+	explicitName := len(args) == 1
 	all, _ := cmd.Flags().GetBool("all")
 	if all && len(args) != 0 {
 		return nil, remoteProblem("invalid", "use remote names or --all, not both")
@@ -847,7 +848,13 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 			}
 			report.provider, report.Provider, err = selectProvider(cmd, entry, scope)
 			if err != nil {
+				if personalName.MatchString(n) && (errors.Is(err, errUnknownProvider) || errors.Is(err, errWrongEndpoint)) {
+					return nil, remoteProblem(classifyRemote(err).Code, "%s", strings.ReplaceAll(err.Error(), "providers NAME", "providers "+n))
+				}
 				return nil, err
+			}
+			if report.provider != nil && report.provider.NewLogin && !explicitName {
+				return nil, remoteProblem("invalid", "new login requires exactly one name: bd remote login NAME --provider ID")
 			}
 		}
 		rows = append(rows, report)
@@ -910,11 +917,15 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 			case "client_credentials":
 				method = "machine"
 			}
-			offer := map[string]any{"id": p.ID, "implementation": "external", "methods": []string{method}, "reason": "installed locally"}
+			offer := map[string]any{"id": p.ID, "implementation": "external", "methods": []string{method}, "reason": "configured endpoints"}
 			if scope != "" {
 
 				offer["eligible"] = true
 				offer["reason"] = "installed locally for the exact resource, no issuer discovery performed"
+			}
+			if p.NewLogin {
+				offer["newLogin"] = true
+				offer["reason"] = "new login for a registered endpoint, explicit selection required"
 			}
 			offers = append(offers, offer)
 		}
@@ -926,14 +937,50 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 			}
 			return outputJSON(append(offers, offer))
 		}
-		for _, o := range offers {
-			fmt.Printf("%s  external  %v\n", o["id"], o["methods"])
+		if quietFlag {
+			return nil
 		}
-		fmt.Println(linked, " linked  --with-token, --token-env")
-		if len(rows) > 0 {
-			fmt.Println("Eligible by local provisioning policy only. No service discovery performed.")
+		registry, err := config.LoadPersonalRemotes()
+		if err != nil {
+			return remoteExit(err)
 		}
-		return nil
+		table := newRemoteTable()
+		fmt.Fprintln(table, "ID\tMETHOD\tAPPLIES TO")
+		for _, p := range entries {
+			method := "Helper"
+			switch p.method {
+			case "password":
+				method = "Static password"
+			case "client_credentials":
+				method = "OAuth 2.0"
+			}
+			applies := "Configured endpoints"
+			if p.NewLogin {
+				applies = "New login"
+			} else {
+				var aliases []string
+				for alias, entry := range registry.Remotes {
+					if !personalName.MatchString(alias) {
+						continue
+					}
+					target, e := remoteEndpoint(entry)
+					if e != nil {
+						continue
+					}
+					canonical, e := httpclient.LoginScope(target.BaseURL)
+					if e == nil && slices.Contains(p.Resources, canonical) {
+						aliases = append(aliases, alias)
+					}
+				}
+				slices.Sort(aliases)
+				if len(aliases) > 0 {
+					applies = strings.Join(aliases, ", ")
+				}
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\n", p.ID, method, applies)
+		}
+		fmt.Fprintf(table, "%s\tBearer token\tRegistered endpoints\n", linked)
+		return table.Flush()
 	}
 	revoke, _ := cmd.Flags().GetBool("revoke")
 	type outcome struct {

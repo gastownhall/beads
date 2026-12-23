@@ -27,3 +27,8 @@ func openPersonalFile(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+func trustedLoginExecutable(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && (stat.Uid == 0 || providerOwner(info))
+}
