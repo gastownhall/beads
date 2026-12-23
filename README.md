@@ -233,8 +233,17 @@ positionally, without `--from-file`. To retire a BDP resource instead,
 preview with `bd bdp delete //docs/notes/a --dry-run` and use `--force`
 to request deletion. Services may support only one of these operations.
 
-Registration works offline. Without `--protocol`, JSON omits the protocol
-until login or first verified use. The client pins the detected protocol,
+Registration works offline. Both `bd remote add NAME URL` and `bd connect URL`
+accept `--protocol auto` (the default), `--protocol bdp` or `--protocol v0`.
+Auto tries v0 first for Beads compatibility. It can try BDP if the v0 route,
+method or representation is unsupported. Authentication and TLS failures
+stop detection. An explicit wire selection stays on that wire.
+
+`bd remote list` shows NAME, AUTH, DEFAULT, PROTOCOL and ENDPOINT.
+`bd remote show NAME` distinguishes a pending choice from a verified protocol.
+JSON includes `protocolPreference` when known and only reports `protocol`
+after verification. Older verified entries may lack the original preference.
+The client pins the verified protocol,
 the Beads project ID and the BDP scope URI when the service supplies them.
 A changed pin blocks use. Check the destination before removing and
 registering it again. `bd remote providers NAME` checks local bearer

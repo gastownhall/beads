@@ -36,7 +36,7 @@ backend it selects.
 
 --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
 serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
-service. Without --protocol, bd detects it: it tries v0 first, and when the
+service. With --protocol auto or no flag, bd tries v0 first. When the
 url is not a bd serve but answers BDP discovery, it connects over bdp and
 says it detected it. Over bdp the handshake is BDP discovery, which follows a
 307 to the same host (a canonical url redirecting to its version's url)
@@ -71,7 +71,7 @@ Flags:
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
-      --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected
+      --protocol string            Select auto (default, v0 first), bdp or v0
       --v0                         same as --protocol v0
 
 Global Flags:

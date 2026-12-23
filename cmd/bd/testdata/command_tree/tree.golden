@@ -1894,7 +1894,7 @@ bd connect
     |
     | --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
     | serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
-    | service. Without --protocol, bd detects it: it tries v0 first, and when the
+    | service. With --protocol auto or no flag, bd tries v0 first. When the
     | url is not a bd serve but answers BDP discovery, it connects over bdp and
     | says it detected it. Over bdp the handshake is BDP discovery, which follows a
     | 307 to the same host (a canonical url redirecting to its version's url)
@@ -1923,7 +1923,7 @@ bd connect
   flag --clear type=bool default="false" usage="disconnect this directory (same as bd disconnect)"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
-  flag --protocol type=string default="" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected"
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0"
   flag --v0 type=bool default="false" usage="same as --protocol v0"
 
 bd context
@@ -7172,7 +7172,7 @@ bd remote add
   short: "Register a personal service without contacting it"
   hidden: false
   runnable: true
-  flag --protocol type=string default="" usage="Force v0 or bdp instead of detecting on first use"
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0 on first use"
 
 bd remote default
   use: "default [NAME]"

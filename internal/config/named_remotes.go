@@ -20,16 +20,17 @@ var ErrRemoteConflict = errors.New("remote settings changed, retry")
 type NamedRemote struct {
 	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
 	// Distinguish a removed and re-created name even at the same URL.
-	Scope        string `yaml:"scope,omitempty" json:"scope,omitempty"`
-	Registration string `yaml:"registration,omitempty" json:"-"`
-	Account      string `yaml:"account,omitempty" json:"account,omitempty"`
-	Verified     bool   `yaml:"verified,omitempty" json:"verified"`
-	URL          string `yaml:"url" json:"url"`
-	Protocol     string `yaml:"protocol,omitempty" json:"protocol,omitempty"`
-	Project      string `yaml:"project-id,omitempty" json:"project_id,omitempty"`
-	Native       bool   `yaml:"native-bdp,omitempty" json:"native_bdp,omitempty"`
-	CAFile       string `yaml:"ca-file,omitempty" json:"ca_file,omitempty"`
-	Plaintext    bool   `yaml:"allow-plaintext,omitempty" json:"allow_plaintext,omitempty"`
+	Scope              string `yaml:"scope,omitempty" json:"scope,omitempty"`
+	Registration       string `yaml:"registration,omitempty" json:"-"`
+	Account            string `yaml:"account,omitempty" json:"account,omitempty"`
+	Verified           bool   `yaml:"verified,omitempty" json:"verified"`
+	URL                string `yaml:"url" json:"url"`
+	ProtocolPreference string `yaml:"protocol-preference,omitempty" json:"protocolPreference,omitempty"`
+	Protocol           string `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	Project            string `yaml:"project-id,omitempty" json:"project_id,omitempty"`
+	Native             bool   `yaml:"native-bdp,omitempty" json:"native_bdp,omitempty"`
+	CAFile             string `yaml:"ca-file,omitempty" json:"ca_file,omitempty"`
+	Plaintext          bool   `yaml:"allow-plaintext,omitempty" json:"allow_plaintext,omitempty"`
 }
 
 type PersonalRemotes struct {

@@ -76,7 +76,7 @@ backend it selects.
 
 --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
 serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
-service. Without --protocol, bd detects it: it tries v0 first, and when the
+service. With --protocol auto or no flag, bd tries v0 first. When the
 url is not a bd serve but answers BDP discovery, it connects over bdp and
 says it detected it. Over bdp the handshake is BDP discovery, which follows a
 307 to the same host (a canonical url redirecting to its version's url)
@@ -150,6 +150,13 @@ Examples:
 		if clear && len(args) != 0 {
 			return HandleError("connect --clear takes no url argument or name")
 		}
+		protocolChoice, protocolGiven, err := connectProtocolChoice(cmd)
+		if err != nil {
+			return HandleError("%v", err)
+		}
+		if clear && protocolGiven {
+			return HandleError("protocol flags require a URL")
+		}
 		handled, err := namedConnection(cmd, args, beadsDir, clear)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
@@ -200,10 +207,6 @@ Examples:
 			return nil
 		}
 
-		protocolChoice, protocolGiven, err := connectProtocolChoice(cmd)
-		if err != nil {
-			return HandleError("%v", err)
-		}
 		if len(args) == 0 {
 			return reportConnectTarget(beadsDir, protocolGiven)
 		}
@@ -290,10 +293,15 @@ Examples:
 		}
 
 		checked := remoteProbe{target: httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: connectCAFile, AllowInsecureCredential: connectAllowPlaintext}}
-		if err := checked.verify(protocolChoice, protocolGiven, pinnedBy); err != nil {
+		if !protocolGiven {
+			protocolChoice = "auto"
+		}
+		if err := checked.verify(protocolChoice, protocolChoice != "auto", pinnedBy); err != nil {
 			return HandleError("%v", err)
 		}
 		target, report, snapshot := checked.target, checked.report, checked.handshake.Context
+		target.ProtocolPreference = protocolChoice
+		report.preference = protocolChoice
 		caFile := target.CAFile
 		// The check at the top of RunE ran before the dial, and the workspace
 		// can change while the handshake is in flight. Check
@@ -365,7 +373,7 @@ func init() {
 	connectCmd.Flags().StringVar(&connectCAFile, "ca-file", "", "trust ONLY this PEM file for this server (resolved and recorded as an absolute path)")
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
-	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected")
+	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "Select auto (default, v0 first), bdp or v0")
 	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
 	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "disconnect this directory (same as bd disconnect)")
@@ -401,6 +409,9 @@ func connectProtocolChoice(cmd *cobra.Command) (string, bool, error) {
 		}
 		choice, given, from = f.protocol, true, f.flag
 	}
+	if given && choice == "" {
+		return "", true, fmt.Errorf("expected --protocol auto, bdp or v0")
+	}
 	return choice, given, nil
 }
 
@@ -408,6 +419,7 @@ func connectProtocolChoice(cmd *cobra.Command) (string, bool, error) {
 // speaks: the protocol, and for bdp the version the service's discovery
 // document names, or why it could not be read.
 type connectProtocolReport struct {
+	preference  string
 	protocol    wire.Protocol
 	bdpVersion  string
 	bdpRevision string
@@ -427,7 +439,7 @@ func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.
 	if err != nil {
 		return connectProtocolReport{protocol: wire.Protocol(target.Protocol), bdpErr: err}
 	}
-	r := connectProtocolReport{protocol: p, v0NotOffered: target.V0NotOffered}
+	r := connectProtocolReport{protocol: p, preference: target.ProtocolPreference, v0NotOffered: target.V0NotOffered}
 	if p != wire.ProtocolBDP {
 		return r
 	}
@@ -448,6 +460,9 @@ func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.
 
 func (r connectProtocolReport) addJSON(out map[string]any) {
 	out["protocol"] = string(r.protocol)
+	if r.preference != "" {
+		out["protocolPreference"] = r.preference
+	}
 	if r.detected {
 		out["protocol_detected"] = true
 	}
@@ -516,31 +531,30 @@ func connectUnconfirmedPinMessage(url, project, pinnedBy string) string {
 		"Drop --expect-project-id and pass --force to connect with no pin", url, project)
 }
 
-// connectAnswersBDP reports whether a url whose v0 handshake failed with
-// err is a BDP service: the server answered (a Problem, not a dial failure)
-// and its BDP discovery document reads.
-func connectAnswersBDP(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) bool {
+// The BDP handshake performs discovery itself. Decide whether to try it
+// from the v0 response alone so we never probe the root twice.
+func mayDetectBDP(err error) bool {
 	var prob *wire.ProblemError
-	if !errors.As(err, &prob) {
+	if !errors.As(err, &prob) || errors.Is(err, wire.ErrUnauthenticated) || errors.Is(err, wire.ErrProjectMismatch) {
 		return false
 	}
-	_, discErr := httpclient.DiscoverBDP(ctx, target, opts)
-	return discErr == nil
+	// Only a missing route or unsupported method/representation is a
+	// reason to try another wire. Denials and service failures are final.
+	switch prob.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotAcceptable, http.StatusUnsupportedMediaType:
+		return true
+	default:
+		return false
+	}
 }
 
-// bdpServiceHint is what a failed v0 handshake adds when the url answers as
-// a BDP service: the getContext route was not found, and discovery (GET /)
-// returns a BDP ServiceDescriptor, so the user wants --protocol bdp.
-func bdpServiceHint(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) string {
+// A hint must not probe another wire after a forced v0 refusal.
+func bdpServiceHint(err error) string {
 	var prob *wire.ProblemError
-	if !errors.As(err, &prob) || prob.Status != http.StatusNotFound {
-		return ""
+	if errors.As(err, &prob) && prob.Status == http.StatusNotFound {
+		return "\nIf this is a BDP service, connect with --protocol bdp"
 	}
-	sd, discErr := httpclient.DiscoverBDP(ctx, target, opts)
-	if discErr != nil {
-		return ""
-	}
-	return fmt.Sprintf("\n%s answers as a BDP %s service, not a bd serve; connect with --protocol bdp", target.String(), sd.Version)
+	return ""
 }
 
 // reportConnectTarget is `bd connect` with no url: say what this workspace is
@@ -548,7 +562,7 @@ func bdpServiceHint(ctx context.Context, target httpclient.Target, opts httpclie
 // connected, and the report names the backend metadata.json selects instead.
 func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 	if protocolGiven {
-		return HandleError("--protocol, --bdp and --v0 need a <url>: run `bd connect <url> --protocol <v0|bdp>`")
+		return HandleError("--protocol, --bdp and --v0 need a <url>: run `bd connect <url> --protocol <auto|v0|bdp>`")
 	}
 	target, err := httpclient.LoadTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
@@ -684,14 +698,14 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 		}
 	} else {
 		hs.Context, err = httpclient.Handshake(ctx, target, dialOpts)
-		if err != nil && !protocolGiven && connectAnswersBDP(ctx, target, dialOpts, err) {
+		if err != nil && !protocolGiven && mayDetectBDP(err) {
 			// Not a bd serve, but a BDP service: connect over bdp.
 			report = connectProtocolReport{protocol: wire.ProtocolBDP, detected: true}
 			if err := connectBDP(); err != nil {
 				return err
 			}
 		} else if err != nil {
-			return fmt.Errorf("connecting to %s: %w%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
+			return fmt.Errorf("connecting to %s: %w%s", redactedURL, err, bdpServiceHint(err))
 		}
 	}
 	snapshot := hs.Context

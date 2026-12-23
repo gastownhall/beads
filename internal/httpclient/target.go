@@ -74,6 +74,8 @@ type Target struct {
 	// the sidecar is v0, so every sidecar written before the flag keeps
 	// working.
 	Protocol string
+	// ProtocolPreference records the requested mode independently of the verified wire. Empty for older connections.
+	ProtocolPreference string
 	// V0NotOffered records that `bd connect --protocol bdp` found a BDP
 	// service offering none of bd's v0 operations (a native BDP server). The
 	// workspace is connected to it all the same; every v0-backed command is
@@ -128,7 +130,8 @@ type targetFile struct {
 	AllowPlaintext bool `json:"allow_plaintext,omitempty"`
 	// Protocol mirrors Target.Protocol; absent is v0, and v0 is written as
 	// absent, so a v0 connect writes the sidecar it always did.
-	Protocol string `json:"protocol,omitempty"`
+	Protocol           string `json:"protocol,omitempty"`
+	ProtocolPreference string `json:"protocol_preference,omitempty"`
 	// V0NotOffered mirrors Target.V0NotOffered.
 	V0NotOffered bool `json:"v0_not_offered,omitempty"`
 }
@@ -188,6 +191,7 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	return Target{
 		Protocol:                f.Protocol,
+		ProtocolPreference:      f.ProtocolPreference,
 		V0NotOffered:            f.V0NotOffered,
 		BaseURL:                 u,
 		ExpectProjectID:         f.ExpectProjectID,
@@ -239,11 +243,12 @@ func SaveTarget(beadsDir string, t Target) error {
 		return err
 	}
 	f := targetFile{
-		ExpectProjectID: t.ExpectProjectID,
-		API:             "v0",
-		CAFile:          t.CAFile,
-		PreviousBackend: t.PreviousBackend,
-		AllowPlaintext:  t.AllowInsecureCredential,
+		ProtocolPreference: t.ProtocolPreference,
+		ExpectProjectID:    t.ExpectProjectID,
+		API:                "v0",
+		CAFile:             t.CAFile,
+		PreviousBackend:    t.PreviousBackend,
+		AllowPlaintext:     t.AllowInsecureCredential,
 	}
 	switch p, err := wire.ParseProtocol(t.Protocol); {
 	case err != nil:

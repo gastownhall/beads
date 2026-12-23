@@ -59,7 +59,7 @@ func newRemoteCommand() *cobra.Command {
 		c := &cobra.Command{Use: op.use, Short: op.short, Args: remoteArgs(op.min, op.max), SilenceUsage: true, SilenceErrors: true, RunE: runRemoteManagement}
 		switch c.Name() {
 		case "add":
-			c.Flags().String("protocol", "", "Force v0 or bdp instead of detecting on first use")
+			c.Flags().String("protocol", "", "Select auto (default, v0 first), bdp or v0 on first use")
 		case "remove":
 			c.Flags().Bool("force", false, "Clear all user and directory defaults naming this remote")
 		case "default":
@@ -155,6 +155,12 @@ func remoteEndpoint(r config.NamedRemote) (httpclient.Target, error) {
 	if requiresPlaintextConsent(u) && !r.Plaintext {
 		return httpclient.Target{}, remoteProblem("untrusted", "use HTTPS outside loopback or explicitly connect with --allow-plaintext")
 	}
+	if pref := r.ProtocolPreference; pref != "" && pref != "auto" && (pref != r.Protocol || (pref != "bdp" && pref != "v0")) {
+		return httpclient.Target{}, remoteProblem("invalid", "protocol preference conflicts with registration")
+	}
+	if r.Verified && r.Protocol == "" {
+		return httpclient.Target{}, remoteProblem("invalid", "verified remote has no protocol")
+	}
 	if r.Protocol != "" {
 		if _, err := wire.ParseProtocol(r.Protocol); err != nil {
 			return httpclient.Target{}, remoteProblem("invalid", "%v", err)
@@ -181,17 +187,50 @@ func checkNewRemote(r *config.PersonalRemotes, name string) error {
 }
 
 // Keep the public projection separate from configuration and account handles.
+// An old pending registration still has its original constraint. Once
+// verified, its wire alone cannot tell us how that wire was chosen.
+func publicProtocol(entry config.NamedRemote) (string, string) {
+	if entry.Verified {
+		return entry.Protocol, entry.ProtocolPreference
+	}
+	if entry.Protocol != "" {
+		return "", entry.Protocol
+	}
+	return "", "auto"
+}
+
+func protocolLabel(protocol, preference string, compact bool) string {
+	label := protocol
+	if label == "" {
+		label = preference
+	}
+	if label == "bdp" {
+		label = "BDP"
+	}
+	switch {
+	case compact || preference == "" || label == "auto":
+		return label
+	case protocol == "":
+		return label + " (forced, unverified)"
+	case preference == "auto":
+		return label + " (auto-detected)"
+	default:
+		return label + " (forced)"
+	}
+}
+
 type remoteView struct {
 	remoteDisplay
-	LoginState       string `json:"loginState,omitempty"`
-	Name             string `json:"name"`
-	URI              string `json:"uri"`
-	Scope            string `json:"scope,omitempty"`
-	Protocol         string `json:"protocol,omitempty"`
-	Project          string `json:"projectId,omitempty"`
-	Provider         string `json:"provider,omitempty"`
-	Default          bool   `json:"userDefault"`
-	DirectoryDefault bool   `json:"directoryDefault"`
+	LoginState         string `json:"loginState,omitempty"`
+	Name               string `json:"name"`
+	URI                string `json:"uri"`
+	Scope              string `json:"scope,omitempty"`
+	Protocol           string `json:"protocol,omitempty"`
+	ProtocolPreference string `json:"protocolPreference,omitempty"`
+	Project            string `json:"projectId,omitempty"`
+	Provider           string `json:"provider,omitempty"`
+	Default            bool   `json:"userDefault"`
+	DirectoryDefault   bool   `json:"directoryDefault"`
 }
 
 type remoteRemoval struct {
@@ -232,7 +271,7 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 		if !ok {
 			return remoteExit(remoteProblem("missing", "unknown remote %q, run bd remote list", name))
 		}
-		if _, err := validateNamedEndpoint(entry); err != nil {
+		if _, err := remoteEndpoint(entry); err != nil {
 			return remoteExit(fmt.Errorf("remote %q: %w", name, err))
 		}
 		provider := ""
@@ -242,13 +281,9 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 				provider = entry.Provider
 			}
 		}
-		// An explicit protocol flag constrains verification. Only report
-		// evidence from a successful handshake in the public record.
-		if !entry.Verified {
-			entry.Protocol = ""
-		}
+		protocol, preference := publicProtocol(entry)
 		display, state := savedDisplay(entry)
-		rows = append(rows, remoteView{remoteDisplay: display, LoginState: state, Name: name, URI: entry.URL, Scope: entry.Scope, Protocol: entry.Protocol, Project: entry.Project, Provider: provider, Default: name == r.Default, DirectoryDefault: name == directoryName})
+		rows = append(rows, remoteView{remoteDisplay: display, LoginState: state, Name: name, URI: entry.URL, Scope: entry.Scope, Protocol: protocol, ProtocolPreference: preference, Project: entry.Project, Provider: provider, Default: name == r.Default, DirectoryDefault: name == directoryName})
 	}
 	if jsonOutput {
 		if list {
@@ -264,13 +299,10 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 	}
 	table := newRemoteTable()
 	if list && len(rows) > 0 {
-		fmt.Fprintln(table, "NAME\tAUTH\tDEFAULT\tENDPOINT")
+		fmt.Fprintln(table, "NAME\tAUTH\tDEFAULT\tPROTOCOL\tENDPOINT")
 	}
 	for _, row := range rows {
-		protocol := row.Protocol
-		if protocol == "" {
-			protocol = "auto"
-		}
+		protocol := protocolLabel(row.Protocol, row.ProtocolPreference, list)
 		marker := "-"
 		if row.Default && row.DirectoryDefault {
 			marker = "user, directory"
@@ -284,7 +316,7 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 			provider = "-"
 		}
 		if list {
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", row.Name, provider, marker, row.URI)
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", row.Name, provider, marker, protocol, row.URI)
 			continue
 		}
 		project, configuration, identity := row.Project, row.Provider, "unknown"
@@ -344,12 +376,20 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 			return remoteExit(err)
 		}
 		protocol, _ := cmd.Flags().GetString("protocol")
-		entry := config.NamedRemote{URL: args[1], Protocol: protocol, Registration: rand.Text()}
-		kind, err := validateNamedEndpoint(entry)
+		if protocol == "" && cmd.Flags().Changed("protocol") {
+			return remoteExit(remoteProblem("invalid", "expected --protocol auto, bdp or v0"))
+		}
+		entry := config.NamedRemote{URL: args[1], ProtocolPreference: protocol, Registration: rand.Text()}
+		if protocol == "auto" || protocol == "" {
+			entry.ProtocolPreference = "auto"
+		} else {
+			entry.Protocol = protocol
+		}
+		_, err = remoteEndpoint(entry)
 		if err != nil {
 			return remoteExit(err)
 		}
-		entry.Protocol = kind
+
 		r.Remotes[name] = entry
 
 	case "remove":
@@ -424,6 +464,9 @@ func (probe *remoteProbe) pin(entry *config.NamedRemote) error {
 		if err != nil || !u.IsAbs() || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return remoteProblem("untrusted", "invalid BDP scope identity")
 		}
+	}
+	if !entry.Verified {
+		_, entry.ProtocolPreference = publicProtocol(*entry)
 	}
 	entry.Scope = scope
 	entry.Project = probe.target.ExpectProjectID
@@ -632,12 +675,13 @@ func namedConnection(cmd *cobra.Command, args []string, beadsDir string, clear b
 }
 
 type remoteContext struct {
-	Name     string `json:"remote"`
-	Source   string `json:"selected_by"`
-	URI      string `json:"uri"`
-	Protocol string `json:"protocol,omitempty"`
-	Project  string `json:"project_id,omitempty"`
-	Backend  string `json:"backend"`
+	Name               string `json:"remote"`
+	Source             string `json:"selected_by"`
+	URI                string `json:"uri"`
+	Protocol           string `json:"protocol,omitempty"`
+	ProtocolPreference string `json:"protocolPreference,omitempty"`
+	Project            string `json:"project_id,omitempty"`
+	Backend            string `json:"backend"`
 }
 
 func (info remoteContext) print() error {
@@ -743,7 +787,8 @@ func selectPersonalRemote(cmd *cobra.Command, args []string) error {
 		if _, err := remoteEndpoint(entry); err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		selectedRemoteContext = &remoteContext{Name: name, Source: source, URI: entry.URL, Protocol: entry.Protocol, Project: entry.Project, Backend: httpclient.Backend}
+		protocol, preference := publicProtocol(entry)
+		selectedRemoteContext = &remoteContext{Name: name, Source: source, URI: entry.URL, Protocol: protocol, ProtocolPreference: preference, Project: entry.Project, Backend: httpclient.Backend}
 		return nil
 	}
 	var restore []func()
@@ -792,9 +837,4 @@ func selectPersonalRemote(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
-}
-
-func validateNamedEndpoint(e config.NamedRemote) (string, error) {
-	_, err := remoteEndpoint(e)
-	return e.Protocol, err
 }
