@@ -89,8 +89,9 @@ var getenv = os.Getenv
 // fails while the held token has not yet expired keeps the held token; a 401
 // (Refresh) is never throttled.
 type BearerProvider struct {
-	external func(context.Context, wire.RefreshInfo) (string, error)
-	personal func() (string, error)
+	external     ExternalBearer
+	namedMachine *ccKey
+	personal     func() (string, error)
 	// base is the server this provider authorizes against; the env rungs match
 	// their host pattern against it. endpoint renders it for the posture warning
 	// only. host/port key the credentials-file rung.
@@ -169,7 +170,7 @@ func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error
 			req.Header.Set("Authorization", "Bearer "+retry())
 			return nil
 		}
-		token, err := p.external(ctx, wire.RefreshInfo{})
+		token, err := p.resolveExternal(ctx, wire.RefreshInfo{})
 		if err != nil {
 			return err
 		}
@@ -884,11 +885,15 @@ func RegisterPersonalBearer(resolve func(*url.URL) func() (string, error)) {
 	personalBearerFor = resolve
 }
 
+// ExternalBearer returns the selected section only for named machine grants,
+// so a final refusal can evict exactly that grant without reopening config.
+type ExternalBearer func(context.Context, wire.RefreshInfo) (string, *NamedSection, error)
+
 // RegisterExternalBearer installs the CLI provider for per-request
 // presentations. No response or secret is cached by the bearer ladder.
-var externalBearerFor func(*url.URL) func(context.Context, wire.RefreshInfo) (string, error)
+var externalBearerFor func(*url.URL) ExternalBearer
 
-func RegisterExternalBearer(resolve func(*url.URL) func(context.Context, wire.RefreshInfo) (string, error)) {
+func RegisterExternalBearer(resolve func(*url.URL) ExternalBearer) {
 	externalBearerFor = resolve
 }
 
@@ -964,7 +969,7 @@ func (p *BearerProvider) RefreshForRetry(ctx context.Context, info wire.RefreshI
 	if !strings.HasPrefix(info.Refused, "Bearer ") {
 		return ctx, false, nil
 	}
-	token, err := p.external(ctx, info)
+	token, err := p.resolveExternal(ctx, info)
 	if err != nil || token == "" || "Bearer "+token == info.Refused {
 		return ctx, false, err
 	}
@@ -973,3 +978,32 @@ func (p *BearerProvider) RefreshForRetry(ctx context.Context, info wire.RefreshI
 }
 
 func (p *BearerProvider) UsesCredentialHelper() bool { return p.external != nil }
+
+// Rejected evicts a named machine token even on the terminal response.
+// The ordinary ladder keeps its own challenge-driven invalidation rules.
+func (p *BearerProvider) Rejected(ctx context.Context, header string) {
+	if p.external == nil {
+		return
+	}
+	refused, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	key := p.namedMachine
+	p.mu.Unlock()
+	if key != nil {
+		ccInvalidateSection(ctx, key, refused)
+	}
+}
+
+func (p *BearerProvider) resolveExternal(ctx context.Context, info wire.RefreshInfo) (string, error) {
+	token, section, err := p.external(ctx, info)
+	if err == nil && section != nil && section.machine != nil {
+		key := section.machine.sectionKey()
+		p.mu.Lock()
+		p.namedMachine = &key
+		p.mu.Unlock()
+	}
+	return token, err
+}

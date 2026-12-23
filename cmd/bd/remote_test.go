@@ -98,9 +98,9 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(false, "unknown provider", "remote", "login", "work", "--provider", "missing")
 	check(false, "non-empty bearer token", "remote", "login", "work", "--provider", "bearer", "--with-token")
 	check(false, "exactly one", "remote", "login", "work", "personal", "--with-token")
-	check(true, "configured", "remote", "login", "work", "--provider", "bearer", "--token-env", "BD_TOKEN_WORK")
-	check(true, "configured", "remote", "login", "personal", "--token-env", "BD_TOKEN_HOME")
-	check(true, "identity unknown", "remote", "whoami", "--all")
+	check(true, "Logged in to", "remote", "login", "work", "--provider", "bearer", "--token-env", "BD_TOKEN_WORK")
+	check(true, "Logged in to", "remote", "login", "personal", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Identity: unknown", "remote", "whoami", "--all")
 	for _, variable := range []string{"BD_TOKEN_BAD", "BD_TOKEN_DENIED", "BD_TOKEN_DOWN"} {
 		want := "rejected"
 		if variable == "BD_TOKEN_DOWN" {
@@ -109,9 +109,9 @@ func TestNamedRemoteAccounts(t *testing.T) {
 		check(false, want, "remote", "login", "work", "--token-env", variable, "--json")
 		check(true, "office", "-R", "work", "bdp", "get", "a")
 	}
-	check(true, "configured", "remote", "login", "work", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logged in to", "remote", "login", "work", "--token-env", "BD_TOKEN_HOME")
 	check(true, "home", "-R", "work", "bdp", "get", "a")
-	check(true, "configured", "remote", "login", "work", "--token-env", "BD_TOKEN_WORK")
+	check(true, "Logged in to", "remote", "login", "work", "--token-env", "BD_TOKEN_WORK")
 	check(true, "office", "-R", "work", "bdp", "get", "a")
 	check(true, "personal", "remote", "default", "personal")
 	check(true, "work", "connect", "work")
@@ -143,7 +143,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(true, "personal", "connect", "personal")
 	check(true, "home", "bdp", "get", "a")
 	check(true, "Disconnected personal", "disconnect")
-	check(true, "work: configured", "remote", "whoami")
+	check(true, "Remote: work\nProvider: bearer\nIdentity: unknown", "remote", "whoami")
 	check(true, "office", "bdp", "get", "a")
 	env = append(env, "BD_REMOTE=personal")
 	check(true, "home", "bdp", "get", "b")
@@ -178,7 +178,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(false, "unsupported", "remote", "login", "Work", "--browser")
 	check(false, "unsupported", "remote", "login", "Work", "--device")
 	check(false, "expected a token variable", "remote", "login", "Work", "--token-env=")
-	check(true, "configured", "remote", "login", "Work", "Work", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logged in to", "remote", "login", "Work", "Work", "--token-env", "BD_TOKEN_HOME")
 	var before []byte
 	authPath := ""
 	if err := filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
@@ -197,7 +197,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(true, "office", "-R", "work", "bdp", "get", "a")
 	check(false, "ambiguous", "remote", "add", "invalid", base+"%2Fother")
 	check(true, "personal", "remote", "default", "--json")
-	check(true, "signed out", "remote", "logout", "work")
+	check(true, "Logged out of", "remote", "logout", "work")
 	check(false, "no login for account", "-R", "work", "bdp", "get", "a")
 	check(true, "home", "-R", "personal", "bdp", "get", "b")
 	classic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -215,7 +215,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	defer classic.Close()
 	check(true, "classic", "remote", "add", "classic", classic.URL, "--protocol", "v0")
 	check(true, "classic", "remote", "default", "classic")
-	check(true, "configured", "remote", "login", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logged in to", "remote", "login", "--token-env", "BD_TOKEN_HOME")
 	check(false, "login check failed", "remote", "login", "classic", "--token-env", "BD_TOKEN_BAD")
 	check(true, "v0-private-read", "-R", "classic", "show", "bd-123", "--json")
 	check(false, "unsupported", "remote", "logout", "--revoke", "--json")
@@ -249,7 +249,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	if err := os.Remove(catalog); err != nil {
 		t.Fatal(err)
 	}
-	check(true, "configured", "remote", "login", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logged in to", "remote", "login", "--token-env", "BD_TOKEN_HOME")
 	env = env[:len(env)-1]
 	check(true, "another", "remote", "add", "another", classic.URL, "--protocol", "v0")
 	for _, n := range []string{"alias", "another"} {
@@ -258,10 +258,10 @@ func TestNamedRemoteAccounts(t *testing.T) {
 		check(false, "no saved login", "remote", "logout", n)
 	}
 	check(true, "v0-private-read", "show", "bd-123", "--json")
-	check(true, "configured", "remote", "login", "alias", "--token-env", "BD_TOKEN_HOME")
-	check(true, "signed out", "remote", "logout", "alias")
+	check(true, "Logged in to", "remote", "login", "alias", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logged out of", "remote", "logout", "alias")
 	check(true, "v0-private-read", "show", "bd-123", "--json")
-	check(true, "signed out", "remote", "logout")
+	check(true, "Logged out of", "remote", "logout")
 	check(false, "disconnect", "connect", "work")
 	check(true, "classic-project", "connect")
 	check(true, "Removed", "disconnect")
@@ -428,6 +428,22 @@ func testRegistryConflict(t *testing.T, removal *config.PersonalRemotes) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A session lock excludes the same account but never other accounts
+	// or the registry write below, even during interactive login.
+	unlock, err := removal.LockRemoteAccount([32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if release, e := stale.LockRemoteAccount([32]byte{1}); e == nil {
+		release()
+		t.Fatal("concurrent session admitted")
+	}
+	other, err := stale.LockRemoteAccount([32]byte{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
 	delete(removal.Remotes, "one")
 	err = removal.WithRegistryLock(func(save func() error) error {
 		if err := stale.Save(); err == nil || !strings.Contains(err.Error(), "cannot lock") {

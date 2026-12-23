@@ -242,7 +242,7 @@ func TestHelperLoginLogoutAPI(t *testing.T) {
 	_, dir := namedHelper(t, "", map[string]string{"mode": "session"})
 	account := selectedLogin.Load().external
 	for _, login := range []bool{true, false} {
-		supported, err := account.session(t.Context(), helperScope, login)
+		supported, err := account.session(t.Context(), helperScope, login, nil)
 		if err != nil || !supported {
 			t.Fatalf("optional action: %v", err)
 		}
@@ -280,7 +280,7 @@ func TestHelperMethodMalformedOptionalActions(t *testing.T) {
 	_, dir := namedHelper(t, "", map[string]string{"fixture": path, "exit": "1"})
 	a := selectedLogin.Load().external
 	for _, login := range []bool{true, false} {
-		if supported, err := a.session(t.Context(), helperScope, login); err == nil || supported {
+		if supported, err := a.session(t.Context(), helperScope, login, nil); err == nil || supported {
 			t.Fatalf("login=%t allowed fallback", login)
 		}
 	}
@@ -332,4 +332,12 @@ func TestHelperMethodIDNAReuse(t *testing.T) {
 	if len(calls) != 2 || calls[0]["action"] != "login" || calls[1]["action"] != "get" || calls[1]["resource"] != "https://xn--caf-dma.example/M/" {
 		t.Fatal("expected one session for equivalent IDNA spellings")
 	}
+}
+
+func (a remoteAccount) helper(scope string) (credhelper.Config, credhelper.Target, error) {
+	p, err := a.installed(scope)
+	if err != nil {
+		return credhelper.Config{}, credhelper.Target{}, err
+	}
+	return p.helper(scope)
 }

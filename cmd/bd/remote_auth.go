@@ -46,6 +46,7 @@ type loginBook struct {
 	Scopes  map[string]*remoteLogins `json:"scopes"`
 }
 type loginSelection struct {
+	subject        atomic.Pointer[string]
 	quiet          bool
 	external       *remoteAccount
 	scope, account string
@@ -194,8 +195,9 @@ func personalBearer(base *url.URL) func() (string, error) {
 
 // Probe before changing the saved selection. Remote error bodies and
 // headers may contain the submitted secret, so report only local guidance.
-func verifyLogin(target httpclient.Target, scope, token string, entry *config.NamedRemote, external *remoteAccount, quiet bool) error {
-	prior := selectedLogin.Swap(&loginSelection{scope: scope, candidate: token, external: external, quiet: quiet})
+func verifyLogin(target httpclient.Target, scope, token string, entry *config.NamedRemote, external *remoteAccount, report *bearerReport) error {
+	selection := &loginSelection{scope: scope, candidate: token, external: external, quiet: report == nil}
+	prior := selectedLogin.Swap(selection)
 	defer selectedLogin.Store(prior)
 	probe := remoteProbe{target: target, login: true}
 	if err := probe.verify(target.Protocol, target.Protocol != "", ""); err != nil {
@@ -210,6 +212,9 @@ func verifyLogin(target httpclient.Target, scope, token string, entry *config.Na
 			code = "rejected"
 		}
 		return remoteProblem(code, "login check failed at %s, check the token, service URL, TLS and project pin", scope)
+	}
+	if subject := selection.subject.Load(); report != nil && subject != nil && *subject != "" {
+		report.Subject = authSanitize(*subject)
 	}
 	return probe.pin(entry)
 }
@@ -325,6 +330,15 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 	prior := before.row(scope)
 	current := prior.selection(named, entry)
 	previous, known := prior.Accounts[current]
+	if cmd.Name() != "login" {
+		report.Provider = entry.Provider
+		if known {
+			report.Provider = previous.Provider
+			if report.Provider == "" {
+				report.Provider = "bearer"
+			}
+		}
+	}
 	if cmd.Name() == "whoami" {
 		switch {
 		case current == "":
@@ -339,7 +353,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			report.State, report.Provider = "configured", previous.Provider
 			if token.Subject != "" {
 				report.State = "identity unknown"
-				report.Subject = token.Subject
+				report.Subject = authSanitize(token.Subject)
 			}
 		default:
 			report.State, report.Provider = "configured", "bearer"
@@ -366,7 +380,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			if err := checkBearer(candidate.token); err != nil {
 				return err
 			}
-			if err := verifyLogin(target, scope, candidate.token, &entry, nil, false); err != nil {
+			if err := verifyLogin(target, scope, candidate.token, &entry, nil, report); err != nil {
 				return err
 			}
 		}
@@ -374,19 +388,84 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 		return remoteProblem("unavailable", "no saved login selected for this destination")
 	}
 
-	return r.WithRegistryLock(func(saveRegistry func() error) error {
+	handle := ""
+	if report.provider != nil {
+		handle = report.provider.account(entry.URL).Handle
+	} else if cmd.Name() == "logout" {
+		handle = previous.Handle
+	}
+	if handle != "" {
+		unlock, err := r.LockRemoteAccount(sha256.Sum256([]byte(scope + "\x00" + handle)))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	// Recheck the full selected row on both sides of a helper interaction.
+	// Unrelated registrations are never overwritten by a stale snapshot.
+	validate := func() (*loginBook, error) {
+		if err := getRootContext().Err(); err != nil {
+			return nil, err
+		}
+		book, err := loadLoginBook(file)
+		if err != nil {
+			return nil, err
+		}
+		row := book.row(scope)
+		if row.Default != prior.Default || !maps.Equal(row.Accounts, prior.Accounts) {
+			return nil, remoteProblem("conflict", "login changed during authentication, retry")
+		}
+		return &book, nil
+	}
+	reuse := false
+	if report.provider != nil {
+		if err := r.WithRegistryLock(func(_ func() error) error { _, e := validate(); return e }); err != nil {
+			return err
+		}
+		row := prior
+		// Never activate over a pre-IDNA binding stored under another spelling.
+		for raw, other := range before.Scopes {
+			if raw == scope || len(other.Accounts) == 0 {
+				continue
+			}
+			u, parseErr := url.Parse(raw)
+			if parseErr == nil {
+				if canonical, e := httpclient.LoginScope(u); e == nil && canonical == scope {
+					return remoteProblem("conflict", "equivalent legacy login scope exists, reconcile saved logins before activating a helper")
+				}
+			}
+		}
+		reuse, err = row.prepareHelper(getRootContext(), scope, entry.URL, &candidate, report)
+		if err != nil {
+			return err
+		}
+		if err := verifyLogin(target, scope, "", &entry, &candidate.source, report); err != nil {
+			if reuse && errors.Is(err, errHelperInteraction) {
+				var names []string
+				for key, a := range row.Accounts {
+					if a.Handle == candidate.source.Handle {
+						names = append(names, boundNames(r, scope, key)...)
+					}
+				}
+				slices.Sort(names)
+				if len(names) > 0 {
+					return remoteProblem("unavailable", "helper needs interaction, run bd remote logout %s first (affects all aliases)", names[0])
+				}
+				return remoteProblem("unavailable", "helper needs interaction, sign out the unreferenced session with the helper first")
+			}
+			return err
+		}
 		if err := getRootContext().Err(); err != nil {
 			return err
 		}
-		book, err := loadLoginBook(file)
+	}
+	return r.WithRegistryLock(func(saveRegistry func() error) error {
+		book, err := validate()
 		if err != nil {
 			return err
 		}
 		row := book.row(scope)
-		saved, ok := row.Accounts[current]
-		if row.selection(named, entry) != current || ok != known || saved != previous {
-			return remoteProblem("conflict", "login changed during authentication, retry")
-		}
+		saved := row.Accounts[current]
 		saveBook := func() error { return book.save(file) }
 		if cmd.Name() == "logout" {
 			report.Affected = boundNames(r, scope, current)
@@ -416,43 +495,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			report.State = "signed out"
 			return nil
 		}
-		reuse := false
 		if report.provider != nil {
-			// Never activate over a pre-IDNA binding stored under another spelling.
-			for raw, other := range book.Scopes {
-				if raw == scope || len(other.Accounts) == 0 {
-					continue
-				}
-				u, parseErr := url.Parse(raw)
-				if parseErr == nil {
-					if canonical, e := httpclient.LoginScope(u); e == nil && canonical == scope {
-						return remoteProblem("conflict", "equivalent legacy login scope exists, reconcile saved logins before activating a helper")
-					}
-				}
-			}
-			reuse, err = row.prepareHelper(getRootContext(), scope, entry.URL, &candidate, report)
-			if err != nil {
-				return err
-			}
-			if err := verifyLogin(target, scope, "", &entry, &candidate.source, false); err != nil {
-				if reuse && errors.Is(err, errHelperInteraction) {
-					var names []string
-					for key, a := range row.Accounts {
-						if a.Handle == candidate.source.Handle {
-							names = append(names, boundNames(r, scope, key)...)
-						}
-					}
-					slices.Sort(names)
-					if len(names) > 0 {
-						return remoteProblem("unavailable", "helper needs interaction, run bd remote logout %s first (affects all aliases)", names[0])
-					}
-					return remoteProblem("unavailable", "helper needs interaction, sign out the unreferenced session with the helper first")
-				}
-				return err
-			}
-			if err := getRootContext().Err(); err != nil {
-				return err
-			}
 			if _, err := candidate.source.installed(scope); err != nil {
 				return err
 			}
@@ -547,7 +590,13 @@ func (row *remoteLogins) forget(scope, account string, saveBook func() error, re
 		if report == nil {
 			return nil
 		}
-		supported, err := source.session(getRootContext(), scope, false)
+		// A changed or missing installation must never be activated for
+		// cleanup. The local selection is already durably signed out.
+		if _, err := source.installed(scope); err != nil {
+			report.HelperAction = "cleanupUnavailable"
+			return nil
+		}
+		supported, err := source.session(getRootContext(), scope, false, report)
 		if err == nil {
 			report.HelperAction = "logout"
 			if !supported {
@@ -834,9 +883,12 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 			return remoteExit(err)
 		}
 		for _, p := range entries {
-			method := p.method
-			if method == "" {
-				method = "helper"
+			method := "helper"
+			switch p.method {
+			case "password":
+				method = "provision"
+			case "client_credentials":
+				method = "machine"
 			}
 			offer := map[string]any{"id": p.ID, "implementation": "external", "methods": []string{method}, "reason": "installed locally"}
 			if scope != "" {
@@ -873,6 +925,10 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 		if result, ok := signedOut[row.Name]; ok {
 			prior := result.row
 			row.State, row.Affected, row.Directories = prior.State, prior.Affected, prior.Directories
+			row.Provider, row.Subject = row.entry.Provider, prior.Subject
+			if row.Provider == "" {
+				row.Provider = prior.Provider
+			}
 			return result.err
 		}
 		err := runBearerAction(cmd, row.Name, row)
@@ -885,6 +941,9 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 	})
 	for i := range rows {
 		row := &rows[i]
+		if row.HelperAction == "cleanupUnavailable" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s: signed out locally. Provider configuration changed or is unavailable. External session or cached grant may remain.\n", row.Name)
+		}
 		if jsonOutput && strings.HasSuffix(row.HelperAction, "Unsupported") && row.State != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s: helper does not support %s, local binding only\n", row.Name, cmd.Name())
 		}
@@ -893,23 +952,39 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", row.Name, row.Failure)
 				continue
 			}
-			fmt.Printf("%s: %s", row.Name, row.State)
-			if row.Provider != "" {
-				fmt.Printf(" (%s)", row.Provider)
-			}
-			if strings.HasSuffix(row.HelperAction, "Unsupported") {
-				fmt.Print(", helper action unsupported, local binding only")
-			}
-			if row.Subject != "" {
-				fmt.Printf(", helper-reported subject %q", row.Subject)
-			} else if cmd.Name() == "whoami" && row.State != "signed out" {
-				fmt.Print(", identity unknown")
+			switch cmd.Name() {
+			case "whoami":
+				provider := row.Provider
+				if provider == "" {
+					provider = "none"
+				}
+				identity := "unknown"
+				if row.Subject != "" {
+					identity = fmt.Sprintf("helper-reported subject %q", row.Subject)
+				}
+				fmt.Printf("Remote: %s\nProvider: %s\nIdentity: %s", row.Name, provider, identity)
+				if row.State == "signed out" || row.State == "no saved selection" {
+					fmt.Printf("\nLogin: %s", row.State)
+				}
+			case "login", "logout":
+				verb := "Logged in to"
+				if cmd.Name() == "logout" {
+					verb = "Logged out of"
+				}
+				fmt.Printf("%s %s via %s", verb, row.Name, row.Provider)
+				if row.Subject != "" {
+					fmt.Printf(" (helper-reported subject %q)", row.Subject)
+				}
+				fmt.Print(".")
+				if strings.HasSuffix(row.HelperAction, "Unsupported") {
+					fmt.Print(" Helper action unsupported, local binding only.")
+				}
 			}
 			if len(row.Affected) > 1 {
-				fmt.Print(", affected remotes: ", strings.Join(row.Affected, ", "))
+				fmt.Print(" Affected remotes: ", strings.Join(row.Affected, ", "))
 			}
 			if len(row.Directories) > 0 {
-				fmt.Printf(", affected directories: %q", row.Directories)
+				fmt.Printf(" Affected directories: %q", row.Directories)
 			}
 			fmt.Println()
 		}

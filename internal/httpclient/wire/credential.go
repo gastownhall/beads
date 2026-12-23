@@ -142,3 +142,18 @@ func noCredential(cp CredentialProvider, sentAuth string) bool {
 type unauthenticatedHinter interface {
 	UnauthenticatedHint() string
 }
+
+// RejectionObserver forgets only the exact credential a server refused.
+// Unlike refresh, this also runs for a final 401 and must never replay or mint.
+// ctx is the refused request's: forgetting may wait on another process's lock.
+type RejectionObserver interface {
+	Rejected(ctx context.Context, header string)
+}
+
+func (c *Client) observeRejection(resp *http.Response, req *http.Request) {
+	if resp.StatusCode == http.StatusUnauthorized {
+		if observer, ok := c.creds.(RejectionObserver); ok {
+			observer.Rejected(req.Context(), req.Header.Get("Authorization"))
+		}
+	}
+}

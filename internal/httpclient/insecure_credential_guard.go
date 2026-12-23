@@ -222,3 +222,9 @@ func (g *insecureCredentialGuard) RefreshForRetry(ctx context.Context, info wire
 	retry, err := g.RefreshChallenge(ctx, info)
 	return ctx, retry, err
 }
+
+func (g *insecureCredentialGuard) Rejected(ctx context.Context, header string) {
+	if observer, ok := g.inner.(wire.RejectionObserver); ok {
+		observer.Rejected(ctx, header)
+	}
+}

@@ -106,6 +106,29 @@ func (r *PersonalRemotes) WithRegistryLock(fn func(save func() error) error) err
 	return fn(r.saveLocked)
 }
 
+// LockRemoteAccount serializes one provider account while interactive work
+// runs outside the registry lock. The caller supplies a digest, never a name.
+func (r *PersonalRemotes) LockRemoteAccount(key [32]byte) (func(), error) {
+	dir := filepath.Dir(r.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	lock, err := root.OpenFile(fmt.Sprintf("session-%x.lock", key), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockfile.FlockExclusiveNonBlocking(lock); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("account in use, retry when the other login finishes: %w", ErrRemoteConflict)
+	}
+	return func() { _ = lockfile.FlockUnlock(lock); _ = lock.Close() }, nil
+}
+
 func (r *PersonalRemotes) checkSnapshot() error {
 	current, err := os.ReadFile(r.path) //nolint:gosec // user configuration path
 	missing := errors.Is(err, os.ErrNotExist)
