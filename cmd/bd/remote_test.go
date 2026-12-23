@@ -94,6 +94,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	for _, n := range []string{"work", "personal"} {
 		check(true, n, "remote", "add", n, base, "--protocol", "bdp")
 	}
+	check(true, "BDP (forced, unverified)", "remote", "show", "work")
 	check(true, "bearer", "remote", "providers", "work", "--json")
 	check(false, "unknown provider", "remote", "login", "work", "--provider", "missing")
 	check(false, "non-empty bearer token", "remote", "login", "work", "--provider", "bearer", "--with-token")
@@ -108,6 +109,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(false, "private regular", "remote", "login", "work", "--token-file", "missing", "--json")
 	check(true, "Logged in to", "remote", "login", "work", "--provider", "bearer", "--token-env", "BD_TOKEN_WORK")
 	check(true, "Logged in to", "remote", "login", "personal", "--token-env", "BD_TOKEN_HOME")
+	check(true, "BDP (forced)", "remote", "show", "work")
 	check(true, "IDENTITY", "remote", "whoami", "--all")
 	for _, variable := range []string{"BD_TOKEN_BAD", "BD_TOKEN_DENIED", "BD_TOKEN_DOWN"} {
 		want := "rejected"
@@ -610,10 +612,19 @@ func TestRemoteContract(t *testing.T) {
 		return v
 	}
 	row := run(true, "remote", "add", "work", srv.URL).(object)
-	if _, ok := row["protocol"]; ok || row["projectId"] != nil {
+	if _, ok := row["protocol"]; ok || row["projectId"] != nil || row["protocolPreference"] != "auto" {
 		t.Fatalf("premature pin: %v", row)
 	}
-	run(true, "remote", "add", "docs", srv.URL+"/native", "--protocol", "bdp")
+	row = run(true, "remote", "add", "docs", srv.URL+"/native", "--protocol", "bdp").(object)
+	if row["protocolPreference"] != "bdp" || row["protocol"] != nil {
+		t.Fatalf("forced pending: %v", row)
+	}
+	row = run(true, "remote", "add", "other", srv.URL, "--protocol", "auto").(object)
+	if row["protocolPreference"] != "auto" || row["protocol"] != nil {
+		t.Fatalf("auto pending: %v", row)
+	}
+	failure("invalid", "remote", "add", "bad", srv.URL, "--protocol", "other")
+	failure("invalid", "remote", "add", "bad", srv.URL, "--protocol=")
 	failure("duplicate", "remote", "add", "work", srv.URL)
 	failure("missing", "remote", "whoami", "work", "absent")
 	failure("invalid", "remote", "login", "work", "--with-token", "--token-env", "BD_TOKEN_FIXTURE")
@@ -640,7 +651,7 @@ func TestRemoteContract(t *testing.T) {
 		t.Fatal("missing provider")
 	}
 	row = run(true, "remote", "show", "work").(object)
-	if row["protocol"] != "v0" || row["projectId"] != "one" {
+	if row["protocol"] != "v0" || row["protocolPreference"] != "auto" || row["projectId"] != "one" {
 		t.Fatalf("login pin: %v", row)
 	}
 	run(true, "-R", "docs", "bdp", "get", "a")
@@ -658,6 +669,99 @@ func TestRemoteContract(t *testing.T) {
 	results := run(false, "remote", "logout", "docs", "work", "docs").([]any)
 	if len(results) != 2 || results[0].(object)["name"] != "docs" || results[0].(object)["error"].(object)["code"] != "unavailable" || results[1].(object)["name"] != "work" || results[1].(object)["removed"] != true {
 		t.Fatalf("partial results: %v", results)
+	}
+}
+
+func TestNamedRemoteProtocolSelection(t *testing.T) {
+	isolateBeadsDirForTest(t)
+	bin := buildBDUnderTest(t)
+	var status, roots atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/":
+			roots.Add(1)
+			fmt.Fprint(w, `{"version":"0.2.3","scope":"urn:test:protocol"}`)
+		case "/sys/capabilities":
+			fmt.Fprint(w, `{"body":{"core":{"get":{}}}}`)
+		default:
+			if code := status.Load(); code != 0 {
+				w.WriteHeader(int(code))
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			fmt.Fprint(w, `{"api_version":"v0","wire_revision":2,"project_id":"one"}`)
+		}
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	dir := t.TempDir()
+	run := func(ok bool, args ...string) string {
+		t.Helper()
+		c := exec.CommandContext(t.Context(), bin, args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "BEADS_DIR=", "BD_REMOTE=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_NO_UPDATE=1", "BD_TOKEN_PROTOCOL=example")
+		out, err := c.CombinedOutput()
+		if (err == nil) != ok {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	run(true, "remote", "add", "docs", srv.URL, "--protocol", "auto")
+	table := strings.Fields(run(true, "remote", "list"))
+	if !reflect.DeepEqual(table, []string{"NAME", "AUTH", "DEFAULT", "PROTOCOL", "ENDPOINT", "docs", "-", "-", "auto", srv.URL}) {
+		t.Fatalf("list: %v", table)
+	}
+	run(false, "connect", "docs", "--protocol", "auto")
+	run(false, "connect", srv.URL, "--protocol", "auto", "--v0")
+	for _, code := range []int32{401, 403, 500} {
+		status.Store(code)
+		run(false, "connect", srv.URL, "--protocol", "auto")
+	}
+	tls := httptest.NewTLSServer(srv.Config.Handler)
+	defer tls.Close()
+	run(false, "connect", tls.URL, "--protocol", "auto")
+	if roots.Load() != 0 {
+		t.Fatal("discovery after denial")
+	}
+	status.Store(404)
+	if out := run(false, "connect", srv.URL, "--protocol", "v0"); !strings.Contains(out, "connect with --protocol bdp") {
+		t.Fatal(out)
+	}
+	status.Store(405)
+	run(false, "connect", srv.URL, "--protocol", "v0")
+	if roots.Load() != 0 {
+		t.Fatal("forced v0 switched protocols")
+	}
+	for _, args := range [][]string{{"connect", srv.URL, "--protocol", "auto", "--json"}, {"connect", "--json"}} {
+		roots.Store(0)
+		out := run(true, args...)
+		if roots.Load() != 1 {
+			t.Fatalf("expected one discovery, got %d", roots.Load())
+		}
+		var result map[string]any
+		if json.Unmarshal([]byte(out), &result) != nil || result["protocol"] != "bdp" || result["protocolPreference"] != "auto" {
+			t.Fatalf("auto: %s", out)
+		}
+	}
+	run(false, "connect", "--clear", "--protocol", "auto")
+	run(true, "disconnect")
+	dir = t.TempDir() // Disconnect restores the previous backend. Test v0 in a fresh workspace.
+	status.Store(0)
+	roots.Store(0)
+	run(true, "connect", srv.URL, "--protocol", "auto")
+	if roots.Load() != 0 {
+		t.Fatal("v0 was not preferred")
+	}
+	run(true, "disconnect")
+	run(true, "remote", "login", "docs", "--token-env", "BD_TOKEN_PROTOCOL")
+	if out := run(true, "remote", "show", "docs"); !strings.Contains(out, "v0 (auto-detected)") {
+		t.Fatal(out)
+	}
+	legacy := config.NamedRemote{Verified: true, Protocol: "bdp"}
+	protocol, pref := publicProtocol(legacy)
+	if pref != "" || protocolLabel(protocol, pref, false) != "BDP" {
+		t.Fatal("fabricated legacy provenance")
 	}
 }
 
