@@ -501,11 +501,13 @@ type ProviderInfo struct {
 	Name string `json:"name"`
 }
 
-var providerID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+var providerID = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+})
 
 func (p ProviderInfo) Safe() ProviderInfo {
 	p.Name = strings.TrimSpace(Sanitize(p.Name))
-	if !providerID.MatchString(p.ID) || p.Name == "" {
+	if !providerID().MatchString(p.ID) || p.Name == "" {
 		return ProviderInfo{}
 	}
 	return p

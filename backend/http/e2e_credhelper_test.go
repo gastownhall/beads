@@ -443,8 +443,15 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 // validated reply may send a credential, including on the single 401 retry.
 func TestE2E_CredentialHelperNewLogin(t *testing.T) {
 	bin, ws, dir := buildBD(t), t.TempDir(), t.TempDir()
-	exe, err := bazeltest.RunfileEnv(credHelperFakeEnv)
+	// Bazel runfiles may be group-writable or owned by the build worker.
+	// Install a private copy as a user would, leaving the shared runfile alone.
+	helper := fakeCredHelper(t)
+	data, err := os.ReadFile(helper)
 	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "bd-credential-studio"+filepath.Ext(helper))
+	if err := os.WriteFile(exe, data, 0700); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
