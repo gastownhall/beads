@@ -252,10 +252,11 @@ func openDoltStoreFromConfig(ctx context.Context, beadsDir string, requireExisti
 // embeddedDatabaseFromConfig names the embedded database a store factory
 // opens: the one metadata.json (or BEADS_DOLT_SERVER_DATABASE) names, or, for
 // a workspace without metadata.json, the one
-// resolveMetadatalessEmbeddedDatabase selects.
+// resolveMetadatalessEmbeddedDatabase selects. A configured name the store
+// lacks is refused (requireConfiguredEmbeddedDatabase).
 func embeddedDatabaseFromConfig(beadsDir string, cfg *configfile.Config, metadataAbsent bool) (string, error) {
 	if !metadataAbsent {
-		return cfg.GetDoltDatabase(), nil
+		return cfg.GetDoltDatabase(), requireConfiguredEmbeddedDatabase(beadsDir, cfg)
 	}
 	selection, err := resolveMetadatalessEmbeddedDatabase(beadsDir)
 	if err != nil {

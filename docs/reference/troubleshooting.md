@@ -94,6 +94,16 @@ empty database named `beads` beside your original. Preserve both.
 [Restore the metadata](/reference/configuration#missing-metadata-json)
 from a known-good copy before opening the workspace again.
 
+### metadata.json names a database that is not there
+
+Embedded mode opens the `.beads/embeddeddolt/` directory that `dolt_database`
+in `.beads/metadata.json` names. When the workspace holds other databases but
+not that one, Beads refuses to open it and lists the ones it holds. Releases up
+to 1.4.2 create an empty database of that name instead, so `bd list` reports
+"No issues found". Set `dolt_database` to the database that holds your issues,
+or restore the file from a known-good copy. If `BEADS_DOLT_SERVER_DATABASE` is
+set, it overrides `dolt_database`: correct or unset it.
+
 ### Database locked
 
 Let active operations finish and close any clients still using the database.

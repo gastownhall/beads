@@ -394,3 +394,82 @@ func TestEmbeddedMetadatalessWorkspaceLegacyDatabaseName(t *testing.T) {
 		})
 	}
 }
+
+// setConfiguredDatabase points beadsDir's metadata.json at database and returns
+// the file's previous bytes so a test can restore it.
+func setConfiguredDatabase(t *testing.T, beadsDir, database string) []byte {
+	t.Helper()
+	saved, err := os.ReadFile(configfile.MetadataFilePath(beadsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(saved, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	metadata["dolt_database"] = database
+	changed, err := json.MarshalIndent(metadata, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreMetadata(t, beadsDir, changed)
+	return saved
+}
+
+// TestEmbeddedConfiguredDatabaseMissingRefuses: a metadata.json, or an
+// override, naming a database the embedded store lacks is refused. It used to
+// create that database empty beside the real one, so reads answered "No issues
+// found", and a write seeded from the JSONL export was acknowledged there and
+// absent once metadata.json was corrected.
+func TestEmbeddedConfiguredDatabaseMissingRefuses(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	bd := buildEmbeddedBD(t)
+
+	assertRefused := func(t *testing.T, run metadatalessRun, beadsDir string, wants ...string) {
+		t.Helper()
+		if run.err == nil {
+			t.Fatalf("bd succeeded against a missing database:\nstdout:\n%s\nstderr:\n%s", run.stdout, run.stderr)
+		}
+		if strings.TrimSpace(run.stdout) != "" {
+			t.Fatalf("refused bd printed a payload:\n%s", run.stdout)
+		}
+		for _, want := range wants {
+			if !strings.Contains(run.stderr, want) {
+				t.Fatalf("refusal does not mention %q:\n%s", want, run.stderr)
+			}
+		}
+		assertEmbeddedDatabases(t, beadsDir, "realdb")
+	}
+
+	t.Run("metadata", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "realdb")
+		id := bdCreate(t, bd, dir, "Tracked before the name went stale").ID
+		if out, err := bdRunWithFlockRetry(t, bd, dir, "export", "-o", filepath.Join(beadsDir, "issues.jsonl")); err != nil {
+			t.Fatalf("bd export failed: %v\n%s", err, out)
+		}
+		saved := setConfiguredDatabase(t, beadsDir, "oldname")
+
+		for _, args := range [][]string{{"list", "--json"}, {"list", "--json", "--readonly"}, {"close", id, "--json"}} {
+			assertRefused(t, runBDMetadataless(t, bd, dir, nil, args...), beadsDir, "metadata.json", "oldname", "realdb")
+		}
+
+		restoreMetadata(t, beadsDir, saved)
+		if got := bdShow(t, bd, dir, id); got.Status != "open" {
+			t.Fatalf("%s status = %q after refused commands, want open", id, got.Status)
+		}
+	})
+
+	t.Run("metadata without dolt_database", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "realdb")
+		restoreMetadata(t, beadsDir, []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"embedded"}`))
+		assertRefused(t, runBDMetadataless(t, bd, dir, nil, "list", "--json"), beadsDir, "metadata.json", "beads", "realdb")
+	})
+
+	t.Run("override", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "realdb")
+		run := runBDMetadataless(t, bd, dir, []string{"BEADS_DOLT_SERVER_DATABASE=nope"}, "list", "--json")
+		assertRefused(t, run, beadsDir, "BEADS_DOLT_SERVER_DATABASE", "nope", "realdb")
+	})
+}
