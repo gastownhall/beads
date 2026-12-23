@@ -1009,6 +1009,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **bd embeds Dolt 2.9.0, up from 2.6.0, and the CLI, container and Bazel
+  pins move with it.** `github.com/dolthub/dolt/go` moves to the v2.9.0
+  release and `dolthub/driver` to v2.9.0, which that engine needs: with the
+  older driver, every embedded open fails with `SqlEngineConfig.EngineVariables
+  is required`. The new engine carries dolthub/dolt#12328's fix, so a fetch
+  from a git remote no longer spools the whole remote to the temporary
+  directory: one no-op `bd dolt pull` of an embedded workspace whose git remote
+  holds about 2.3 GB of history wrote about 3.2 GB before and about 4 MB after
+  (darwin/arm64). 2.9.0 passed the pin measurement in
+  `docs/architecture/dolt.md`. The oldest Dolt bd accepts outside embedded mode
+  stays 2.6.0.
+
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
   the bead's status, so a bead created with `bd create -a agent-x` (or given
