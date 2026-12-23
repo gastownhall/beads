@@ -38,7 +38,7 @@ func (c *Client) Pull(ctx context.Context, channel, after string) (*EventStream,
 	if err != nil && c.creds != nil {
 		var prob *ProblemError
 		if errors.As(err, &prob) && prob.Status == http.StatusUnauthorized {
-			retry, rerr := c.refreshAfter401(ctx, prob.Challenge, sentAuth)
+			ctx, retry, rerr := c.refreshAfter401(ctx, prob.Challenge, sentAuth)
 			if rerr != nil {
 				return nil, fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", OpPull, bdpServer, c.base.Redacted(), rerr)
 			}

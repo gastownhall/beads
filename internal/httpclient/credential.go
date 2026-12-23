@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"golang.org/x/net/idna"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,6 +82,8 @@ var getenv = os.Getenv
 // The resolved token is held in memory for the life of the provider and is
 // never logged: the only place it appears is the Authorization header.
 type BearerProvider struct {
+	external func(context.Context, wire.RefreshInfo) (string, error)
+	personal func() (string, error)
 	// base is the server this provider authorizes against; the env rungs match
 	// their host pattern against it. endpoint renders it for the posture warning
 	// only. host/port key the credentials-file rung.
@@ -113,6 +117,12 @@ func NewBearerProvider(base *url.URL) *BearerProvider {
 		return p
 	}
 	p.base = base
+	if externalBearerFor != nil {
+		p.external = externalBearerFor(base)
+	}
+	if p.external == nil && personalBearerFor != nil {
+		p.personal = personalBearerFor(base)
+	}
 	p.endpoint = withoutUserinfo(base).String()
 	p.host = base.Hostname()
 	p.port = endpointPort(base)
@@ -140,6 +150,34 @@ func endpointPort(base *url.URL) int {
 // credential configured is not an error: it is how this client talks to the
 // unauthenticated loopback server upstream ships.
 func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error {
+	if (p.personal != nil || p.external != nil) && !withinBearerScope(p.base, req.URL) {
+		return fmt.Errorf("refusing to send a saved login outside its base URL")
+	}
+	if p.external != nil {
+		if retry, ok := ctx.Value(retryKey{p}).(func() string); ok {
+			req.Header.Set("Authorization", "Bearer "+retry())
+			return nil
+		}
+		token, err := p.external(ctx, wire.RefreshInfo{})
+		if err != nil {
+			return err
+		}
+		if token == "" {
+			return fmt.Errorf("empty provider response")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		return nil
+	}
+	if p.personal != nil {
+		token, err := p.personal()
+		if err != nil {
+			return err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return nil
+	}
 	token, method, err := p.current(ctx)
 	if err != nil {
 		return err
@@ -168,6 +206,9 @@ func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error
 // was just refused would turn a clear 401 into a second one, and the one retry
 // the wire client allows is spent for nothing.
 func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
+	if p.external != nil || p.personal != nil {
+		return false, nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -200,6 +241,13 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 // fresh token with the refused one, so every request of the burst retries
 // with the token the first one minted.
 func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	if p.personal != nil {
+		return false, nil
+	}
+	if p.external != nil {
+		_, retry, err := p.RefreshForRetry(ctx, info)
+		return retry, err
+	}
 	refused, ok := strings.CutPrefix(info.Refused, "Bearer ")
 	if !ok || refused == "" {
 		// Nothing was sent, or not a bearer this provider would have set:
@@ -267,6 +315,9 @@ func (p *BearerProvider) keep(cred creds.Credential) {
 // never runs one. An env rung that names base, or one that fails to parse,
 // answers false and is left to the normal path.
 func (p *BearerProvider) mintsCredential() bool {
+	if p.personal != nil || p.external != nil {
+		return p.external != nil
+	}
 	p.mu.Lock()
 	resolved, source := p.resolved, p.source
 	p.mu.Unlock()
@@ -719,3 +770,99 @@ func warnSectionOnce(where, msg string) {
 	sectionWarn.seen[where] = true
 	_, _ = io.WriteString(sectionWarn.to, msg)
 }
+
+var personalBearerFor func(*url.URL) func() (string, error)
+
+func RegisterPersonalBearer(resolve func(*url.URL) func() (string, error)) {
+	personalBearerFor = resolve
+}
+
+// RegisterExternalBearer installs the CLI provider for per-request
+// presentations. No response or secret is cached by the bearer ladder.
+var externalBearerFor func(*url.URL) func(context.Context, wire.RefreshInfo) (string, error)
+
+func RegisterExternalBearer(resolve func(*url.URL) func(context.Context, wire.RefreshInfo) (string, error)) {
+	externalBearerFor = resolve
+}
+
+// NewBearerProvider builds the default provider for base.
+func LoginScope(u *url.URL) (string, error) {
+	if u == nil || u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("login requires a base URL without a query")
+	}
+	origin, err := bearerOrigin(u)
+	if err != nil {
+		return "", err
+	}
+	return origin + u.EscapedPath(), nil
+}
+
+// Request queries are allowed. Never interpret an escaped separator or
+// dot segment as evidence that a request belongs to a particular mount.
+func bearerOrigin(u *url.URL) (string, error) {
+	if u == nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || strings.ContainsAny(u.Path, "\\%") || strings.Contains(u.Path, "//") {
+		return "", fmt.Errorf("login requires an HTTP(S) URL without credentials, fragment or ambiguous path")
+	}
+	for _, part := range strings.Split(u.Path, "/") {
+		if part == "." || part == ".." {
+			return "", fmt.Errorf("login URL must not contain dot segments")
+		}
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.HasSuffix(u.Host, ":") {
+			return "", fmt.Errorf("missing port")
+		}
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	} else {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", fmt.Errorf("invalid port")
+		}
+		port = strconv.FormatUint(n, 10)
+	}
+	host := u.Hostname()
+	if !strings.Contains(host, ":") {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil || ascii == "" {
+			return "", fmt.Errorf("invalid login hostname")
+		}
+		host = ascii
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(host), port), nil
+}
+
+func withinBearerScope(base, dest *url.URL) bool {
+	origin, err := bearerOrigin(base)
+	if err != nil || base.RawQuery != "" || base.ForceQuery {
+		return false
+	}
+	target, err := bearerOrigin(dest)
+	if err != nil || target != origin {
+		return false
+	}
+	return dest.Path == base.Path || strings.HasPrefix(dest.Path, strings.TrimSuffix(base.Path, "/")+"/")
+}
+
+type retryKey struct{ provider *BearerProvider }
+
+func (p *BearerProvider) RefreshForRetry(ctx context.Context, info wire.RefreshInfo) (context.Context, bool, error) {
+	if p.external == nil {
+		retry, err := p.RefreshChallenge(ctx, info)
+		return ctx, retry, err
+	}
+	if !strings.HasPrefix(info.Refused, "Bearer ") {
+		return ctx, false, nil
+	}
+	token, err := p.external(ctx, info)
+	if err != nil || token == "" || "Bearer "+token == info.Refused {
+		return ctx, false, err
+	}
+	// Keep the token out of printable context values and off the shared provider.
+	return context.WithValue(ctx, retryKey{p}, func() string { return token }), true, nil
+}
+
+func (p *BearerProvider) UsesCredentialHelper() bool { return p.external != nil }

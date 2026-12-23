@@ -74,7 +74,49 @@ func main() {
 		os.Exit(1)
 	}
 	cfg := req.Config
+	if req.Action != "get" && cfg["mode"] == "get-only" {
+		answerError("unsupported_action", "get only")
+		os.Exit(1)
+	}
 	n := record(cfg["dir"], raw)
+	if _, err := os.Stat(filepath.Join(cfg["dir"], "pause-"+req.Action)); cfg["dir"] != "" && err == nil {
+		time.Sleep(time.Minute)
+	}
+	if cfg["mode"] == "stateful" {
+		file := filepath.Join(cfg["dir"], "session")
+		if req.Action == "login" {
+			value := cfg["token"]
+			if _, err := os.Stat(file); err == nil {
+				value = "canary-overwritten"
+			}
+			if os.WriteFile(file, []byte(value), 0600) != nil {
+				os.Exit(1)
+			}
+		} else if req.Action == "logout" {
+			if os.Remove(file) != nil {
+				os.Exit(1)
+			}
+		} else {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				answerError("interaction_required", "sign in")
+				os.Exit(1)
+			}
+			cfg["token"] = string(data)
+		}
+		cfg["mode"] = "session"
+	}
+	if cfg["short_refresh"] == "1" {
+		cfg["token"] = "canary-tok-1"
+		if req.Refresh {
+			cfg["token"] = "canary-tok-2"
+			cfg["expires_in"] = "5"
+		}
+	}
+	if req.Action != "get" && cfg["mode"] == "session" {
+		fmt.Fprintln(os.Stdout, `{"apiVersion":"beads.credential/v1","kind":"Status"}`)
+		return
+	}
 	if s := cfg["stderr"]; s != "" {
 		fmt.Fprint(os.Stderr, strings.ReplaceAll(s, `\x1b`, "\x1b"))
 	}

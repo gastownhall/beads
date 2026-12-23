@@ -225,10 +225,20 @@ type Error struct {
 	Helper, Origin, Action string
 	// Code is the helper's CredentialError code, or "" for a protocol or
 	// run failure.
-	Code        string
-	Description string
-	Stderr      string
-	Err         error
+	Code               string
+	Description        string
+	Stderr             string
+	suppressDiagnostic bool
+	Err                error
+}
+
+// Diagnostic returns bounded helper text for the terminal. Suppress it
+// when a failed helper also wrote an unexpected or malformed payload.
+func (e *Error) Diagnostic() string {
+	if e.suppressDiagnostic {
+		return ""
+	}
+	return Sanitize(e.Stderr)
 }
 
 func (e *Error) Error() string {
@@ -302,14 +312,21 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 			return response{}, err
 		}
 		res := runHelper(ctx, exe, action, scrubEnv(os.Environ(), body))
+		runFailure := func() error {
+			return &Error{
+				Helper: cfg.Name(), Origin: t.Origin, Action: action,
+				Stderr: res.stderr, Err: res.exit,
+				suppressDiagnostic: len(res.stdout) > 0 || errors.Is(res.exit, errStdoutTooLarge),
+			}
+		}
 		if errors.Is(res.exit, errStdoutTooLarge) {
-			return response{}, fail("", "", res.stderr, res.exit)
+			return response{}, runFailure()
 		}
 		resp, perr := parseResponse(res.stdout, version, now())
 		if res.exit != nil {
 			// A failure: only a well-formed CredentialError on stdout is read.
 			if perr != nil || resp.kind != kindError {
-				return response{}, fail("", "", res.stderr, res.exit)
+				return response{}, runFailure()
 			}
 		} else {
 			if perr != nil {
@@ -330,7 +347,7 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		// Any other well-formed answer shows the helper speaks version.
 		setNegotiated(exe, version)
 		if resp.kind == kindError {
-			return response{}, fail(resp.code, resp.description, "", nil)
+			return response{}, fail(resp.code, resp.description, res.stderr, nil)
 		}
 		want := kindCredential
 		if action != ActionGet {

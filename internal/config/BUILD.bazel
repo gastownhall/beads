@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_profile.go",
         "config.go",
+        "named_remotes.go",
         "permissions.go",
         "permissions_open_linux.go",
         "permissions_open_nonlinux.go",
@@ -23,6 +24,7 @@ go_library(
         "//internal/ceiling",
         "//internal/debug",
         "//internal/gitenv",
+        "//internal/lockfile",
         "//internal/remedy",
         "@com_github_spf13_viper//:viper",
         "@in_gopkg_yaml_v3//:yaml_v3",

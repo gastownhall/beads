@@ -793,6 +793,9 @@ commands:
         args: [diff, main, main, '--json']
         exit: 1
         words: 'operation "Diff" not supported by the http backend'
+  - command: bd disconnect
+    class: local-only
+    reason: clears a personal directory selection or the workspace HTTP activation
   - command: bd doctor
     class: local-only
     reason: 'checks the local installation (annotated bd:skip_store); it makes no request to the server'
@@ -1880,6 +1883,33 @@ commands:
         class: works
         args: [remember, FD remembered, '--key', fdremember, '--json']
         verify: [[recall, fdremember, '--json']]
+  - command: bd remote add
+    class: local-only
+    reason: 'registers a URL in personal config without dialing it'
+  - command: bd remote default
+    class: local-only
+    reason: 'reads or changes the personal fallback outside workspaces'
+  - command: bd remote list
+    class: local-only
+    reason: 'lists personal registrations without opening a store'
+  - command: bd remote login
+    class: local-only
+    reason: 'probes the selected service handshake and saves local credential settings without accessing issues'
+  - command: bd remote logout
+    class: local-only
+    reason: 'forgets local credentials without contacting the service'
+  - command: bd remote providers
+    class: local-only
+    reason: 'lists linked client authentication providers'
+  - command: bd remote remove
+    class: local-only
+    reason: 'removes a personal registration'
+  - command: bd remote show
+    class: local-only
+    reason: 'inspects one personal registration'
+  - command: bd remote whoami
+    class: local-only
+    reason: 'reports local login settings without contacting the service'
   - command: bd rename
     cases:
       - id: rename

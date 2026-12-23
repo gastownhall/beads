@@ -269,3 +269,56 @@ func (clientCredentialsMethod) Login(ctx context.Context, req SectionRequest) (S
 	store.save(key, tok)
 	return SessionResult{Expires: tok.issued.Add(tok.lifetime)}, nil
 }
+
+// NamedSection selects exactly one already matched personal section. It
+// deliberately has no environment, command or other file fallback rungs.
+type NamedSection struct {
+	req  SectionRequest
+	plan sectionPlan
+}
+
+func NewNamedSection(sec *configfile.CredentialsSection) (NamedSection, error) {
+	n := NamedSection{req: SectionRequest{Section: sec, Where: "selected remote section"}, plan: planSection(sec, "selected remote section")}
+	if n.plan.err != nil {
+		return n, n.plan.err
+	}
+	switch n.plan.method {
+	case "client_credentials":
+		_, err := parseClientCredentials(sec, n.req.Where)
+		return n, err
+	case "":
+		if len(sec.Keys) == 1 && n.plan.password != "" {
+			return n, nil
+		}
+	}
+	return n, errors.New("invalid remote credential method")
+}
+
+func (n NamedSection) Session(ctx context.Context, login bool) error {
+	if n.plan.impl == nil {
+		return nil
+	}
+	if login {
+		_, err := n.plan.impl.(SectionLogin).Login(ctx, n.req)
+		return err
+	}
+	_, err := n.plan.impl.(SectionLogout).Logout(n.req)
+	return err
+}
+
+func (n NamedSection) Resolve(ctx context.Context, refused string) (string, error) {
+	if n.plan.impl == nil {
+		return n.plan.password, nil
+	}
+	if refused != "" {
+		n.plan.impl.(SectionInvalidator).InvalidateIf(n.req, refused)
+	}
+	c, ok, err := n.plan.impl.Resolve(ctx, n.req)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("no credential for selected remote")
+	}
+	return c.Value, nil
+}

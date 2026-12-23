@@ -120,7 +120,7 @@ func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	}
 
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
+		ctx, retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			return fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)
 		}
@@ -176,6 +176,8 @@ func (c *Client) bdpRoundTrip(ctx context.Context, cr Request, u *url.URL, body 
 // (core.lumen#ServiceDescriptor, `GET /` on the service base) this client
 // reads.
 type ServiceDescriptor struct {
+	// Scope is the logical identity when the base URL fronts a single scope.
+	Scope string `json:"scope,omitempty"`
 	// Version is the BDP protocol version the service speaks, a full SemVer
 	// that may carry a pre-release or build suffix (gastownhall/bdp#721).
 	Version string `json:"version"`
@@ -231,7 +233,7 @@ func (c *Client) discover(ctx context.Context) (*ServiceDescriptor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
-	res, err := c.roundTrip(ctx, dr, u, nil)
+	res, err := c.discoveryRead(ctx, dr, u)
 	// A canonical (version-less) discovery url may answer 307 to the current
 	// version's pinned url (gastownhall/bdp#721). Only 307: the canonical url
 	// is a moving pointer to whichever version is current, so a 308
@@ -245,7 +247,7 @@ func (c *Client) discover(ctx context.Context) (*ServiceDescriptor, error) {
 			return nil, redirectRefused(op, c.base.Redacted(), &http.Response{StatusCode: res.status, Header: res.header})
 		}
 		u = next
-		res, err = c.roundTrip(ctx, dr, u, nil)
+		res, err = c.discoveryRead(ctx, dr, u)
 	}
 	if err != nil {
 		return nil, err
@@ -372,7 +374,7 @@ func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessa
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
-	res, err := c.roundTrip(ctx, cr, u, nil)
+	res, err := c.discoveryRead(ctx, cr, u)
 	if err != nil {
 		return nil, c.relabel(err)
 	}
@@ -388,4 +390,23 @@ func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessa
 		return nil, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
 	}
 	return caps.Body.Core, nil
+}
+
+// Discovery normally allows same-origin redirects. A helper is bound to
+// exactly one endpoint and must see its own refused token on a 401.
+func (c *Client) discoveryRead(ctx context.Context, r Request, u *url.URL) (*response, error) {
+	helper, ok := c.creds.(interface{ UsesCredentialHelper() bool })
+	if !ok || !helper.UsesCredentialHelper() {
+		return c.roundTrip(ctx, r, u, nil)
+	}
+	r.passRedirect = false
+	res, err := c.roundTrip(ctx, r, u, nil)
+	if err != nil || res.status != http.StatusUnauthorized {
+		return res, err
+	}
+	ctx, retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
+	if err != nil || !retry {
+		return res, err
+	}
+	return c.roundTrip(ctx, r, u, nil)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -15,6 +16,7 @@ import (
 // does not has no Context.
 type HandshakeResult struct {
 	Context      *apigen.ContextResponse
+	BDPScope     string
 	BDPVersion   string
 	BDPRevision  string
 	V0NotOffered bool
@@ -27,6 +29,16 @@ type HandshakeResult struct {
 // answers that it has no sys/packages/asbuilt/getContext, still handshakes: the result has no
 // Context and says V0NotOffered.
 func BDPHandshake(ctx context.Context, target Target, opts DialOptions) (HandshakeResult, error) {
+	return bdpHandshake(ctx, target, opts, false)
+}
+
+// BDPLoginHandshake checks a candidate before publishing it. A public
+// descriptor and an absent v0 adapter cannot override a failed read.
+func BDPLoginHandshake(ctx context.Context, target Target, opts DialOptions) (HandshakeResult, error) {
+	return bdpHandshake(ctx, target, opts, true)
+}
+
+func bdpHandshake(ctx context.Context, target Target, opts DialOptions, login bool) (HandshakeResult, error) {
 	var r HandshakeResult
 	conn, err := Dial(target, opts)
 	if err != nil {
@@ -36,16 +48,30 @@ func BDPHandshake(ctx context.Context, target Target, opts DialOptions) (Handsha
 	if err != nil {
 		return r, fmt.Errorf("BDP discovery: %w", err)
 	}
+	r.BDPScope = sd.Scope
 	r.BDPVersion, r.BDPRevision = sd.Version, sd.Revision
 	if err := CheckBDPVersion(sd.Version); err != nil {
 		return r, err
 	}
-	if callOK, capErr := conn.CallAdvertised(ctx); capErr == nil && !callOK {
+	callOK, capErr := conn.CallAdvertised(ctx)
+	if login && capErr != nil {
+		var problem *wire.ProblemError
+		if errors.Is(capErr, wire.ErrUnauthenticated) || (errors.As(capErr, &problem) &&
+			(problem.Status == http.StatusUnauthorized || problem.Status == http.StatusForbidden)) {
+			return r, wire.ErrUnauthenticated
+		}
+	}
+	if capErr == nil && !callOK {
 		r.V0NotOffered = true
 		return r, nil
 	}
 	snapshot, err := conn.ServerContext(ctx)
 	if errors.Is(err, wire.ErrV0NotOffered) {
+		// A legacy service may confirm the credential through getContext
+		// even if it lacks readable capabilities. Here neither succeeded.
+		if login && capErr != nil {
+			return r, capErr
+		}
 		r.V0NotOffered = true
 		return r, nil
 	}

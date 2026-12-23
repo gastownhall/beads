@@ -185,3 +185,12 @@ func TestChallengeFromPrefersBearer(t *testing.T) {
 		t.Errorf("challengeFrom(none) = %+v, want nil", c)
 	}
 }
+
+func TestChallengeFromDropsOnlyUnusableParams(t *testing.T) {
+	for _, bad := range []string{`realm=a, Realm=b, realm=c`, `realm="` + strings.Repeat("x", 1100) + `"`, "realm=\"a\tb\""} {
+		c := challengeFrom(http.Header{"Www-Authenticate": {"Bearer " + bad + ", error=invalid_token"}})
+		if c == nil || c.Realm != "" || c.Error != "invalid_token" {
+			t.Errorf("unexpected challenge %+v", c)
+		}
+	}
+}

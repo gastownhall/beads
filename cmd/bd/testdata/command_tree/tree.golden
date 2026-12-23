@@ -23,6 +23,7 @@ bd
   persistent-flag --no-color type=bool default="false" usage="Disable color output (also: NO_COLOR=1 or CLICOLOR=0)"
   persistent-flag --quiet -q type=bool default="false" usage="Suppress non-essential output (errors only)"
   persistent-flag --readonly type=bool default="false" usage="Read-only mode: block write operations (for worker sandboxes)"
+  persistent-flag --remote -R type=string default="" usage="Use a named service for this command"
   persistent-flag --sandbox type=bool default="false" usage="Sandbox mode: disables Dolt auto-push"
   persistent-flag --verbose -v type=bool default="false" usage="Enable verbose/debug output"
   flag --version -V type=bool default="false" usage="Print version information"
@@ -881,6 +882,7 @@ bd bdp call
     |
   flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
   flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
 
 bd bdp create
   use: "create --type <type> [--properties <json>] [--set-property K=V ...]"
@@ -1249,6 +1251,7 @@ bd call
     |
   flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
   flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
   flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd children
@@ -1846,16 +1849,20 @@ bd conflicts show
   flag --table type=string default="" usage="Restrict to one conflicted table (default: all)"
 
 bd connect
-  use: "connect [url]"
-  short: "Attach this workspace to a remote bd serve over HTTP"
+  use: "connect [NAME|URL]"
+  short: "Connect this directory to a named remote or a service URL"
   group: "setup"
   hidden: false
   runnable: true
   annotations: {bd:skip_store="1"}
   long:
-    | Attach this workspace to a remote bd serve over HTTP.
+    | Connect this directory to a named remote or a service URL.
     |
-    | bd connect verifies the server first (a handshake: api_version, wire
+    | A name selects an existing registration and its login for this directory.
+    | No workspace is created. Use bd disconnect before switching between a
+    | named connection and a URL. With no argument, inspect the connection.
+    |
+    | For a URL, bd connect verifies the server first (a handshake: api_version, wire
     | revision, and — when --expect-project-id is given — workspace identity) and
     | writes nothing until that succeeds. On success it writes the per-user
     | activation sidecar (.beads/http_target.json, never git-tracked) and sets this
@@ -1878,7 +1885,7 @@ bd connect
     | DIFFERENT url starts that grant over; it is never carried forward to a
     | server it was not given for.
     |
-    | With no url, bd connect changes nothing and reports what this workspace is
+    | With no argument and no named connection, bd connect changes nothing and reports what this workspace is
     | connected to: the url, the protocol, and for bdp the BDP version and spec
     | revision the service's discovery document names (or why it could not be
     | fetched, or why bd cannot speak that version). A
@@ -1900,6 +1907,8 @@ bd connect
     | --protocol bdp and --protocol v0.
     |
     | Examples:
+    |   bd connect work                                          # use a registered service here
+    |   bd disconnect                                            # undo the directory connection
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
     |   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
@@ -1911,7 +1920,7 @@ bd connect
   flag --allow-plaintext type=bool default="false" usage="allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server"
   flag --bdp type=bool default="false" usage="same as --protocol bdp"
   flag --ca-file type=string default="" usage="trust ONLY this PEM file for this server (resolved and recorded as an absolute path)"
-  flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
+  flag --clear type=bool default="false" usage="disconnect this directory (same as bd disconnect)"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
   flag --protocol type=string default="" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected"
@@ -2423,6 +2432,14 @@ bd diff
     |   bd diff main feature-branch   # Compare main to feature branch
     |   bd diff HEAD~5 HEAD           # Show changes in last 5 commits
     |   bd diff abc123 def456         # Compare two specific commits
+
+bd disconnect
+  use: "disconnect"
+  short: "Disconnect this directory from a named remote or service URL"
+  group: "setup"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
 
 bd doctor
   use: "doctor [path]"
@@ -7141,6 +7158,92 @@ bd remember
     |   bd remember dolt-phantoms        # bare existing key: reads it (= bd recall)
   flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
   flag --key type=string default="" usage="Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
+
+bd remote
+  use: "remote"
+  short: "Manage personal HTTP and BDP services"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+
+bd remote add
+  use: "add NAME URL"
+  short: "Register a personal service without contacting it"
+  hidden: false
+  runnable: true
+  flag --protocol type=string default="" usage="Force v0 or bdp instead of detecting on first use"
+
+bd remote default
+  use: "default [NAME]"
+  short: "Inspect, select or clear the user fallback"
+  hidden: false
+  runnable: true
+  flag --clear type=bool default="false" usage="Clear the selected default"
+
+bd remote list
+  use: "list"
+  short: "List personal services"
+  hidden: false
+  runnable: true
+
+bd remote login
+  use: "login [NAME...]"
+  short: "Verify and save a login for a remote service"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --browser type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Reserved, configure browser login in the helper"
+  flag --device type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Reserved, configure device login in the helper"
+  flag --provider type=string default="bearer" usage="Authentication provider (see bd remote providers)"
+  flag --token-env type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Read a BD_TOKEN_ variable on every request"
+  flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env"]} usage="Read a token from stdin and save in the OS keyring"
+
+bd remote logout
+  use: "logout [NAME...]"
+  short: "Forget saved logins without removing remote registrations"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --revoke type=bool default="false" usage="Request issuer revocation as well as local logout (unsupported by bearer)"
+
+bd remote providers
+  use: "providers [NAME]"
+  short: "List available authentication providers"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+
+bd remote remove
+  use: "remove NAME"
+  short: "Forget a personal service"
+  hidden: false
+  runnable: true
+  flag --force type=bool default="false" usage="Clear all user and directory defaults naming this remote"
+
+bd remote show
+  use: "show NAME"
+  short: "Inspect a personal service"
+  hidden: false
+  runnable: true
+
+bd remote status
+  use: "status [NAME]"
+  short: "Inspect a login or verify protected access"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --check type=bool default="false" usage="Verify protected access without prompting"
+
+bd remote whoami
+  use: "whoami [NAME...]"
+  short: "Inspect saved logins (opaque bearer identity is unknown)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
 
 bd rename
   use: "rename <old-id> <new-id>"

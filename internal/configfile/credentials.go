@@ -94,6 +94,8 @@ func LookupCredentialsSection(host string, port int) (map[string]string, error) 
 // reports it. The extra fields exist so a method can refuse what it must; a
 // section without `method` never sets DuplicateKeys or CaseVariantKeys.
 type CredentialsSection struct {
+	// NamedMount partitions only explicitly selected remote caches.
+	NamedMount string
 	// Path is the file read, and Name the section spelling that matched,
 	// without brackets (e.g. "[::1]:443" or "::1:443").
 	Path, Name string
@@ -204,6 +206,10 @@ func readCredentialsBlocks(path string, sectionKeys ...string) (blocks []credent
 	// Warn if file has overly permissive permissions (unix only)
 	warnIfInsecurePermissions(path)
 
+	return scanCredentialBlocks(f, sectionKeys...)
+}
+
+func scanCredentialBlocks(f *os.File, sectionKeys ...string) (blocks []credentialsBlock, ok bool, scanErr error) {
 	wanted := make(map[string]bool, len(sectionKeys))
 	for _, key := range sectionKeys {
 		wanted[key] = true
@@ -234,7 +240,7 @@ func readCredentialsBlocks(path string, sectionKeys ...string) (blocks []credent
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section := line[1 : len(line)-1]
 			cur = nil
-			if wanted[section] {
+			if wanted[section] || len(sectionKeys) == 0 {
 				blocks = append(blocks, credentialsBlock{name: section, keys: map[string]string{}, afterBOM: bom})
 				cur = &blocks[len(blocks)-1]
 			}
@@ -396,4 +402,24 @@ func CredentialsFileKeyValues(key string) []string {
 		}
 	}
 	return out
+}
+
+// RemoteSections uses the same INI grammar on a caller-validated descriptor.
+// The caller chooses the eligible sections and rejects duplicate assignments.
+func RemoteSections(f *os.File) ([]*CredentialsSection, error) {
+	blocks, _, err := scanCredentialBlocks(f)
+	if err != nil {
+		return nil, err
+	}
+	var out []*CredentialsSection
+	for _, b := range blocks {
+		sec := &CredentialsSection{Path: f.Name(), Name: b.name, Keys: b.keys, DuplicateKeys: b.dups}
+		for k := range b.keys {
+			if k != strings.ToLower(k) {
+				sec.CaseVariantKeys = append(sec.CaseVariantKeys, k)
+			}
+		}
+		out = append(out, sec)
+	}
+	return out, nil
 }

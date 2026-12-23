@@ -35,12 +35,16 @@ var (
 )
 
 var connectCmd = &cobra.Command{
-	Use:     "connect [url]",
+	Use:     "connect [NAME|URL]",
 	GroupID: "setup",
-	Short:   "Attach this workspace to a remote bd serve over HTTP",
-	Long: `Attach this workspace to a remote bd serve over HTTP.
+	Short:   "Connect this directory to a named remote or a service URL",
+	Long: `Connect this directory to a named remote or a service URL.
 
-bd connect verifies the server first (a handshake: api_version, wire
+A name selects an existing registration and its login for this directory.
+No workspace is created. Use bd disconnect before switching between a
+named connection and a URL. With no argument, inspect the connection.
+
+For a URL, bd connect verifies the server first (a handshake: api_version, wire
 revision, and — when --expect-project-id is given — workspace identity) and
 writes nothing until that succeeds. On success it writes the per-user
 activation sidecar (.beads/http_target.json, never git-tracked) and sets this
@@ -63,7 +67,7 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
-With no url, bd connect changes nothing and reports what this workspace is
+With no argument and no named connection, bd connect changes nothing and reports what this workspace is
 connected to: the url, the protocol, and for bdp the BDP version and spec
 revision the service's discovery document names (or why it could not be
 fetched, or why bd cannot speak that version). A
@@ -85,6 +89,8 @@ protocol on the same url keeps the project pin. --bdp and --v0 are short for
 --protocol bdp and --protocol v0.
 
 Examples:
+  bd connect work                                          # use a registered service here
+  bd disconnect                                            # undo the directory connection
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
@@ -140,10 +146,18 @@ Examples:
 			return handleWorkspaceGuardError(fmt.Errorf("%s: %w", beadsDir, err))
 		}
 
-		if connectClear {
-			if len(args) != 0 {
-				return HandleError("connect --clear takes no url argument")
-			}
+		clear := cmd.Name() == "disconnect" || connectClear
+		if clear && len(args) != 0 {
+			return HandleError("connect --clear takes no url argument or name")
+		}
+		handled, err := namedConnection(cmd, args, beadsDir, clear)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		if handled {
+			return nil
+		}
+		if clear {
 			// Read the sidecar's PreviousBackend BEFORE removing it: it is
 			// the backend metadata.json selected right before this
 			// workspace connected (bee-ghosttrack CHANGES_REQUESTED on
@@ -224,7 +238,7 @@ Examples:
 		// network hop between here and the server. Refuse by default; require
 		// an explicit opt-in rather than a warning nobody reads at connect
 		// time, since connect time is the one moment a human is looking.
-		if parsed.Scheme == "http" && !configfile.IsLocalHostString(parsed.Hostname()) && !connectAllowPlaintext {
+		if requiresPlaintextConsent(parsed) && !connectAllowPlaintext {
 			return HandleError(
 				"refusing to connect to %s over plain http: %s is not loopback, and any bearer credential this workspace sends would cross the network unencrypted; use https://, or pass --allow-plaintext to connect anyway",
 				redactedURL, parsed.Hostname())
@@ -275,88 +289,12 @@ Examples:
 			}
 		}
 
-		var caFile string
-		dialOpts := httpclient.DialOptions{
-			UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
-			// The L1 refusal above already gated this exact combination
-			// (plain http, non-loopback) on --allow-plaintext; carrying the
-			// flag through here keeps this command's own Handshake probe
-			// (which dials with the same ambient bearer ladder a credential
-			// might come from) from re-refusing what the flag already
-			// permitted. See DialOptions.AllowInsecureCredential.
-			AllowInsecureCredential: connectAllowPlaintext,
+		checked := remoteProbe{target: httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: connectCAFile, AllowInsecureCredential: connectAllowPlaintext}}
+		if err := checked.verify(protocolChoice, protocolGiven, pinnedBy); err != nil {
+			return HandleError("%v", err)
 		}
-		if connectCAFile != "" {
-			abs, err := filepath.Abs(connectCAFile)
-			if err != nil {
-				return HandleError("resolving --ca-file %q: %v", connectCAFile, err)
-			}
-			caFile = abs
-			// Verify against EXACTLY this file, bypassing BEADS_HTTP_CA_FILE
-			// entirely: a connect run with the env var set to a different CA
-			// must not verify against the env's CA while writing the flag's
-			// unverified one to the sidecar (see DialOptionsForFile's doc).
-			dialOpts, err = httpclient.DialOptionsForFile(caFile, dialOpts)
-			if err != nil {
-				return HandleError("--ca-file %q: %v", connectCAFile, err)
-			}
-		}
-
-		// Without --protocol, --bdp or --v0 the protocol is detected: v0
-		// first, then bdp when the url answers BDP discovery instead.
-		protocol := wire.ProtocolV0
-		if protocolGiven {
-			if protocol, err = wire.ParseProtocol(protocolChoice); err != nil {
-				return HandleError("--protocol: %v", err)
-			}
-		}
-		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile, AllowInsecureCredential: connectAllowPlaintext}
-		if protocol == wire.ProtocolBDP {
-			target.Protocol = string(protocol)
-		}
-
-		// The root context: Ctrl-C cancels the handshake and kills a
-		// credential helper it is running.
-		ctx := getRootContext()
-		var (
-			hs     httpclient.HandshakeResult
-			report = connectProtocolReport{protocol: protocol}
-		)
-		// Over bdp the handshake IS discovery: a BDP service whose discovery
-		// answers is connected to, whether or not it offers bd's v0
-		// operations (httpclient.BDPHandshake).
-		connectBDP := func() error {
-			target.Protocol = string(wire.ProtocolBDP)
-			hs, err = httpclient.BDPHandshake(ctx, target, dialOpts)
-			if err != nil {
-				return HandleError("connecting to %s: %v", redactedURL, err)
-			}
-			report.bdpVersion, report.bdpRevision, report.v0NotOffered = hs.BDPVersion, hs.BDPRevision, hs.V0NotOffered
-			if hs.Context == nil {
-				if target.ExpectProjectID != "" {
-					return HandleError("%s", connectUnconfirmedPinMessage(redactedURL, target.ExpectProjectID, pinnedBy))
-				}
-				target.V0NotOffered = true
-			}
-			return nil
-		}
-		if protocol == wire.ProtocolBDP {
-			if err := connectBDP(); err != nil {
-				return err
-			}
-		} else {
-			hs.Context, err = httpclient.Handshake(ctx, target, dialOpts)
-			if err != nil && !protocolGiven && connectAnswersBDP(ctx, target, dialOpts, err) {
-				// Not a bd serve, but a BDP service: connect over bdp.
-				report = connectProtocolReport{protocol: wire.ProtocolBDP, detected: true}
-				if err := connectBDP(); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return HandleError("connecting to %s: %v%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
-			}
-		}
-		snapshot := hs.Context
+		target, report, snapshot := checked.target, checked.report, checked.handshake.Context
+		caFile := target.CAFile
 		// The check at the top of RunE ran before the dial, and the workspace
 		// can change while the handshake is in flight. Check
 		// again before anything below writes the workspace: the .gitignore
@@ -364,24 +302,6 @@ Examples:
 		if _, err := admitForeignWorkspace(beadsDir); err != nil {
 			return handleWorkspaceGuardError(fmt.Errorf("%s: %w", beadsDir, err))
 		}
-		switch {
-		case snapshot == nil:
-			// No v0 operations, so no project to pin (bdpHandshake).
-		case target.ExpectProjectID == "":
-			// Nothing was pinned (a genuine first connect, or --force
-			// dropped the prior pin above): record what the server said so
-			// this workspace is tied to THIS project from here on.
-			target.ExpectProjectID = snapshot.ProjectId
-		case target.ExpectProjectID != snapshot.ProjectId:
-			// effectiveExpectedProjectID is either an explicit
-			// --expect-project-id or the prior sidecar's pin carried
-			// forward above; either way the server disagrees, and --force
-			// was not given (the only way to reach this line with a
-			// mismatched prior pin AND --force would have cleared
-			// effectiveExpectedProjectID's carry-forward, not left it set).
-			return HandleError("server at %s owns project %q, not the pinned %q", redactedURL, snapshot.ProjectId, target.ExpectProjectID)
-		}
-
 		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
 			return HandleError("creating %s: %v", beadsDir, err)
 		}
@@ -448,8 +368,14 @@ func init() {
 	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected")
 	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
 	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
-	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
+	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "disconnect this directory (same as bd disconnect)")
 	rootCmd.AddCommand(connectCmd)
+	rootCmd.AddCommand(&cobra.Command{
+		Use: "disconnect", GroupID: "setup", Short: "Disconnect this directory from a named remote or service URL",
+		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
+		Annotations: map[string]string{skipStoreAnnotation: "1"},
+		RunE:        connectCmd.RunE,
+	})
 }
 
 // connectProtocolChoice is the protocol --protocol, --bdp and --v0 name
@@ -669,4 +595,123 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 		fmt.Printf("  ca_file:        %s\n", target.CAFile)
 	}
 	return nil
+}
+
+// remoteProbe applies the same discovery and project checks to a workspace
+// attachment and a personal name. It never writes either destination.
+type remoteProbe struct {
+	login     bool
+	target    httpclient.Target
+	report    connectProtocolReport
+	handshake httpclient.HandshakeResult
+}
+
+func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pinnedBy string) error {
+	var err error
+	parsed := result.target.BaseURL
+	redactedURL := parsed.Redacted()
+	caFile := result.target.CAFile
+	dialOpts := httpclient.DialOptions{
+		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
+		// The L1 refusal above already gated this exact combination
+		// (plain http, non-loopback) on --allow-plaintext; carrying the
+		// flag through here keeps this command's own Handshake probe
+		// (which dials with the same ambient bearer ladder a credential
+		// might come from) from re-refusing what the flag already
+		// permitted. See DialOptions.AllowInsecureCredential.
+		AllowInsecureCredential: result.target.AllowInsecureCredential,
+	}
+	if caFile != "" {
+		abs, err := filepath.Abs(caFile)
+		if err != nil {
+			return fmt.Errorf("resolving --ca-file %q: %v", caFile, err)
+		}
+		caFile = abs
+		// Verify against EXACTLY this file, bypassing BEADS_HTTP_CA_FILE
+		// entirely: a connect run with the env var set to a different CA
+		// must not verify against the env's CA while writing the flag's
+		// unverified one to the sidecar (see DialOptionsForFile's doc).
+		dialOpts, err = httpclient.DialOptionsForFile(caFile, dialOpts)
+		if err != nil {
+			return fmt.Errorf("--ca-file %q: %v", caFile, err)
+		}
+	}
+
+	// Without --protocol, --bdp or --v0 the protocol is detected: v0
+	// first, then bdp when the url answers BDP discovery instead.
+	protocol := wire.ProtocolV0
+	if protocolGiven {
+		if protocol, err = wire.ParseProtocol(protocolChoice); err != nil {
+			return fmt.Errorf("--protocol: %v", err)
+		}
+	}
+	target := result.target
+	target.CAFile = caFile
+	if protocol == wire.ProtocolBDP {
+		target.Protocol = string(protocol)
+	}
+
+	ctx := getRootContext()
+	var (
+		hs     httpclient.HandshakeResult
+		report = connectProtocolReport{protocol: protocol}
+	)
+	// Over bdp the handshake IS discovery: a BDP service whose discovery
+	// answers is connected to, whether or not it offers bd's v0
+	// operations (httpclient.BDPHandshake).
+	connectBDP := func() error {
+		target.Protocol = string(wire.ProtocolBDP)
+		handshake := httpclient.BDPHandshake
+		if result.login {
+			handshake = httpclient.BDPLoginHandshake
+		}
+		hs, err = handshake(ctx, target, dialOpts)
+		if err != nil {
+			return fmt.Errorf("connecting to %s: %w", redactedURL, err)
+		}
+		report.bdpVersion, report.bdpRevision, report.v0NotOffered = hs.BDPVersion, hs.BDPRevision, hs.V0NotOffered
+		if hs.Context == nil {
+			if target.ExpectProjectID != "" {
+				return fmt.Errorf("%s", connectUnconfirmedPinMessage(redactedURL, target.ExpectProjectID, pinnedBy))
+			}
+			target.V0NotOffered = true
+		}
+		return nil
+	}
+	if protocol == wire.ProtocolBDP {
+		if err := connectBDP(); err != nil {
+			return err
+		}
+	} else {
+		hs.Context, err = httpclient.Handshake(ctx, target, dialOpts)
+		if err != nil && !protocolGiven && connectAnswersBDP(ctx, target, dialOpts, err) {
+			// Not a bd serve, but a BDP service: connect over bdp.
+			report = connectProtocolReport{protocol: wire.ProtocolBDP, detected: true}
+			if err := connectBDP(); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return fmt.Errorf("connecting to %s: %w%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
+		}
+	}
+	snapshot := hs.Context
+	switch {
+	case snapshot == nil:
+		// No v0 operations, so no project to pin (bdpHandshake).
+	case target.ExpectProjectID == "":
+		// Nothing was pinned (a genuine first connect, or --force
+		// dropped the prior pin above): record what the server said so
+		// this workspace is tied to THIS project from here on.
+		target.ExpectProjectID = snapshot.ProjectId
+	case target.ExpectProjectID != snapshot.ProjectId:
+		return fmt.Errorf("server at %s owns project %q, not the pinned %q", redactedURL, snapshot.ProjectId, target.ExpectProjectID)
+	}
+
+	result.target, result.report, result.handshake = target, report, hs
+	return nil
+}
+
+// The same plaintext policy applies to workspace and personal connections.
+func requiresPlaintextConsent(u *url.URL) bool {
+	return u.Scheme == "http" && !configfile.IsLocalHostString(u.Hostname())
 }

@@ -39,6 +39,10 @@ const (
 // and never a partial result: a challenge is advisory, and a 401 without a
 // usable one is still a 401.
 func ParseChallenges(values []string) []Challenge {
+	return parseChallenges(values, false)
+}
+
+func parseChallenges(values []string, advisory bool) []Challenge {
 	total := 0
 	for _, v := range values {
 		total += len(v)
@@ -48,7 +52,7 @@ func ParseChallenges(values []string) []Challenge {
 	}
 	var out []Challenge
 	for _, v := range values {
-		cs, ok := parseChallengeField(v)
+		cs, ok := parseChallengeField(v, advisory)
 		if !ok {
 			return nil
 		}
@@ -67,7 +71,7 @@ func ParseChallenges(values []string) []Challenge {
 // response's header: the first Bearer challenge, else the first challenge,
 // else nil.
 func challengeFrom(h http.Header) *Challenge {
-	cs := ParseChallenges(h.Values("WWW-Authenticate"))
+	cs := parseChallenges(h.Values("WWW-Authenticate"), true)
 	if len(cs) == 0 {
 		return nil
 	}
@@ -81,8 +85,9 @@ func challengeFrom(h http.Header) *Challenge {
 
 // challengeScanner walks one field value.
 type challengeScanner struct {
-	s string
-	i int
+	advisory bool
+	s        string
+	i        int
 }
 
 func (p *challengeScanner) eof() bool { return p.i >= len(p.s) }
@@ -114,8 +119,8 @@ func (p *challengeScanner) token() string {
 }
 
 // parseChallengeField parses one field value: #challenge.
-func parseChallengeField(v string) ([]Challenge, bool) {
-	p := &challengeScanner{s: v}
+func parseChallengeField(v string, advisory bool) ([]Challenge, bool) {
+	p := &challengeScanner{s: v, advisory: advisory}
 	var out []Challenge
 	p.skipListSeparators()
 	for !p.eof() {
@@ -216,6 +221,23 @@ func (p *challengeScanner) authParam(c *Challenge) bool {
 			return false
 		}
 	}
+	// For refresh hints discard only an unusable parameter. Keep a
+	// tombstone so later duplicates cannot restore a discarded value.
+	if p.advisory {
+		key := strings.ToLower(name)
+		if _, dup := c.Params[key]; dup {
+			c.Params[key] = ""
+			return true
+		}
+		if len(c.Params) >= maxChallengeParams {
+			return false
+		}
+		if len(value) > maxChallengeValueBytes || sanitizeChallengeValue(value) != value {
+			value = ""
+		}
+		c.Params[key] = value
+		return true
+	}
 	// The bound applies to the value as it is kept: cleaning can grow it (an
 	// invalid byte becomes a 3-byte U+FFFD).
 	value = sanitizeChallengeValue(value)
@@ -281,7 +303,7 @@ func (p *challengeScanner) quotedString() (string, bool) {
 		default:
 			return "", false
 		}
-		if b.Len() > maxChallengeValueBytes {
+		if !p.advisory && b.Len() > maxChallengeValueBytes {
 			return "", false
 		}
 	}

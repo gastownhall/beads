@@ -1,6 +1,10 @@
-Attach this workspace to a remote bd serve over HTTP.
+Connect this directory to a named remote or a service URL.
 
-bd connect verifies the server first (a handshake: api_version, wire
+A name selects an existing registration and its login for this directory.
+No workspace is created. Use bd disconnect before switching between a
+named connection and a URL. With no argument, inspect the connection.
+
+For a URL, bd connect verifies the server first (a handshake: api_version, wire
 revision, and — when --expect-project-id is given — workspace identity) and
 writes nothing until that succeeds. On success it writes the per-user
 activation sidecar (.beads/http_target.json, never git-tracked) and sets this
@@ -23,7 +27,7 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
-With no url, bd connect changes nothing and reports what this workspace is
+With no argument and no named connection, bd connect changes nothing and reports what this workspace is
 connected to: the url, the protocol, and for bdp the BDP version and spec
 revision the service's discovery document names (or why it could not be
 fetched, or why bd cannot speak that version). A
@@ -45,6 +49,8 @@ protocol on the same url keeps the project pin. --bdp and --v0 are short for
 --protocol bdp and --protocol v0.
 
 Examples:
+  bd connect work                                          # use a registered service here
+  bd disconnect                                            # undo the directory connection
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
@@ -55,13 +61,13 @@ Examples:
 
 
 Usage:
-  bd connect [url] [flags]
+  bd connect [NAME|URL] [flags]
 
 Flags:
       --allow-plaintext            allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server
       --bdp                        same as --protocol bdp
       --ca-file string             trust ONLY this PEM file for this server (resolved and recorded as an absolute path)
-      --clear                      remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json
+      --clear                      disconnect this directory (same as bd disconnect)
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
@@ -82,5 +88,6 @@ Global Flags:
       --no-color                  Disable color output (also: NO_COLOR=1 or CLICOLOR=0)
   -q, --quiet                     Suppress non-essential output (errors only)
       --readonly                  Read-only mode: block write operations (for worker sandboxes)
+  -R, --remote string             Use a named service for this command
       --sandbox                   Sandbox mode: disables Dolt auto-push
   -v, --verbose                   Enable verbose/debug output

@@ -397,7 +397,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	// file on a ~1s gate, so a client rolled mid-flight 401s once and succeeds
 	// on the retry; a second 401 is a credential this server does not accept.
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
+		ctx, retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			// Fail closed: a credential source that errored is not a license to
 			// send the stale one again, and it is certainly not a license to

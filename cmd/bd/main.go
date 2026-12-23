@@ -1439,6 +1439,9 @@ var rootCmd = &cobra.Command{
 		debug.SetVerbose(verboseFlag)
 		debug.SetQuiet(quietFlag)
 
+		if cmd.Root().PersistentFlags().Changed("remote") && hasLocalSelector(cmd) {
+			return HandleErrorRespectJSON("choose one of -R, -C, --db, --database, --global or --scope")
+		}
 		if err := applyChangeDirSelection(); err != nil {
 			return err
 		}
@@ -1448,6 +1451,12 @@ var rootCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
+		if err := selectPersonalRemote(cmd, args); err != nil {
+			return err
+		}
+		if path := commandRegistryPath(cmd); strings.HasPrefix(path, "remote ") || selectedRemoteContext != nil || qualifiedReads != nil {
+			return nil
+		}
 		loadSelectionEnvironment()
 
 		// Apply viper configuration if flags weren't explicitly set
@@ -2928,14 +2937,10 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
-			// A credential helper's process group dies with bd, first, so
-			// a slow batch flush cannot keep it running (spec Limits).
+			cancel()
 			credhelper.KillAll()
 			flushBatchCommitOnShutdown()
-			cancel()
-			// On second signal, force exit: kill a login helper still in
-			// its grace and restore the terminal it may have left with
-			// echo off, since os.Exit skips the deferred restore.
+			// On second signal, force exit
 			<-sigCh
 			credhelper.KillAll()
 			credhelper.RestoreTerminals()

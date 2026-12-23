@@ -156,7 +156,7 @@ func (c *Client) bdpWrite(ctx context.Context, op, method, path string, query ur
 		return nil, err
 	}
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
+		ctx, retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			return nil, fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", op, bdpServer, c.base.Redacted(), err)
 		}

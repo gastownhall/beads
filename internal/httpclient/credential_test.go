@@ -457,3 +457,89 @@ func v0Context(projectID string) apigen.ContextResponse {
 		Capabilities: []string{"issues.list", "ready.list"},
 	}
 }
+
+func TestPersonalBearerScope(t *testing.T) {
+	for _, raw := range []string{"https://café.example/M/", "https://XN--CAF-DMA.EXAMPLE:443/M/"} {
+		if scope, err := LoginScope(mustParseURL(t, raw)); err != nil || scope != "https://xn--caf-dma.example:443/M/" {
+			t.Fatalf("IDNA scope %q, %v", scope, err)
+		}
+	}
+	base := mustParseURL(t, "https://example.org/team")
+	for _, s := range []string{"https://example.org/team", "https://example.org/team/", "https://example.org/team/sys/capabilities"} {
+		if !withinBearerScope(base, mustParseURL(t, s)) {
+			t.Errorf("denied %s", s)
+		}
+	}
+	for _, s := range []string{"https://example.org/team2", "https://example.org/other", "https://example.org/team/%2e%2e/other", "https://example.org/team/%252e%252e/other", "http://example.org/team", "https://other.org/team", "https://example.org:9999/team"} {
+		if withinBearerScope(base, mustParseURL(t, s)) {
+			t.Errorf("allowed %s", s)
+		}
+	}
+}
+
+func TestPersonalBearerAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		base, dest string
+		ok         bool
+	}{
+		{"https://example.org/team/", "https://example.org/team", false},
+		{"https://example.org/team/", "https://EXAMPLE.ORG:443/team/", true},
+		{"https://example.org:443/team/", "https://example.org/team/a%20b?limit=1", true},
+		{"http://example.org/team", "http://example.org:80/team/item", true},
+		{"https://example.org/team", "https://example.org:444/team/item", false},
+		{"https://example.org/team", "https://example.org/team%2Fitem", false},
+		{"https://example.org/team", "https://example.org/team/a%2fb", false},
+		{"https://example.org/team", "https://example.org/team//item", false},
+		{"https://example.org/team", "https://example.org/team/%2e%2e/item", false},
+		{"https://example.org/team", "https://example.org/team/%252fitem", false},
+		{"https://example.org/team", "https://example.org/Team/item", false},
+	} {
+		p := NewBearerProvider(mustParseURL(t, tc.base))
+		p.warnTo = io.Discard
+		read := false
+		p.personal = func() (string, error) { read = true; return "fixture", nil }
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.dest, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = p.Authorize(t.Context(), req)
+		if (err == nil) != tc.ok || read != tc.ok || (req.Header.Get("Authorization") == "Bearer fixture") != tc.ok {
+			t.Errorf("%s to %s: read=%v error=%v", tc.base, tc.dest, read, err)
+		}
+	}
+}
+
+func TestPersonalBearerDiscoveryRedirect(t *testing.T) {
+	clearCredentialEnvironment(t)
+	for _, path := range []string{"/team/version/", "/team", "/other/", "/team%2Fchild/", "/team//child/"} {
+		allowed := path == "/team/version/"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer fixture" {
+				t.Error("missing scoped credential")
+			}
+			if r.URL.Path == "/team/" {
+				w.Header().Set("Location", path)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
+			if !allowed || r.URL.Path != path {
+				t.Errorf("unexpected redirect request to %q", r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"version":"0.2.3","revision":"fixture"}`)
+		}))
+		base := mustParseURL(t, srv.URL+"/team/")
+		p := NewBearerProvider(base)
+		p.personal = func() (string, error) { return "fixture", nil }
+		conn, err := DialWith(Target{BaseURL: base, Protocol: "bdp"}, p, DialOptions{})
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		_, err = conn.Discover(t.Context())
+		srv.Close()
+		if (err == nil) != allowed {
+			t.Errorf("redirect to %q: %v", path, err)
+		}
+	}
+}

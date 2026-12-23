@@ -73,14 +73,23 @@ type ChallengeRefresher interface {
 	RefreshChallenge(ctx context.Context, info RefreshInfo) (retry bool, err error)
 }
 
-// refreshAfter401 asks the provider whether a refused request is worth its
-// one retry: through RefreshChallenge when the provider implements it, else
-// Refresh exactly as before.
-func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refused string) (bool, error) {
-	if cr, ok := c.creds.(ChallengeRefresher); ok {
-		return cr.RefreshChallenge(ctx, RefreshInfo{Challenge: challenge, Refused: refused})
+// RetryRefresher binds the refreshed credential to this retry alone.
+// A short-lived credential may already be outside the normal cache window.
+type RetryRefresher interface {
+	RefreshForRetry(context.Context, RefreshInfo) (context.Context, bool, error)
+}
+
+func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refused string) (context.Context, bool, error) {
+	info := RefreshInfo{Challenge: challenge, Refused: refused}
+	if rr, ok := c.creds.(RetryRefresher); ok {
+		return rr.RefreshForRetry(ctx, info)
 	}
-	return c.creds.Refresh(ctx)
+	if cr, ok := c.creds.(ChallengeRefresher); ok {
+		retry, err := cr.RefreshChallenge(ctx, info)
+		return ctx, retry, err
+	}
+	retry, err := c.creds.Refresh(ctx)
+	return ctx, retry, err
 }
 
 // annotate401 attaches the client-side facts to a final 401: the rung the

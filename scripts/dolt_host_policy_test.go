@@ -50,7 +50,7 @@ var isLocalHostStringCallers = map[string]string{
 	"internal/configfile/configfile.go:HostImpliesServerMode":                  "GH#3545 mode inference: a host on another machine implies server mode",
 	"internal/httpclient/credential.go:NewBearerProvider":                      "HTTP plaintext-credential guard (not a Dolt host)",
 	"internal/httpclient/insecure_credential_guard.go:guardInsecureCredential": "HTTP plaintext-credential guard (not a Dolt host)",
-	"cmd/bd/connect.go:connectCmd":                                             "bd connect plaintext guard (not a Dolt host)",
+	"cmd/bd/connect.go:requiresPlaintextConsent":                               "Shared HTTP connection plaintext guard (not a Dolt host)",
 	"cmd/bd/init_policy.go:detectInitRemoteHostConflict":                       "same question as mode inference",
 	"cmd/bd/backup_auto.go:clientServerShareFilesystem":                        "whether client and server share a filesystem",
 	"cmd/bd/create.go:refuseUninitializableTarget":                             "dolt.mode-empty branch repeats mode inference",
