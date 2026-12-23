@@ -237,6 +237,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **bd now says when its embedded Dolt is behind.** bd links the Dolt engine
+  into its own binary, so embedded mode runs that engine whatever `dolt` CLI
+  is installed, and package managers keep the CLI current. Three checks
+  cover the gap. `bd version --json` reports `embedded_dolt_version`, and
+  `bd version` prints a note on stderr when the `dolt` CLI on `PATH` is a newer
+  Dolt release than the engine built in. `TestEmbeddedDoltEngineMatchesPinnedCLI`
+  fails when `go.mod`'s `dolthub/dolt/go` and the CLI pin in
+  `scripts/ci/install-dolt.sh` name different releases. A weekly workflow,
+  `dolt-pin-freshness.yml`, runs `scripts/ci/check-dolt-pin-freshness.sh`,
+  which fails once a stable Dolt release newer than the pin has been out for
+  14 days (`DOLT_PIN_GRACE_DAYS`).
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

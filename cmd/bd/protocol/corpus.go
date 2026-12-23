@@ -311,16 +311,18 @@ const tsPlaceholder = "<TS>"
 var provenanceDropKeys = map[string]bool{"commit": true}
 
 // provenanceValueKeys have a stable presence but a release/build-specific value
-// (the bd version number, git branch, and build tag from `bd version --json`).
+// (the bd version number, git branch, build tag and embedded Dolt release from
+// `bd version --json`).
 // The corpus pins the SHAPE of the version command — that these fields exist and
 // schema_version is present — not the release identity, which changes every time
 // beads bumps its version. Their values are replaced with a placeholder so the
 // corpus stays reproducible across versions; gc's actual version parsing/gating
 // is covered by the cross-version matrix and bd_version_pin_test, not here.
 var provenanceValueKeys = map[string]string{
-	"version": "<VERSION>",
-	"branch":  "<BRANCH>",
-	"build":   "<BUILD>",
+	"version":               "<VERSION>",
+	"branch":                "<BRANCH>",
+	"build":                 "<BUILD>",
+	"embedded_dolt_version": "<DOLT_VERSION>",
 }
 
 // migrationNumberKeys have a stable presence but a number that grows with the
@@ -498,7 +500,7 @@ func canonValue(v any, pr projector) any {
 			// NOTE ON SCOPE: the provenance transforms below match by bare key
 			// name at every nesting depth of every blob, not just the version
 			// capture. That is safe only because these keys (commit/version/
-			// branch/build) currently appear solely in the version blob
+			// branch/build/embedded_dolt_version) currently appear solely in the version blob
 			// (`grep -rl '"version"' testdata/corpus` lists version blobs only).
 			// If a future command ever emits a field named commit/version/branch/
 			// build, this would silently drop or placeholder it and the corpus
