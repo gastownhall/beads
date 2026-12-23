@@ -673,6 +673,7 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	c.observeRejection(resp, req)
 	if r.passRedirect && resp.StatusCode == http.StatusTemporaryRedirect {
 		return &response{status: resp.StatusCode, header: resp.Header}, nil
 	}

@@ -76,17 +76,19 @@ func credentialProviders(scope string) ([]providerSpec, error) {
 		if p.method == "helper" {
 			cfg, e := credhelper.ParseSection(id, sec.Keys, nil, nil)
 			if e != nil || strings.TrimSpace(cfg.Keys["account"]) == "" {
-				return nil, errTrust
+				return nil, remoteProblem("invalid", "provider %s: check helper, helper.account and helper keys", id)
 			}
 			p.Helper, p.Config = cfg.Helper, cfg.Keys
 		} else {
 			sec.NamedMount = endpoint
 			n, e := httpclient.NewNamedSection(sec)
 			if e != nil {
-				return nil, remoteProblem("invalid", "check the selected credentials section and method keys")
+				return nil, remoteProblem("invalid", "provider %s: check the credentials section and method keys", id)
 			}
 			p.section = &n
-			p.Config = sec.Keys
+			if p.method != "" {
+				p.Config = sec.Keys
+			}
 			if p.method == "" {
 				p.method = "password"
 			}
@@ -173,11 +175,15 @@ func remoteStatus(cmd *cobra.Command, args []string) error {
 	} else if result["provider"] == nil {
 		fmt.Printf("%s: no selected login\n", row.Name)
 	} else {
-		fmt.Printf("%s: %s (%s)", row.Name, result["provider"], result["method"])
-		if check {
-			fmt.Print(", access accepted")
+		fmt.Printf("Remote: %s\nProvider: %s\nMethod: %s\nSource: %s\n", row.Name, result["provider"], result["method"], result["source"])
+		if cache, ok := result["cache"].(*httpclient.CacheStatus); ok && cache != nil {
+			fmt.Println("Cache:", authCacheLine(cache))
 		}
-		fmt.Println()
+		if check {
+			fmt.Println("Protected access: accepted")
+		} else {
+			fmt.Println("Protected access: not checked")
+		}
 	}
 	return nil
 }
@@ -226,10 +232,31 @@ func inspectSelection(entry config.NamedRemote, check bool, result map[string]an
 			method = "helper"
 		}
 		result["method"] = method
+		if !jsonOutput {
+			result["source"] = "local helper catalog"
+			if p.source != "" {
+				result["source"] = "credentials file (named section)"
+				if p.ID == "credentials" {
+					result["source"] = "credentials file (host and port)"
+				}
+			}
+			if p.section != nil {
+				result["cache"] = p.section.CacheStatus()
+			} else if cfg, t, e := p.helper(scope); e == nil {
+				state := credhelper.Describe(cfg, p.Helper, t)
+				result["cache"] = &httpclient.CacheStatus{Mode: httpclient.CacheProcess, State: state.State}
+			}
+		}
 		external = &account
 	} else {
 		result["provider"] = "bearer"
 		result["method"] = "bearer"
+		if !jsonOutput {
+			result["source"] = "OS keyring"
+			if account.Env != "" {
+				result["source"] = "environment variable"
+			}
+		}
 		if check {
 			token, err = account.token(scope, entry.Account)
 			if err != nil {
@@ -240,7 +267,7 @@ func inspectSelection(entry config.NamedRemote, check bool, result map[string]an
 	if !check {
 		return nil
 	}
-	if err := verifyLogin(target, scope, token, &entry, external, true); err != nil {
+	if err := verifyLogin(target, scope, token, &entry, external, nil); err != nil {
 		if classifyRemote(err).Code == "rejected" {
 			result["accepted"] = false
 			return remoteProblem("rejected", "service rejected the selected login")

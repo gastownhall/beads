@@ -236,6 +236,7 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 		return nil, "", &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: err}
 	}
 
+	c.observeRejection(resp, req)
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		cancel()

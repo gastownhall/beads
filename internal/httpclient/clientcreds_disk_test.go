@@ -791,13 +791,21 @@ func TestNamedCredentialMountCacheAndLogout(t *testing.T) {
 	a, b := named("/team"), named("/team/")
 	get := func(n NamedSection) string {
 		t.Helper()
-		token, err := n.Resolve(t.Context(), "")
+		token, err := n.Resolve(t.Context())
 		if err != nil || token == "" {
 			t.Fatal("resolve failed")
 		}
 		return token
 	}
 	first, second := get(a), get(b)
+	// A refusal is local to one machine, even if the issuer hands two
+	// clients at the same mount an identical bearer.
+	key := a.machine.sectionKey()
+	other := key
+	other.clientID += "-other"
+	if other.matchesSelection(&key) || key.matchesSelection(nil) || !key.matchesSelection(&key) {
+		t.Fatal("wrong machine invalidation scope")
+	}
 	if first == second || f.as.mints.Load() != 3 || len(ccEntries(t, f)) != 3 {
 		t.Fatal("cache crossed a mount")
 	}

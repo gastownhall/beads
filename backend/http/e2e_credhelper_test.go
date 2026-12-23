@@ -317,6 +317,11 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 		check(false, "unavailable", "remote", "status", name, "--check", "--json")
 		check(true, "ini", "remote", "login", name, "--provider", "ini", "--json")
 		check(true, "password", "remote", "status", name, "--json")
+		check(true, "Source: credentials file (named section)", "remote", "status", name)
+		check(true, "provision", "remote", "providers", name, "--json")
+		password("reader\nusername = unused")
+		check(false, "invalid", "remote", "login", name, "--provider", "ini", "--json")
+		password("reader")
 		check(true, `"accepted": true`, "remote", "status", name, "--check", "--json")
 		read(name, true, "reader")
 		password("denied")
@@ -414,6 +419,17 @@ func TestE2E_CredentialHelperNamedAccounts(t *testing.T) {
 		read(alias, false, "")
 		read(proto+"writer", false, "")
 		read(proto+"reader", true, "reader")
+		start = helperCalls(t, reader)
+		configs["reader"]["token"] = "canary-changed"
+		writeHelperCatalog(t, ws, srv.URL, configs)
+		check(true, "signed out locally", "remote", "logout", proto+"reader")
+		if helperCalls(t, reader) != start {
+			t.Fatal("stale logout activated changed helper")
+		}
+		configs["reader"]["token"] = "canary-reader"
+		writeHelperCatalog(t, ws, srv.URL, configs)
+		read(proto+"reader", false, "")
+		check(true, "Logged in to "+proto+"reader via reader", "remote", "login", proto+"reader", "--provider", "reader")
 		check(true, "local binding only", "remote", "logout", proto+"reader")
 		read(proto+"reader", false, "")
 	}

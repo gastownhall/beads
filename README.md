@@ -258,9 +258,8 @@ Login prompts for a bearer token and saves it in the OS keyring. Use
 a caller-provided variable. A newly registered name starts anonymous, even
 if another name or a direct URL connection already has a login at the same
 address. Sign in to each name separately. Replacing one login leaves other
-names on their existing credentials. Login checks connectivity. A public handshake can succeed
-with an invalid token. `whoami` reports local settings and cannot verify the
-principal. Logout forgets the local credential without revoking it on the server.
+names on their existing credentials. `whoami` shows the remote, provider
+and any helper-reported subject. It cannot verify the principal. Logout forgets the local credential without revoking it on the server.
 Removing a remote leaves credentials intact. To forget the credential too,
 log out before removal. Use `bd remote remove NAME --force` to clear all
 defaults pointing to that name.
@@ -294,8 +293,10 @@ resource = https://audience.example.org/
 ```
 
 `endpoint` pins the service mount. `resource` is the independent OAuth
-parameter. A static bearer uses the `password` key without a method.
-Keep secret files private. Machine grants use the configured cache policy
+parameter. For a static bearer, use only `password` alongside `endpoint`.
+After rotating the password, sign in explicitly to verify it. If the
+provider changed or disappeared, logout clears the local selection and
+warns when it could not clean up a session or grant. Keep secret files private. Machine grants use the configured cache policy
 and separate entries per service mount. Logout clears shared bindings
 and matching grants while preserving the configured credentials.
 
@@ -305,8 +306,9 @@ bd remote status docs --json
 bd remote status docs --check --json
 ```
 
-Status inspects the selection offline unless you request a protected
-check. A successful check shows access, without identifying a principal.
+Status shows the method, credential source and available cache diagnostics
+offline. A cache hit describes local state. Use `--check` to verify that
+the service accepts the selected credential for protected access.
 Use `bd remote whoami docs` for identity information. The existing
 `bd auth` commands continue to use their usual credential ladder.
 

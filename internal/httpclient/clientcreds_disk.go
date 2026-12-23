@@ -92,6 +92,7 @@ var (
 
 // ccDiskRef names one entry of one disk store.
 type ccDiskRef struct {
+	key   ccKey
 	store *ccDiskStore
 	name  string // <k>.json
 }
@@ -358,7 +359,7 @@ func (d *ccDiskStore) load(key ccKey, now time.Time) (ccToken, bool) {
 	}
 	tok := e.token()
 	d.mem.save(key, tok)
-	d.mem.noteDisk(ccDiskRef{d, name}, tok.value)
+	d.mem.noteDisk(ccDiskRef{key: key, store: d, name: name}, tok.value)
 	return tok, true
 }
 
@@ -394,7 +395,7 @@ func (d *ccDiskStore) save(key ccKey, tok ccToken) {
 		d.fail("cannot be written (" + ccErrText(err) + ")")
 		return
 	}
-	d.mem.noteDisk(ccDiskRef{d, name}, tok.value)
+	d.mem.noteDisk(ccDiskRef{key: key, store: d, name: name}, tok.value)
 	d.cleanup(name, ccNow())
 }
 

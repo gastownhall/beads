@@ -273,8 +273,9 @@ func (clientCredentialsMethod) Login(ctx context.Context, req SectionRequest) (S
 // NamedSection selects exactly one already matched personal section. It
 // deliberately has no environment, command or other file fallback rungs.
 type NamedSection struct {
-	req  SectionRequest
-	plan sectionPlan
+	req     SectionRequest
+	plan    sectionPlan
+	machine *ccConfig
 }
 
 func NewNamedSection(sec *configfile.CredentialsSection) (NamedSection, error) {
@@ -284,7 +285,8 @@ func NewNamedSection(sec *configfile.CredentialsSection) (NamedSection, error) {
 	}
 	switch n.plan.method {
 	case "client_credentials":
-		_, err := parseClientCredentials(sec, n.req.Where)
+		cfg, err := parseClientCredentials(sec, n.req.Where)
+		n.machine = &cfg
 		return n, err
 	case "":
 		if len(sec.Keys) == 1 && n.plan.password != "" {
@@ -306,12 +308,19 @@ func (n NamedSection) Session(ctx context.Context, login bool) error {
 	return err
 }
 
-func (n NamedSection) Resolve(ctx context.Context, refused string) (string, error) {
+// CacheStatus returns only the public cache facts, never local paths.
+func (n NamedSection) CacheStatus() *CacheStatus {
+	if n.machine == nil {
+		return nil
+	}
+	cache := ccDescribeCache(*n.machine, n.req.Section)
+	cache.Detail = ""
+	return cache
+}
+
+func (n NamedSection) Resolve(ctx context.Context) (string, error) {
 	if n.plan.impl == nil {
 		return n.plan.password, nil
-	}
-	if refused != "" {
-		n.plan.impl.(SectionInvalidator).InvalidateIf(n.req, refused)
 	}
 	c, ok, err := n.plan.impl.Resolve(ctx, n.req)
 	if err != nil {

@@ -596,22 +596,22 @@ func (s *ccProcessStore) save(key ccKey, tok ccToken) {
 func (s *ccProcessStore) holds(refused string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, sl := range s.slots {
-		if sl.ok && sl.tok.value == refused {
+	for key, sl := range s.slots {
+		if key.mount == "" && sl.ok && sl.tok.value == refused {
 			return true
 		}
 	}
 	return refused == ""
 }
 
-func (s *ccProcessStore) invalidateIf(refused string) {
+func (s *ccProcessStore) invalidateIf(section *ccKey, refused string) {
 	if refused == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, sl := range s.slots {
-		if sl.ok && sl.tok.value == refused {
+	for key, sl := range s.slots {
+		if key.matchesSelection(section) && sl.ok && sl.tok.value == refused {
 			sl.tok, sl.ok = ccToken{}, false
 		}
 	}
@@ -651,12 +651,12 @@ func (s *ccProcessStore) noteDisk(ref ccDiskRef, tok string) {
 
 // takeDiskRefs removes and returns every disk entry this process last saw
 // holding refused.
-func (s *ccProcessStore) takeDiskRefs(refused string) []ccDiskRef {
+func (s *ccProcessStore) takeDiskRefs(section *ccKey, refused string) []ccDiskRef {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var refs []ccDiskRef
 	for ref, tok := range s.fromDisk {
-		if tok == refused {
+		if ref.key.matchesSelection(section) && tok == refused {
 			refs = append(refs, ref)
 			delete(s.fromDisk, ref)
 		}
@@ -668,12 +668,21 @@ func (s *ccProcessStore) takeDiskRefs(refused string) []ccDiskRef {
 // process's cache and, under each entry's lock, from every disk entry that
 // still holds it. It needs no key, so a 401 never re-reads the credentials
 // file or the secret.
-func ccInvalidateIf(refused string) {
+func ccInvalidateIf(refused string) { ccInvalidateSection(nil, refused) }
+
+func (key ccKey) matchesSelection(section *ccKey) bool {
+	if section == nil {
+		return key.mount == ""
+	}
+	return key.sameSection(*section)
+}
+
+func ccInvalidateSection(section *ccKey, refused string) {
 	if refused == "" {
 		return
 	}
-	refs := ccProcess.takeDiskRefs(refused)
-	ccProcess.invalidateIf(refused)
+	refs := ccProcess.takeDiskRefs(section, refused)
+	ccProcess.invalidateIf(section, refused)
 	for _, ref := range refs {
 		ref.store.invalidateEntry(ref.name, refused)
 	}
@@ -907,4 +916,32 @@ func (c ccConfig) warnNarrowerScope(granted string) {
 // endpointLabel is scheme://host/path: never userinfo, query or fragment.
 func endpointLabel(u *url.URL) string {
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
+// PasswordPin authenticates a named static selection using the private
+// credential key. Only explicit login may initialize that key. Never persist
+// an unkeyed password verifier in the login book.
+func (n NamedSection) PasswordPin(create bool) (string, error) {
+	sec := n.req.Section
+	dir, problem := ccCacheDir(sec.Path)
+	unavailable := errors.New("cannot verify private credentials key")
+	if problem != "" || n.plan.password == "" {
+		return "", unavailable
+	}
+	if create {
+		if ccProcess.diskStore(dir).key == nil {
+			return "", unavailable
+		}
+	}
+	if ccCheckDir(filepath.Dir(dir)) != "" || ccCheckDir(dir) != "" {
+		return "", unavailable
+	}
+	key, problem, found := ccReadHMACKeyAt(filepath.Join(dir, "hmac.key"))
+	if problem != "" || !found {
+		return "", unavailable
+	}
+	defer clear(key)
+	mac := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(mac, "bd remote password v1\x00"+sec.NamedMount+"\x00"+sec.Name+"\x00"+n.plan.password)
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }

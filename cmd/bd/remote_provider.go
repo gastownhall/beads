@@ -146,7 +146,17 @@ func installedProvider(id, resource, pin string) (providerSpec, error) {
 					return providerSpec{}, errProvider
 				}
 			}
-			if !slices.Contains(p.Resources, resource) || pin != "" && p.pin() != pin {
+			if !slices.Contains(p.Resources, resource) {
+				return providerSpec{}, errTrust
+			}
+			if p.method == "password" {
+				mac, e := p.section.PasswordPin(pin == "")
+				if e != nil {
+					return providerSpec{}, remoteProblem("unavailable", "cannot verify private credentials key for provider %s", p.ID)
+				}
+				p.Config = map[string]string{"password": mac}
+			}
+			if pin != "" && p.pin() != pin {
 				return providerSpec{}, errTrust
 			}
 			return p, nil
@@ -179,13 +189,10 @@ func (a remoteAccount) installed(scope string) (providerSpec, error) {
 	return p, nil
 }
 
-func (a remoteAccount) helper(scope string) (credhelper.Config, credhelper.Target, error) {
+// The provider has already been revalidated for this exact scope.
+func (p providerSpec) helper(scope string) (credhelper.Config, credhelper.Target, error) {
 	var cfg credhelper.Config
 	var target credhelper.Target
-	p, err := a.installed(scope)
-	if err != nil {
-		return cfg, target, err
-	}
 	u, err := url.Parse(scope)
 	if err != nil || u.Port() == "" {
 		return cfg, target, errTrust
@@ -220,7 +227,7 @@ func helperError(err error) error {
 		case credhelper.CodeInteractionRequired:
 			return errHelperInteraction
 		case credhelper.CodeAccessDenied:
-			return remoteProblem("rejected", "helper denied access")
+			return remoteProblem("unavailable", "helper denied access (access_denied)")
 		case credhelper.CodeUnsupportedVersion:
 			return remoteProblem("unsupported", "helper does not support beads.credential/v1")
 		case credhelper.CodeInvalidRequest:
@@ -230,18 +237,21 @@ func helperError(err error) error {
 	return errProvider
 }
 
-func (a remoteAccount) session(ctx context.Context, scope string, login bool) (bool, error) {
+func (a remoteAccount) session(ctx context.Context, scope string, login bool, report *bearerReport) (bool, error) {
 	p, err := a.installed(scope)
 	if err != nil {
 		return false, err
 	}
 	if p.section != nil {
 		if err := p.section.Session(ctx, login); err != nil {
-			return false, helperError(err)
+			if errors.Is(err, context.Canceled) {
+				return false, context.Canceled
+			}
+			return false, remoteProblem("unavailable", "provider %s: check client_secret_file or client_secret_env, token_endpoint and cache permissions", p.ID)
 		}
 		return true, nil
 	}
-	cfg, target, err := a.helper(scope)
+	cfg, target, err := p.helper(scope)
 	if err != nil {
 		return false, err
 	}
@@ -249,7 +259,10 @@ func (a remoteAccount) session(ctx context.Context, scope string, login bool) (b
 	if login {
 		action = credhelper.Login
 	}
-	_, err = action(ctx, cfg, target)
+	session, err := action(ctx, cfg, target)
+	if err == nil && report != nil {
+		report.Subject = authSanitize(session.Subject)
+	}
 	var e *credhelper.Error
 	if errors.As(err, &e) && e.Code == credhelper.CodeUnsupportedAction {
 		return false, nil
@@ -262,14 +275,17 @@ func (a remoteAccount) get(ctx context.Context, scope string, info wire.RefreshI
 	if err != nil {
 		return credhelper.Token{}, err
 	}
+	return p.get(ctx, scope, info)
+}
+func (p providerSpec) get(ctx context.Context, scope string, info wire.RefreshInfo) (credhelper.Token, error) {
 	if p.section != nil {
-		value, e := p.section.Resolve(ctx, strings.TrimPrefix(info.Refused, "Bearer "))
+		value, e := p.section.Resolve(ctx)
 		if e != nil || checkBearer(value) != nil {
-			return credhelper.Token{}, errProvider
+			return credhelper.Token{}, remoteProblem("unavailable", "provider %s: cannot resolve credentials, check the selected section", p.ID)
 		}
 		return credhelper.Token{Value: value}, nil
 	}
-	cfg, t, err := a.helper(scope)
+	cfg, t, err := p.helper(scope)
 	if err != nil {
 		return credhelper.Token{}, err
 	}
@@ -287,21 +303,32 @@ func (a remoteAccount) get(ctx context.Context, scope string, info wire.RefreshI
 	if checkBearer(token.Value) != nil {
 		return credhelper.Token{}, errProvider
 	}
+	if strings.Contains(token.Subject, token.Value) {
+		token.Subject = ""
+	}
 	return token, nil
 }
 
-func externalBearer(base *url.URL) func(context.Context, wire.RefreshInfo) (string, error) {
+func externalBearer(base *url.URL) httpclient.ExternalBearer {
 	sel := selectedLogin.Load()
 	if sel == nil || sel.external == nil {
 		return nil
 	}
-	return func(ctx context.Context, info wire.RefreshInfo) (string, error) {
+	return func(ctx context.Context, info wire.RefreshInfo) (string, *httpclient.NamedSection, error) {
 		scope, err := httpclient.LoginScope(base)
 		if err != nil || scope != sel.scope {
-			return "", errTrust
+			return "", nil, errTrust
 		}
-		token, err := sel.external.get(ctx, scope, info)
-		return token.Value, err
+		p, err := sel.external.installed(scope)
+		if err != nil {
+			return "", nil, err
+		}
+		token, err := p.get(ctx, scope, info)
+		if err == nil && !sel.quiet && sel.account == "" && token.Subject != "" {
+			subject := token.Subject
+			sel.subject.Store(&subject)
+		}
+		return token.Value, p.section, err
 	}
 }
 
@@ -371,7 +398,7 @@ func selectProvider(cmd *cobra.Command, entry config.NamedRemote, scope string) 
 	return &p, id, nil
 }
 
-// The registry lock spans lookup and activation. Two concurrent first logins
+// The account lock spans lookup and activation. Two concurrent first logins
 // must not both decide it is safe to mutate the same helper session.
 func (row *remoteLogins) prepareHelper(ctx context.Context, scope, resource string, candidate *stagedLogin, report *bearerReport) (bool, error) {
 	p := report.provider
@@ -404,7 +431,7 @@ func (row *remoteLogins) prepareHelper(ctx context.Context, scope, resource stri
 	if bound {
 		return true, nil
 	}
-	supported, err := candidate.source.session(ctx, scope, true)
+	supported, err := candidate.source.session(ctx, scope, true, report)
 	if err != nil {
 		return false, err
 	}

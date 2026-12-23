@@ -110,3 +110,15 @@ func (c *Client) annotate401(prob *ProblemError, sentAuth string) {
 type unauthenticatedHinter interface {
 	UnauthenticatedHint() string
 }
+
+// RejectionObserver forgets only the exact credential a server refused.
+// Unlike refresh, this also runs for a final 401 and must never replay or mint.
+type RejectionObserver interface{ Rejected(string) }
+
+func (c *Client) observeRejection(resp *http.Response, req *http.Request) {
+	if resp.StatusCode == http.StatusUnauthorized {
+		if observer, ok := c.creds.(RejectionObserver); ok {
+			observer.Rejected(req.Header.Get("Authorization"))
+		}
+	}
+}

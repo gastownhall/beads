@@ -1553,3 +1553,33 @@ func TestClientCredentials401LeavesOtherConfigurationsCached(t *testing.T) {
 		t.Errorf("a 401 on A's token caused %d mints, want 1 (B's cached token was dropped too)", n)
 	}
 }
+
+func TestNamedCredentialFinal401EvictsRetry(t *testing.T) {
+	data := newDataServer(t, ccTokenPre+"1", ccTokenPre+"2")
+	f := newCCFixture(t, data)
+	p := f.provider(t)
+	sec, err := configfile.ReadCredentialsSection(p.host, p.port)
+	if err != nil || sec == nil {
+		t.Fatal("fixture section unavailable")
+	}
+	sec.NamedMount = data.srv.URL
+	n, err := NewNamedSection(sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.external = func(ctx context.Context, _ wire.RefreshInfo) (string, *NamedSection, error) {
+		token, err := n.Resolve(ctx)
+		return token, &n, err
+	}
+	c, err := wire.New(p.base, p, wire.Options{HTTPClient: data.srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Do(t.Context(), listIssuesRequest(), &struct{}{}); !errors.Is(err, wire.ErrUnauthenticated) || len(data.sent()) != 2 || f.as.mints.Load() != 2 {
+		t.Fatal("expected exactly two refusals")
+	}
+	newProcess(t)
+	if tok, err := n.Resolve(t.Context()); err != nil || tok != ccTokenPre+"3" || f.as.mints.Load() != 3 {
+		t.Fatal("terminal refusal was cached")
+	}
+}
