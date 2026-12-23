@@ -3,11 +3,11 @@
 package fdhygiene
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -129,20 +129,20 @@ func TestMarkInheritedCloexec_ChildDoesNotInherit(t *testing.T) {
 	}
 }
 
-// childSeesFD execs a child that lists its own open descriptors and reports
-// whether fd appears. /dev/fd is the portable spelling: a real fdescfs on
-// darwin and the BSDs, a symlink to /proc/self/fd on Linux.
+// childSeesFD execs a child that probes whether fd is open in its own fd table.
+// We use `test -e /dev/fd/<N>` directly in sh instead of `ls /dev/fd` because
+// ls opens descriptors of its own (for example fd 3 and 4 on macOS) to read
+// /dev/fd, causing false positives when the leaked fixture lands on fd 3 or 4.
 func childSeesFD(t *testing.T, sh string, fd int) bool {
 	t.Helper()
-	out, err := exec.Command(sh, "-c", "ls /dev/fd").Output() //nolint:gosec // G204: sh is PATH-resolved in-test, args are constant
-	if err != nil {
-		t.Fatalf("listing child fds: %v", err)
+	err := exec.Command(sh, "-c", "test -e /dev/fd/"+strconv.Itoa(fd)).Run() //nolint:gosec // G204: sh is PATH-resolved in-test, fd is an int
+	if err == nil {
+		return true
 	}
-	want := strconv.Itoa(fd)
-	for _, f := range strings.Fields(string(out)) {
-		if f == want {
-			return true
-		}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false
 	}
+	t.Fatalf("probing child fd %d: %v", fd, err)
 	return false
 }
