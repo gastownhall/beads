@@ -260,7 +260,7 @@ func getToken(ctx context.Context, cfg Config, exe string, t Target) (Token, err
 	if err != nil {
 		return Token{}, err
 	}
-	return Token{Value: resp.token, Expires: resp.expiry, Subject: resp.subject}, nil
+	return Token{Value: resp.token, Expires: resp.expiry, Provider: resp.provider, Subject: resp.subject}, nil
 }
 
 // Holds reports whether any helper's cached token in this process is
@@ -351,7 +351,7 @@ func session(ctx context.Context, cfg Config, t Target, action string) (Session,
 	if err != nil {
 		return Session{}, err
 	}
-	return Session{Subject: resp.subject, Expires: resp.expiry}, nil
+	return Session{Provider: resp.provider, Subject: resp.subject, Expires: resp.expiry}, nil
 }
 
 func dropCached(k cacheKey) {

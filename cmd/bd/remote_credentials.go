@@ -172,10 +172,15 @@ func remoteStatus(cmd *cobra.Command, args []string) error {
 		}
 	} else if err != nil {
 		return remoteExit(err)
+	} else if quietFlag {
+		return nil
 	} else if result["provider"] == nil {
 		fmt.Printf("%s: no selected login\n", row.Name)
 	} else {
-		fmt.Printf("Remote: %s\nProvider: %s\nMethod: %s\nSource: %s\n", row.Name, result["provider"], result["method"], result["source"])
+		fmt.Printf("Remote: %s\nProvider: %s\nConfiguration: %s\nMethod: %s\nSource: %s\n", row.Name, result["providerName"], result["provider"], result["method"], result["source"])
+		if grant, ok := result["grant"]; ok {
+			fmt.Println("Grant:", grant)
+		}
 		if cache, ok := result["cache"].(*httpclient.CacheStatus); ok && cache != nil {
 			fmt.Println("Cache:", authCacheLine(cache))
 		}
@@ -219,6 +224,7 @@ func inspectSelection(entry config.NamedRemote, check bool, result map[string]an
 	if !ok || account.Provider != entry.Provider {
 		return unavailable
 	}
+	account.display().add(result)
 	var external *remoteAccount
 	var token string
 	if account.Provider != "" {

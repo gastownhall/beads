@@ -100,7 +100,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(false, "exactly one", "remote", "login", "work", "personal", "--with-token")
 	check(true, "Logged in to", "remote", "login", "work", "--provider", "bearer", "--token-env", "BD_TOKEN_WORK")
 	check(true, "Logged in to", "remote", "login", "personal", "--token-env", "BD_TOKEN_HOME")
-	check(true, "Identity: unknown", "remote", "whoami", "--all")
+	check(true, "IDENTITY", "remote", "whoami", "--all")
 	for _, variable := range []string{"BD_TOKEN_BAD", "BD_TOKEN_DENIED", "BD_TOKEN_DOWN"} {
 		want := "rejected"
 		if variable == "BD_TOKEN_DOWN" {
@@ -125,8 +125,8 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(true, "personal", "-R", "personal", "context")
 	check(true, "personal", "remote", "default")
 	check(true, "work", "connect")
-	check(true, "(directory default)", "remote", "list")
-	check(true, "(user default)", "remote", "show", "personal")
+	check(true, "directory", "remote", "list")
+	check(true, "user", "remote", "show", "personal")
 	check(false, "unknown flag", "remote", "default", "--for", "directory")
 	check(false, "unknown flag", "remote", "add", "obsolete", base, "--default", "user")
 	parent := dir
@@ -136,14 +136,14 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	}
 	check(true, parent, "connect")
 	check(true, `"inherited": true`, "connect", "--json")
-	check(true, "(directory default)", "remote", "list")
-	check(true, "(directory default)", "remote", "show", "work")
+	check(true, "directory", "remote", "list")
+	check(true, "directory", "remote", "show", "work")
 	check(false, "inherited", "disconnect")
 	check(false, parent, "connect", "--clear")
 	check(true, "personal", "connect", "personal")
 	check(true, "home", "bdp", "get", "a")
 	check(true, "Disconnected personal", "disconnect")
-	check(true, "Remote: work\nProvider: bearer\nIdentity: unknown", "remote", "whoami")
+	check(true, "Bearer token", "remote", "whoami")
 	check(true, "office", "bdp", "get", "a")
 	env = append(env, "BD_REMOTE=personal")
 	check(true, "home", "bdp", "get", "b")
@@ -254,7 +254,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	check(true, "another", "remote", "add", "another", classic.URL, "--protocol", "v0")
 	for _, n := range []string{"alias", "another"} {
 		check(false, "", "-R", n, "show", "bd-123")
-		check(true, "no saved selection", "remote", "whoami", n)
+		check(true, "unknown", "remote", "whoami", n)
 		check(false, "no saved login", "remote", "logout", n)
 	}
 	check(true, "v0-private-read", "show", "bd-123", "--json")

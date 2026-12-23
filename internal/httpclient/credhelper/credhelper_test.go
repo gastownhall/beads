@@ -164,8 +164,12 @@ func TestReaderAcceptsEveryValidResponseFixture(t *testing.T) {
 			continue
 		}
 		raw, _ := os.ReadFile(path)
-		if _, err := parseResponse(raw, APIVersion, time.Now()); err != nil {
+		resp, err := parseResponse(raw, APIVersion, time.Now())
+		if err != nil {
 			t.Errorf("%s: refused: %v", name, err)
+		}
+		if (name == "credential-full.json" || name == "status-login.json") && (resp.provider.ID != "com.gascity.gasworks" || resp.provider.Name != "Gasworks SSO") {
+			t.Errorf("%s lost display metadata", name)
 		}
 	}
 }
@@ -1194,6 +1198,18 @@ func TestMalformedHelperErrors(t *testing.T) {
 	} {
 		if _, err := parseResponse([]byte(`{"apiVersion":"beads.credential/v1","kind":"CredentialError",`+fields+"}"), APIVersion, time.Now()); err == nil {
 			t.Errorf("accepted %s", fields)
+		}
+	}
+}
+
+func TestProviderDisplayRejectsSecrets(t *testing.T) {
+	for _, provider := range []string{`null`, `42`, `{"id":"../bad","name":"Demo"}`, `{"id":"canary","name":"Demo"}`, `{"id":"good","name":"a canary"}`, `{"id":"good","name":"a can\u200bary"}`} {
+		for _, subject := range []string{"canary", `can\u200bary`, `name: can\nary`} {
+			raw := []byte(`{"apiVersion":"beads.credential/v1","kind":"Credential","access_token":"canary","subject":"` + subject + `","provider":` + provider + `}`)
+			r, err := parseResponse(raw, APIVersion, time.Now())
+			if err != nil || r.token != "canary" || r.subject != "" || r.provider != (ProviderInfo{}) {
+				t.Fatal("unsafe metadata was accepted or changed authentication")
+			}
 		}
 	}
 }

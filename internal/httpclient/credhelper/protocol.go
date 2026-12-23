@@ -194,7 +194,8 @@ func encodeRequest(r request, where string) ([]byte, error) {
 
 // response is a helper's answer after it passed the reader rules.
 type response struct {
-	kind string
+	provider ProviderInfo
+	kind     string
 	// Credential
 	token   string
 	expiry  time.Time // zero: none given
@@ -207,17 +208,18 @@ type response struct {
 }
 
 type wireResponse struct {
-	APIVersion          string   `json:"apiVersion"`
-	Kind                string   `json:"kind"`
-	AccessToken         string   `json:"access_token"` //nolint:gosec // G117: protocol field name, not a secret
-	TokenType           string   `json:"token_type"`
-	ExpirationTimestamp string   `json:"expirationTimestamp"`
-	ExpiresIn           *int64   `json:"expires_in"`
-	Scope               string   `json:"scope"`
-	Subject             string   `json:"subject"`
-	Error               string   `json:"error"`
-	ErrorDescription    *string  `json:"error_description"`
-	Supported           []string `json:"supported"`
+	Provider            json.RawMessage `json:"provider"`
+	APIVersion          string          `json:"apiVersion"`
+	Kind                string          `json:"kind"`
+	AccessToken         string          `json:"access_token"` //nolint:gosec // G117: protocol field name, not a secret
+	TokenType           string          `json:"token_type"`
+	ExpirationTimestamp string          `json:"expirationTimestamp"`
+	ExpiresIn           *int64          `json:"expires_in"`
+	Scope               string          `json:"scope"`
+	Subject             string          `json:"subject"`
+	Error               string          `json:"error"`
+	ErrorDescription    *string         `json:"error_description"`
+	Supported           []string        `json:"supported"`
 }
 
 // errProtocol marks a response that breaks the reader rules.
@@ -296,7 +298,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 		if err != nil {
 			return response{}, err
 		}
-		return response{kind: kindStatus, subject: Sanitize(w.Subject), expiry: exp}, nil
+		return response{kind: kindStatus, provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
 	default: // kindError
 		for _, name := range top {
 			if strings.EqualFold(name, "access_token") {
@@ -353,7 +355,7 @@ func parseCredential(w wireResponse, now time.Time) (response, error) {
 	if exp.IsZero() && w.ExpiresIn != nil {
 		exp = now.Add(time.Duration(*w.ExpiresIn) * time.Second)
 	}
-	return response{kind: kindCredential, token: w.AccessToken, expiry: exp, subject: Sanitize(w.Subject), scope: Sanitize(w.Scope)}, nil
+	return response{kind: kindCredential, provider: parseProvider(w.Provider, w.AccessToken), token: w.AccessToken, expiry: exp, subject: safeSubject(w.Subject, w.AccessToken), scope: Sanitize(w.Scope)}, nil
 }
 
 func parseTimestamp(s string) (time.Time, error) {
@@ -487,4 +489,46 @@ func Sanitize(s string) string {
 
 func isControlOrFormat(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// ProviderInfo is unverified display text. It is never a cache or account key.
+type ProviderInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+var providerID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+func (p ProviderInfo) Safe() ProviderInfo {
+	p.Name = strings.TrimSpace(Sanitize(p.Name))
+	if !providerID.MatchString(p.ID) || p.Name == "" {
+		return ProviderInfo{}
+	}
+	return p
+}
+
+func containsCredential(value, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	clean := Sanitize(secret)
+	return strings.Contains(value, secret) || clean != "" && strings.Contains(Sanitize(value), clean)
+}
+
+func safeSubject(subject, secret string) string {
+	if containsCredential(subject, secret) {
+		return ""
+	}
+	return Sanitize(subject)
+}
+
+func parseProvider(raw json.RawMessage, secret string) ProviderInfo {
+	var p ProviderInfo
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil {
+		return ProviderInfo{}
+	}
+	if containsCredential(p.Name, secret) || containsCredential(p.ID, secret) {
+		return ProviderInfo{}
+	}
+	return p.Safe()
 }

@@ -285,6 +285,7 @@ bd. A helper MUST NOT send them, and bd refuses a response that does.
   "token_type": "Bearer",
   "expirationTimestamp": "2026-12-17T21:30:00Z",
   "scope": "beads:read beads:write",
+  "provider": {"id": "com.gascity.gasworks", "name": "Gasworks SSO"},
   "subject": "user@example.com"
 }
 ```
@@ -296,6 +297,7 @@ bd. A helper MUST NOT send them, and bd refuses a response that does.
 | `expirationTimestamp` | no | An RFC 3339 `date-time` in exactly this form: `YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, then `Z` or `±HH:MM`. Upper-case `T` and `Z` only. A value that does not match is an error; bd never silently substitutes a default. Helpers SHOULD send this rather than `expires_in`, because an absolute time is immune to process start-up latency. |
 | `expires_in` | no | Seconds from now, a JSON integer (not a string) from 1 to 31536000 (one year). Read only when `expirationTimestamp` is absent. |
 | `scope` | no | The token's space-separated scopes. Informational. |
+| `provider` | no | Optional display metadata for a successful Credential or Status response. See below. |
 | `subject` | no | Who the token is for, for display by `bd auth status`. bd never makes a decision on it. Before display bd removes control characters and Unicode format characters (category Cf, which includes bidirectional overrides and zero-width characters) and shows at most 256 characters. |
 
 **Every v1 `Credential` is also a valid `BEADS_HTTP_TOKEN_COMMAND` output.**
@@ -313,6 +315,19 @@ from reading anything else. The fixture test pins this promise.
 Both fields are optional. `expirationTimestamp` (same format as above) is when
 the helper's session, not an access token, ends. `subject` is sanitised for
 display as in a `Credential`.
+
+Both success replies can include `provider`, an object with `id` and `name`.
+Use a short ASCII identifier such as `com.gascity.gasworks` (1–64 letters,
+digits, periods, underscores or hyphens, starting with a letter or digit).
+Clients sanitize the display name like `subject`. Missing or unusable
+metadata leaves authentication unchanged. For display, use the executable
+basename without a leading `bd-credential-` when no usable name is available.
+Never include secrets in these fields. Discard subject or provider text
+that contains the returned token, including after sanitization.
+
+A client may cache these labels for the exact saved binding for offline
+inspection. They are helper-reported hints only. They cannot establish
+identity or trust, select an installation or determine account sharing.
 
 **A `Status` never carries a token.** bd refuses a `Status` that has an
 `access_token`, `token` or `username` member, in any letter case, so a token

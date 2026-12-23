@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/config"
@@ -183,6 +184,7 @@ func (a remoteAccount) installed(scope string) (providerSpec, error) {
 		return p, errTrust
 	}
 	canonical, err := httpclient.LoginScope(u)
+	a.Display = remoteDisplay{}
 	if err != nil || canonical != scope || a != p.account(a.Resource) {
 		return p, errTrust
 	}
@@ -261,7 +263,7 @@ func (a remoteAccount) session(ctx context.Context, scope string, login bool, re
 	}
 	session, err := action(ctx, cfg, target)
 	if err == nil && report != nil {
-		report.Subject = authSanitize(session.Subject)
+		report.observe(session.Provider, session.Subject)
 	}
 	var e *credhelper.Error
 	if errors.As(err, &e) && e.Code == credhelper.CodeUnsupportedAction {
@@ -324,9 +326,10 @@ func externalBearer(base *url.URL) httpclient.ExternalBearer {
 			return "", nil, err
 		}
 		token, err := p.get(ctx, scope, info)
-		if err == nil && !sel.quiet && sel.account == "" && token.Subject != "" {
-			subject := token.Subject
-			sel.subject.Store(&subject)
+		if err == nil && !sel.quiet && sel.account == "" {
+			d := remoteDisplay{}
+			d.observe(token.Provider, token.Subject)
+			sel.metadata.Store(&d)
 		}
 		return token.Value, p.section, err
 	}
@@ -441,3 +444,91 @@ func (row *remoteLogins) prepareHelper(ctx context.Context, scope, resource stri
 	}
 	return false, nil
 }
+
+// Display data is scoped to the saved login. Never use these values to
+// select an installation or decide whether accounts share credentials.
+type remoteDisplay struct {
+	Info    credhelper.ProviderInfo `json:"providerInfo,omitzero"`
+	Name    string                  `json:"providerName,omitempty"`
+	Grant   string                  `json:"grant,omitempty"`
+	Subject string                  `json:"helperSubject,omitempty"`
+}
+
+func (d *remoteDisplay) observe(info credhelper.ProviderInfo, subject string) {
+	if info = info.Safe(); info.ID != "" {
+		d.Info = info
+		d.Name = info.Name
+	}
+	if subject != "" {
+		d.Subject = authSanitize(credhelper.Sanitize(subject))
+	}
+}
+func (d remoteDisplay) add(out map[string]any) {
+	if d.Name != "" {
+		out["providerName"] = d.Name
+	}
+	if d.Info.ID != "" {
+		out["providerInfo"] = d.Info
+	}
+	if d.Grant != "" {
+		out["grant"] = d.Grant
+	}
+}
+func providerDisplay(p *providerSpec) remoteDisplay {
+	id, name, grant := "bearer", "Bearer token", ""
+	if p != nil {
+		switch p.method {
+		case "password":
+			id, name = "password", "Static password"
+		case "client_credentials":
+			id, name, grant = "client_credentials", "OAuth 2.0", "Client credentials"
+		default:
+			base := strings.TrimPrefix(filepath.Base(p.Helper), "bd-credential-")
+			return remoteDisplay{Name: authSanitize(credhelper.Sanitize(base))}
+		}
+	}
+	return remoteDisplay{Info: credhelper.ProviderInfo{ID: id, Name: name}, Name: name, Grant: grant}
+}
+
+func (a remoteAccount) display() remoteDisplay {
+	if a.Provider == "" {
+		return providerDisplay(nil)
+	}
+	d := a.Display
+	d.Info = d.Info.Safe()
+	d.Name = authSanitize(credhelper.Sanitize(d.Name))
+	d.Subject = authSanitize(credhelper.Sanitize(d.Subject))
+	d.Grant = authSanitize(credhelper.Sanitize(d.Grant))
+	if d.Name == "" {
+		d.Name = a.Provider
+	}
+	return d
+}
+
+func savedDisplay(entry config.NamedRemote) (remoteDisplay, string) {
+	if entry.Account == "" {
+		return remoteDisplay{}, "signedOut"
+	}
+	file, err := loginFile()
+	if err != nil {
+		return remoteDisplay{}, "unavailable"
+	}
+	book, err := loadLoginBook(file)
+	if err != nil {
+		return remoteDisplay{}, "unavailable"
+	}
+	u, err := url.Parse(entry.URL)
+	if err != nil {
+		return remoteDisplay{}, "unavailable"
+	}
+	scope, err := httpclient.LoginScope(u)
+	if err != nil {
+		return remoteDisplay{}, "unavailable"
+	}
+	a, ok := book.row(scope).Accounts[entry.Account]
+	if !ok || a.Provider != entry.Provider {
+		return remoteDisplay{}, "signedOut"
+	}
+	return a.display(), "signedIn"
+}
+func newRemoteTable() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }

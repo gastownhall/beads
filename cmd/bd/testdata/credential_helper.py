@@ -42,7 +42,7 @@ def helper(action):
         if req["refresh"]:
             assert req["refused_token_sha256"] == hashlib.sha256(token.encode()).hexdigest()
             (root / "refreshed").touch()
-    reply("Credential", access_token=token, subject=account)
+    reply("Credential", access_token=token, subject=account, provider={"id":"com.gascity.gasworks","name":"Gasworks SSO"})
 
 
 def exercise(binary, url):
@@ -69,15 +69,20 @@ def exercise(binary, url):
             return result[0] if isinstance(result, list) else result
 
     def identity(name, account):
-        assert bd("remote", "whoami", name) == {"name": name, "state": "unknown"}
-        assert f'helper-reported subject "{account}"' in bd("remote", "whoami", name, human=True)
+        row = bd("remote", "whoami", name)
+        assert row["name"] == name and row["state"] == "unknown"
+        assert row["helperSubject"] == account and row["loginState"] == "signedIn"
+        text = bd("remote", "whoami", name, human=True)
+        assert "helper-reported" in text and "Gasworks SSO" in text and account in text
 
     for proto, endpoint in zip(("v0", "bdp"), endpoints):
         for account in ("writer", "reader"):
             name = proto + account
             bd("remote", "add", name, endpoint, "--protocol", proto)
             row = bd("remote", "login", name, "--provider", account, unsupported=account == "reader")
-            assert row == {"name": name, "provider": account}
+            assert row["name"] == name and row["provider"] == account
+            assert row["providerName"] == "Gasworks SSO"
+            assert bd("remote", "show", name)["providerInfo"]["id"] == "com.gascity.gasworks"
             identity(name, account)
             issue = bd("-R", name, "create", name, "--type", "task")
             assert bd("-R", name, "show", issue["id"])["title"] == name
