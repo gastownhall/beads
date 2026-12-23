@@ -367,7 +367,7 @@ func TestBuildReadyWorkWhereIsBlockedGuard(t *testing.T) {
 
 		t.Run(tables.Main+"/stale_query", func(t *testing.T) {
 			q := StaleBlockedIDsSQL(tables)
-			if !strings.HasPrefix(q, "SELECT t.id FROM "+tables.Main+" t WHERE t.is_blocked = 1 AND NOT EXISTS (") {
+			if !strings.HasPrefix(q, "SELECT /*+ JOIN_ORDER(t, d) LOOKUP_JOIN(t, d) */ t.id FROM "+tables.Main+" t WHERE t.is_blocked = 1 AND NOT EXISTS (") {
 				t.Fatalf("stale query must select the family's flagged rows with no edge of their own: %s", q)
 			}
 			if !strings.Contains(q, "FROM "+tables.Dependencies+" d WHERE d.issue_id = t.id AND ") {
