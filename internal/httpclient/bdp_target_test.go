@@ -17,16 +17,21 @@ func TestTargetProtocolRoundTrips(t *testing.T) {
 	u, _ := url.Parse("http://127.0.0.1:12345")
 	for _, tc := range []struct {
 		protocol   string
+		preference string
 		wantOnDisk bool
 		wantWire   wire.Protocol
 	}{
 		{protocol: "", wantWire: wire.ProtocolV0},
 		{protocol: "v0", wantWire: wire.ProtocolV0},
 		{protocol: "bdp", wantOnDisk: true, wantWire: wire.ProtocolBDP},
+		{protocol: "v0", preference: "auto", wantWire: wire.ProtocolV0},
+		{protocol: "v0", preference: "v0", wantWire: wire.ProtocolV0},
+		{protocol: "bdp", preference: "auto", wantOnDisk: true, wantWire: wire.ProtocolBDP},
+		{protocol: "bdp", preference: "bdp", wantOnDisk: true, wantWire: wire.ProtocolBDP},
 	} {
-		t.Run("protocol="+tc.protocol, func(t *testing.T) {
+		t.Run("protocol="+tc.protocol+"/preference="+tc.preference, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := SaveTarget(dir, Target{BaseURL: u, Protocol: tc.protocol}); err != nil {
+			if err := SaveTarget(dir, Target{BaseURL: u, Protocol: tc.protocol, ProtocolPreference: tc.preference}); err != nil {
 				t.Fatal(err)
 			}
 			raw, err := os.ReadFile(TargetPath(dir))
@@ -39,6 +44,9 @@ func TestTargetProtocolRoundTrips(t *testing.T) {
 			loaded, err := LoadTarget(dir)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if loaded.ProtocolPreference != tc.preference {
+				t.Fatalf("loaded preference %q, want %q", loaded.ProtocolPreference, tc.preference)
 			}
 			conn, err := DialWith(loaded, nil, DialOptions{})
 			if err != nil {
