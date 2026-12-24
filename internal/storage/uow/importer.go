@@ -103,6 +103,7 @@ func (o *importer) ImportBatch(ctx context.Context, request publicops.ImportBatc
 			opts := storage.BatchCreateOptions{
 				SkipPrefixValidation:           request.SkipPrefixValidation,
 				RejectStaleUpserts:             !request.AllowStale,
+				RewriteSchedulingFields:        true,
 				SkipDependencyValidationErrors: true,
 				OnSkippedDependency: func(issueID, dependsOnID, reason string) {
 					key := issueID + "\x00" + dependsOnID + "\x00" + reason

@@ -557,3 +557,87 @@ func TestEmbeddedImportRewritesSchedulingFields(t *testing.T) {
 			return shown[0]
 		})
 }
+
+// GH#8891: only an import rewrites the scheduling fields. `bd repo sync` writes
+// through the same batch upsert with no stale guard, so it must keep the defer,
+// due date, spec and pin set on a hydrated issue, while still refreshing the
+// columns it always has.
+func TestEmbeddedRepoSyncKeepsSchedulingFields(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt import tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "hyd")
+	source := t.TempDir()
+	sourceJSONL := filepath.Join(source, ".beads", "issues.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sourceJSONL), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command(bd, args...)
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		if err != nil {
+			t.Fatalf("bd %s failed: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
+		return stdout.Bytes()
+	}
+	show := func(id string) types.Issue {
+		t.Helper()
+		var shown []types.Issue
+		if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
+			t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
+		}
+		return shown[0]
+	}
+
+	t0 := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	row := types.Issue{ID: "src-1", Title: "hydrated", Status: types.StatusOpen, IssueType: types.TypeTask, CreatedAt: t0, UpdatedAt: t0}
+	writeJSONLFile(t, sourceJSONL, []types.Issue{row})
+	run("repo", "add", source)
+	run("repo", "sync")
+
+	run("update", row.ID, "--defer", "2027-06-01", "--due", "2027-07-01", "--spec-id", "local-spec")
+	// bd update has no pin flag; a strictly newer import row sets the column.
+	pin := show(row.ID)
+	pin.Pinned, pin.UpdatedAt = true, time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	pinPath := filepath.Join(t.TempDir(), "pin.jsonl")
+	writeJSONLFile(t, pinPath, []types.Issue{pin})
+	run("import", pinPath)
+	local := schedulingStateOf(show(row.ID))
+	if local.DueAt == "" || local.DeferUntil == "" || local.SpecID != "local-spec" || !local.Pinned {
+		t.Fatalf("local state before sync = %+v, want all four set", local)
+	}
+
+	sourceDue := time.Date(2027, 9, 1, 0, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		title  string
+		due    *time.Time
+		specID string
+	}{
+		{title: "source without the fields"},
+		{title: "source with its own values", due: &sourceDue, specID: "source-spec"},
+	} {
+		row.Title, row.DueAt, row.DeferUntil, row.SpecID = step.title, step.due, step.due, step.specID
+		writeJSONLFile(t, sourceJSONL, []types.Issue{row})
+		// The sync skips a source whose mtime it has already read.
+		mtime := time.Now().Add(time.Duration(len(step.title)) * time.Second)
+		if err := os.Chtimes(sourceJSONL, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		run("repo", "sync")
+
+		got := show(row.ID)
+		if got.Title != step.title {
+			t.Fatalf("title after sync = %q, want %q (the sync did not apply)", got.Title, step.title)
+		}
+		if state := schedulingStateOf(got); state != local {
+			t.Errorf("%s: stored = %+v, want the local %+v", step.title, state, local)
+		}
+	}
+}

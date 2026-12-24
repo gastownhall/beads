@@ -471,21 +471,26 @@ func TestTableRouting(t *testing.T) {
 	}
 }
 
-// GH#8891: an upsert that advances updated_at must carry these columns with it,
-// and updated_at must stay last so the stale guard compares the stored value.
-// source_system is written once and must stay out.
-func TestIssueUpsertAssignmentsIncludesSchedulingFields(t *testing.T) {
+// GH#8891: an import upsert that advances updated_at must carry these columns
+// with it, and updated_at must stay last so the stale guard compares the stored
+// value. Every other upsert keeps them, and source_system is written once.
+func TestIssueUpsertAssignmentsSchedulingFields(t *testing.T) {
 	for _, stale := range []bool{false, true} {
-		sql := issueUpsertAssignments("issues", stale)
-		updatedAt := strings.Index(sql, "updated_at = ")
-		for _, col := range []string{"due_at", "defer_until", "spec_id", "pinned"} {
-			at := strings.Index(sql, col+" = ")
-			if at < 0 || at > updatedAt {
-				t.Errorf("rejectStaleUpdate=%t: %s assignment at %d, want present before updated_at at %d", stale, col, at, updatedAt)
+		for _, imp := range []bool{false, true} {
+			sql := issueUpsertAssignments("issues", storage.BatchCreateOptions{RejectStaleUpserts: stale, RewriteSchedulingFields: imp})
+			updatedAt := strings.Index(sql, "updated_at = ")
+			for _, col := range []string{"due_at", "defer_until", "spec_id", "pinned"} {
+				at := strings.Index(sql, col+" = ")
+				if imp && (at < 0 || at > updatedAt) {
+					t.Errorf("stale=%t import: %s assignment at %d, want present before updated_at at %d", stale, col, at, updatedAt)
+				}
+				if !imp && at >= 0 {
+					t.Errorf("stale=%t: %s must not be rewritten outside an import: %s", stale, col, sql)
+				}
 			}
-		}
-		if strings.Contains(sql, "source_system = ") {
-			t.Errorf("rejectStaleUpdate=%t: source_system must not be rewritten by an upsert: %s", stale, sql)
+			if strings.Contains(sql, "source_system = ") {
+				t.Errorf("stale=%t import=%t: source_system must not be rewritten by an upsert: %s", stale, imp, sql)
+			}
 		}
 	}
 }

@@ -1766,8 +1766,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names them; a row with the stored `updated_at` is still kept local and is
   listed in `tie_kept_local_ids`. As with `assignee`, a strictly newer or
   `--allow-stale` row without one of these keys now clears the stored value,
-  because `bd export` omits empty ones. `bd repo sync` writes through the same
-  upsert, so it now refreshes them from the source repository too.
+  because `bd export` omits empty ones. Only the JSONL import does this, which
+  `bd init --from-jsonl` and `bd bootstrap` share; `bd repo sync` and other
+  batch writes keep the stored four, as before.
   `source_system` is still never rewritten on an existing issue, so the identity
   a tracker pull recorded survives an import. A row an earlier version applied
   only in part is not repaired by importing it again, since its `updated_at` now

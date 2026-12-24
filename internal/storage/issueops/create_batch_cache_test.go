@@ -12,6 +12,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/rowid"
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -168,7 +169,7 @@ func TestInsertIssueRowsReplaysAFailedStatement(t *testing.T) {
 		mock.ExpectExec(multi).WillReturnError(errors.New("packet too large"))
 		mock.ExpectExec(multi).WithArgs(issueRowArgMatchers("bd-1")...).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(multi).WithArgs(issueRowArgMatchers("bd-2")...).WillReturnResult(sqlmock.NewResult(0, 1))
-		if err := insertIssueRowsIntoTable(context.Background(), tx, "issues", issues, false); err != nil {
+		if err := insertIssueRowsIntoTable(context.Background(), tx, "issues", issues, storage.BatchCreateOptions{}); err != nil {
 			t.Fatalf("insertIssueRowsIntoTable = %v, want nil after a clean replay", err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
@@ -181,7 +182,7 @@ func TestInsertIssueRowsReplaysAFailedStatement(t *testing.T) {
 		mock.ExpectExec(multi).WillReturnError(errors.New("packet too large"))
 		mock.ExpectExec(multi).WithArgs(issueRowArgMatchers("bd-1")...).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(multi).WithArgs(issueRowArgMatchers("bd-2")...).WillReturnError(errors.New("data too long"))
-		err := insertIssueRowsIntoTable(context.Background(), tx, "issues", issues, false)
+		err := insertIssueRowsIntoTable(context.Background(), tx, "issues", issues, storage.BatchCreateOptions{})
 		if err == nil || !strings.Contains(err.Error(), "failed to insert issue bd-2") || !strings.Contains(err.Error(), "data too long") {
 			t.Fatalf("insertIssueRowsIntoTable = %v, want the per-row error for bd-2", err)
 		}
