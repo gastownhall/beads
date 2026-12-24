@@ -24,7 +24,10 @@
 # TestManagedLocalProxiedTeamServerCloneInitKeepsTrackedConfig (1s) after them,
 # and TestManagedLocalProxiedServeRecoversAfterIdleExit (36s: waiting out a
 # proxy idle exit plus recovery) at its rbe-west measurement (2026-11-18).
-# Seconds per shard: 98 102 107
+# TestManagedLocalProxiedExternalDependency (32s) was added afterwards on
+# shard 1, and TestManagedLocalProxiedExternalDependencyWrongRoot (22s) on
+# shard 2, at their local measurements on macOS (2026-12-24).
+# Seconds per shard: 130 124 107
 #
 # <shard> <TestName>
 1 TestManagedLocalProxiedAutoBackup
@@ -33,11 +36,11 @@
 1 TestManagedLocalProxiedDoltStartRefusesOverLiveProxy
 1 TestManagedLocalProxiedDoltStartRefusesWithProxyDown
 1 TestManagedLocalProxiedExternalDependency
-1 TestManagedLocalProxiedExternalDependencyWrongRoot
 1 TestManagedLocalProxiedStopStartInterleave
 1 TestManagedLocalProxiedTrackerUOWConformance
 2 TestManagedLocalProxiedBackendCleanExitRetiresProxy
 2 TestManagedLocalProxiedDoltLifecycleLeavesOtherTopologiesAlone
+2 TestManagedLocalProxiedExternalDependencyWrongRoot
 2 TestManagedLocalProxiedForeignListenerNotAdopted
 2 TestManagedLocalProxiedLifecycleSmoke
 2 TestManagedLocalProxiedListenerPolicy

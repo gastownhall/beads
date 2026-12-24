@@ -180,11 +180,20 @@ issue, label it `provides:<name>` and name that.
 
 A target project in proxied-server mode is read through its own proxy, which
 bd starts if it is not running. The read creates no database and applies no
-migration. If the project's sidecar names an external Dolt server,
+migration. When your settings rather than the project's choose the server root
+(for example `BEADS_PROXIED_SERVER_ROOT_PATH` or shared-server mode), the
+database there must carry the project's `project_id`; a database with no
+identity or another one leaves the dependency blocking.
+`BEADS_SKIP_IDENTITY_CHECK=1` turns that check off.
+
+If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
-because that sidecar names it: it goes to a loopback address, to a local socket
-that is not another user's, or to the host and port your own workspace's
-sidecar names. Otherwise the dependency stays blocking.
+because that sidecar names it. It goes to a loopback address, to a local socket
+that is not another user's, to an endpoint already recorded as trusted for that
+project, or to the host and port your own workspace's sidecar names, which bd
+then records as trusted for the project. For any other remote endpoint, whether
+seen for the first time or changed from the trusted one, the dependency stays
+blocking.
 
 A bare ID whose prefix names another rig (`bd dep add bd-abc gt-123`) is
 stored even when bd cannot find it in this database or through routes. `bd dep

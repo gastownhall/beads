@@ -61,11 +61,11 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 	topology.Database = cfg.DoltDatabase
 	// When this process, not the project, chooses the server root, only the
 	// project's identity shows that the database found there is the project's.
-	if launcherChoosesProxiedRoot() && os.Getenv("BEADS_SKIP_IDENTITY_CHECK") != "1" {
-		if cfg.ProjectID == "" {
-			return nil, fmt.Errorf("%s has no project_id to check a redirected server root against", remedy.PrintedValue(configfile.MetadataFilePath(beadsDir)))
-		}
-		topology.ExpectedProjectID = cfg.ProjectID
+	// The plain open's --database excursion check permits a database with no
+	// identity, so requireForeignProjectID asks for a match after the open.
+	verifyIdentity := launcherChoosesProxiedRoot() && os.Getenv("BEADS_SKIP_IDENTITY_CHECK") != "1"
+	if verifyIdentity && cfg.ProjectID == "" {
+		return nil, fmt.Errorf("%s has no project_id to check a redirected server root against", remedy.PrintedValue(configfile.MetadataFilePath(beadsDir)))
 	}
 	// Never let a read initialize a database in another workspace.
 	if err := proxiedopen.FreshStoreRefusal(beadsDir, topology); err != nil {
@@ -81,7 +81,32 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 	if err != nil {
 		return nil, err
 	}
-	return proxiedProjectStore{provider: provider}, nil
+	store := proxiedProjectStore{provider: provider}
+	if verifyIdentity {
+		if err := requireForeignProjectID(ctx, provider, topology.Database, cfg.ProjectID); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+	}
+	return store, nil
+}
+
+// requireForeignProjectID refuses a database that does not carry the project
+// identity want. A database with no stored identity is refused too.
+func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvider, database, want string) error {
+	got, err := uow.RunTxRead(ctx, provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+		return uw.ConfigUseCase().GetMetadata(ctx, "_project_id")
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("reading the project identity of database %s: %w", remedy.PrintedValue(database), err)
+	case got == "":
+		return fmt.Errorf("database %s at the redirected server root has no project identity", remedy.PrintedValue(database))
+	case got != want:
+		return fmt.Errorf("database %s at the redirected server root belongs to project %s, not %s",
+			remedy.PrintedValue(database), remedy.PrintedValue(got), remedy.PrintedValue(want))
+	}
+	return nil
 }
 
 // launcherChoosesProxiedRoot reports whether this process's settings, rather
@@ -98,8 +123,9 @@ func launcherChoosesProxiedRoot() bool {
 
 // checkForeignExternalCredential refuses to hand this process's external-server
 // password to a remote endpoint only the target workspace names. Loopback, a
-// socket that is not another user's, and the endpoint this workspace itself
-// uses pass (the last is then pinned for the target).
+// socket that is not another user's, an endpoint already pinned as trusted for
+// the target, and the endpoint this workspace itself uses pass (the last is
+// then pinned for the target).
 func checkForeignExternalCredential(beadsDir string, topology proxiedopen.Topology) error {
 	external := topology.External
 	if external == nil {
@@ -114,7 +140,10 @@ func checkForeignExternalCredential(beadsDir string, topology proxiedopen.Topolo
 	if external.Socket != "" {
 		return endpointtrust.Check(beadsDir, "dolt-server", "unix:"+external.Socket, false)
 	}
-	endpoint := "mysql://" + net.JoinHostPort(external.Host, strconv.Itoa(external.Port))
+	// The dial path accepts a bracketed IPv6 literal, and JoinHostPort would
+	// bracket it again.
+	host := configfile.UnbracketHost(external.Host)
+	endpoint := "mysql://" + net.JoinHostPort(host, strconv.Itoa(external.Port))
 	return endpointtrust.Check(beadsDir, "dolt-server", endpoint, ownExternalEndpoint(external))
 }
 
@@ -125,7 +154,8 @@ func ownExternalEndpoint(e *configfile.ExternalDoltConfig) bool {
 	if err != nil || info == nil || info.External == nil {
 		return false
 	}
-	return info.External.Port == e.Port && strings.EqualFold(info.External.Host, e.Host)
+	return info.External.Port == e.Port &&
+		strings.EqualFold(configfile.UnbracketHost(info.External.Host), configfile.UnbracketHost(e.Host))
 }
 
 // foreignCloseTimeout bounds closing a foreign proxied provider, which only

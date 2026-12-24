@@ -179,7 +179,8 @@ func TestManagedLocalProxiedExternalDependency(t *testing.T) {
 
 // TestManagedLocalProxiedExternalDependencyWrongRoot pins that a server root
 // chosen by the launcher's environment is not read as the named project's: two
-// workspaces can hold a database of the same name.
+// workspaces can hold a database of the same name. Only a database carrying the
+// project's identity is read there.
 func TestManagedLocalProxiedExternalDependencyWrongRoot(t *testing.T) {
 	requireManagedLocalProxiedEnv(t)
 	bd := buildEmbeddedBD(t)
@@ -193,11 +194,45 @@ func TestManagedLocalProxiedExternalDependencyWrongRoot(t *testing.T) {
 	stuck := bdProxiedCreate(t, bd, app.dir, "waits on the other project")
 	bdProxiedDep(t, bd, app.dir, "add", stuck.ID, "external:iac:dbready")
 
-	readyIDs, stderr := managedLocalReady(t, bd, app, "BEADS_PROXIED_SERVER_ROOT_PATH="+app.proxyRoot)
-	if slices.Contains(readyIDs, stuck.ID) {
-		t.Errorf("unblocked from the launcher's own database; ready=%v\nstderr:\n%s", readyIDs, stderr)
+	redirected := "BEADS_PROXIED_SERVER_ROOT_PATH=" + app.proxyRoot
+	// The redirected root does hold this project's own database, so the same
+	// settings still resolve a dependency on it.
+	bdProxiedConfig(t, bd, app.dir, "set", "external_projects.self", app.dir)
+	own := bdProxiedCreate(t, bd, app.dir, "waits on this project")
+	bdProxiedDep(t, bd, app.dir, "add", own.ID, "external:self:dbready")
+
+	refused := func(t *testing.T) {
+		t.Helper()
+		readyIDs, stderr := managedLocalReady(t, bd, app, redirected)
+		if slices.Contains(readyIDs, stuck.ID) {
+			t.Errorf("unblocked from the launcher's own database; ready=%v\nstderr:\n%s", readyIDs, stderr)
+		}
+		if !strings.Contains(stderr, `"iac" is unavailable`) {
+			t.Errorf("want the unavailable warning for iac, got: %s", stderr)
+		}
 	}
-	if !strings.Contains(stderr, `"iac" is unavailable`) {
-		t.Errorf("want the unavailable warning for iac, got: %s", stderr)
+
+	t.Run("matching identity is read", func(t *testing.T) {
+		readyIDs, stderr := managedLocalReady(t, bd, app, redirected)
+		if !slices.Contains(readyIDs, own.ID) {
+			t.Errorf("%s: want ready; ready=%v\nstderr:\n%s", own.ID, readyIDs, stderr)
+		}
+	})
+	t.Run("another identity", refused)
+
+	db := openProxiedDB(t, app)
+	exec := func(t *testing.T, statement string) {
+		t.Helper()
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
+	t.Run("empty identity", func(t *testing.T) {
+		exec(t, "UPDATE metadata SET value = '' WHERE `key` = '_project_id'")
+		refused(t)
+	})
+	t.Run("no identity row", func(t *testing.T) {
+		exec(t, "DELETE FROM metadata WHERE `key` = '_project_id'")
+		refused(t)
+	})
 }

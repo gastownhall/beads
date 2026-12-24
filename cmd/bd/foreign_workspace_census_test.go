@@ -16,7 +16,7 @@ import (
 // The foreign-workspace invariant (foreign_workspace.go) is kept by routing
 // every open of a workspace bd was not launched in through the metadata store
 // factories through openForeignStore, which runs admitForeignWorkspace first
-// (the three direct opens that bypass the factories are listed in
+// (the direct opens that bypass the factories are listed in
 // foreign_workspace.go), and by keeping every migrating configfile.Load off a
 // workspace nothing has admitted. Both were enumerated by hand and found
 // incomplete, so these censuses pin the enumeration: a reference from a

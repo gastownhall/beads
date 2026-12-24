@@ -263,8 +263,8 @@ const (
 )
 
 // openForeignStore is the one way a command opens a foreign workspace's
-// store through the metadata store factories (the three direct opens are
-// listed at the top of this file): it refuses what admitForeignWorkspace
+// store through the metadata store factories (the direct opens are listed at
+// the top of this file): it refuses what admitForeignWorkspace
 // refuses before the factory runs, so the factory writes nothing into a
 // workspace admitForeignWorkspace refuses.
 func openForeignStore(ctx context.Context, beadsDir string, access foreignAccess) (storage.DoltStorage, error) {
