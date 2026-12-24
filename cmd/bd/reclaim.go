@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -32,7 +33,12 @@ claim them. The previous owner's stale lease is recorded as a recovery event.
 --older-than is a grace window past lease expiry: only leases that expired at
 least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
 is not robbed of live work. Run it from a supervisor on a timer with a window
-of roughly 2× the claim TTL.
+of roughly 2× the claim TTL. When --older-than is omitted, that 2× multiplier
+is applied to the deployment's EFFECTIVE claim TTL — 'lease.ttl' in
+config.yaml, or the BD_LEASE_TTL env var, falling back to a 5m compiled
+default (see 'bd config set lease.ttl' for widening it deployment-wide). With a
+remote 'bd serve', the server's setting sizes each lease while this grace
+window comes from the client's, so set both to the same value.
 
 --dry-run lists the leases a sweep would revert and changes nothing: it applies
 the same grace window, scope filters and replica guard to the same snapshot, so
@@ -96,9 +102,9 @@ Examples:
 			}
 		}()
 
-		olderThan, _ := cmd.Flags().GetDuration("older-than")
-		if olderThan < 0 {
-			return HandleErrorRespectJSON("--older-than must not be negative")
+		olderThan, err := resolveReclaimOlderThan(cmd)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
 		}
 
 		filter, err := reclaimFilterFromFlags(cmd)
@@ -226,6 +232,31 @@ func registerReclaimScopeFlags(fs *pflag.FlagSet) {
 		"Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')")
 }
 
+// resolveReclaimOlderThan returns the reclaim grace window: the explicit
+// --older-than value if the operator passed one, otherwise 2x the
+// deployment's EFFECTIVE lease TTL, resolved at run time.
+//
+// The flag's registered default (2*storeops.DefaultLeaseTTL) is frozen at
+// command-registration time from the compiled constant, so it cannot see a
+// deployment's "lease.ttl" config key / BD_LEASE_TTL env var override
+// (storeops.EffectiveDefaultLeaseTTL). Without this, a deployment that widens
+// its claim TTL via that override would silently keep a default grace window
+// sized for the old, narrower TTL — the "2x the lease TTL" this command's own
+// help text promises would quietly stop being true.
+func resolveReclaimOlderThan(cmd *cobra.Command) (time.Duration, error) {
+	olderThan, err := cmd.Flags().GetDuration("older-than")
+	if err != nil {
+		return 0, fmt.Errorf("--older-than: %w", err)
+	}
+	if !cmd.Flags().Changed("older-than") {
+		olderThan = 2 * storeops.EffectiveDefaultLeaseTTL()
+	}
+	if olderThan < 0 {
+		return 0, fmt.Errorf("--older-than must not be negative")
+	}
+	return olderThan, nil
+}
+
 // reclaimFilterFromFlags maps the scope flags onto a types.ReclaimFilter,
 // rejecting a flag that was SUPPLIED but carries no usable value.
 //
@@ -284,7 +315,8 @@ func reclaimFilterFromFlags(cmd *cobra.Command) (types.ReclaimFilter, error) {
 
 func init() {
 	reclaimCmd.Flags().Duration("older-than", 2*storeops.DefaultLeaseTTL,
-		"Only reclaim leases that expired at least this long ago (grace window)")
+		"Only reclaim leases that expired at least this long ago (grace window). "+
+			"When omitted: 2x the effective lease.ttl / BD_LEASE_TTL (the default shown assumes neither is set)")
 	registerReclaimScopeFlags(reclaimCmd.Flags())
 	reclaimCmd.Flags().Bool("dry-run", false,
 		"List the leases a sweep would revert and change nothing")

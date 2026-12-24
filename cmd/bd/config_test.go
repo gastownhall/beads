@@ -205,6 +205,76 @@ func TestYamlOnlyConfigWithoutDatabase(t *testing.T) {
 	}
 }
 
+// TestConfigSetLeaseTTLRoutesToYaml checks that `bd config set lease.ttl`
+// lands in config.yaml, where the lease code reads it, and rejects an invalid
+// duration. No database exists here, so a fall-through to the database-backed
+// write path fails instead of passing silently.
+func TestConfigSetLeaseTTLRoutesToYaml(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "bd-test-lease-ttl-config-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	beadsDir := filepath.Join(tmpDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0755); err != nil {
+		t.Fatalf("Failed to create .beads dir: %v", err)
+	}
+	configPath := filepath.Join(beadsDir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("prefix: test\n"), 0644); err != nil {
+		t.Fatalf("Failed to create config.yaml: %v", err)
+	}
+
+	t.Setenv("BEADS_DIR", beadsDir)
+	// Both are package globals other tests read, so restore them.
+	origForceGitTracked, origJSONOutput := forceGitTracked, jsonOutput
+	t.Cleanup(func() {
+		forceGitTracked, jsonOutput = origForceGitTracked, origJSONOutput
+	})
+	forceGitTracked = false
+	jsonOutput = false
+
+	// Fail readably here rather than in the database path below.
+	if !config.IsYamlOnlyKey("lease.ttl") {
+		t.Fatal(`"lease.ttl" is not a yaml-only config key`)
+	}
+
+	t.Run("valid duration lands on the read path EffectiveDefaultLeaseTTL uses", func(t *testing.T) {
+		if err := configSetCmd.RunE(configSetCmd, []string{"lease.ttl", "4h"}); err != nil {
+			t.Fatalf("config set lease.ttl 4h: %v", err)
+		}
+
+		config.ResetForTesting()
+		t.Cleanup(config.ResetForTesting)
+		if err := config.Initialize(); err != nil {
+			t.Fatalf("config.Initialize: %v", err)
+		}
+		// EffectiveDefaultLeaseTTL itself reads exactly this key this way
+		// (internal/storage/issueops/lease.go); asserting through
+		// config.GetString proves the CLI's write is visible on that same
+		// path without adding an issueops import to this file.
+		if got := config.GetString("lease.ttl"); got != "4h" {
+			t.Errorf("config.GetString(lease.ttl) = %q, want %q (write did not reach the yaml-backed read path)", got, "4h")
+		}
+	})
+
+	t.Run("invalid duration is rejected at set-time", func(t *testing.T) {
+		// RunE's returned error is an opaque *exitError (its Error() is just
+		// "exit code 1") — HandleError puts the actual message on stderr, so
+		// that is what a discriminating assertion has to inspect.
+		var err error
+		stderr := captureStderr(t, func() {
+			err = configSetCmd.RunE(configSetCmd, []string{"lease.ttl", "4hrs"})
+		})
+		if err == nil {
+			t.Fatal("expected a non-nil error for an invalid duration (\"4hrs\"), got nil")
+		}
+		if !strings.Contains(stderr, "lease.ttl must be a valid duration") {
+			t.Errorf("expected a lease.ttl duration-validation message on stderr, got: %q", stderr)
+		}
+	})
+}
+
 // setupTestDB creates a test store on the suite's Dolt test server
 // (skipped when it is not running). The store is closed by t.Cleanup; the
 // returned cleanup is kept for the callers' defer and does nothing more.

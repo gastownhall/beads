@@ -18,22 +18,47 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
-// DefaultLeaseTTL is how long a fresh claim stays valid without a heartbeat.
-// A worker is expected to call HeartbeatIssueInTx well within this window
-// (heartbeat cadence ≫ claim cadence; see the commit-bloat note on bd heartbeat)
-// so a live claim's lease_expires_at always sits in the future. A worker that
-// dies stops heartbeating, its lease_expires_at goes stale, and bd reclaim
-// reverts the issue to ready. Tunable per-claim via WithLeaseTTL on the
-// context, falling back to this default.
+// DefaultLeaseTTL is how long a fresh claim stays valid without a heartbeat
+// when neither the claim nor the deployment says otherwise. A worker is
+// expected to call HeartbeatIssueInTx well within this window (heartbeat
+// cadence ≫ claim cadence; see the commit-bloat note on bd heartbeat) so a
+// live claim's lease_expires_at always sits in the future. A worker that dies
+// stops heartbeating, its lease_expires_at goes stale, and bd reclaim reverts
+// the issue to ready. WithLeaseTTL on the context overrides it per claim, and
+// the "lease.ttl" setting overrides it per deployment.
 const DefaultLeaseTTL = 5 * time.Minute
 
-// leaseTTLContextKey overrides DefaultLeaseTTL for a single claim. Used by tests
+// leaseTTLContextKey overrides the default lease length for a single claim. Used by tests
 // (short TTLs) and callers that know their work cadence; unset in normal use.
 type leaseTTLContextKey struct{}
 
-// WithLeaseTTL returns a context whose claims use ttl instead of DefaultLeaseTTL.
+// WithLeaseTTL returns a context whose claims use ttl instead of the default lease length.
 func WithLeaseTTL(ctx context.Context, ttl time.Duration) context.Context {
 	return context.WithValue(ctx, leaseTTLContextKey{}, ttl)
+}
+
+// EffectiveDefaultLeaseTTL returns the lease length used when a claim or
+// heartbeat carries none: "lease.ttl" from config.yaml or the BD_LEASE_TTL env
+// var, else DefaultLeaseTTL. A value that is set but unusable (not a duration,
+// or not positive) warns on stderr and falls back to DefaultLeaseTTL, so that
+// a typo is not mistaken for an unset key.
+func EffectiveDefaultLeaseTTL() time.Duration {
+	raw := config.GetString("lease.ttl")
+	if raw == "" {
+		return DefaultLeaseTTL
+	}
+	// Shell quoting or a .env line can leave surrounding whitespace, which
+	// time.ParseDuration rejects.
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: lease.ttl/BD_LEASE_TTL=%q is not a valid duration, using compiled default %v: %v\n", raw, DefaultLeaseTTL, err)
+		return DefaultLeaseTTL
+	}
+	if d <= 0 {
+		fmt.Fprintf(os.Stderr, "warning: lease.ttl/BD_LEASE_TTL=%q must be positive, using compiled default %v\n", raw, DefaultLeaseTTL)
+		return DefaultLeaseTTL
+	}
+	return d
 }
 
 // leaseTTL resolves the lease TTL for the current claim/heartbeat.
@@ -41,7 +66,7 @@ func leaseTTL(ctx context.Context) time.Duration {
 	if ttl, ok := ctx.Value(leaseTTLContextKey{}).(time.Duration); ok && ttl > 0 {
 		return ttl
 	}
-	return DefaultLeaseTTL
+	return EffectiveDefaultLeaseTTL()
 }
 
 // freshRowLock returns a random non-zero int64 for the row_lock cell.
@@ -131,7 +156,7 @@ func FreshRowLock() int64 {
 
 // LeaseTTL is the exported form of leaseTTL: it resolves the lease TTL for the
 // current claim from the context (WithLeaseTTL) or falls back to
-// DefaultLeaseTTL.
+// EffectiveDefaultLeaseTTL.
 func LeaseTTL(ctx context.Context) time.Duration {
 	return leaseTTL(ctx)
 }
