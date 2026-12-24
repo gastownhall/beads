@@ -6261,6 +6261,7 @@ func (s *DoltStore) settleMergeInTx(ctx context.Context, tx *sql.Tx, pullErr err
 	// leaves dolt_conflicts fully intact here.
 	if !resolved {
 		if conflicts, cErr := versioncontrolops.GetConflicts(ctx, tx); cErr == nil && len(conflicts) > 0 {
+			versioncontrolops.SetOperatorIssueIDs(ctx, tx, conflicts)
 			_ = tx.Rollback()
 			return &versioncontrolops.MergeConflictsError{Conflicts: conflicts, MergeErr: pullErr}
 		}

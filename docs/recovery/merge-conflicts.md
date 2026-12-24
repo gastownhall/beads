@@ -7,7 +7,7 @@ This runbook helps you resolve merge conflicts that occur during Dolt sync opera
 
 ## Symptoms
 
-- `bd dolt pull` fails with conflict errors
+- `bd dolt pull` fails with conflict errors. When issues conflict, the error ends with their IDs: `(conflicting issues: bd-a1b2)`
 - Different issue states between clones
 
 ## Diagnosis
@@ -18,6 +18,8 @@ For a schema fork or migration refusal, follow [upgrade recovery](/recovery/upgr
 bd conflicts list
 bd conflicts show
 ```
+
+Both show nothing when the pull aborted its merge, which its error says. Run `bd show` on the issues the error names in each clone instead.
 
 ## Solution
 
