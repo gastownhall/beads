@@ -132,7 +132,7 @@ func (o *batchApplier) ApplyBatch(ctx context.Context, request publicops.ApplyBa
 	if err != nil {
 		return publicops.ApplyBatchResult{}, err
 	}
-	return RunTxResultWithin(ctx, o.provider, retryTxBudget(ctx), func(ctx context.Context, uw UnitOfWork) (publicops.ApplyBatchResult, string, error) {
+	work := func(ctx context.Context, uw UnitOfWork) (publicops.ApplyBatchResult, string, error) {
 		run := &uowApplyRun{
 			plan:   plan,
 			uw:     uw,
@@ -147,7 +147,14 @@ func (o *batchApplier) ApplyBatch(ctx context.Context, request publicops.ApplyBa
 			return publicops.ApplyBatchResult{}, "", err
 		}
 		return run.result, storageissueops.ApplyBatchCommitMessage(plan, run.result, run.write), nil
-	})
+	}
+	apply := func() (publicops.ApplyBatchResult, error) {
+		return RunTxResultWithin(ctx, o.provider, retryTxBudget(ctx), work)
+	}
+	if storageissueops.BatchAddsSchedulingEdge(plan.Items) {
+		return withDependencyGraphLock(ctx, o.provider, apply)
+	}
+	return apply()
 }
 
 // uowApplyRun carries the state one request accumulates on this backend. It is

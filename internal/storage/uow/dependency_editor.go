@@ -63,7 +63,11 @@ func (e *dependencyEditor) AddDependencies(ctx context.Context, request publicop
 	added := make([]publicops.DependencyEdge, len(request.Edges))
 	copy(added, request.Edges)
 
-	return RunTxResult(ctx, e.provider, func(ctx context.Context, uw UnitOfWork) (publicops.AddDependenciesResult, string, error) {
+	run := RunTxResult[publicops.AddDependenciesResult]
+	if storageissueops.AddsSchedulingEdge(request.Edges) {
+		run = runGraphTxResult[publicops.AddDependenciesResult]
+	}
+	return run(ctx, e.provider, func(ctx context.Context, uw UnitOfWork) (publicops.AddDependenciesResult, string, error) {
 		if _, err := uw.DependencyUseCase().AddDependencies(ctx, deps, request.Actor, domain.BulkAddDepsOpts{
 			SkipPerEdgeCycleCheck: request.SkipPerEdgeCycleCheck,
 		}); err != nil {

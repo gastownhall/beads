@@ -69,6 +69,7 @@ type Connector struct {
 
 	mu       sync.Mutex
 	holds    map[string]*Hold
+	asked    map[string]chan struct{}
 	fired    map[string]bool
 	attempts map[string]int
 	settings map[string]map[string]string
@@ -82,6 +83,7 @@ func NewConnector(drv driver.Driver, dsn string) *Connector {
 		drv:      drv,
 		dsn:      dsn,
 		holds:    map[string]*Hold{},
+		asked:    map[string]chan struct{}{},
 		fired:    map[string]bool{},
 		attempts: map[string]int{},
 		settings: map[string]map[string]string{},
@@ -316,6 +318,9 @@ func (cn *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, 
 func (cn *conn) before(ctx context.Context, query string) {
 	if isBegin(query) {
 		cn.c.begun(ctx)
+	}
+	if strings.Contains(strings.ToUpper(query), "GET_LOCK(") {
+		cn.c.lockAsked(ctx)
 	}
 	if kind := commitKind(query); kind != "" {
 		cn.c.commitPoint(ctx, cn.inner, kind)
