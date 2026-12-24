@@ -355,7 +355,7 @@ func schedulingStateOf(issue types.Issue) importSchedulingState {
 		if v == nil {
 			return ""
 		}
-		return v.UTC().Format(time.RFC3339)
+		return v.UTC().Format(time.RFC3339Nano)
 	}
 	return importSchedulingState{
 		DueAt: stamp(issue.DueAt), DeferUntil: stamp(issue.DeferUntil),
@@ -363,11 +363,12 @@ func schedulingStateOf(issue types.Issue) importSchedulingState {
 	}
 }
 
-// checkImportSchedulingFields drives one issue through newer, equal, older and
-// clearing rows (GH#8891). The direct and proxied tests share it so the two
-// modes are held to the same rows and the same report. importJSON runs
-// `bd import --json <path>` and returns stdout; show reads the issue back.
-func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path string) []byte, show func() types.Issue) {
+// checkImportSchedulingFields drives one issue through newer, equal, older,
+// clearing and fractional-second rows (GH#8891). The direct and proxied tests
+// share it so the two modes are held to the same rows and the same report.
+// importJSON runs `bd import --json [flags] <path>` and returns stdout; show
+// reads the issue back.
+func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path string, flags ...string) []byte, show func() types.Issue) {
 	t.Helper()
 	t0 := time.Now().UTC().Truncate(time.Second)
 	day := func(d int) *time.Time {
@@ -381,11 +382,11 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 		TieKeptLocalIDs []string       `json:"tie_kept_local_ids"`
 		StaleSkippedIDs []string       `json:"stale_skipped_ids"`
 	}
-	apply := func(row types.Issue) report {
+	apply := func(row types.Issue, flags ...string) report {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "row.jsonl")
 		writeJSONLFile(t, path, []types.Issue{row})
-		out := importJSON(path)
+		out := importJSON(path, flags...)
 		var got report
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatalf("unmarshal import report: %v\n%s", err, out)
@@ -405,9 +406,22 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 		}
 	}
 
+	expectNoChange := func(step string, got report) {
+		t.Helper()
+		if got.Updated != 0 || len(got.UpdatedIssues) != 0 || len(got.TieKeptLocalIDs) != 0 || len(got.StaleSkippedIDs) != 0 {
+			t.Errorf("%s: report = %+v, want no update, tie or stale skip", step, got)
+		}
+	}
+	expectTie := func(step string, got report) {
+		t.Helper()
+		if got.Updated != 0 || len(got.TieKeptLocalIDs) != 1 || got.TieKeptLocalIDs[0] != id {
+			t.Errorf("%s: report = %+v, want %s kept local", step, got, id)
+		}
+	}
+
 	row := types.Issue{
 		ID: id, Title: "scheduling fields", Status: types.StatusOpen, IssueType: types.TypeTask,
-		CreatedBy: "creator@example.com", CreatedAt: t0, UpdatedAt: t0,
+		CreatedBy: "creator@example.com", Owner: "owner@example.com", CreatedAt: t0, UpdatedAt: t0,
 		DueAt: day(1), DeferUntil: day(2), SpecID: "spec-a", SourceSystem: "sys-a",
 	}
 	apply(row)
@@ -415,17 +429,23 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	expect("seed", seeded)
 
 	row.DueAt, row.UpdatedAt = day(10), t0.Add(time.Hour)
+	preview := apply(row, "--dry-run")
+	expectChanges("dry run of newer due_at only", preview, "due_at")
+	expect("dry run writes nothing", seeded)
 	expectChanges("newer due_at only", apply(row), "due_at")
 	dueOnly := schedulingStateOf(row)
 	expect("newer due_at only", dueOnly)
 
+	tied := row
+	tied.DueAt = day(11)
+	expectTie("equal timestamp, due_at only", apply(tied))
+	expect("equal timestamp, due_at only", dueOnly)
+
+	// source_system differs from the stored "sys-a" in every row from here on
+	// and must never be written or reported.
 	other := row
 	other.DueAt, other.DeferUntil, other.SpecID, other.Pinned, other.SourceSystem = day(20), day(21), "spec-b", true, "sys-b"
-
-	tie := apply(other)
-	if tie.Updated != 0 || len(tie.TieKeptLocalIDs) != 1 || tie.TieKeptLocalIDs[0] != id {
-		t.Errorf("equal timestamp: report = %+v, want %s kept local", tie, id)
-	}
+	expectTie("equal timestamp", apply(other))
 	expect("equal timestamp", dueOnly)
 
 	older := other
@@ -437,20 +457,69 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	expect("older row", dueOnly)
 
 	other.UpdatedAt = t0.Add(2 * time.Hour)
-	const all = "due_at, defer_until, spec_id, pinned, source_system"
+	const all = "due_at, defer_until, spec_id, pinned"
 	expectChanges("newer all fields", apply(other), all)
-	expect("newer all fields", schedulingStateOf(other))
+	allWritten := schedulingStateOf(other)
+	allWritten.SourceSystem = "sys-a"
+	expect("newer all fields", allWritten)
 
 	cleared := other
 	cleared.DueAt, cleared.DeferUntil, cleared.SpecID, cleared.Pinned, cleared.SourceSystem = nil, nil, "", false, ""
 	cleared.CreatedBy, cleared.CreatedAt = "someone-else@example.com", t0.Add(-time.Hour)
+	cleared.Owner = "someone-else@example.com"
 	cleared.UpdatedAt = t0.Add(3 * time.Hour)
 	expectChanges("newer clearing row", apply(cleared), all)
-	expect("newer clearing row", importSchedulingState{})
+	empty := importSchedulingState{SourceSystem: "sys-a"}
+	expect("newer clearing row", empty)
 
-	// The creation record is not the import's to rewrite.
-	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) {
-		t.Errorf("creation record = %q at %s, want creator@example.com at %s", got.CreatedBy, got.CreatedAt, t0)
+	// Fractions, against real storage: due_at and defer_until are stored as the
+	// nearest second, half up, and the report follows what was stored.
+	due, until := *day(10), *day(2)
+	frac := cleared
+	hour := 4
+	step := func(name string, dueOffset, untilOffset time.Duration, wantChanges string, wantDue, wantUntil time.Duration) {
+		t.Helper()
+		d, u := due.Add(dueOffset), until.Add(untilOffset)
+		frac.DueAt, frac.DeferUntil, frac.UpdatedAt = &d, &u, t0.Add(time.Duration(hour)*time.Hour)
+		hour++
+		got := apply(frac)
+		if wantChanges == "" {
+			expectNoChange(name, got)
+		} else {
+			expectChanges(name, got, wantChanges)
+		}
+		storedDue, storedUntil := due.Add(wantDue), until.Add(wantUntil)
+		expect(name, schedulingStateOf(types.Issue{DueAt: &storedDue, DeferUntil: &storedUntil, SourceSystem: "sys-a"}))
+	}
+	const ms = time.Millisecond
+	step("whole seconds", 0, 0, "due_at, defer_until", 0, 0)
+	step("+.400 stores the same second", 400*ms, 400*ms, "", 0, 0)
+	step("due_at +.600 stores the next second", 600*ms, 0, "due_at", time.Second, 0)
+	expectNoChange("re-import of the .600 row", apply(frac))
+	step("due_at +.400 stores the previous second", 400*ms, 0, "due_at", 0, 0)
+	step("defer_until +.600 stores the next second", 0, 600*ms, "defer_until", 0, time.Second)
+	step("defer_until +.400 stores the previous second", 0, 400*ms, "defer_until", 0, 0)
+	step("+.500 rounds up", 500*ms, 500*ms, "due_at, defer_until", time.Second, time.Second)
+
+	stored := schedulingStateOf(show())
+	tiedFraction := frac
+	nudged := due.Add(1600 * ms)
+	tiedFraction.DueAt = &nudged
+	expectTie("equal timestamp, fractional due_at", apply(tiedFraction))
+	expect("equal timestamp, fractional due_at", stored)
+
+	// --allow-stale writes an older row, clears absent keys and still keeps
+	// source_system. It skips classification, so only its dry run names fields.
+	restore := cleared
+	restore.UpdatedAt = t0
+	expectChanges("dry run of --allow-stale", apply(restore, "--allow-stale", "--dry-run"), "due_at, defer_until")
+	expect("dry run of --allow-stale writes nothing", stored)
+	apply(restore, "--allow-stale")
+	expect("--allow-stale older clearing row", empty)
+
+	// The creation record and owner are not the import's to rewrite.
+	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) || got.Owner != "owner@example.com" {
+		t.Errorf("creation record = %q at %s owned by %q, want creator@example.com at %s owned by owner@example.com", got.CreatedBy, got.CreatedAt, got.Owner, t0)
 	}
 }
 
@@ -477,7 +546,9 @@ func TestEmbeddedImportRewritesSchedulingFields(t *testing.T) {
 	}
 
 	checkImportSchedulingFields(t, id,
-		func(path string) []byte { return run("import", "--json", path) },
+		func(path string, flags ...string) []byte {
+			return run(append(append([]string{"import", "--json"}, flags...), path)...)
+		},
 		func() types.Issue {
 			t.Helper()
 			var shown []types.Issue

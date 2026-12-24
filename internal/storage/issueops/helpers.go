@@ -63,6 +63,10 @@ func TableRouting(issue *types.Issue) (issueTable, eventTable string) {
 // any write that can change status/assignee must rewrite it to collide with a
 // concurrent reclaim/close on the same row (see freshRowLock in lease.go).
 //
+// source_system stays out: it is the identity a tracker pull records once
+// (gitlab's LocalIdentityKey survives a project rename by it), and a row that
+// omits the key would otherwise clear it (GH#8891).
+//
 // arrival_seq must NEVER join this list or issueInsertSQL's column list: it is
 // written by the journal's create seam alone (stampArrivalSeqInTx), and leaving
 // it out of every generic insert/upsert is what keeps a caller-supplied value —
@@ -74,7 +78,7 @@ var issueUpsertColumns = []string{
 	"notes", "status", "priority", "issue_type", "assignee",
 	"estimated_minutes", "started_at", "closed_at", "external_ref",
 	"source_repo", "close_reason", "closed_by_session", "metadata",
-	"due_at", "defer_until", "spec_id", "pinned", "source_system",
+	"due_at", "defer_until", "spec_id", "pinned",
 	"row_lock", "updated_at",
 }
 

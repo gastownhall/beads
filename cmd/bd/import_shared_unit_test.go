@@ -511,33 +511,51 @@ func TestImportRowChangeSummary(t *testing.T) {
 	}
 }
 
-// GH#8891: the five columns the upsert now rewrites must each show up in the
-// report, and a timestamp the DATETIME(0) column cannot tell apart must not.
+// GH#8891: each column the upsert now rewrites must show up in the report, and
+// source_system, which it keeps, must not.
 func TestImportRowChangeSummarySchedulingFields(t *testing.T) {
 	due := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	later := due.Add(time.Second)
 	base := types.Issue{Title: "t", DueAt: &due, DeferUntil: &due, SpecID: "spec-a", SourceSystem: "sys-a"}
 
-	for want, mutate := range map[string]func(*types.Issue){
-		"due_at":        func(i *types.Issue) { i.DueAt = &later },
-		"defer_until":   func(i *types.Issue) { i.DeferUntil = nil },
-		"spec_id":       func(i *types.Issue) { i.SpecID = "" },
-		"pinned":        func(i *types.Issue) { i.Pinned = true },
-		"source_system": func(i *types.Issue) { i.SourceSystem = "sys-b" },
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*types.Issue)
+	}{
+		{"due_at", "due_at", func(i *types.Issue) { i.DueAt = &later }},
+		{"defer_until", "defer_until", func(i *types.Issue) { i.DeferUntil = nil }},
+		{"spec_id", "spec_id", func(i *types.Issue) { i.SpecID = "" }},
+		{"pinned", "pinned", func(i *types.Issue) { i.Pinned = true }},
+		{"source_system is kept", "", func(i *types.Issue) { i.SourceSystem = "sys-b" }},
 	} {
 		incoming := base
-		mutate(&incoming)
-		if got := importRowChangeSummary(&base, &incoming); got != want {
-			t.Errorf("importRowChangeSummary = %q, want %q", got, want)
+		tc.mutate(&incoming)
+		if got := importRowChangeSummary(&base, &incoming); got != tc.want {
+			t.Errorf("%s: importRowChangeSummary = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
-	fraction := due.Add(600 * time.Millisecond)
+	// A fraction is compared as the second it is stored as: rounded, half up.
+	for offset, want := range map[time.Duration]string{
+		400 * time.Millisecond:  "",
+		500 * time.Millisecond:  "due_at",
+		600 * time.Millisecond:  "due_at",
+		-400 * time.Millisecond: "",
+		-600 * time.Millisecond: "due_at",
+	} {
+		moved := due.Add(offset)
+		incoming := base
+		incoming.DueAt = &moved
+		if got := importRowChangeSummary(&base, &incoming); got != want {
+			t.Errorf("due_at %+v: importRowChangeSummary = %q, want %q", offset, got, want)
+		}
+	}
+
 	offset := due.In(time.FixedZone("plus2", 2*60*60))
 	incoming := base
-	incoming.DueAt, incoming.DeferUntil = &fraction, &offset
+	incoming.DeferUntil = &offset
 	if got := importRowChangeSummary(&base, &incoming); got != "" {
-		t.Errorf("importRowChangeSummary(same stored instants) = %q, want empty", got)
+		t.Errorf("importRowChangeSummary(same instant, other zone) = %q, want empty", got)
 	}
 }
 

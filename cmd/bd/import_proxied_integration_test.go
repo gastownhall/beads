@@ -550,7 +550,9 @@ func TestProxiedServerImport(t *testing.T) {
 		}
 
 		checkImportSchedulingFields(t, id,
-			func(path string) []byte { return run("import", "--json", path) },
+			func(path string, flags ...string) []byte {
+				return run(append(append([]string{"import", "--json"}, flags...), path)...)
+			},
 			func() types.Issue {
 				t.Helper()
 				var shown []types.Issue

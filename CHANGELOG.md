@@ -1759,15 +1759,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
 
-- **`bd import` rewrites `due_at`, `defer_until`, `spec_id`, `pinned` and
-  `source_system` on an existing issue** ([#8891](https://github.com/gastownhall/beads/issues/8891)).
-  A newer row moved `updated_at` but kept the stored values of these five and
-  did not report them. Both upsert paths now write them and `updated_issues`
+- **`bd import` rewrites `due_at`, `defer_until`, `spec_id` and `pinned` on an
+  existing issue** ([#8891](https://github.com/gastownhall/beads/issues/8891)).
+  A newer row moved `updated_at` but kept the stored values of these four and
+  did not report them. The import upsert now writes them and `updated_issues`
   names them; a row with the stored `updated_at` is still kept local and is
   listed in `tie_kept_local_ids`. As with `assignee`, a strictly newer or
   `--allow-stale` row without one of these keys now clears the stored value,
   because `bd export` omits empty ones. `bd repo sync` writes through the same
   upsert, so it now refreshes them from the source repository too.
+  `source_system` is still never rewritten on an existing issue, so the identity
+  a tracker pull recorded survives an import. A row an earlier version applied
+  only in part is not repaired by importing it again, since its `updated_at` now
+  ties; `bd import --allow-stale --dry-run` shows what `--allow-stale` would
+  rewrite, and that flag overwrites every row in the file, so import only the
+  affected rows.
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that

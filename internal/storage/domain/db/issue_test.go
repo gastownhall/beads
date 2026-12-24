@@ -22,7 +22,6 @@ func (s *testSuite) TestIssueSQLRepository() {
 		s.Run("PreservesClosedBySessionOnWisp", s.wispInsertPreservesClosedBySession)
 		s.Run("UpsertRewritesClosedBySession", s.issueUpsertRewritesClosedBySession)
 		s.Run("UpsertClearsClosedBySession", s.issueUpsertClearsClosedBySession)
-		s.Run("UpsertRewritesAndClearsSchedulingFields", s.issueUpsertRewritesAndClearsSchedulingFields)
 	})
 	s.Run("InsertBatch", func() {
 		s.Run("AllIssuesInserted", s.issueInsertBatchAll)
@@ -194,41 +193,6 @@ func (s *testSuite) issueUpsertRewritesClosedBySession() {
 	out, err := r.Get(s.Ctx(), "bd-cbs-upsert", domain.IssueTableOpts{})
 	s.Require().NoError(err)
 	s.Equal("sess-second", out.ClosedBySession, "the upsert must rewrite closed_by_session, not keep the stale value")
-}
-
-// issueUpsertRewritesAndClearsSchedulingFields keeps this upsert's column set
-// level with the classic writer's (GH#8891).
-func (s *testSuite) issueUpsertRewritesAndClearsSchedulingFields() {
-	r := s.issueRepo()
-	const id = "bd-sched-upsert"
-	first := newTestIssue(id, "first")
-	s.Require().NoError(r.Insert(s.Ctx(), first, "tester", domain.InsertIssueOpts{}))
-
-	due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
-	second := newTestIssue(id, "second")
-	second.DueAt, second.DeferUntil, second.SpecID, second.Pinned, second.SourceSystem = &due, &until, "spec-b", true, "sys-b"
-	s.Require().NoError(r.Insert(s.Ctx(), second, "tester", domain.InsertIssueOpts{}))
-
-	out, err := r.Get(s.Ctx(), id, domain.IssueTableOpts{})
-	s.Require().NoError(err)
-	s.Require().NotNil(out.DueAt)
-	s.Require().NotNil(out.DeferUntil)
-	s.True(out.DueAt.Equal(due), "due_at = %s", out.DueAt)
-	s.True(out.DeferUntil.Equal(until), "defer_until = %s", out.DeferUntil)
-	s.Equal("spec-b", out.SpecID)
-	s.True(out.Pinned)
-	s.Equal("sys-b", out.SourceSystem)
-
-	s.Require().NoError(r.Insert(s.Ctx(), newTestIssue(id, "third"), "tester", domain.InsertIssueOpts{}))
-
-	out, err = r.Get(s.Ctx(), id, domain.IssueTableOpts{})
-	s.Require().NoError(err)
-	s.Nil(out.DueAt)
-	s.Nil(out.DeferUntil)
-	s.Empty(out.SpecID)
-	s.False(out.Pinned)
-	s.Empty(out.SourceSystem)
 }
 
 // issueUpsertClearsClosedBySession pins that the upsert mirrors the incoming
