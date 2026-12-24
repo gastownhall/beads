@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/endpointtrust"
@@ -20,6 +20,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/externaldeps"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workspacegate"
 )
 
 // openExternalDependencyProject opens an external: dependency's project for
@@ -42,8 +43,8 @@ func openExternalDependencyProject(ctx context.Context, projectRoot string) (ext
 // which admitForeignWorkspace admitted with metadata cfg, in the preview
 // posture: the open creates no database, applies no migration and journals
 // nothing. It starts the project's proxy when none is running, as bd run there
-// would.
-func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configfile.Config) (externaldeps.ProjectStore, error) {
+// would. The returned store holds the project's workspace gates until Close.
+func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configfile.Config) (_ externaldeps.ProjectStore, retErr error) {
 	// The literal dolt_database: GetDoltDatabase lets this process's
 	// BEADS_DOLT_SERVER_DATABASE name the database instead.
 	if cfg.DoltDatabase == "" {
@@ -54,16 +55,30 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 	if _, err := os.Stat(configfile.ConfigPath(beadsDir)); err != nil {
 		return nil, err
 	}
+	gates, err := holdForeignWorkspaceGates(ctx, beadsDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if retErr != nil {
+			_ = gates.Release()
+		}
+	}()
 	topology, err := proxiedopen.ResolveProxiedTopology(beadsDir, "", proxiedopen.AssertWorkspaceIdentity)
 	if err != nil {
 		return nil, err
 	}
 	topology.Database = cfg.DoltDatabase
-	// When this process, not the project, chooses the server root, only the
-	// project's identity shows that the database found there is the project's.
+	// When this process, not the project, chooses a managed server's root, only
+	// the project's identity shows that the database found there is the
+	// project's.
 	// The plain open's --database excursion check permits a database with no
 	// identity, so requireForeignProjectID asks for a match after the open.
-	verifyIdentity := launcherChoosesProxiedRoot() && os.Getenv("BEADS_SKIP_IDENTITY_CHECK") != "1"
+	redirected, err := launcherRedirectsProxiedRead(beadsDir, topology)
+	if err != nil {
+		return nil, err
+	}
+	verifyIdentity := redirected && os.Getenv("BEADS_SKIP_IDENTITY_CHECK") != "1"
 	if verifyIdentity && cfg.ProjectID == "" {
 		return nil, fmt.Errorf("%s has no project_id to check a redirected server root against", remedy.PrintedValue(configfile.MetadataFilePath(beadsDir)))
 	}
@@ -81,7 +96,7 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 	if err != nil {
 		return nil, err
 	}
-	store := proxiedProjectStore{provider: provider}
+	store := proxiedProjectStore{provider: provider, gates: gates}
 	if verifyIdentity {
 		if err := requireForeignProjectID(ctx, provider, topology.Database, cfg.ProjectID); err != nil {
 			_ = store.Close()
@@ -89,6 +104,31 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 		}
 	}
 	return store, nil
+}
+
+// holdForeignWorkspaceGates holds the workspace and physical-root gates of the
+// workspace at beadsDir SHARED, so maintenance there can see this read. The
+// command already holds its own gates, so this never waits (nothing to
+// deadlock on), and a workspace under maintenance is refused. It creates no
+// gate file: a workspace that has never been gated is read unfenced. As for the
+// command's own gates, any other failure continues ungated with a warning.
+func holdForeignWorkspaceGates(ctx context.Context, beadsDir string) (*workspacegate.MultiHandle, error) {
+	var handle *workspacegate.MultiHandle
+	gates, err := buildWorkspaceGateSet(beadsDir)
+	if err == nil {
+		handle, err = workspacegate.AcquireAll(ctx, workspacegate.Shared, workspacegate.Options{ReadOnly: true}, gates...)
+	}
+	switch {
+	case err == nil:
+		return handle, nil
+	case errors.Is(err, workspacegate.ErrBusy), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return nil, fmt.Errorf("workspace gate of %s: %w", remedy.PrintedValue(beadsDir), err)
+	default:
+		if !quietFlag {
+			fmt.Fprintf(os.Stderr, "warning: workspace gate unavailable for %s, reading it ungated: %v\n", remedy.PrintedValue(beadsDir), err)
+		}
+		return nil, nil
+	}
 }
 
 // requireForeignProjectID refuses a database that does not carry the project
@@ -109,23 +149,38 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 	return nil
 }
 
-// launcherChoosesProxiedRoot reports whether this process's settings, rather
-// than the target workspace's, can decide which directory a proxied server
-// serves (proxiedopen.ResolveRootPath and ResolveConfigPath).
-func launcherChoosesProxiedRoot() bool {
-	for _, key := range []string{"BEADS_PROXIED_SERVER_ROOT_PATH", "BEADS_PROXIED_SERVER_CONFIG", "BEADS_DOLT_DATA_DIR"} {
-		if os.Getenv(key) != "" {
-			return true
-		}
+// launcherRedirectsProxiedRead reports whether this process's settings, rather
+// than the target workspace's, can decide which databases the read reaches
+// (proxiedopen.ResolveRootPath and ResolveConfigPath, in their precedence).
+//
+// An external server is the one the project's sidecar names, wherever its proxy
+// keeps its files: a proxy already running at that root and recording another
+// upstream is refused (proxy.ErrUpstreamMismatch). For a managed server, the
+// sidecar's root_path wins over BEADS_DOLT_DATA_DIR and shared-server mode, but
+// not over the two BEADS_PROXIED_SERVER_ variables.
+func launcherRedirectsProxiedRead(beadsDir string, topology proxiedopen.Topology) (bool, error) {
+	if topology.External != nil {
+		return false, nil
 	}
-	return doltserver.IsSharedServerMode()
+	if os.Getenv("BEADS_PROXIED_SERVER_ROOT_PATH") != "" || os.Getenv("BEADS_PROXIED_SERVER_CONFIG") != "" {
+		return true, nil
+	}
+	info, err := configfile.LoadProxiedServerClientInfo(beadsDir)
+	if err != nil {
+		return false, err
+	}
+	if info.ResolvedRootPath(beadsDir) != "" {
+		return false, nil
+	}
+	return os.Getenv("BEADS_DOLT_DATA_DIR") != "" || doltserver.IsSharedServerMode(), nil
 }
 
 // checkForeignExternalCredential refuses to hand this process's external-server
 // password to a remote endpoint only the target workspace names. Loopback, a
 // socket that is not another user's, an endpoint already pinned as trusted for
 // the target, and the endpoint this workspace itself uses pass (the last is
-// then pinned for the target).
+// then pinned for the target). With no workspace of its own, or one that is not
+// in proxied-server mode, this process uses no endpoint.
 func checkForeignExternalCredential(beadsDir string, topology proxiedopen.Topology) error {
 	external := topology.External
 	if external == nil {
@@ -148,9 +203,22 @@ func checkForeignExternalCredential(beadsDir string, topology proxiedopen.Topolo
 }
 
 // ownExternalEndpoint reports whether the workspace bd runs in is itself a
-// client of the external server at e's host and port.
+// client of the external server at e's host and port: a proxied-server
+// workspace whose sidecar names it. A sidecar left in a workspace of another
+// mode is not used by bd there, so it vouches for nothing.
 func ownExternalEndpoint(e *configfile.ExternalDoltConfig) bool {
-	info, err := configfile.LoadProxiedServerClientInfo(beads.FindBeadsDir())
+	// WorkspaceKey, not FindBeadsDir: a BEADS_DIR line in a committed
+	// .beads/.env cannot move it. Empty must stop here, since the sidecar of ""
+	// is a file in the working directory.
+	beadsDir := endpointtrust.WorkspaceKey()
+	if beadsDir == "" {
+		return false
+	}
+	cfg, err := configfile.LoadForDiscovery(beadsDir)
+	if err != nil || cfg == nil || !cfg.IsDoltProxiedServerMode() {
+		return false
+	}
+	info, err := configfile.LoadProxiedServerClientInfo(beadsDir)
 	if err != nil || info == nil || info.External == nil {
 		return false
 	}
@@ -163,8 +231,11 @@ func ownExternalEndpoint(e *configfile.ExternalDoltConfig) bool {
 const foreignCloseTimeout = 10 * time.Second
 
 // proxiedProjectStore reads a proxied-server project through a unit-of-work
-// provider.
-type proxiedProjectStore struct{ provider uow.UnitOfWorkProvider }
+// provider, holding the project's workspace gates.
+type proxiedProjectStore struct {
+	provider uow.UnitOfWorkProvider
+	gates    *workspacegate.MultiHandle
+}
 
 func (s proxiedProjectStore) GetIssuesByLabel(ctx context.Context, label string) ([]*types.Issue, error) {
 	return uow.RunTxRead(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) ([]*types.Issue, error) {
@@ -173,10 +244,10 @@ func (s proxiedProjectStore) GetIssuesByLabel(ctx context.Context, label string)
 	})
 }
 
-// Close releases the pool. The proxy is shared per server root and exits on
-// its own idle timeout.
+// Close releases the pool, then the gates. The proxy is shared per server root
+// and exits on its own idle timeout.
 func (s proxiedProjectStore) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), foreignCloseTimeout)
 	defer cancel()
-	return s.provider.Close(ctx)
+	return errors.Join(s.provider.Close(ctx), s.gates.Release())
 }

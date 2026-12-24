@@ -154,6 +154,18 @@ func TestManagedLocalProxiedExternalDependency(t *testing.T) {
 		}
 	})
 
+	t.Run("provider under maintenance stays blocked", func(t *testing.T) {
+		held, err := exclusiveWorkspaceGates(t, filepath.Join(iac.dir, ".beads"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = held.Release() }()
+		readyIDs, stderr := managedLocalReady(t, bd, app)
+		if slices.Contains(readyIDs, ready) || !strings.Contains(stderr, `"iac" is unavailable`) {
+			t.Errorf("read a project under maintenance; ready=%v\nstderr:\n%s", readyIDs, stderr)
+		}
+	})
+
 	t.Run("reads write nothing to the provider", func(t *testing.T) {
 		if head, dirty := managedLocalHead(t, iac); head != headBefore || dirty != dirtyBefore {
 			t.Errorf("provider changed: HEAD %s -> %s, dirty %d -> %d", headBefore, head, dirtyBefore, dirty)
