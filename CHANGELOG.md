@@ -1741,6 +1741,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd mol pour` works on a `bd connect` workspace.** It refused with
+  `operation "RunInTransaction" not supported by the http backend`. The
+  molecule and any `--attach` protos now go in one `issues:batchApply`
+  request, so they are written whole or not at all, and a failure that does
+  not prove nothing was written says so. Molecule ids keep the local
+  `<prefix>-mol-<hash>` shape, with a hash of 8 characters: the client names
+  them, and cannot see the row count a server sizes ids from. Unlike a local
+  pour, the poured beads record `created_by`. A workspace that numbers its ids
+  (`issue_id_mode=counter`) refuses and writes nothing, as does a pour larger
+  than one request holds (1000 issues and edges together). `bd mol wisp` and
+  `bd mol bond` still refuse over `bd connect`.
+  ([#8916](https://github.com/gastownhall/beads/issues/8916))
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
