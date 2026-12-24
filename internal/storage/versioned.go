@@ -2,6 +2,7 @@
 package storage
 
 import (
+	"slices"
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
@@ -33,6 +34,19 @@ type Conflict struct {
 	// dolt_conflicts.num_conflicts. Meaningful for table-level conflicts
 	// (the shape GetConflicts returns); zero otherwise.
 	Count int
+	// IssueIDs are the issues this conflict leaves to an operator, sorted. Set
+	// only on the conflicts of a refused merge, not by GetConflicts.
+	IssueIDs []string `json:",omitempty"`
+}
+
+// ConflictIssueIDs returns the distinct IssueIDs of conflicts, sorted.
+func ConflictIssueIDs(conflicts []Conflict) []string {
+	var ids []string
+	for _, c := range conflicts {
+		ids = append(ids, c.IssueIDs...)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // RemoteInfo describes a configured remote.
