@@ -126,31 +126,102 @@ func maskURLProbe(calls []string) []string {
 	return masked
 }
 
-// rejectingRemoteStore refuses every add.
+// rejectingRemoteStore fails the adds and removes its hooks return an error for.
 type rejectingRemoteStore struct {
 	fakeDoltRemoteAddStore
-	addErr error
+	addErr    func(name, url string) error
+	removeErr func(name string) error
 }
 
-func (f *rejectingRemoteStore) AddRemote(context.Context, string, string) error {
-	return f.addErr
+func (f *rejectingRemoteStore) AddRemote(ctx context.Context, name, url string) error {
+	return f.AddRemoteWithRef(ctx, name, url, "")
 }
 
-func TestEnsureDoltRemoteRejectedReplacementKeepsExisting(t *testing.T) {
-	old := storage.RemoteInfo{Name: "backup", URL: "git+https://github.com/org/old.git", Ref: "refs/dolt/custom"}
-	st := &rejectingRemoteStore{addErr: errors.New("bad url")}
-	st.remotes = []storage.RemoteInfo{old}
+func (f *rejectingRemoteStore) AddRemoteWithRef(ctx context.Context, name, url, ref string) error {
+	if f.addErr != nil {
+		if err := f.addErr(name, url); err != nil {
+			return err
+		}
+	}
+	return f.fakeDoltRemoteAddStore.AddRemoteWithRef(ctx, name, url, ref)
+}
 
-	_, err := ensureDoltRemote(context.Background(), st, "backup", "http://not a url", func(_, _, _, _ string) bool { return true })
-	if !errors.Is(err, st.addErr) {
-		t.Fatalf("err = %v, want the add error", err)
+func (f *rejectingRemoteStore) RemoveRemote(ctx context.Context, name string) error {
+	if f.removeErr != nil {
+		if err := f.removeErr(name); err != nil {
+			return err
+		}
 	}
-	if want := []string{"list"}; !reflect.DeepEqual(st.calls, want) {
-		t.Fatalf("calls = %v, want %v (nothing removed)", st.calls, want)
+	return f.fakeDoltRemoteAddStore.RemoveRemote(ctx, name)
+}
+
+func TestEnsureDoltRemoteFailedReplacementKeepsExisting(t *testing.T) {
+	old := storage.RemoteInfo{Name: "backup", URL: "git+https://x-access-token:hunter2@github.com/org/old.git", Ref: "refs/dolt/custom"}
+	const newURL = "git+https://github.com/org/new.git"
+	addErr := errors.New("add refused")
+	run := func(st *rejectingRemoteStore) error {
+		st.remotes = []storage.RemoteInfo{old}
+		_, err := ensureDoltRemote(context.Background(), st, "backup", newURL, func(_, _, _, _ string) bool { return true })
+		return err
 	}
-	if want := []storage.RemoteInfo{old}; !reflect.DeepEqual(st.remotes, want) {
-		t.Fatalf("remotes = %+v, want %+v", st.remotes, want)
-	}
+
+	t.Run("rejected_url_removes_nothing", func(t *testing.T) {
+		st := &rejectingRemoteStore{addErr: func(_, _ string) error { return addErr }}
+		if err := run(st); !errors.Is(err, addErr) {
+			t.Fatalf("err = %v, want the add error", err)
+		}
+		if want := []string{"list"}; !reflect.DeepEqual(st.calls, want) {
+			t.Fatalf("calls = %v, want %v (nothing removed)", st.calls, want)
+		}
+	})
+
+	t.Run("failed_add_restores_url_and_ref", func(t *testing.T) {
+		st := &rejectingRemoteStore{addErr: func(name, url string) error {
+			if name == "backup" && url == newURL {
+				return addErr
+			}
+			return nil
+		}}
+		if err := run(st); !errors.Is(err, addErr) {
+			t.Fatalf("err = %v, want the add error", err)
+		}
+		if want := []storage.RemoteInfo{old}; !reflect.DeepEqual(st.remotes, want) {
+			t.Fatalf("remotes = %+v, want %+v", st.remotes, want)
+		}
+	})
+
+	t.Run("failed_restore_reports_both_without_credentials", func(t *testing.T) {
+		restoreErr := errors.New("cannot use " + old.URL)
+		st := &rejectingRemoteStore{addErr: func(name, url string) error {
+			switch {
+			case name != "backup":
+				return nil
+			case url == newURL:
+				return addErr
+			default:
+				return restoreErr
+			}
+		}}
+		err := run(st)
+		if !errors.Is(err, addErr) || !errors.Is(err, restoreErr) || !strings.Contains(err.Error(), "git+https://github.com/org/old.git") {
+			t.Fatalf("err = %v, want both errors and the old URL", err)
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("err = %v leaks the old URL's credentials", err)
+		}
+	})
+
+	t.Run("unremovable_probe_names_cleanup", func(t *testing.T) {
+		removeErr := errors.New("remove refused")
+		st := &rejectingRemoteStore{removeErr: func(string) error { return removeErr }}
+		err := run(st)
+		if !errors.Is(err, removeErr) || !regexp.MustCompile("bd dolt remote remove bd-url-probe-[0-9]+`").MatchString(err.Error()) {
+			t.Fatalf("err = %v, want the remove error and the cleanup command", err)
+		}
+		if got := findDoltRemote(st.remotes, "backup"); !reflect.DeepEqual(got, old) {
+			t.Fatalf("backup = %+v, want %+v", got, old)
+		}
+	})
 }
 
 // fakeDoltRemoteAddStoreWithDisk simulates the GH#2118 cold-start window: the
