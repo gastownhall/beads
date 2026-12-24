@@ -1741,6 +1741,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A store whose `dependencies` table is keyed on columns other than `id`
+  opens when its foreign keys have no recorded index.** The repair that runs
+  before migration 0053 on such a table (#4690) ran a bare
+  `ALTER TABLE dependencies DROP PRIMARY KEY`. Dolt refuses that while
+  `fk_dep_issue` or `fk_dep_issue_target` has no backing index recorded, which
+  is the state of a key added with `FOREIGN_KEY_CHECKS` off, as migration 0043
+  adds them, until a later write records one. The open then failed with
+  `Error 1553 ... can't drop index 'PRIMARY': needed in foreign key constraint
+  fk_dep_issue`. On the 2.6.0 engine that is a store with no write since the
+  keys were added, or one that only gained issues. The repair now drops the
+  two keys around its primary-key swap and re-adds them, checked, in the same
+  statement. First it deletes the edges the keys refuse, those whose
+  `issue_id` or `depends_on_issue_id` names an issue that does not exist, as
+  the keys' `ON DELETE CASCADE` does when the issue is deleted, and logs how
+  many it deleted. Before, the repair kept such edges. (#8931)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

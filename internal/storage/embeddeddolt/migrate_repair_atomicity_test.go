@@ -358,3 +358,97 @@ func TestEmbeddedMigrateRekeysDependenciesFromAnotherPrimaryKeyWithUnresolvedFor
 		})
 	}
 }
+
+// TestEmbeddedMigrateRekeysDependenciesWhateverWroteLast_8931 runs the same
+// pre-0053 primary-key swap over the table #8931 reports: dependencies keyed
+// on (type, created_by, issue_id) with no id column and both foreign keys
+// re-added with FOREIGN_KEY_CHECKS off, then one ordinary write, then the open.
+//
+// Which write records the keys' backing index depends on the engine, and the
+// repair's bare DROP PRIMARY KEY failed with Error 1553 wherever none had. On
+// the 2.6.0 engine that is the store with no write after the re-add and the
+// store that only gained issues. From 2.8.0 the close of an issue records
+// nothing either. The table holds no edge unless a case inserts one, so the
+// repair's backfill has no row to fill and records nothing on any engine.
+// Every case has to migrate, whatever wrote last.
+func TestEmbeddedMigrateRekeysDependenciesWhateverWroteLast_8931(t *testing.T) {
+	requireEmbedded(t)
+	const seedIssues = "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) " +
+		"VALUES ('rekey-1', 'a', '', '', '', '', 'open', 2, 'task'), ('rekey-2', 'b', '', '', '', '', 'open', 2, 'task')"
+	for _, tc := range []struct {
+		name      string
+		writes    []string // run after the unchecked re-add of the foreign keys
+		wantEdges int
+	}{
+		{name: "no write"},
+		{name: "issues inserted", writes: []string{seedIssues}},
+		{name: "an issue closed", writes: []string{
+			seedIssues,
+			"UPDATE issues SET status = 'closed' WHERE id = 'rekey-1'",
+		}},
+		{name: "a dependency inserted", writes: []string{
+			seedIssues,
+			"INSERT INTO dependencies (issue_id, depends_on_issue_id, type, created_at, created_by, metadata) " +
+				"VALUES ('rekey-1', 'rekey-2', 'blocks', NOW(), 'fixture', JSON_OBJECT())",
+		}, wantEdges: 1},
+		{name: "an issue deleted", writes: []string{
+			seedIssues,
+			"DELETE FROM issues WHERE id = 'rekey-2'",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dataDir := seedMainSchemaAt(t, ctx, 52)
+
+			conn, closeConn := openPinnedConn(t, ctx, dataDir)
+			stmts := []string{
+				"ALTER TABLE dependencies DROP FOREIGN KEY fk_dep_issue",
+				"ALTER TABLE dependencies DROP FOREIGN KEY fk_dep_issue_target",
+				"ALTER TABLE dependencies DROP PRIMARY KEY",
+				"ALTER TABLE dependencies DROP COLUMN id",
+				"ALTER TABLE dependencies ADD PRIMARY KEY (type, created_by, issue_id)",
+				"SET FOREIGN_KEY_CHECKS = 0",
+				"ALTER TABLE dependencies ADD CONSTRAINT fk_dep_issue FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+				"ALTER TABLE dependencies ADD CONSTRAINT fk_dep_issue_target FOREIGN KEY (depends_on_issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+				"SET FOREIGN_KEY_CHECKS = 1",
+			}
+			stmts = append(stmts, tc.writes...)
+			for _, stmt := range stmts {
+				if _, err := conn.ExecContext(ctx, stmt); err != nil {
+					closeConn()
+					t.Fatalf("build the fixture (%s): %v", stmt, err)
+				}
+			}
+			commitFixture(t, ctx, conn, "test: dependencies keyed on (type, created_by, issue_id), foreign keys added unchecked, one write")
+			closeConn()
+
+			conn2, closeConn2 := openPinnedConn(t, ctx, dataDir)
+			defer closeConn2()
+			if _, err := schema.MigrateUp(ctx, conn2); err != nil {
+				t.Fatalf("MigrateUp: %v", err)
+			}
+			if v := currentMainVersion(t, ctx, conn2); v != schema.LatestVersion() {
+				t.Fatalf("schema version = %d, want latest %d", v, schema.LatestVersion())
+			}
+			if dirty := dirtyTableNames(t, ctx, conn2); len(dirty) != 0 {
+				t.Fatalf("working set after MigrateUp is dirty: %v, want clean", dirty)
+			}
+			const primaryKeyColumns = `
+				SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+				WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dependencies' AND CONSTRAINT_NAME = 'PRIMARY'`
+			if all, onID := scalarInt(t, ctx, conn2, primaryKeyColumns),
+				scalarInt(t, ctx, conn2, primaryKeyColumns+" AND COLUMN_NAME = 'id'"); all != 1 || onID != 1 {
+				t.Fatalf("dependencies primary key has %d column(s), %d of them id; want id alone", all, onID)
+			}
+			if n := scalarInt(t, ctx, conn2, `
+				SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+				WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dependencies' AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+				  AND CONSTRAINT_NAME IN ('fk_dep_issue', 'fk_dep_issue_target')`); n != 2 {
+				t.Fatalf("dependencies declares %d of fk_dep_issue and fk_dep_issue_target, want both", n)
+			}
+			if n := scalarInt(t, ctx, conn2, "SELECT COUNT(*) FROM dependencies"); n != tc.wantEdges {
+				t.Fatalf("dependencies rows = %d, want %d", n, tc.wantEdges)
+			}
+		})
+	}
+}
