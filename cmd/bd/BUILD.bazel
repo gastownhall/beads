@@ -1270,6 +1270,7 @@ go_test(
         "reset_hook_ownership_test.go",
         "reset_worktree_test.go",
         "resolve_dolt_server_connection_test.go",
+        "resolve_reclaim_older_than_test.go",
         "restore_embedded_test.go",
         "restore_test.go",
         "retain_ids_embedded_test.go",

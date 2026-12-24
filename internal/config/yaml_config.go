@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/steveyegge/beads/internal/atomicfile"
 	"github.com/steveyegge/beads/internal/ceiling"
@@ -134,6 +135,10 @@ var YamlOnlyKeys = map[string]bool{
 
 	// Hierarchy settings (GH#995)
 	"hierarchy.max-depth": true,
+
+	// Lease length. The lease code reads it through viper (yaml/env), so a
+	// database-backed write would never be seen.
+	"lease.ttl": true,
 
 	// Backup settings (must be in yaml so GetValueSource can detect overrides)
 	"backup.enabled":            true,
@@ -2349,6 +2354,16 @@ func validateYamlConfigValue(key, value string) error {
 		}
 		if n < 0 {
 			return fmt.Errorf("memories.budget-chars must be a non-negative integer (0 = off), got %q", value)
+		}
+	case "lease.ttl":
+		// Rejected at set time: at read time a bad value only warns and falls
+		// back to the compiled default. Trimmed to match the read side.
+		d, err := time.ParseDuration(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("lease.ttl must be a valid duration (e.g. \"5m\", \"4h\"), got %q: %w", value, err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("lease.ttl must be positive, got %q", value)
 		}
 	}
 	return nil

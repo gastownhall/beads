@@ -1440,6 +1440,8 @@ var recognizedConfigKeys = map[string]bool{
 	// remember` (0 = off). Yaml-only for the same reason the prime caps are:
 	// it is read through viper, so a DB-backed write would never be seen.
 	"memories.budget-chars": true,
+	// Deployment-wide claim lease length (yaml-only: read through viper).
+	"lease.ttl": true,
 	// The events-journal family. All four are startup settings that land in
 	// config.yaml (config.YamlOnlyKeys), and every one of them is documented as
 	// a `bd config set` invocation — including the auto-prune opt-out, where an
