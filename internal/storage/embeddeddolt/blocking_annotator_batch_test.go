@@ -51,7 +51,7 @@ func countingPolicyStore(local, remote storage.DoltStorage, opens *atomic.Int64)
 		func(project externaldeps.ProjectName) (string, bool) {
 			return string(project), project == "remote"
 		},
-		func(_ context.Context, _ string) (storage.DoltStorage, error) {
+		func(_ context.Context, _ string) (externaldeps.ProjectStore, error) {
 			opens.Add(1)
 			return nonClosingStore{DoltStorage: remote}, nil
 		},

@@ -1741,6 +1741,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`external:<project>:<capability>` dependencies resolve when the target is a
+  proxied-server project.** bd could not open one as a direct store, so it
+  warned that the project was unavailable and the dependency blocked even after
+  the capability's issue closed. It now reads the project through its own proxy,
+  without creating or migrating its database (#8908).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

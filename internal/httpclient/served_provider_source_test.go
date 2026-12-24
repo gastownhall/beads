@@ -233,7 +233,7 @@ func newServedProviderSource(t *testing.T, prefix string) *servedProviderSource 
 	}
 	provider := externaldeps.WrapUOWProvider(raw,
 		func(externaldeps.ProjectName) (string, bool) { return "", false },
-		func(context.Context, string) (storage.DoltStorage, error) {
+		func(context.Context, string) (externaldeps.ProjectStore, error) {
 			return nil, errors.New("the provider source configures no external projects")
 		})
 

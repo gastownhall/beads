@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-	"path/filepath"
-
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/storage"
@@ -68,9 +65,7 @@ func wireExternalDependencyPolicy(store storage.DoltStorage) storage.DoltStorage
 			path := config.ResolveExternalProjectPath(string(project))
 			return path, path != ""
 		},
-		func(ctx context.Context, projectRoot string) (storage.DoltStorage, error) {
-			return openForeignStore(ctx, filepath.Join(projectRoot, ".beads"), foreignRead)
-		},
+		openExternalDependencyProject,
 	)
 }
 
@@ -112,8 +107,6 @@ func wireExternalDependencyUOWProvider(provider uow.UnitOfWorkProvider) uow.Unit
 			path := config.ResolveExternalProjectPath(string(project))
 			return path, path != ""
 		},
-		func(ctx context.Context, projectRoot string) (storage.DoltStorage, error) {
-			return openForeignStore(ctx, filepath.Join(projectRoot, ".beads"), foreignRead)
-		},
+		openExternalDependencyProject,
 	)
 }

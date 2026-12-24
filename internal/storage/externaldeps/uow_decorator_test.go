@@ -317,7 +317,7 @@ func TestWrapUOWProviderBlockedFlagResolvesOnlyTheAskedRefs(t *testing.T) {
 	opens := make(map[string]int)
 	provider := WrapUOWProvider(&fakeUOWProvider{uw: inner},
 		func(project ProjectName) (string, bool) { return "/projects/" + string(project), true },
-		func(_ context.Context, path string) (storage.DoltStorage, error) {
+		func(_ context.Context, path string) (ProjectStore, error) {
 			opens[path]++
 			return &fakeStore{labels: map[string][]*types.Issue{
 				"provides:payments": {{ID: "remote-done", Status: types.StatusClosed}},

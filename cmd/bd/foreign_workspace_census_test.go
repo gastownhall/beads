@@ -118,7 +118,7 @@ var configfileLoadSites = map[string]string{
 	"version_tracking.go:autoMigrateOnVersionBump":                     "own: the workspace admission (or doctor's) admitted",
 	"sdk/beads_cgo.go:OpenBestAvailableWith":                           "admitted: after checkDiscoveredBackend (library open)",
 	"sdk/beads_nocgo.go:OpenBestAvailableWith":                         "admitted: after checkDiscoveredBackend (library open)",
-	"proxiedopen/topology.go:ResolveProxiedTopology":                   "own: the proxied-server workspace the bd command opens",
+	"proxiedopen/topology.go:ResolveProxiedTopology":                   "guarded: the workspace the bd command opens, or openForeignProxiedReader after it stats metadata.json",
 }
 
 // TestConfigfileLoadCallersAreClassified pins that every call of the

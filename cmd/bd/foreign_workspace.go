@@ -20,8 +20,9 @@ import (
 // Command admission (guardLegacyUpgradeWorkspace) checks only the workspace bd
 // runs in, so every path that opens a foreign workspace runs
 // admitForeignWorkspace first. A path that opens it through the metadata
-// store factories does so only through openForeignStore. Three opens do not
-// use the factories: ensureBeadsDirForPath's and adoptTargetDatabase's
+// store factories does so only through openForeignStore. Four opens do not
+// use the factories: openForeignProxiedReader's read of a proxied-server
+// external: project; ensureBeadsDirForPath's and adoptTargetDatabase's
 // newDoltStore open a metadata-less create or planning target, guarded by
 // refuseUninitializableTarget, and doctor's readTypesFromDB opens a
 // repos.additional repo with dolt.NewFromConfigWithCLIOptions, guarded by

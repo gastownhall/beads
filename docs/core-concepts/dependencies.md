@@ -175,7 +175,16 @@ Configure the project path under `external_projects`, then label a target
 project issue `provides:checkout-ready`. The dependency blocks until an issue
 with that label is closed. `bd ready`, `bd blocked`, and `bd dep tree` resolve
 the capability at query time; an unconfigured or unavailable project remains
-blocking.
+blocking. The suffix is a capability name, not an issue ID: to depend on one
+issue, label it `provides:<name>` and name that.
+
+A target project in proxied-server mode is read through its own proxy, which
+bd starts if it is not running. The read creates no database and applies no
+migration. If the project's sidecar names an external Dolt server,
+`BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
+because that sidecar names it: it goes to a loopback address, to a local socket
+that is not another user's, or to the host and port your own workspace's
+sidecar names. Otherwise the dependency stays blocking.
 
 A bare ID whose prefix names another rig (`bd dep add bd-abc gt-123`) is
 stored even when bd cannot find it in this database or through routes. `bd dep

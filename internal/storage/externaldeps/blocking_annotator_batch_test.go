@@ -70,7 +70,7 @@ var _ storage.BlockersBatchStore = (*batchPageStore)(nil)
 func countingPolicy(raw storage.DoltStorage, foreign *fakeStore, opens *int) *Store {
 	return New(raw,
 		func(project ProjectName) (string, bool) { return "/projects/remote", project == "remote" },
-		func(context.Context, string) (storage.DoltStorage, error) {
+		func(context.Context, string) (ProjectStore, error) {
 			*opens++
 			return foreign, nil
 		},
