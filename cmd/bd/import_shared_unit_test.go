@@ -511,6 +511,36 @@ func TestImportRowChangeSummary(t *testing.T) {
 	}
 }
 
+// GH#8891: the five columns the upsert now rewrites must each show up in the
+// report, and a timestamp the DATETIME(0) column cannot tell apart must not.
+func TestImportRowChangeSummarySchedulingFields(t *testing.T) {
+	due := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	later := due.Add(time.Second)
+	base := types.Issue{Title: "t", DueAt: &due, DeferUntil: &due, SpecID: "spec-a", SourceSystem: "sys-a"}
+
+	for want, mutate := range map[string]func(*types.Issue){
+		"due_at":        func(i *types.Issue) { i.DueAt = &later },
+		"defer_until":   func(i *types.Issue) { i.DeferUntil = nil },
+		"spec_id":       func(i *types.Issue) { i.SpecID = "" },
+		"pinned":        func(i *types.Issue) { i.Pinned = true },
+		"source_system": func(i *types.Issue) { i.SourceSystem = "sys-b" },
+	} {
+		incoming := base
+		mutate(&incoming)
+		if got := importRowChangeSummary(&base, &incoming); got != want {
+			t.Errorf("importRowChangeSummary = %q, want %q", got, want)
+		}
+	}
+
+	fraction := due.Add(600 * time.Millisecond)
+	offset := due.In(time.FixedZone("plus2", 2*60*60))
+	incoming := base
+	incoming.DueAt, incoming.DeferUntil = &fraction, &offset
+	if got := importRowChangeSummary(&base, &incoming); got != "" {
+		t.Errorf("importRowChangeSummary(same stored instants) = %q, want empty", got)
+	}
+}
+
 func TestImportIssuesCoreReportsStaleSkippedIDs(t *testing.T) {
 	base := time.Date(2026, 5, 27, 12, 0, 0, 0, time.UTC)
 	store := &fakeImportIssueLookupStore{issues: []*types.Issue{

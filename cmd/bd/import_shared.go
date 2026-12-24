@@ -1290,7 +1290,32 @@ func importRowChangeSummary(local, incoming *types.Issue) string {
 	if string(local.Metadata) != string(incoming.Metadata) {
 		parts = append(parts, "metadata")
 	}
+	if !storedTimePtrEqual(local.DueAt, incoming.DueAt) {
+		parts = append(parts, "due_at")
+	}
+	if !storedTimePtrEqual(local.DeferUntil, incoming.DeferUntil) {
+		parts = append(parts, "defer_until")
+	}
+	if local.SpecID != incoming.SpecID {
+		parts = append(parts, "spec_id")
+	}
+	if local.Pinned != incoming.Pinned {
+		parts = append(parts, "pinned")
+	}
+	if local.SourceSystem != incoming.SourceSystem {
+		parts = append(parts, "source_system")
+	}
 	return strings.Join(parts, ", ")
+}
+
+// storedTimePtrEqual reports whether two optional timestamps can be the same
+// stored DATETIME(0) value. The column drops the fraction an incoming row may
+// carry, by rounding on Dolt, so anything under a second apart is no change.
+func storedTimePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Sub(*b).Abs() < time.Second
 }
 
 func stringPtrEqual(a, b *string) bool {

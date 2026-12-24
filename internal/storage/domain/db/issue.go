@@ -998,6 +998,11 @@ func insertIssueRow(ctx context.Context, runner Runner, table string, issue *typ
 			close_reason = VALUES(close_reason),
 			closed_by_session = VALUES(closed_by_session),
 			metadata = VALUES(metadata),
+			due_at = VALUES(due_at),
+			defer_until = VALUES(defer_until),
+			spec_id = VALUES(spec_id),
+			pinned = VALUES(pinned),
+			source_system = VALUES(source_system),
 			row_lock = VALUES(row_lock)
 	`, table),
 		issue.ID, issue.ContentHash, issue.Title, issue.Description, issue.Design, issue.AcceptanceCriteria, issue.Notes,

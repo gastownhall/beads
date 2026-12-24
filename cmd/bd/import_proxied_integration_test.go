@@ -535,6 +535,32 @@ func TestProxiedServerImport(t *testing.T) {
 		}
 	})
 
+	t.Run("upsert_rewrites_scheduling_fields", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "impg")
+		const id = "impg-1"
+
+		run := func(args ...string) []byte {
+			t.Helper()
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, args...)
+			if err != nil {
+				t.Fatalf("bd %s failed: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
+			}
+			return []byte(stdout)
+		}
+
+		checkImportSchedulingFields(t, id,
+			func(path string) []byte { return run("import", "--json", path) },
+			func() types.Issue {
+				t.Helper()
+				var shown []types.Issue
+				if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
+					t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
+				}
+				return shown[0]
+			})
+	})
+
 	t.Run("import_is_the_sanctioned_upsert_door", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "impf")

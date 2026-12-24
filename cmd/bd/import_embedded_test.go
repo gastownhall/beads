@@ -342,3 +342,148 @@ func TestEmbeddedImportConcurrent(t *testing.T) {
 	}
 	t.Logf("%d/%d import workers succeeded", successes, numWorkers)
 }
+
+// importSchedulingState is the slice of an issue the GH#8891 steps compare.
+type importSchedulingState struct {
+	DueAt, DeferUntil, SpecID string
+	Pinned                    bool
+	SourceSystem              string
+}
+
+func schedulingStateOf(issue types.Issue) importSchedulingState {
+	stamp := func(v *time.Time) string {
+		if v == nil {
+			return ""
+		}
+		return v.UTC().Format(time.RFC3339)
+	}
+	return importSchedulingState{
+		DueAt: stamp(issue.DueAt), DeferUntil: stamp(issue.DeferUntil),
+		SpecID: issue.SpecID, Pinned: issue.Pinned, SourceSystem: issue.SourceSystem,
+	}
+}
+
+// checkImportSchedulingFields drives one issue through newer, equal, older and
+// clearing rows (GH#8891). The direct and proxied tests share it so the two
+// modes are held to the same rows and the same report. importJSON runs
+// `bd import --json <path>` and returns stdout; show reads the issue back.
+func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path string) []byte, show func() types.Issue) {
+	t.Helper()
+	t0 := time.Now().UTC().Truncate(time.Second)
+	day := func(d int) *time.Time {
+		v := time.Date(2027, 3, d, 0, 0, 0, 0, time.UTC)
+		return &v
+	}
+
+	type report struct {
+		Updated         int            `json:"updated"`
+		UpdatedIssues   []ImportChange `json:"updated_issues"`
+		TieKeptLocalIDs []string       `json:"tie_kept_local_ids"`
+		StaleSkippedIDs []string       `json:"stale_skipped_ids"`
+	}
+	apply := func(row types.Issue) report {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "row.jsonl")
+		writeJSONLFile(t, path, []types.Issue{row})
+		out := importJSON(path)
+		var got report
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("unmarshal import report: %v\n%s", err, out)
+		}
+		return got
+	}
+	expect := func(step string, want importSchedulingState) {
+		t.Helper()
+		if got := schedulingStateOf(show()); got != want {
+			t.Errorf("%s: stored = %+v, want %+v", step, got, want)
+		}
+	}
+	expectChanges := func(step string, got report, want string) {
+		t.Helper()
+		if got.Updated != 1 || len(got.UpdatedIssues) != 1 || got.UpdatedIssues[0].ID != id || got.UpdatedIssues[0].Changes != want {
+			t.Errorf("%s: updated = %d, updated_issues = %+v, want one %q change for %s", step, got.Updated, got.UpdatedIssues, want, id)
+		}
+	}
+
+	row := types.Issue{
+		ID: id, Title: "scheduling fields", Status: types.StatusOpen, IssueType: types.TypeTask,
+		CreatedBy: "creator@example.com", CreatedAt: t0, UpdatedAt: t0,
+		DueAt: day(1), DeferUntil: day(2), SpecID: "spec-a", SourceSystem: "sys-a",
+	}
+	apply(row)
+	seeded := schedulingStateOf(row)
+	expect("seed", seeded)
+
+	row.DueAt, row.UpdatedAt = day(10), t0.Add(time.Hour)
+	expectChanges("newer due_at only", apply(row), "due_at")
+	dueOnly := schedulingStateOf(row)
+	expect("newer due_at only", dueOnly)
+
+	other := row
+	other.DueAt, other.DeferUntil, other.SpecID, other.Pinned, other.SourceSystem = day(20), day(21), "spec-b", true, "sys-b"
+
+	tie := apply(other)
+	if tie.Updated != 0 || len(tie.TieKeptLocalIDs) != 1 || tie.TieKeptLocalIDs[0] != id {
+		t.Errorf("equal timestamp: report = %+v, want %s kept local", tie, id)
+	}
+	expect("equal timestamp", dueOnly)
+
+	older := other
+	older.UpdatedAt = t0
+	stale := apply(older)
+	if stale.Updated != 0 || len(stale.StaleSkippedIDs) != 1 || stale.StaleSkippedIDs[0] != id {
+		t.Errorf("older row: report = %+v, want %s stale-skipped", stale, id)
+	}
+	expect("older row", dueOnly)
+
+	other.UpdatedAt = t0.Add(2 * time.Hour)
+	const all = "due_at, defer_until, spec_id, pinned, source_system"
+	expectChanges("newer all fields", apply(other), all)
+	expect("newer all fields", schedulingStateOf(other))
+
+	cleared := other
+	cleared.DueAt, cleared.DeferUntil, cleared.SpecID, cleared.Pinned, cleared.SourceSystem = nil, nil, "", false, ""
+	cleared.CreatedBy, cleared.CreatedAt = "someone-else@example.com", t0.Add(-time.Hour)
+	cleared.UpdatedAt = t0.Add(3 * time.Hour)
+	expectChanges("newer clearing row", apply(cleared), all)
+	expect("newer clearing row", importSchedulingState{})
+
+	// The creation record is not the import's to rewrite.
+	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) {
+		t.Errorf("creation record = %q at %s, want creator@example.com at %s", got.CreatedBy, got.CreatedAt, t0)
+	}
+}
+
+func TestEmbeddedImportRewritesSchedulingFields(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt import tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "imsch")
+	const id = "imsch-1"
+
+	run := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command(bd, args...)
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		if err != nil {
+			t.Fatalf("bd %s failed: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
+		return stdout.Bytes()
+	}
+
+	checkImportSchedulingFields(t, id,
+		func(path string) []byte { return run("import", "--json", path) },
+		func() types.Issue {
+			t.Helper()
+			var shown []types.Issue
+			if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
+				t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
+			}
+			return shown[0]
+		})
+}

@@ -74,6 +74,7 @@ var issueUpsertColumns = []string{
 	"notes", "status", "priority", "issue_type", "assignee",
 	"estimated_minutes", "started_at", "closed_at", "external_ref",
 	"source_repo", "close_reason", "closed_by_session", "metadata",
+	"due_at", "defer_until", "spec_id", "pinned", "source_system",
 	"row_lock", "updated_at",
 }
 
