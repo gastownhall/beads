@@ -20,6 +20,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -2107,6 +2108,15 @@ func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url stri
 	if !confirm("SQL server", name, existingURL, url) {
 		return doltRemoteAddResult{Canceled: true}, nil
 	}
+	// Dolt cannot change a remote's URL in place, so have it accept the new URL
+	// under a temporary name before the existing remote is removed.
+	probe := fmt.Sprintf("bd-url-probe-%d", time.Now().UnixNano())
+	if err := st.AddRemote(ctx, probe, url); err != nil {
+		return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w", name, err)
+	}
+	if err := st.RemoveRemote(context.WithoutCancel(ctx), probe); err != nil {
+		return doltRemoteAddResult{}, fmt.Errorf("remove temporary remote %s (clear it with `bd dolt remote remove %s`): %w", probe, probe, err)
+	}
 	if err := st.RemoveRemote(ctx, name); err != nil {
 		// A remote known only from disk may not be removable through a
 		// cold-started server that doesn't see it yet; the confirmed add
@@ -2116,6 +2126,11 @@ func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url stri
 		}
 	}
 	if err := st.AddRemote(ctx, name, url); err != nil {
+		if old := findDoltRemote(remotes, name); old.URL != "" {
+			if restoreErr := st.AddRemoteWithRef(context.WithoutCancel(ctx), old.Name, old.URL, old.Ref); restoreErr != nil {
+				return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w (the previous remote at %s was removed and could not be restored: %w)", name, err, doltremote.Redact(old.URL), doltremote.RedactError(restoreErr))
+			}
+		}
 		return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w", name, err)
 	}
 	return doltRemoteAddResult{}, nil
