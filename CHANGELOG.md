@@ -1741,6 +1741,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Overlapping `bd dep add` calls on a server no longer store a dependency
+  loop.** Each call checked for cycles on its own snapshot, so two or more
+  calls that together close a loop could all pass the check, and Dolt merged
+  their commits. In server and proxied mode, `bd dep add`, `bd link`,
+  `bd update --parent`, `bd create --graph` and the same writes through
+  `bd serve` now take turns on one named lock per database when they add a
+  blocks, conditional-blocks or parent-child edge, so the later call sees the
+  earlier edge and is refused. A call that waits 60 seconds for its turn fails
+  with an error and writes nothing. Embedded mode is unchanged. No other
+  command that writes an edge takes the lock, and an older `bd` does not
+  either. `bd swarm create` on a single issue can still store a loop with a
+  call that overlaps it: 8 of 220 tries on Linux in server mode, in a test
+  built to hit that gap. Other examples, read in the source and not run:
+  `bd migrate-personal`, `bd rename-prefix --repair`, `bd batch`, `bd import`,
+  `bd repo sync`, `bd create` with an edge in and one out, `bd mol bond`,
+  `bd duplicates --auto-merge` and tracker sync.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

@@ -310,6 +310,26 @@ concurrent status updates (e.g., one agent closes a bead while another
 also updates it). Mitigation: use optimistic concurrency checks where needed
 (check expected status before update).
 
+### Overlapping dependency writes
+
+A dependency cycle can be closed by transactions that share no row, so the
+cycle check inside each transaction cannot see it and neither commit
+conflicts. On a server, `bd dep add`, `bd link`, `bd update --parent`,
+`bd create --graph` and the same writes through `bd serve` therefore hold one
+named lock per database (`WithDependencyGraphLock` in
+`internal/storage/issueops`) when they add a scheduling edge, from before the
+transaction begins until after its SQL commit. Callers queue for it; a caller
+that waits a minute gets `ErrDependencyGraphLockUnavailable`.
+
+The lock binds only writers that take it, and no other command that writes an
+edge does. `bd swarm create`, for one, wraps a single issue in a new epic: it
+commits the epic and adds the edge in a second transaction, so an overlapping
+`bd dep add` can still close a cycle with it. Further examples:
+`bd migrate-personal`, `bd rename-prefix --repair`, `bd batch`, `bd import`,
+`bd repo sync`, `bd create` with an edge in and one out, `bd mol bond`,
+`bd duplicates --auto-merge` and tracker sync. A `bd` from before this change,
+and a clone merged later, are not ordered by it either.
+
 ### Guarded delete racing a comment
 
 A guarded delete (`ExpectedVersion` set, run under the per-id delete fence)

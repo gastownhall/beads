@@ -33,8 +33,12 @@ func (e *dependencyEditor) AddDependencies(ctx context.Context, request issueops
 	}
 	message := storageissueops.AddDependenciesCommitMessage(request)
 
+	run := e.store.runIssueOperationTx
+	if storageissueops.AddsSchedulingEdge(request.Edges) {
+		run = e.store.runGraphOperationTx
+	}
 	var result issueops.AddDependenciesResult
-	err := e.store.runIssueOperationTx(ctx, message, func(tx *sql.Tx) (storageissueops.ChangedTables, error) {
+	err := run(ctx, message, func(tx *sql.Tx) (storageissueops.ChangedTables, error) {
 		var err error
 		var tables storageissueops.ChangedTables
 		result, tables, err = storageissueops.ExecuteAddDependencies(ctx, tx, request)

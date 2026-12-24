@@ -215,6 +215,7 @@ go_test(
         "dependencies_type_conflict_test.go",
         "dependency_commit_boundary_test.go",
         "dependency_coordination_test.go",
+        "dependency_cycle_race_test.go",
         "dependency_editor_contract_test.go",
         "dependency_editor_test.go",
         "dependency_events_test.go",

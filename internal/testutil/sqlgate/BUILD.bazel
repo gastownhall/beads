@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "sqlgate",
-    srcs = ["sqlgate.go"],
+    srcs = [
+        "overlap.go",
+        "sqlgate.go",
+    ],
     importpath = "github.com/steveyegge/beads/internal/testutil/sqlgate",
     visibility = ["//:__subpackages__"],
 )
