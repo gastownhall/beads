@@ -1749,9 +1749,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<prefix>-mol-<hash>` shape, with a hash of 8 characters: the client names
   them, and cannot see the row count a server sizes ids from. Unlike a local
   pour, the poured beads record `created_by`. A workspace that numbers its ids
-  (`issue_id_mode=counter`) refuses and writes nothing, as does a pour larger
-  than one request holds (1000 issues and edges together). `bd mol wisp` and
-  `bd mol bond` still refuse over `bd connect`.
+  (`issue_id_mode=counter`) refuses and writes nothing, `--dry-run` included.
+  One pour holds 1000 issues and edges together, or 100 against a server that
+  does not advertise `issues.batchApplyLarge`, and a gated formula needs a
+  server that advertises `issues.create.gates`. A pour the server cannot take
+  writes nothing; `--dry-run` does not check the size or those capabilities.
+  Creating a wisp (`bd mol wisp <proto>`) and `bd mol bond` still refuse over
+  `bd connect`.
   ([#8916](https://github.com/gastownhall/beads/issues/8916))
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**

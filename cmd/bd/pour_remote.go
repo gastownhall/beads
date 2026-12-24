@@ -134,12 +134,8 @@ func (w *batchMolWriter) SetConfig(context.Context, string, string) error   { re
 // pourMoleculeRemote is runPour's spawn and attach on a remote backend. Unlike
 // the direct route, which attaches in transactions of their own, the molecule
 // and every attachment go in one request.
-func pourMoleculeRemote(ctx context.Context, s storage.DoltStorage, protoID string, subgraph *TemplateSubgraph, attachments []pourAttachment, vars map[string]string, assignee, attachType, actorName string) (*InstantiateResult, int, error) {
+func pourMoleculeRemote(ctx context.Context, s storage.DoltStorage, idPrefix, protoID string, subgraph *TemplateSubgraph, attachments []pourAttachment, vars map[string]string, assignee, attachType, actorName string) (*InstantiateResult, int, error) {
 	applier, err := s.BatchApplier()
-	if err != nil {
-		return nil, 0, fmt.Errorf("pouring proto: %w", err)
-	}
-	idPrefix, err := remoteIDPrefix(ctx, s)
 	if err != nil {
 		return nil, 0, fmt.Errorf("pouring proto: %w", err)
 	}

@@ -28,6 +28,7 @@ type pourRemoteStore struct {
 	storage.DoltStorage
 	requests []issueops.ApplyBatchRequest
 	fail     error
+	dropKeys bool // answer a success that reports no ids
 	settings map[string]string
 }
 
@@ -62,6 +63,9 @@ func (s *pourRemoteStore) ApplyBatch(_ context.Context, req issueops.ApplyBatchR
 			}
 			result.Keys[item.Create.Key] = id
 		}
+	}
+	if s.dropKeys {
+		result.Keys = nil
 	}
 	return result, nil
 }
@@ -120,7 +124,11 @@ func runRemotePour(t *testing.T, s storage.DoltStorage, flags ...string) (stdout
 	t.Chdir(dir)
 
 	savedStore, savedJSON, savedCtx, savedActor := store, jsonOutput, rootCtx, actor
-	t.Cleanup(func() { store, jsonOutput, rootCtx, actor = savedStore, savedJSON, savedCtx, savedActor })
+	savedWrote := commandDidWrite.Load()
+	t.Cleanup(func() {
+		store, jsonOutput, rootCtx, actor = savedStore, savedJSON, savedCtx, savedActor
+		commandDidWrite.Store(savedWrote)
+	})
 	store, jsonOutput, rootCtx, actor = s, true, context.Background(), "worker"
 
 	cmd := &cobra.Command{}
@@ -294,7 +302,8 @@ func TestRemotePourDryRunAndVarErrorsSendNothing(t *testing.T) {
 }
 
 // A client can name a hash id but not allocate a counter one, and cannot name
-// any id without the prefix. Both refuse before writing.
+// any id without the prefix. Both refuse before writing, and the preview
+// refuses with them.
 func TestRemotePourRefusesIDsItCannotName(t *testing.T) {
 	for name, tc := range map[string]struct {
 		settings map[string]string
@@ -303,16 +312,18 @@ func TestRemotePourRefusesIDsItCannotName(t *testing.T) {
 		"counter ids": {map[string]string{"issue_prefix": "srv", "issue_id_mode": "counter"}, "issue_id_mode=counter"},
 		"no prefix":   {nil, "reports no issue_prefix"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := &pourRemoteStore{settings: tc.settings}
-			_, stderr, err := runRemotePour(t, s, "--var", "component=api")
-			if err == nil || !strings.Contains(stderr, tc.want) {
-				t.Errorf("err = %v, stderr %q; want a refusal naming %q", err, stderr, tc.want)
-			}
-			if len(s.requests) != 0 {
-				t.Errorf("sent %d requests, want none", len(s.requests))
-			}
-		})
+		for mode, extra := range map[string][]string{"pour": nil, "dry run": {"--dry-run"}} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				s := &pourRemoteStore{settings: tc.settings}
+				stdout, stderr, err := runRemotePour(t, s, append([]string{"--var", "component=api"}, extra...)...)
+				if err == nil || !strings.Contains(stderr, tc.want) {
+					t.Errorf("err = %v, stderr %q; want a refusal naming %q", err, stderr, tc.want)
+				}
+				if stdout != "" || len(s.requests) != 0 {
+					t.Errorf("stdout %q, sent %d requests; want neither", stdout, len(s.requests))
+				}
+			})
+		}
 	}
 }
 
@@ -347,9 +358,9 @@ func TestRemotePourFailureSaysWhetherAnythingWasWritten(t *testing.T) {
 	}
 }
 
-// --attach goes in the same request as the molecule: the attached proto's
-// edge names the new root by key, and its ids are left to the server, with no
-// mol infix, as a local attach's are.
+// --attach goes in the same request as the molecule: each attached proto's
+// edge names the new root by key, with the type --attach-type asks for, and
+// its ids are left to the server, with no mol infix, as a local attach's are.
 func TestRemotePourAttachJoinsTheSameRequest(t *testing.T) {
 	proto := func(rootID, title string) *TemplateSubgraph {
 		root := &types.Issue{ID: rootID, Title: title, IssueType: types.TypeEpic, Labels: []string{MoleculeLabel}}
@@ -361,26 +372,74 @@ func TestRemotePourAttachJoinsTheSameRequest(t *testing.T) {
 			IssueMap:     map[string]*types.Issue{root.ID: root, step.ID: step},
 		}
 	}
-	extra := proto("p-extra", "Extra")
-	s := newPourRemoteStore()
+	for bondType, depType := range map[string]types.DependencyType{
+		types.BondTypeSequential:  types.DepBlocks,
+		types.BondTypeParallel:    types.DepParentChild,
+		types.BondTypeConditional: types.DepConditionalBlocks,
+	} {
+		t.Run(bondType, func(t *testing.T) {
+			var attachments []pourAttachment
+			for _, title := range []string{"Extra", "More"} {
+				p := proto("p-"+strings.ToLower(title), title)
+				attachments = append(attachments, pourAttachment{id: p.Root.ID, issue: p.Root, subgraph: p})
+			}
+			s := newPourRemoteStore()
 
-	result, attached, err := pourMoleculeRemote(context.Background(), s, "p-main", proto("p-main", "Main"),
-		[]pourAttachment{{id: extra.Root.ID, issue: extra.Root, subgraph: extra}},
-		map[string]string{"component": "api"}, "", types.BondTypeSequential, "worker")
-	if err != nil {
-		t.Fatalf("pour: %v", err)
+			result, attached, err := pourMoleculeRemote(context.Background(), s, "srv", "p-main", proto("p-main", "Main"),
+				attachments, map[string]string{"component": "api"}, "", bondType, "worker")
+			if err != nil {
+				t.Fatalf("pour: %v", err)
+			}
+			if len(s.requests) != 1 || attached != 4 || result.Created != 2 {
+				t.Fatalf("requests %d, attached %d, created %d; want 1, 4, 2", len(s.requests), attached, result.Created)
+			}
+			creates := createItems(t, s.requests[0])
+			got := edges(t, s.requests[0])
+			for _, title := range []string{"Extra", "More"} {
+				if creates[title+" step api"] == nil {
+					t.Fatalf("no substituted %s step in %v", title, creates)
+				}
+				if id := creates[title].Issue.ID; id != "" {
+					t.Errorf("attached root id = %q, want it minted by the server, as a local attach's is", id)
+				}
+				if want := fmt.Sprintf("%s %s Main ", title, depType); !slices.Contains(got, want) {
+					t.Errorf("edges lack %q:\n%s", want, strings.Join(got, "\n"))
+				}
+			}
+		})
 	}
-	if len(s.requests) != 1 || attached != 2 || result.Created != 2 {
-		t.Fatalf("requests %d, attached %d, created %d; want 1, 2, 2", len(s.requests), attached, result.Created)
+}
+
+// A success that does not report an id is an error that says the molecule
+// exists, so nobody pours it again.
+func TestRemotePourReportsAMissingID(t *testing.T) {
+	s := newPourRemoteStore()
+	s.dropKeys = true
+	stdout, stderr, err := runRemotePour(t, s, "--var", "component=api")
+	if err == nil || stdout != "" || !strings.Contains(stderr, "the molecule was created, but the server did not report the id of ") {
+		t.Errorf("err = %v, stdout %q, stderr %q", err, stdout, stderr)
 	}
-	creates := createItems(t, s.requests[0])
-	if creates["Main step api"] == nil || creates["Extra step api"] == nil {
-		t.Fatalf("creates = %v", creates)
+}
+
+// The collector only creates and links: anything that would write outside the
+// one request is refused.
+func TestBatchMolWriterRefusesOtherWrites(t *testing.T) {
+	ctx := context.Background()
+	w := newBatchMolWriter(newPourRemoteStore(), "srv")
+	if err := w.CreateIssue(ctx, &types.Issue{ID: "srv-1", Title: "explicit"}, "worker"); err == nil {
+		t.Error("CreateIssue accepted an explicit id")
 	}
-	if got := creates["Extra"].Issue.ID; got != "" {
-		t.Errorf("attached root id = %q, want it minted by the server, as a local attach's is", got)
+	for name, err := range map[string]error{
+		"UpdateIssue": w.UpdateIssue(ctx, "srv-1", nil, "worker"),
+		"CloseIssue":  w.CloseIssue(ctx, "srv-1", "", "worker"),
+		"DeleteIssue": w.DeleteIssue(ctx, "srv-1", "worker"),
+		"SetConfig":   w.SetConfig(ctx, "k", "v"),
+	} {
+		if !errors.Is(err, errNotBatched) {
+			t.Errorf("%s = %v, want errNotBatched", name, err)
+		}
 	}
-	if got := edges(t, s.requests[0]); !slices.Contains(got, "Extra blocks Main ") {
-		t.Errorf("edges lack the attach edge:\n%s", strings.Join(got, "\n"))
+	if len(w.items) != 0 {
+		t.Errorf("collected %d items from refused writes", len(w.items))
 	}
 }

@@ -186,6 +186,17 @@ func runPour(cmd *cobra.Command, args []string) error {
 		return handleVarErrorWithHint(err, missingVarHint(subgraph, attachSubgraphs, vars))
 	}
 
+	// A remote pour names its ids itself, which not every workspace allows.
+	// Ask before the preview too: a dry run must not say it would pour where
+	// the pour refuses.
+	remote := storeIsRemoteBackend(store)
+	var remotePrefix string
+	if remote {
+		if remotePrefix, err = remoteIDPrefix(ctx, store); err != nil {
+			return HandleError("pouring proto: %v", err)
+		}
+	}
+
 	if in.dryRun {
 		var previews []pourAttachPreview
 		for _, a := range attachments {
@@ -195,8 +206,8 @@ func runPour(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if storeIsRemoteBackend(store) {
-		result, totalAttached, err := pourMoleculeRemote(ctx, store, protoID, subgraph, attachments, vars, in.assignee, in.attachType, currentActor())
+	if remote {
+		result, totalAttached, err := pourMoleculeRemote(ctx, store, remotePrefix, protoID, subgraph, attachments, vars, in.assignee, in.attachType, currentActor())
 		if err != nil {
 			return HandleError("%v", err)
 		}
