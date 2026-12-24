@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -104,11 +105,51 @@ func TestEnsureDoltRemoteDifferentURLReplacesExisting(t *testing.T) {
 	}
 	want := []string{
 		"list",
+		"add PROBE git+https://github.com/org/new.git",
+		"remove PROBE",
 		"remove origin",
 		"add origin git+https://github.com/org/new.git",
 	}
-	if !reflect.DeepEqual(store.calls, want) {
-		t.Fatalf("calls = %v, want %v", store.calls, want)
+	if got := maskURLProbe(store.calls); !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+}
+
+var urlProbeRe = regexp.MustCompile(`bd-url-probe-\d+`)
+
+// maskURLProbe replaces the generated probe remote name with PROBE.
+func maskURLProbe(calls []string) []string {
+	masked := make([]string, len(calls))
+	for i, call := range calls {
+		masked[i] = urlProbeRe.ReplaceAllString(call, "PROBE")
+	}
+	return masked
+}
+
+// rejectingRemoteStore refuses every add.
+type rejectingRemoteStore struct {
+	fakeDoltRemoteAddStore
+	addErr error
+}
+
+func (f *rejectingRemoteStore) AddRemote(context.Context, string, string) error {
+	return f.addErr
+}
+
+func TestEnsureDoltRemoteRejectedReplacementKeepsExisting(t *testing.T) {
+	old := storage.RemoteInfo{Name: "backup", URL: "git+https://github.com/org/old.git", Ref: "refs/dolt/custom"}
+	st := &rejectingRemoteStore{addErr: errors.New("bad url")}
+	st.remotes = []storage.RemoteInfo{old}
+
+	_, err := ensureDoltRemote(context.Background(), st, "backup", "http://not a url", func(_, _, _, _ string) bool { return true })
+	if !errors.Is(err, st.addErr) {
+		t.Fatalf("err = %v, want the add error", err)
+	}
+	if want := []string{"list"}; !reflect.DeepEqual(st.calls, want) {
+		t.Fatalf("calls = %v, want %v (nothing removed)", st.calls, want)
+	}
+	if want := []storage.RemoteInfo{old}; !reflect.DeepEqual(st.remotes, want) {
+		t.Fatalf("remotes = %+v, want %+v", st.remotes, want)
 	}
 }
 
@@ -142,7 +183,7 @@ func (f *fakeDoltRemoteAddStoreWithDisk) AddRemoteWithRef(ctx context.Context, n
 }
 
 func (f *fakeDoltRemoteAddStoreWithDisk) RemoveRemote(ctx context.Context, name string) error {
-	if f.removeErr != nil {
+	if f.removeErr != nil && findDoltRemoteURL(f.remotes, name) == "" {
 		f.calls = append(f.calls, "remove-fail "+name)
 		return f.removeErr
 	}
@@ -395,9 +436,9 @@ func TestEnsureDoltRemoteColdStartDifferentURLPrompts(t *testing.T) {
 		if result.Canceled {
 			t.Fatal("confirmed overwrite should not cancel")
 		}
-		want := []string{"list", "persisted", "remove-fail origin", "add origin git+https://github.com/org/new.git"}
-		if !reflect.DeepEqual(store.calls, want) {
-			t.Fatalf("calls = %v, want %v", store.calls, want)
+		want := []string{"list", "persisted", "add PROBE git+https://github.com/org/new.git", "remove PROBE", "remove-fail origin", "add origin git+https://github.com/org/new.git"}
+		if got := maskURLProbe(store.calls); !reflect.DeepEqual(got, want) {
+			t.Fatalf("calls = %v, want %v", got, want)
 		}
 	})
 }

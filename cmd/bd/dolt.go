@@ -2107,6 +2107,15 @@ func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url stri
 	if !confirm("SQL server", name, existingURL, url) {
 		return doltRemoteAddResult{Canceled: true}, nil
 	}
+	// Dolt cannot change a remote's URL in place, so have it accept the new URL
+	// under a temporary name before the existing remote is removed.
+	probe := fmt.Sprintf("bd-url-probe-%d", time.Now().UnixNano())
+	if err := st.AddRemote(ctx, probe, url); err != nil {
+		return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w", name, err)
+	}
+	if err := st.RemoveRemote(context.WithoutCancel(ctx), probe); err != nil {
+		return doltRemoteAddResult{}, fmt.Errorf("remove temporary remote %s: %w", probe, err)
+	}
 	if err := st.RemoveRemote(ctx, name); err != nil {
 		// A remote known only from disk may not be removable through a
 		// cold-started server that doesn't see it yet; the confirmed add
