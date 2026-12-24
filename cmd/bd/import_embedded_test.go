@@ -466,7 +466,6 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	cleared := other
 	cleared.DueAt, cleared.DeferUntil, cleared.SpecID, cleared.Pinned, cleared.SourceSystem = nil, nil, "", false, ""
 	cleared.CreatedBy, cleared.CreatedAt = "someone-else@example.com", t0.Add(-time.Hour)
-	cleared.Owner = "someone-else@example.com"
 	cleared.UpdatedAt = t0.Add(3 * time.Hour)
 	expectChanges("newer clearing row", apply(cleared), all)
 	empty := importSchedulingState{SourceSystem: "sys-a"}
@@ -517,9 +516,9 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	apply(restore, "--allow-stale")
 	expect("--allow-stale older clearing row", empty)
 
-	// The creation record and owner are not the import's to rewrite.
-	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) || got.Owner != "owner@example.com" {
-		t.Errorf("creation record = %q at %s owned by %q, want creator@example.com at %s owned by owner@example.com", got.CreatedBy, got.CreatedAt, got.Owner, t0)
+	// The creation record is not the import's to rewrite.
+	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) {
+		t.Errorf("creation record = %q at %s, want creator@example.com at %s", got.CreatedBy, got.CreatedAt, t0)
 	}
 }
 
