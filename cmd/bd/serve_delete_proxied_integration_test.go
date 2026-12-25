@@ -333,7 +333,7 @@ func TestProxiedServerServeDeleteIfRevisionSingleWinner(t *testing.T) {
 		rev0 := proxiedRevStr(bdProxiedShowRevision(t, bd, p.dir, issue.ID))
 
 		client := t.TempDir()
-		connect := exec.Command(bd, "connect", "http://"+sp.addr, "--json")
+		connect := exec.Command(bd, append(connectArgsFor(t, sp.addr), "--json")...)
 		connect.Dir = client
 		connect.Env = bdEnv(client)
 		if out, err := connect.CombinedOutput(); err != nil {

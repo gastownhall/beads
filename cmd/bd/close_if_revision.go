@@ -70,6 +70,10 @@ func runCloseDirectIfRevision(ctx context.Context, id, reason string, force bool
 		if reported, ok := reportIfRevisionFailure("closing", id, closeErr, &expectedVersion); ok {
 			return reported
 		}
+		if refusal, ok := closeServedNotAssigneeRefusal(result.Store, closeErr); ok {
+			fmt.Fprintln(os.Stderr, refusal)
+			return &exitError{Code: 1}
+		}
 		fmt.Fprintln(os.Stderr, closeDirectRefusal(id, closeErr))
 		return &exitError{Code: 1}
 	}
