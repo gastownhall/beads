@@ -191,6 +191,17 @@ identity or another one leaves the dependency blocking.
 `BEADS_DOLT_DATA_DIR` and shared-server mode count unless the project's sidecar
 sets `root_path`. `BEADS_SKIP_IDENTITY_CHECK=1` turns that check off.
 
+A project is also not read when bd run inside it could use a different database
+than this read would, and the dependency stays blocking. That is so when its
+`.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
+`dolt_database` and your command does not have that value. For a managed server
+it is also so when `dolt.shared-server` is on for one of you and not the other,
+or when the project's `.beads/.env` sets `BEADS_PROXIED_SERVER_ROOT_PATH`,
+`BEADS_PROXIED_SERVER_CONFIG`, `BEADS_DOLT_DATA_DIR` or
+`BEADS_SHARED_SERVER_DIR` to a value your command does not have. A sidecar
+`root_path` or an exported `BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so
+shared-server mode and the two directory variables are not compared then.
+
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
 because that sidecar names it. It goes to a loopback address, to a local socket

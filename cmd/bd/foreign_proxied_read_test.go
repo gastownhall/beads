@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,8 @@ func isolateForeignReads(t *testing.T) {
 		"BEADS_DOLT_SHARED_SERVER",
 		"BEADS_DOLT_SERVER_DATABASE",
 		"BEADS_SKIP_IDENTITY_CHECK",
+		"BEADS_SHARED_SERVER_DIR",
+		"BD_DOLT_SHARED_SERVER",
 		configfile.ExternalDoltPasswordEnvVar,
 	} {
 		t.Setenv(key, "")
@@ -474,4 +478,214 @@ func TestProxiedProjectStoreHoldsGates(t *testing.T) {
 		t.Fatalf("closing kept a gate: %v", err)
 	}
 	_ = after.Release()
+}
+
+// writeProjectFile writes content to the file at elem, creating its directory.
+func writeProjectFile(t *testing.T, content string, elem ...string) {
+	t.Helper()
+	path := filepath.Join(elem...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// foreignProjectFiles maps every file under root to its content.
+func foreignProjectFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A managed project is not read from a server root its own settings leave
+// behind: a database left there carries the project's identity, so only the
+// settings tell it from the live one. Each project here holds such a leftover
+// at its per-project root, and dolt is named but missing, so a read that gets
+// as far as starting a server fails on that instead of spawning one.
+func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
+	const sharedOn = "dolt:\n  shared-server: true\n"
+	const sharedOff = "dolt:\n  shared-server: false\n"
+	type fixture struct{ root, beadsDir, shared string }
+
+	// A setting bd run inside the project reads from its .beads/.env reaches
+	// it only when this process has not set the variable at all.
+	projectEnv := func(t *testing.T, f fixture, key, value string) {
+		t.Helper()
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+		writeProjectFile(t, key+"="+value+"\n", f.beadsDir, ".env")
+	}
+	projectConfig := func(content string) func(*testing.T, fixture) {
+		return func(t *testing.T, f fixture) {
+			writeProjectFile(t, content, f.beadsDir, "config.yaml")
+		}
+	}
+	// callerConfig loads the config of a workspace bd runs in.
+	callerConfig := func(t *testing.T, content string) {
+		t.Helper()
+		caller := filepath.Join(t.TempDir(), ".beads")
+		writeProjectFile(t, content, caller, "config.yaml")
+		t.Setenv("BEADS_DIR", caller)
+		if err := config.Initialize(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	userConfig := func(t *testing.T, content string) {
+		t.Helper()
+		writeProjectFile(t, content, os.Getenv("HOME"), ".config", "bd", "config.yaml")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		sidecar *configfile.ProxiedServerClientInfo
+		setup   func(*testing.T, fixture)
+		refusal string // empty: the read goes on to start the server
+	}{
+		{name: "nothing set"},
+		{name: "project turns shared-server off", setup: projectConfig(sharedOff)},
+		{name: "project config turns shared-server on", setup: projectConfig(sharedOn), refusal: "dolt.shared-server"},
+		{name: "project local config turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig(sharedOff)(t, f)
+				writeProjectFile(t, sharedOn, f.beadsDir, "config.local.yaml")
+			}},
+		{name: "project local config turns shared-server off",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig(sharedOn)(t, f)
+				writeProjectFile(t, sharedOff, f.beadsDir, "config.local.yaml")
+			}},
+		{name: "project .env turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SHARED_SERVER", "1") }},
+		{name: "project .env turns BD_ shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BD_DOLT_SHARED_SERVER", "true") }},
+		{name: "user config on, caller workspace off", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, sharedOn)
+				callerConfig(t, sharedOff)
+			}},
+		{name: "user config on, caller's .env off", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, sharedOn)
+				t.Setenv("BD_DOLT_SHARED_SERVER", "0")
+				config.MarkDotenvValue("BD_DOLT_SHARED_SERVER", "0")
+				callerConfig(t, "actor: caller\n")
+			}},
+		{name: "user config on for both",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, sharedOn)
+				callerConfig(t, "actor: caller\n")
+			}},
+		{name: "only the caller workspace is shared", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) { callerConfig(t, sharedOn) }},
+		{name: "only the caller's .env turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				t.Setenv("BEADS_DOLT_SHARED_SERVER", "1")
+				config.MarkDotenvValue("BEADS_DOLT_SHARED_SERVER", "1")
+			}},
+		{name: "shared-server exported for both",
+			setup: func(t *testing.T, _ fixture) { t.Setenv("BEADS_DOLT_SHARED_SERVER", "1") }},
+		{name: "project config cannot be parsed", setup: projectConfig("dolt: [\n"), refusal: "parsing workspace"},
+		{name: "sidecar root wins over shared-server",
+			sidecar: &configfile.ProxiedServerClientInfo{RootPath: "dolt"}, setup: projectConfig(sharedOn)},
+		{name: "exported root path wins over shared-server",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig(sharedOn)(t, f)
+				t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", filepath.Join(f.beadsDir, "dolt"))
+			}},
+		{name: "project .env names a root path", refusal: "BEADS_PROXIED_SERVER_ROOT_PATH",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_PROXIED_SERVER_ROOT_PATH", f.shared) }},
+		{name: "project .env names a server config", refusal: "BEADS_PROXIED_SERVER_CONFIG",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_PROXIED_SERVER_CONFIG", "server.yaml") }},
+		{name: "project .env names a data dir", refusal: "BEADS_DOLT_DATA_DIR",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_DATA_DIR", f.shared) }},
+		{name: "exported data dir wins over project .env",
+			setup: func(t *testing.T, f fixture) {
+				writeProjectFile(t, "BEADS_DOLT_DATA_DIR="+f.shared+"\n", f.beadsDir, ".env")
+				t.Setenv("BEADS_DOLT_DATA_DIR", filepath.Join(f.beadsDir, "dolt"))
+			}},
+		{name: "project .env names another shared dir", refusal: "BEADS_SHARED_SERVER_DIR",
+			setup: func(t *testing.T, f fixture) {
+				t.Setenv("BEADS_DOLT_SHARED_SERVER", "1")
+				projectEnv(t, f, "BEADS_SHARED_SERVER_DIR", t.TempDir())
+				// Left in the default shared directory, which this process uses.
+				writeProjectFile(t, "", os.Getenv("HOME"), ".beads", "shared-server", "dolt", "iac", ".dolt", "leftover")
+			}},
+		{name: "project .env names another database", refusal: "BEADS_DOLT_SERVER_DATABASE",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other") }},
+		{name: "project .env repeats its own database",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "iac") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateForeignReads(t)
+			missingDolt := filepath.Join(t.TempDir(), "missing-dolt")
+			t.Setenv("BEADS_DOLT_BIN", missingDolt)
+			root, beadsDir := proxiedDependencyProject(t, "iac", tc.sidecar)
+			cfg, err := configfile.Load(beadsDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.ProjectID = "iac-id"
+			if err := cfg.Save(beadsDir); err != nil {
+				t.Fatal(err)
+			}
+			writeProjectFile(t, "", beadsDir, "dolt", "iac", ".dolt", "leftover")
+			shared := t.TempDir()
+			t.Setenv("BEADS_SHARED_SERVER_DIR", shared)
+			writeProjectFile(t, "", shared, "dolt", "iac", ".dolt", "live")
+			if tc.setup != nil {
+				tc.setup(t, fixture{root: root, beadsDir: beadsDir, shared: shared})
+			}
+			before := foreignProjectFiles(t, root)
+
+			store, err := openExternalDependencyProject(context.Background(), root)
+			if err == nil {
+				_ = store.Close()
+				t.Fatal("opened a project with no dolt binary")
+			}
+			started := strings.Contains(err.Error(), missingDolt)
+			switch {
+			case tc.refusal == "" && !started:
+				t.Fatalf("refused: %v", err)
+			case tc.refusal != "" && (started || !strings.Contains(err.Error(), tc.refusal)):
+				t.Fatalf("got %v, want a refusal naming %s", err, tc.refusal)
+			}
+			if tc.refusal != "" && !maps.Equal(before, foreignProjectFiles(t, root)) {
+				t.Fatal("the refused read changed the project")
+			}
+		})
+	}
+
+	// Called directly: an open of an external server dials it.
+	t.Run("external server", func(t *testing.T) {
+		isolateForeignReads(t)
+		_, beadsDir := proxiedDependencyProject(t, "iac", nil)
+		cfg, err := configfile.Load(beadsDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		external := proxiedopen.Topology{External: &configfile.ExternalDoltConfig{Host: "192.0.2.1", Port: 3306}}
+		writeProjectFile(t, sharedOn, beadsDir, "config.yaml")
+		if err := checkForeignServerRoot(beadsDir, cfg, external); err != nil {
+			t.Fatalf("shared-server mode does not choose an external database: %v", err)
+		}
+		projectEnv(t, fixture{beadsDir: beadsDir}, "BEADS_DOLT_SERVER_DATABASE", "other")
+		if err := checkForeignServerRoot(beadsDir, cfg, external); err == nil || !strings.Contains(err.Error(), "BEADS_DOLT_SERVER_DATABASE") {
+			t.Fatalf("got %v, want a refusal naming the database override", err)
+		}
+	})
 }

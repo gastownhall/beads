@@ -7,10 +7,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/endpointtrust"
@@ -70,6 +72,9 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 		return nil, err
 	}
 	topology.Database = cfg.DoltDatabase
+	if err := checkForeignServerRoot(beadsDir, cfg, topology); err != nil {
+		return nil, err
+	}
 	// When this process, not the project, chooses a managed server's root, only
 	// the project's identity shows that the database found there is the
 	// project's.
@@ -150,6 +155,110 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 	return nil
 }
 
+// checkForeignServerRoot refuses a managed project whose own settings put its
+// database somewhere this read would not look: bd run inside the project also
+// reads its config files and .beads/.env. A database left behind where this
+// read looks, say from before the project moved to the shared server, carries
+// the project's own identity, so requireForeignProjectID cannot tell it from
+// the one the project uses. An external server is the sidecar's, which both
+// read, so only the database name can differ there.
+func checkForeignServerRoot(beadsDir string, cfg *configfile.Config, topology proxiedopen.Topology) error {
+	env := foreignEnvironment(beadsDir)
+	unfollowed := func(key string) error {
+		if v := env(key); v == "" || v == os.Getenv(key) {
+			return nil
+		}
+		return fmt.Errorf("%s sets %s, which this read does not follow", remedy.PrintedValue(filepath.Join(beadsDir, ".env")), key)
+	}
+	if env("BEADS_DOLT_SERVER_DATABASE") != cfg.DoltDatabase {
+		if err := unfollowed("BEADS_DOLT_SERVER_DATABASE"); err != nil {
+			return err
+		}
+	}
+	if topology.External != nil {
+		return nil
+	}
+	for _, key := range []string{"BEADS_PROXIED_SERVER_ROOT_PATH", "BEADS_PROXIED_SERVER_CONFIG"} {
+		if err := unfollowed(key); err != nil {
+			return err
+		}
+	}
+	// The variable, then the sidecar's root_path, win over everything below.
+	if os.Getenv("BEADS_PROXIED_SERVER_ROOT_PATH") != "" {
+		return nil
+	}
+	info, err := configfile.LoadProxiedServerClientInfo(beadsDir)
+	if err != nil {
+		return err
+	}
+	if info.ResolvedRootPath(beadsDir) != "" {
+		return nil
+	}
+	shared, err := foreignSharedServerMode(beadsDir, env)
+	if err != nil {
+		return err
+	}
+	if shared != doltserver.IsSharedServerMode() {
+		return fmt.Errorf("dolt.shared-server is %t for %s and %t for this command, so this read would not look where the project keeps its database",
+			shared, remedy.PrintedValue(beadsDir), !shared)
+	}
+	if shared {
+		return unfollowed("BEADS_SHARED_SERVER_DIR")
+	}
+	return unfollowed("BEADS_DOLT_DATA_DIR")
+}
+
+// foreignEnvironment looks a variable up as bd run inside beadsDir would find
+// it: the value exported to this process, else the one beadsDir/.env sets. A
+// value this process imported from its own .beads/.env does not reach there.
+func foreignEnvironment(beadsDir string) func(key string) string {
+	// bd there imports nothing from a file it cannot read or parse.
+	values, _, _ := readBeadsEnvFile(filepath.Join(beadsDir, ".env"))
+	file := make(map[string]string, len(values))
+	for key, value := range values {
+		// loadBeadsEnvFile sets the variable under its upper-case name.
+		file[strings.ToUpper(strings.TrimSpace(key))] = value
+	}
+	return func(key string) string {
+		if v, ok := os.LookupEnv(key); ok && !config.IsDotenvKey(key) {
+			return v
+		}
+		return file[key]
+	}
+}
+
+// foreignSharedServerMode reports whether bd run inside beadsDir would be in
+// shared-server mode: doltserver.IsSharedServerMode over the environment and
+// config layers merged there. sharedServerModeForWorkspace does not answer
+// this: it skips the user config for a project that names a dolt_mode, as
+// these all do, and reads an unreadable project config as off.
+func foreignSharedServerMode(beadsDir string, env func(string) string) (bool, error) {
+	if v := env("BEADS_DOLT_SHARED_SERVER"); v == "1" || strings.EqualFold(v, "true") {
+		return true, nil
+	}
+	raw := env("BD_DOLT_SHARED_SERVER")
+	if raw == "" {
+		// The project's config files, then the user's, highest priority first.
+		dirs := []string{beadsDir}
+		for _, path := range slices.Backward(config.UserConfigYamlSearchPaths()) {
+			dirs = append(dirs, filepath.Dir(path))
+		}
+		for _, dir := range dirs {
+			value, present, err := config.WorkspaceYamlSettingWithLocal(dir, "dolt.shared-server")
+			if err != nil {
+				return false, err
+			}
+			if present {
+				raw = value
+				break
+			}
+		}
+	}
+	// A value that is not a boolean is off, as it is to config.GetBool.
+	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+	return err == nil && enabled, nil
+}
+
 // launcherRedirectsProxiedRead reports whether this process's settings, rather
 // than the target workspace's, can decide which databases the read reaches
 // (proxiedopen.ResolveRootPath and ResolveConfigPath, in their precedence).
@@ -158,7 +267,9 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 // keeps its files: a proxy already running at that root and recording another
 // upstream is refused (proxy.ErrUpstreamMismatch). For a managed server, the
 // sidecar's root_path wins over BEADS_DOLT_DATA_DIR and shared-server mode, but
-// not over the two BEADS_PROXIED_SERVER_ variables.
+// not over the two BEADS_PROXIED_SERVER_ variables. Shared-server mode that
+// reaches here is on for the project too (checkForeignServerRoot), but its
+// directory holds many projects' databases.
 func launcherRedirectsProxiedRead(beadsDir string, topology proxiedopen.Topology) (bool, error) {
 	if topology.External != nil {
 		return false, nil

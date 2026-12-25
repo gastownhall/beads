@@ -1745,7 +1745,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxied-server project.** bd could not open one as a direct store, so it
   warned that the project was unavailable and the dependency blocked even after
   the capability's issue closed. It now reads the project through its own proxy,
-  without creating or migrating its database (#8908).
+  without creating or migrating its database (#8908). A project whose own
+  settings put its database somewhere else, such as one that alone enables
+  `dolt.shared-server`, stays blocking.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
