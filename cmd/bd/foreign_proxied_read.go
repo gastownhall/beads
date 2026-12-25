@@ -20,6 +20,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/externaldeps"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/internal/workspacegate"
 )
 
@@ -239,7 +240,7 @@ type proxiedProjectStore struct {
 
 func (s proxiedProjectStore) GetIssuesByLabel(ctx context.Context, label string) ([]*types.Issue, error) {
 	return uow.RunTxRead(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) ([]*types.Issue, error) {
-		page, err := uw.IssueUseCase().SearchIssues(ctx, "", types.IssueFilter{Labels: []string{label}})
+		page, err := uw.IssueUseCase().SearchIssues(ctx, "", workapi.BuildCapabilityProviderFilter(label))
 		return page.Items, err
 	})
 }
