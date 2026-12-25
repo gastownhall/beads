@@ -20,9 +20,24 @@ import (
 var _ storage.ChangeTokener = (*EmbeddedDoltStore)(nil)
 
 // ChangeToken fingerprints the active database's noms manifest bytes and
-// chunk journal length. Opening the engine rewrites the manifest with the
-// same bytes and appends nothing to the journal, so the token is stable
-// across reads; a commit or a working-set write changes one of the two.
+// chunk journal length. Opening the engine for a read rewrites the manifest
+// with the same bytes and appends nothing to the journal, so reads leave the
+// token as it is.
+//
+// A write shows in the token at the latest when the engine that made it is
+// released, not always when the write returns. On Linux, Dolt grows the
+// journal file 4 MiB ahead at an engine's first write, so later writes through
+// that engine may change neither file until it closes. A bd command releases
+// its engine when it exits; a store that stays open releases it once it has
+// been idle for defaultEngineIdle, which has no bound while the store stays
+// busy. The release after a write moves the token too, so one write can move
+// it twice. A caller that must not miss a write for long also reads in full
+// now and then, whatever the token says.
+//
+// On Windows each call holds the manifest open without delete sharing, and
+// Dolt cannot rename a new manifest over it meanwhile. Dolt tries again for
+// some seconds, so a caller must leave a pause between calls: one that loops
+// without a pause makes other processes' writes fail.
 func (s *EmbeddedDoltStore) ChangeToken(_ context.Context) (string, error) {
 	if s.closed.Load() {
 		return "", errClosed
@@ -32,7 +47,7 @@ func (s *EmbeddedDoltStore) ChangeToken(_ context.Context) (string, error) {
 		return "", nil
 	}
 	noms := filepath.Join(dir, ".dolt", "noms")
-	manifest, err := os.ReadFile(filepath.Join(noms, "manifest"))
+	manifest, err := os.ReadFile(filepath.Join(noms, "manifest")) //nolint:gosec // G304: a fixed name in the store's own database directory
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

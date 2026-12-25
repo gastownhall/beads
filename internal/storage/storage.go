@@ -834,7 +834,12 @@ type ActiveDatabaseSizer interface {
 
 // ChangeTokener reports a token that changes when the store's data changes
 // and stays the same across reads, taken without opening the database
-// engine. An empty token means the instance cannot offer one, and an error
+// engine. The change may show late: a write through a store whose engine is
+// still open may not move the token until that engine is released, which a
+// store that stays busy can put off without a bound, and the release moves the
+// token by itself. A caller that waits for changes therefore also reads now
+// and then with an unchanged token, and leaves a pause between two calls (see
+// the embedded store's ChangeToken for both). An empty token means the instance cannot offer one, and an error
 // means this read of the token failed: in both cases the caller must treat the
 // data as possibly changed. StoreChangeToken asks any store.
 type ChangeTokener interface {
