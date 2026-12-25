@@ -30,13 +30,9 @@ between machines.
 runtime files out of git. Never track the database directory
 (`.beads/embeddeddolt/` or `.beads/dolt/`) in git or via Git LFS.
 
-A `.beads/.gitignore` that an older bd wrote can lack patterns a newer bd
-adds. In server mode, `bd doctor` reports the file as outdated, and
-`bd doctor --fix` appends the missing patterns, keeping your own rules, and
-untracks runtime files that were already committed. Embedded mode (the
-default) and proxied-server mode do not run these checks: there, add the
-missing patterns to `.beads/.gitignore` by hand and run `git rm --cached`
-on any runtime file already committed.
+If an older `.beads/.gitignore` lacks patterns for runtime files, add
+the missing patterns and run `git rm --cached` on any runtime file
+already committed.
 
 ## Git Hooks
 
@@ -71,6 +67,10 @@ bd hooks install --beads    # Install to .beads/hooks/ (recommended for the Dolt
 bd hooks install --shared   # Install to .beads-hooks/ (versioned, shareable with the team)
 bd hooks install --chain    # Run existing hooks before bd hooks
 ```
+
+In 1.4.0, if `bd` is missing from the hook's `PATH`, Git skips the
+chained `<hook-name>.old` too. Check the path in your Git client if
+the hook only works in a terminal.
 
 Hook installation is worktree-aware: `bd` resolves the shared git directory,
 so installing from a linked worktree works.
@@ -194,7 +194,8 @@ already-installed canonical hook sections. Automatic generated-policy adoption i
 tracked separately.
 
 When the timeout is reached, beads prints a warning and lets the git
-operation proceed — the commit or push is not blocked.
+operation proceed. A chained hook may have been interrupted. Check that
+it passed before relying on the commit or push.
 
 ## Conflict Resolution
 

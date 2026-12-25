@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -219,6 +220,86 @@ func ClaimNextParams(req issueops.ReadyRequest) (url.Values, error) {
 	b.readyFilters(req)
 	b.str("sort", readySort(req.Sort))
 	return b.done()
+}
+
+// ClaimNextBody encodes a ClaimNext ready request onto the batchClose
+// `claim_next` object (behind issues.batchClose.claimNext).
+//
+// It SHARES countReadyWork's refusal walk, and for the same reason that walk
+// exists: a claim carries the ready filter vocabulary and neither a page bound
+// nor an order, exactly as a cardinality does. So it refuses the same three
+// inexpressible members (Limit, Offset and MolType) through the same
+// E-ReadyRequest.* ledger rows and admits none of its own. The `claim_next`
+// object and the GET /ready:count query therefore accept and refuse the
+// identical set, which is the property the server's shared readyFilters decode
+// leans on: the JSON body and the URL query are two front doors onto one
+// vocabulary.
+//
+// The ORDER is not encoded: the object has no `sort` member, and bd serve
+// claims in `priority` order, `bd close --claim-next`'s. The caller refuses
+// any other policy before it gets here (W-CloseBatchRequest.ClaimNext).
+//
+// A refusal is reported under OpBatchCloseIssues, the operation the caller is
+// encoding for, not under the countReadyWork table it borrows: a caller who
+// asked for a batch close must not be told countReadyWork refused it.
+//
+// The value projection is rendered as the TYPED claim_next members rather than
+// through url.Values, because the server decodes `claim_next` as JSON with
+// typed members (`priority` is a number, the toggles are booleans). It follows
+// readyFilters' emission rules member for member: only a non-empty scalar or
+// slice is sent, a boolean is sent only when true, and a priority pointer is
+// sent even at zero.
+func ClaimNextBody(req issueops.ReadyRequest) (apigen.ClaimNextFilter, error) {
+	b := newBuilder(OpCountReadyWork, "")
+	b.refuseInexpressible(req)
+	if _, err := b.done(); err != nil {
+		var refused *RefusedError
+		if errors.As(err, &refused) {
+			rehomed := *refused
+			rehomed.Op = OpBatchCloseIssues
+			return apigen.ClaimNextFilter{}, &rehomed
+		}
+		return apigen.ClaimNextFilter{}, err
+	}
+
+	body := apigen.ClaimNextFilter{}
+	if req.IssueType != "" {
+		body.Type = &req.IssueType
+	}
+	if req.Assignee != "" {
+		body.Assignee = &req.Assignee
+	}
+	if req.Unassigned {
+		body.Unassigned = boolPtr(true)
+	}
+	body.Label = strSlicePtr(req.Labels)
+	body.LabelAny = strSlicePtr(req.LabelsAny)
+	body.ExcludeLabel = strSlicePtr(req.ExcludeLabels)
+	if req.LabelPattern != "" {
+		body.LabelPattern = &req.LabelPattern
+	}
+	if req.LabelRegex != "" {
+		body.LabelRegex = &req.LabelRegex
+	}
+	if req.Priority != nil {
+		p := *req.Priority
+		body.Priority = &p
+	}
+	if req.ParentID != "" {
+		body.Parent = &req.ParentID
+	}
+	body.ExcludeType = strSlicePtr(req.ExcludeTypes)
+	body.MetadataField = strSlicePtr(metadataFieldList(req.MetadataFields))
+	if req.HasMetadataKey != "" {
+		body.HasMetadataKey = &req.HasMetadataKey
+	}
+	if req.IncludeDeferred {
+		body.IncludeDeferred = boolPtr(true)
+	}
+	if req.IncludeEphemeral {
+		body.IncludeEphemeral = boolPtr(true)
+	}
+	return body, nil
 }
 
 // metadataFieldList renders the metadata equality filter as the wire's repeated

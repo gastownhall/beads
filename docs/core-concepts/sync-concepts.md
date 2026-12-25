@@ -29,7 +29,8 @@ that origin as the Dolt remote for future `bd dolt push` and `bd dolt pull`.
 
 `.beads/issues.jsonl` is an export. It exists for viewers, interchange,
 and migration. It is not the canonical cross-machine sync channel, and it
-is not a database backup: for recoverable database backups use `bd backup`,
+is not a database backup: for recoverable database backups use `bd backup`
+with the `init` and `sync` subcommands,
 and for cross-machine sync use `bd dolt push` / `bd dolt pull`.
 
 Do not use routine `bd import .beads/issues.jsonl` as a replacement for
@@ -45,19 +46,8 @@ is skipped and exports only when a later eligible mutating command runs,
 or when you export explicitly. Without either, the file can lag the
 database indefinitely.
 
-```bash
-bd doctor --check=export            # warn when in-scope issue IDs are missing
-bd export -o .beads/issues.jsonl    # the explicit refresh the warning names
-```
-
-The warning names the resolved export path, so with a custom `export.path`
-refresh that file (`bd export -o <resolved-path>`) instead of the default.
-
-`bd doctor --check=export` is the missing-ID staleness detector. It
-compares the in-scope store issue IDs against the IDs in the export file —
-coverage only: it does not check full record contents and does not validate
-a backup. Bare `bd doctor` and `bd doctor --check=artifacts` do not run
-this coverage check.
+On 1.4.0, refresh with `bd export -o .beads/issues.jsonl` or use
+`bd export -o <resolved-path>` if you've configured `export.path`.
 
 ## Hooks
 
@@ -80,7 +70,7 @@ machine with the authoritative local Dolt database first. Then run:
 ```bash
 bd dolt remote list
 bd export -o .beads/issues.pre-remote.jsonl   # optional issue audit export
-bd dolt remote add origin <git-origin-url>
+bd dolt remote add origin git+ssh://git@github.com/org/repo.git
 bd dolt push
 ```
 
@@ -94,6 +84,6 @@ Other machines should then run:
 
 ```bash
 bd dolt pull
-# or, if the local database is stale or missing:
+# or, in a fresh clone with no local database:
 bd bootstrap
 ```

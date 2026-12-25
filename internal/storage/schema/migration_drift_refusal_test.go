@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func migrationBody(t *testing.T, name string) string {
 // the text the dirty-table guard scans for the tables a pending step touches.
 func shippedMigrationSQL(t *testing.T, name string) string {
 	t.Helper()
-	data, err := mainSource.files.ReadFile(mainSource.dir + "/" + name)
+	data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+name)
 	if err != nil {
 		t.Fatalf("reading %s: %v", name, err)
 	}

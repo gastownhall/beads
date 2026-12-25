@@ -80,6 +80,9 @@ func stampPrincipal(body []byte, subject string) []byte {
 	if err := json.Unmarshal(body, &members); err != nil || members == nil {
 		return body
 	}
+	if servedProtocol() == wire.ProtocolBDP {
+		return stampCallPrincipal(members, body, subject)
+	}
 	stamped := false
 	for _, member := range []string{"actor", "author"} {
 		if _, ok := members[member]; ok {
@@ -98,6 +101,34 @@ func stampPrincipal(body []byte, subject string) []byte {
 	return out
 }
 
+// stampCallPrincipal is stampPrincipal's policy for a BDP call: a v0 body's
+// members travel as the call's top-level arguments, so the principal
+// arguments ("actor", "author") are the ones set to subject.
+func stampCallPrincipal(members map[string]json.RawMessage, body []byte, subject string) []byte {
+	var args []map[string]json.RawMessage
+	if err := json.Unmarshal(members["arguments"], &args); err != nil {
+		return body
+	}
+	encoded, _ := json.Marshal(subject)
+	stamped := false
+	for _, arg := range args {
+		var name string
+		if json.Unmarshal(arg["name"], &name) == nil && (name == "actor" || name == "author") {
+			arg["value"] = encoded
+			stamped = true
+		}
+	}
+	if !stamped {
+		return body
+	}
+	members["arguments"], _ = json.Marshal(args)
+	out, err := json.Marshal(members)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 // stampedSide is one identity: the http client bd builds for an http
 // workspace, pointed at that identity's stamping proxy.
 type stampedSide struct {
@@ -109,7 +140,7 @@ type stampedSide struct {
 func newStampedSide(t *testing.T, env *servedEnv, name, subject string) stampedSide {
 	t.Helper()
 	proxy := stampingProxy(t, env.base, subject)
-	client, err := wire.New(proxy, nil, servedWireOptions(newServedWitness(t, "stamped side "+name), wire.Options{}))
+	client, err := wire.New(servedBase(proxy), nil, servedWireOptions(newServedWitness(t, "stamped side "+name), wire.Options{}))
 	if err != nil {
 		t.Fatalf("build %s's client: %v", name, err)
 	}

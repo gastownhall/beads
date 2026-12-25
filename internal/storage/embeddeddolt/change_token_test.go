@@ -5,10 +5,15 @@ package embeddeddolt_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
+
+// pastEngineIdle is well past the time an idle store keeps its engine open
+// (defaultEngineIdle, 200 ms).
+const pastEngineIdle = 600 * time.Millisecond
 
 func TestChangeTokenStableAcrossReadsChangesOnWrites(t *testing.T) {
 	env := newTestEnv(t, "ct")
@@ -16,7 +21,7 @@ func TestChangeTokenStableAcrossReadsChangesOnWrites(t *testing.T) {
 	store := env.store
 	store.SetEventsJournalEnabled(true)
 
-	token := func(what string) string {
+	read := func(what string) string {
 		t.Helper()
 		tok, err := store.ChangeToken(ctx)
 		if err != nil {
@@ -26,6 +31,25 @@ func TestChangeTokenStableAcrossReadsChangesOnWrites(t *testing.T) {
 			t.Fatalf("ChangeToken after %s is empty, want a token from the embedded store", what)
 		}
 		return tok
+	}
+	// token is the token once the store has released its engine: a write may
+	// show only then, and the release after a write moves the token by itself.
+	// Taking the token opens no engine, so it is there when the token has
+	// stood still past the idle time.
+	token := func(what string) string {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for last := read(what); ; {
+			time.Sleep(pastEngineIdle)
+			tok := read(what)
+			if tok == last {
+				return tok
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("ChangeToken after %s does not come to rest", what)
+			}
+			last = tok
+		}
 	}
 	must := func(err error, what string) {
 		t.Helper()

@@ -5,7 +5,9 @@
     {"method":"GET","operation_id":"getIssue","path":"/v0/beads/issues/e2e-wisp-m","status":200},
     {"method":"GET","operation_id":"getIssue","path":"/v0/beads/issues/e2e-wisp-m","query":["include_dependents"],"status":200},
     {"method":"GET","operation_id":"getIssue","path":"/v0/beads/issues/e2e-wisp-m.1","query":["include_dependents"],"status":200},
+    {"method":"GET","operation_id":"getIssue","path":"/v0/beads/issues/e2e-wisp-m.1","status":200},
     {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
-    {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200}
+    {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
+    {"method":"POST","operation_id":"deleteIssues","path":"/v0/beads/issues:delete","body":["actor","cascade","dry_run","force","ids"],"status":200}
   ]
 }
