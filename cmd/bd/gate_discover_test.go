@@ -3,11 +3,213 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/types"
 )
+
+// noCurrentRepo treats every metadata.repo selector as another repository.
+func noCurrentRepo(string) bool { return false }
+
+// discoverWithFakeGH runs gate discovery from local branch "feature" against a
+// fake gh. An empty repoURL makes `gh repo view` fail. It returns each gate's
+// matched run ID (0 for none) and the gh calls in order. The run ID names the
+// queried repository by its position among the run queries.
+func discoverWithFakeGH(t *testing.T, repoURL string, userSpecifiedBranch bool, run GHWorkflowRun, gates ...*types.Issue) (map[string]int64, []string) {
+	t.Helper()
+	var calls []string
+	queries := int64(0)
+	runGH := func(args ...string) ([]byte, []byte, error) {
+		if args[0] == "repo" {
+			calls = append(calls, strings.Join(args, " "))
+			if repoURL == "" {
+				return nil, []byte("not a git repository"), errors.New("exit status 1")
+			}
+			return []byte(fmt.Sprintf(`{"url":%q}`, repoURL)), nil, nil
+		}
+		flags := map[string]string{}
+		for i := 2; i+1 < len(args); i += 2 {
+			flags[args[i]] = args[i+1]
+		}
+		calls = append(calls, fmt.Sprintf("run list branch=%s repo=%s workflow=%s", flags["--branch"], flags["--repo"], flags["--workflow"]))
+		queries++
+		reply := run
+		reply.DatabaseID = queries
+		out, err := json.Marshal([]GHWorkflowRun{reply})
+		return out, nil, err
+	}
+
+	results := discoverGateRunMatches(gates, 3*time.Hour, "feature", userSpecifiedBranch, 10,
+		func() (string, error) { return currentGitHubRepo(runGH) },
+		func(branch string, limit int, repo, workflow string) ([]GHWorkflowRun, error) {
+			return queryGitHubRunsInRepoWithRunner(branch, limit, repo, workflow, runGH)
+		})
+
+	matched := map[string]int64{}
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("gate %s: unexpected error: %v", r.gate.ID, r.err)
+		}
+		matched[r.gate.ID] = 0
+		if r.run != nil {
+			matched[r.gate.ID] = r.run.DatabaseID
+		}
+	}
+	return matched, calls
+}
+
+func discoveryGate(id, hint, repo string) *types.Issue {
+	gate := &types.Issue{ID: id, AwaitType: "gh:run", AwaitID: hint, CreatedAt: time.Now()}
+	if repo != "" {
+		gate.Metadata = json.RawMessage(fmt.Sprintf(`{"repo":%q}`, repo))
+	}
+	return gate
+}
+
+func recentRun() GHWorkflowRun {
+	return GHWorkflowRun{Name: "ci", WorkflowName: "ci.yml", Status: "in_progress", CreatedAt: time.Now()}
+}
+
+// TestDiscoverGateRunMatches_CurrentRepoSelector covers GH#5690: a
+// metadata.repo naming the current repository was treated as foreign, so a
+// hintless gate was never queried. Anything that does not clearly name the
+// current repository must stay foreign.
+func TestDiscoverGateRunMatches_CurrentRepoSelector(t *testing.T) {
+	const repoURL = "https://github.com/gastownhall/beads"
+	const gheURL = "https://ghe.example.com/gastownhall/beads"
+	tests := []struct {
+		name     string
+		repoURL  string
+		ghHost   string
+		selector string
+		current  bool
+	}{
+		{"same slug", repoURL, "", "gastownhall/beads", true},
+		{"case differs", repoURL, "", "GasTownHall/Beads", true},
+		{"with host", repoURL, "", "GitHub.com/gastownhall/beads", true},
+		{"enterprise host from GH_HOST", gheURL, "ghe.example.com", "gastownhall/beads", true},
+		{"enterprise checkout, selector defaults to github.com", gheURL, "", "gastownhall/beads", false},
+		{"other host", repoURL, "", "ghe.example.com/gastownhall/beads", false},
+		{"GH_HOST differs from checkout", repoURL, "ghe.example.com", "gastownhall/beads", false},
+		{"other repository", repoURL, "", "other/beads", false},
+		{"lookup fails", "", "", "gastownhall/beads", false},
+		{"unusable lookup answer", "https://github.com/gastownhall", "", "gastownhall/beads", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GH_HOST", tt.ghHost)
+			matched, calls := discoverWithFakeGH(t, tt.repoURL, false, recentRun(),
+				discoveryGate("hintless", "", tt.selector),
+				discoveryGate("hinted", "ci.yml", tt.selector))
+
+			wantQuery := "run list branch= repo=" + tt.selector + " workflow=ci.yml"
+			wantHintless := int64(0)
+			if tt.current {
+				wantQuery = "run list branch=feature repo=" + strings.ToLower(tt.selector) + " workflow="
+				wantHintless = 1
+			}
+			if want := []string{"repo view --json url", wantQuery}; !slices.Equal(calls, want) {
+				t.Errorf("gh calls = %q, want %q", calls, want)
+			}
+			if matched["hintless"] != wantHintless || matched["hinted"] != 1 {
+				t.Errorf("matched = %v, want hintless=%d hinted=1", matched, wantHintless)
+			}
+		})
+	}
+}
+
+func TestDiscoverGateRunMatches_MixedGates(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	matched, calls := discoverWithFakeGH(t, "https://github.com/gastownhall/beads", false, recentRun(),
+		discoveryGate("local", "ci.yml", ""),
+		discoveryGate("current", "", "gastownhall/beads"),
+		discoveryGate("current-case", "ci.yml", "GastownHall/Beads"),
+		discoveryGate("foreign", "ci.yml", "other/repo"),
+		discoveryGate("foreign-hintless", "", "other/repo"))
+
+	wantCalls := []string{
+		"run list branch=feature repo= workflow=",
+		"repo view --json url",
+		"run list branch=feature repo=gastownhall/beads workflow=",
+		"run list branch= repo=other/repo workflow=ci.yml",
+	}
+	if !slices.Equal(calls, wantCalls) {
+		t.Errorf("gh calls = %q, want %q", calls, wantCalls)
+	}
+	for id, want := range map[string]int64{"local": 1, "current": 2, "current-case": 2, "foreign": 3, "foreign-hintless": 0} {
+		if matched[id] != want {
+			t.Errorf("gate %s matched run %d, want %d", id, matched[id], want)
+		}
+	}
+}
+
+func TestDiscoverGateRunMatches_ExplicitBranchAppliesToEveryRepo(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	_, calls := discoverWithFakeGH(t, "https://github.com/gastownhall/beads", true, recentRun(),
+		discoveryGate("current", "", "gastownhall/beads"),
+		discoveryGate("foreign", "ci.yml", "other/repo"))
+
+	want := []string{
+		"repo view --json url",
+		"run list branch=feature repo=gastownhall/beads workflow=",
+		"run list branch=feature repo=other/repo workflow=ci.yml",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("gh calls = %q, want %q", calls, want)
+	}
+}
+
+func TestDiscoverGateRunMatches_NoRepoMetadataSkipsLookup(t *testing.T) {
+	_, calls := discoverWithFakeGH(t, "https://github.com/gastownhall/beads", false, recentRun(),
+		discoveryGate("hintless", "", ""),
+		discoveryGate("hinted", "ci.yml", ""))
+
+	if want := []string{"run list branch=feature repo= workflow="}; !slices.Equal(calls, want) {
+		t.Errorf("gh calls = %q, want %q", calls, want)
+	}
+}
+
+// A gate naming the current repository gets the local commit and branch
+// heuristics, not only the query filter.
+func TestDiscoverGateRunMatches_CurrentRepoUsesLocalHeuristics(t *testing.T) {
+	repo, cleanup := setupGitRepoWithBranch(t, "feature")
+	defer cleanup()
+	// The local commit and branch are read only from a bd workspace.
+	if err := os.WriteFile(filepath.Join(repo, ".beads", "config.yaml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beads.ResetCaches()
+	localCommit := getGitCommitForGateDiscovery()
+	if localCommit == "" {
+		t.Fatal("no commit resolved in the test repository")
+	}
+	t.Setenv("GH_HOST", "")
+
+	for name, run := range map[string]GHWorkflowRun{
+		"commit": {HeadSha: localCommit},
+		"branch": {HeadBranch: "feature"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := discoveryGate("current", "", "gastownhall/beads")
+			gate.CreatedAt = time.Now().Add(-2 * time.Hour)
+			// Outside every time-proximity band, so only this heuristic scores.
+			run.Status, run.CreatedAt = "completed", time.Now().Add(-time.Hour)
+
+			matched, _ := discoverWithFakeGH(t, "https://github.com/gastownhall/beads", false, run, gate)
+
+			if matched["current"] != 1 {
+				t.Errorf("matched = %v, want the run at the local %s", matched, name)
+			}
+		})
+	}
+}
 
 // TestMatchGatesToRuns_ScopesPerGateRepo is the core SF1 regression test:
 // queryGitHubRunsInRepo previously built `gh run list` without --repo, and the
@@ -53,7 +255,7 @@ func TestMatchGatesToRuns_ScopesPerGateRepo(t *testing.T) {
 		}
 	}
 
-	results := matchGatesToRuns([]*types.Issue{currentRepoGate, crossRepoGate}, 30*time.Minute, queryRuns)
+	results := matchGatesToRuns([]*types.Issue{currentRepoGate, crossRepoGate}, 30*time.Minute, noCurrentRepo, queryRuns)
 	if len(results) != 2 {
 		t.Fatalf("got %d results, want 2", len(results))
 	}
@@ -103,7 +305,7 @@ func TestMatchGatesToRuns_RejectsInvalidRepoMetadata(t *testing.T) {
 		return nil, nil
 	}
 
-	results := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, queryRuns)
+	results := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, noCurrentRepo, queryRuns)
 	if len(results) != 1 {
 		t.Fatalf("got %d results, want 1", len(results))
 	}
@@ -133,7 +335,7 @@ func TestMatchGatesToRuns_CachesQueryErrorPerRepo(t *testing.T) {
 		return nil, wantErr
 	}
 
-	results := matchGatesToRuns([]*types.Issue{gateA, gateB}, 30*time.Minute, queryRuns)
+	results := matchGatesToRuns([]*types.Issue{gateA, gateB}, 30*time.Minute, noCurrentRepo, queryRuns)
 	if queryCalls != 1 {
 		t.Errorf("queryRuns called %d times, want 1 (cached per repo)", queryCalls)
 	}
@@ -163,7 +365,7 @@ func TestMatchGatesToRuns_ForeignGateWithoutHintNeverQueried(t *testing.T) {
 		return nil, nil
 	}
 
-	results := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, queryRuns)
+	results := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, noCurrentRepo, queryRuns)
 	if len(results) != 1 {
 		t.Fatalf("got %d results, want 1", len(results))
 	}
@@ -199,7 +401,7 @@ func TestGateDiscoveryQueryFailures_DetectsFailedQueries(t *testing.T) {
 		return nil, wantErrA
 	}
 
-	matches := matchGatesToRuns([]*types.Issue{gateA, gateB}, 30*time.Minute, queryRuns)
+	matches := matchGatesToRuns([]*types.Issue{gateA, gateB}, 30*time.Minute, noCurrentRepo, queryRuns)
 
 	failures := gateDiscoveryQueryFailures(matches)
 	if len(failures) != 2 {
@@ -226,7 +428,7 @@ func TestGateDiscoveryQueryFailures_IgnoresMetadataErrors(t *testing.T) {
 		return nil, nil
 	}
 
-	matches := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, queryRuns)
+	matches := matchGatesToRuns([]*types.Issue{gate}, 30*time.Minute, noCurrentRepo, queryRuns)
 	if failures := gateDiscoveryQueryFailures(matches); len(failures) != 0 {
 		t.Errorf("gateDiscoveryQueryFailures = %+v, want none (metadata errors are not query failures)", failures)
 	}

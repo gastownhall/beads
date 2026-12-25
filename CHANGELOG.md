@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd gate discover` treats a `metadata.repo` that names the current
+  repository as local** (GH#5690). Any `metadata.repo` made a gate
+  cross-repo: commit and branch matching and the local branch filter were
+  dropped, and a gate without a workflow name hint was skipped. The command
+  now asks `gh repo view`, once and only if a gate has `metadata.repo`, and
+  compares the answer with the selector, ignoring case. A selector without a
+  host is read as `GH_HOST`, else `github.com`. A different repository or
+  host, or a failed lookup, is still treated as cross-repo.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
