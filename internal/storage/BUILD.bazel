@@ -117,6 +117,7 @@ go_test(
         "metadata_test.go",
         "remote_ref_test.go",
         "role_accessor_decorator_test.go",
+        "sync_test.go",
     ],
     data = [
         ":tree_go_srcs",

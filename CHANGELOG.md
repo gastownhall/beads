@@ -1741,6 +1741,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd federation sync --json` says why a sync failed.** `Error` and `PushError`
+  hold the message. They were `{}` for every failure, a merge conflict included,
+  so a script could not tell what went wrong. They are still `null` when nothing
+  failed.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

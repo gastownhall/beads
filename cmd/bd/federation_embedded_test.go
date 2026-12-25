@@ -284,6 +284,23 @@ func TestEmbeddedFederationStatus(t *testing.T) {
 		assertExactJSONKeys(t, "status --json peer", peers[0], "Status", "URL", "Reachable", "ReachError")
 	})
 
+	t.Run("sync_failure_json", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "fdsync")
+		bdFederation(t, bd, dir, "add-peer", "empty", "file://"+filepath.ToSlash(t.TempDir()))
+
+		out := bdFederation(t, bd, dir, "sync", "--peer", "empty", "--json")
+		var got struct{ Results []map[string]any }
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("failed to parse sync --json: %v\n%s", err, out)
+		}
+		if len(got.Results) != 1 {
+			t.Fatalf("sync --json results length = %d, want 1: %s", len(got.Results), out)
+		}
+		if message, _ := got.Results[0]["Error"].(string); !strings.Contains(message, "failed") {
+			t.Errorf("Error = %v, want the reason the sync failed", got.Results[0]["Error"])
+		}
+	})
+
 	t.Run("status_json_no_peers", func(t *testing.T) {
 		dir, _, _ := bdInit(t, bd, "--prefix", "fdstj")
 
