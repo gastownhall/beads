@@ -967,8 +967,9 @@ func FindOrphanedIssues(gitPath string, provider types.IssueProvider) ([]OrphanI
 	}
 
 	// Parse commits for issue references
-	// Match pattern like (bd-xxx) or (bd-xxx.1) including hierarchical IDs
-	pattern := fmt.Sprintf(`\(%s-[a-z0-9.]+\)`, regexp.QuoteMeta(issuePrefix))
+	// Match pattern like (bd-xxx), (bd-xxx.1) for hierarchical IDs, or
+	// (bd-csv-export) for explicit IDs with a hyphen after the prefix
+	pattern := fmt.Sprintf(`\(%s-[a-z0-9.-]+\)`, regexp.QuoteMeta(issuePrefix))
 	re := regexp.MustCompile(pattern)
 
 	var orphanedIssues []OrphanIssue

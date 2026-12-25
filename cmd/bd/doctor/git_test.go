@@ -1,12 +1,14 @@
 package doctor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/testutil"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // setupGitRepo creates a temporary git repository for testing
@@ -379,6 +381,59 @@ func TestCheckOrphanedIssues_DoltBackend(t *testing.T) {
 	}
 	if !strings.Contains(check.Message, "N/A") {
 		t.Errorf("expected N/A message, got %q", check.Message)
+	}
+}
+
+type orphanScanProvider struct {
+	prefix string
+	issues []*types.Issue
+}
+
+func (p orphanScanProvider) GetOpenIssues(context.Context) ([]*types.Issue, error) {
+	return p.issues, nil
+}
+
+func (p orphanScanProvider) GetIssuePrefix() string { return p.prefix }
+
+// TestFindOrphanedIssues_MatchesIDShapes covers the ID shapes bd create accepts:
+// an ID with a hyphen after the prefix was never found in a commit subject (GH#8950).
+func TestFindOrphanedIssues_MatchesIDShapes(t *testing.T) {
+	dir := t.TempDir()
+	initRepo(t, dir, "main")
+	commitFile(t, dir, "a.txt", "a", "add export (proj-csv-export)")
+	commitFile(t, dir, "b.txt", "b", "fix parser (proj-a1b2)")
+	commitFile(t, dir, "c.txt", "c", "child task (proj-a1b2.1)")
+	commitFile(t, dir, "d.txt", "d", "closed work (proj-done-already)")
+	commitFile(t, dir, "e.txt", "e", "other project (other-csv-export)")
+
+	provider := orphanScanProvider{prefix: "proj", issues: []*types.Issue{
+		{ID: "proj-csv-export", Title: "CSV export", Status: types.StatusOpen},
+		{ID: "proj-a1b2", Title: "Parser", Status: types.StatusOpen},
+		{ID: "proj-a1b2.1", Title: "Child", Status: types.StatusInProgress},
+		{ID: "proj-csv", Title: "Never committed", Status: types.StatusOpen},
+	}}
+
+	orphans, err := FindOrphanedIssues(dir, provider)
+	if err != nil {
+		t.Fatalf("FindOrphanedIssues: %v", err)
+	}
+
+	got := map[string]string{}
+	for _, o := range orphans {
+		got[o.IssueID] = o.LatestCommitMessage
+	}
+	want := map[string]string{
+		"proj-csv-export": "add export (proj-csv-export)",
+		"proj-a1b2":       "fix parser (proj-a1b2)",
+		"proj-a1b2.1":     "child task (proj-a1b2.1)",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("orphans = %v, want %v", got, want)
+	}
+	for id, msg := range want {
+		if got[id] != msg {
+			t.Errorf("orphan %s: latest commit message = %q, want %q", id, got[id], msg)
+		}
 	}
 }
 
