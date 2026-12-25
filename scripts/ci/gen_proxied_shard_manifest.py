@@ -89,7 +89,7 @@ def discover_inits_cost():
     """Return {test_name: bd-init count}, floored at 1 (setup/teardown)."""
     costs = {}
     for path in glob.glob('cmd/bd/*_test.go'):
-        with open(path) as fh:
+        with open(path, encoding='utf-8') as fh:
             lines = fh.readlines()
         cur = None
         for ln in lines:
@@ -110,7 +110,7 @@ def duration_cost(inits):
     """Return {test_name: seconds}, from the committed duration capture,
     falling back to inits * seconds_per_init_fallback for an undated test."""
     durations_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'proxied_test_durations.json')
-    with open(durations_path) as fh:
+    with open(durations_path, encoding='utf-8') as fh:
         data = json.load(fh)
     measured = data['tests']
     fallback_ratio = data['seconds_per_init_fallback']
@@ -144,7 +144,7 @@ def read_assignments(path, total):
     total, or None if path or that block does not exist yet."""
     if not os.path.exists(path):
         return None
-    for b in split_blocks(open(path).read()):
+    for b in split_blocks(open(path, encoding='utf-8').read()):
         if b['total'] == total:
             assignments = {}
             for ln in b['body']:
@@ -268,7 +268,7 @@ def write_block(path, total, out):
     """Replace path's block for total_shards == total with out (a render()
     list), preserving every other block and its position. Appends out as a
     new trailing block if path has none for this total yet."""
-    text = open(path).read() if os.path.exists(path) else ''
+    text = open(path, encoding='utf-8').read() if os.path.exists(path) else ''
     blocks = split_blocks(text) if text else []
     result = []
     replaced = False
@@ -283,7 +283,7 @@ def write_block(path, total, out):
         if result and result[-1] != '':
             result.append('')
         result.extend(out)
-    with open(path, 'w') as fh:
+    with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('\n'.join(result).rstrip('\n') + '\n')
 
 
@@ -295,7 +295,7 @@ def check_coverage(path, total, universe):
     script's module docstring for why (incremental --write)."""
     if not os.path.exists(path):
         return f'{path} does not exist'
-    for b in split_blocks(open(path).read()):
+    for b in split_blocks(open(path, encoding='utf-8').read()):
         if b['total'] == total:
             names = []
             for ln in b['body']:

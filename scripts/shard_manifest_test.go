@@ -44,6 +44,25 @@ func TestCmdEmbeddedShardManifestGeneratorNotStale(t *testing.T) {
 	}
 }
 
+// TestShardManifestGeneratorsReadUTF8 runs the generators where Python's default
+// encoding is ASCII. The sources they read hold UTF-8, and Windows does not
+// default to it either.
+func TestShardManifestGeneratorsReadUTF8(t *testing.T) {
+	python := requireHostTool(t, "python3")
+	for generator, shards := range map[string]int{
+		"gen_embedded_cmd_shard_manifest.py":     bazelEmbeddedCmdShardCount(t),
+		"gen_embedded_storage_shard_manifest.py": bazelEmbeddedStorageShardCount(t),
+		"gen_proxied_shard_manifest.py":          bazelProxiedShardCount(t),
+	} {
+		cmd := exec.Command(python, "scripts/ci/"+generator, strconv.Itoa(shards), "--weights=duration", "--check")
+		cmd.Dir = sourceRepoRoot(t)
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "PYTHONUTF8=0", "PYTHONCOERCECLOCALE=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", generator, err, out)
+		}
+	}
+}
+
 // TestPackConcurrentModelsSerialAndParallelTests pins
 // _embedded_shard_manifest_lib.py's pack_concurrent: a serial test (no
 // top-level t.Parallel) holds its shard alone for its whole duration, while

@@ -60,7 +60,7 @@ def discover_inits_cost():
     TestConformance (sharded separately)."""
     costs = {}
     for path in glob.glob('internal/storage/embeddeddolt/*_test.go'):
-        with open(path) as fh:
+        with open(path, encoding='utf-8') as fh:
             lines = fh.readlines()
         cur = None
         for ln in lines:
@@ -82,7 +82,7 @@ def duration_cost(inits):
     """Return {test_name: seconds}, from the committed duration capture,
     falling back to inits * seconds_per_init_fallback for an undated test."""
     durations_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), durations_filename)
-    with open(durations_path) as fh:
+    with open(durations_path, encoding='utf-8') as fh:
         data = json.load(fh)
     measured = data['tests']
     fallback_ratio = data['seconds_per_init_fallback']
