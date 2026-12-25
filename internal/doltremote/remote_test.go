@@ -124,6 +124,43 @@ func TestFromGitURLLeavesSchemeURLsUnsplit(t *testing.T) {
 	}
 }
 
+// TestWindowsDrivePathsBecomeGitFileURLs pins the drive-path conversion
+// against the shape Dolt rejects: "git+C:/r.git" parses as the unsupported
+// scheme "git+c", so no remote is added (#8936). The drive has to sit in the
+// path of a git+file URL, with forward slashes, escaped the way Dolt escapes
+// it when it stores the remote, so the stored URL and the git origin still
+// compare equal.
+func TestWindowsDrivePathsBecomeGitFileURLs(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{"C:/t/r.git", "git+file:///C:/t/r.git"},
+		{"C:/Users/alice/repos/beads.git", "git+file:///C:/Users/alice/repos/beads.git"},
+		{`D:\repos\beads.git`, "git+file:///D:/repos/beads.git"},
+		{`E:\mixed/separators\beads.git`, "git+file:///E:/mixed/separators/beads.git"},
+		{"c:/lower/case/drive.git", "git+file:///c:/lower/case/drive.git"},
+		{"C:/repos/beads", "git+file:///C:/repos/beads"},
+		{"C:/My Repos/beads.git", "git+file:///C:/My%20Repos/beads.git"},
+		{"C:/a#b/beads.git", "git+file:///C:/a%23b/beads.git"},
+		{"C:/a?b/beads.git", "git+file:///C:/a%3Fb/beads.git"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			if got := Normalize(tt.raw); got != tt.want {
+				t.Errorf("Normalize(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+			if got := FromGitURL(tt.raw); got != tt.want {
+				t.Errorf("FromGitURL(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+			if got := Normalize(tt.want); got != tt.want {
+				t.Errorf("Normalize(%q) = %q, want it unchanged", tt.want, got)
+			}
+		})
+	}
+}
+
 // TestFromGitURLStillConvertsSCPForms is the opposite-polarity twin of
 // TestFromGitURLLeavesSchemeURLsUnsplit. The guard added there is scoped to
 // "://" on purpose: gating the split on isSCPStyleGitURL instead would also

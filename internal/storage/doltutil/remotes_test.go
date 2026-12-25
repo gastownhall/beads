@@ -93,6 +93,8 @@ func TestRemoteURLsMatchNormalizesGitURLs(t *testing.T) {
 		{"file native and git transport differ", "git+file:///tmp/repo.git", "file:///tmp/repo.git", false},
 		{"file native and git transport differ reversed", "file:///tmp/repo.git", "git+file:///tmp/repo.git", false},
 		{"unknown git prefix differs", "git+foo://host/repo", "foo://host/repo", false},
+		{"windows drive path matches stored git+file", "git+file:///C:/t/r.git", "C:/t/r.git", true},
+		{"windows backslash drive path matches stored git+file", "git+file:///D:/repos/beads.git", `D:\repos\beads.git`, true},
 		{"different", "git+https://github.com/org/other.git", "git+https://github.com/org/repo.git", false},
 	}
 	for _, tt := range tests {
