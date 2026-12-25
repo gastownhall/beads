@@ -149,6 +149,10 @@ bd federation status --peer town-beta
 Without `--strategy`, a sync that hits merge conflicts pauses and reports the
 conflicting tables for manual resolution instead of auto-resolving.
 
+With `--json`, each peer's result has `Error` and `PushError`. They hold the
+message when the sync or its push failed, and are `null` otherwise. Check them in
+scripts: the command exits 0 even when a peer failed.
+
 ### Topologies
 
 | Pattern | Description | Use Case |
