@@ -198,12 +198,8 @@ func (r *issueSQLRepositoryImpl) searchTableWithCounts(ctx context.Context, quer
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	selectKw := "SELECT "
-	if plan.Distinct {
-		selectKw = "SELECT DISTINCT "
-	}
 
-	ids, hasMore, err := r.scanFilterIDs(ctx, selectKw, plan.FromSQL, whereSQL, args, filter, tables)
+	ids, hasMore, err := r.scanFilterIDs(ctx, plan.SelectKeyword(false), plan.FromSQL, whereSQL, args, filter, tables)
 	if err != nil {
 		return domain.SearchCountsPage{}, err
 	}

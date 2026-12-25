@@ -178,6 +178,23 @@ func TestSearchPlansDoNotScanIssues(t *testing.T) {
 			return page.Items, err
 		}},
 	}
+	t.Run("domain counts/limited label search", func(t *testing.T) {
+		rec := &searchPlanRecorder{DBTX: tx}
+		page, err := db.NewIssueSQLRepository(rec).SearchAcrossIssuesAndWispsWithCounts(t.Context(), "",
+			types.IssueFilter{Labels: []string{"rare"}, Limit: 5, SkipWisps: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 2 {
+			t.Errorf("got %d issues, want 2", len(page.Items))
+		}
+		// The id scan comes first; the rest hydrates the ids it returned.
+		rec.queries, rec.args = rec.queries[:1], rec.args[:1]
+		plan := issuesSearchPlan(t, tx, rec)
+		if strings.Contains(plan, "name: issues") || !strings.Contains(plan, "keys: label_filter_0.issue_id") {
+			t.Errorf("the id scan does not enter issues by the label:\n%s", plan)
+		}
+	})
 	for _, stack := range stacks {
 		for _, tt := range tests {
 			t.Run(stack.name+"/"+tt.name, func(t *testing.T) {
