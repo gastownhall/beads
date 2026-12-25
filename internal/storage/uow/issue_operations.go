@@ -209,7 +209,11 @@ func (o *issueOperations) Update(ctx context.Context, request publicops.UpdateRe
 	if err := validateUpdateRequest(snapshot); err != nil {
 		return publicops.UpdateResult{}, err
 	}
-	return RunTxResult(ctx, o.provider, func(ctx context.Context, uw UnitOfWork) (publicops.UpdateResult, string, error) {
+	run := RunTxResult[publicops.UpdateResult]
+	if storageissueops.SetsParent(snapshot.Patch) {
+		run = runGraphTxResult[publicops.UpdateResult]
+	}
+	return run(ctx, o.provider, func(ctx context.Context, uw UnitOfWork) (publicops.UpdateResult, string, error) {
 		attempt := storageissueops.CloneUpdateRequest(snapshot)
 		spec, err := updateSpec(attempt)
 		if err != nil {
