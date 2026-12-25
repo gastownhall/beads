@@ -544,33 +544,43 @@ func outputDeletionPreview(issueIDs []string, issues map[string]*types.Issue, ca
 	return outputDeletionPreviewReporting(issueIDs, issues, cascade, dryRun, result, depError, jsonOutput, nil)
 }
 
+// deletePreviewJSON builds the part of a delete preview's --json answer that
+// every storage mode shares (GH#5562). The proxied-server route adds its older
+// keys on top.
+//
+// result is nil when the role refused, and the counts are then left out.
+func deletePreviewJSON(issueIDs []string, cascade, dryRun bool, result *issueops.DeleteResult, depError error) map[string]interface{} {
+	preview := map[string]interface{}{
+		"preview":   true,
+		"dry_run":   dryRun,
+		"issue_ids": issueIDs,
+		"cascade":   cascade,
+	}
+	if result != nil {
+		preview["would_delete"] = result.Deleted
+		preview["would_remove_dependencies"] = result.Dependencies
+		preview["would_remove_labels"] = result.Labels
+		preview["would_remove_events"] = result.Events
+		preview["would_orphan"] = len(result.Orphaned)
+		// The ids beside the counts, named as the deletion will report
+		// them (deleted_ids, orphaned_issues), so a caller can check it
+		// got what it previewed (GH#6301).
+		preview["would_delete_ids"] = result.DeletedIDs
+		preview["would_orphan_ids"] = result.Orphaned
+	}
+	if depError != nil {
+		preview["error"] = depError.Error()
+	}
+	return preview
+}
+
 // outputDeletionPreviewReporting is outputDeletionPreview with report's
 // members added to the --json preview (see deleteBatchReporting).
 func outputDeletionPreviewReporting(issueIDs []string, issues map[string]*types.Issue, cascade bool, dryRun bool, result *issueops.DeleteResult, depError error, jsonOutput bool, report map[string]interface{}) error {
 	if jsonOutput {
-		preview := map[string]interface{}{
-			"preview":   true,
-			"dry_run":   dryRun,
-			"issue_ids": issueIDs,
-			"cascade":   cascade,
-		}
+		preview := deletePreviewJSON(issueIDs, cascade, dryRun, result, depError)
 		for key, value := range report {
 			preview[key] = value
-		}
-		if result != nil {
-			preview["would_delete"] = result.Deleted
-			preview["would_remove_dependencies"] = result.Dependencies
-			preview["would_remove_labels"] = result.Labels
-			preview["would_remove_events"] = result.Events
-			preview["would_orphan"] = len(result.Orphaned)
-			// The ids beside the counts, named as the deletion will report
-			// them (deleted_ids, orphaned_issues), so a caller can check it
-			// got what it previewed (GH#6301).
-			preview["would_delete_ids"] = result.DeletedIDs
-			preview["would_orphan_ids"] = result.Orphaned
-		}
-		if depError != nil {
-			preview["error"] = depError.Error()
 		}
 		return outputJSON(preview)
 	}

@@ -1741,6 +1741,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A proxied-server `bd delete --dry-run --json` now answers with the direct
+  workspace's preview keys**
+  ([#5562](https://github.com/gastownhall/beads/issues/5562)). The
+  proxied-server preview named its ids `ids` and its counts
+  `dependencies_removed`, `labels_removed` and `events_removed`, so a script
+  had to know the storage mode to read them. It now also answers with
+  `preview`, `issue_ids` and `would_remove_dependencies`,
+  `would_remove_labels` and `would_remove_events`. Additive: its older keys and
+  their values are unchanged, and `not_found` and `connected` remain
+  proxied-server only. On a refused preview the new `would_remove_*` keys are
+  left out, as on a direct workspace.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

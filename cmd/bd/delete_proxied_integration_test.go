@@ -64,6 +64,12 @@ func TestProxiedServerDelete(t *testing.T) {
 		"would_orphan":         float64(0),
 		"would_delete_ids":     sortedAny(target.ID, dependent.ID, descendant.ID),
 		"would_orphan_ids":     nil,
+		// The keys the direct route answers with (GH#5562).
+		"preview":                   true,
+		"issue_ids":                 []any{target.ID},
+		"would_remove_dependencies": float64(3),
+		"would_remove_labels":       float64(3),
+		"would_remove_events":       float64(6),
 	}
 	if !deleteJSONEqual(preview, previewWant) {
 		t.Errorf("preview JSON: got %#v, want %#v", preview, previewWant)
