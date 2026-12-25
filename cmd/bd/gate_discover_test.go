@@ -16,7 +16,7 @@ import (
 )
 
 // noCurrentRepo treats every metadata.repo selector as another repository.
-func noCurrentRepo(string) bool { return false }
+func noCurrentRepo(string) string { return "" }
 
 // discoverWithFakeGH runs gate discovery from local branch "feature" against a
 // fake gh. An empty repoURL makes `gh repo view` fail. It returns each gate's
@@ -84,23 +84,25 @@ func recentRun() GHWorkflowRun {
 func TestDiscoverGateRunMatches_CurrentRepoSelector(t *testing.T) {
 	const repoURL = "https://github.com/gastownhall/beads"
 	const gheURL = "https://ghe.example.com/gastownhall/beads"
+	const current = "github.com/gastownhall/beads"
 	tests := []struct {
 		name     string
 		repoURL  string
 		ghHost   string
 		selector string
-		current  bool
+		queryAs  string // --repo for a current-repository match, "" if foreign
 	}{
-		{"same slug", repoURL, "", "gastownhall/beads", true},
-		{"case differs", repoURL, "", "GasTownHall/Beads", true},
-		{"with host", repoURL, "", "GitHub.com/gastownhall/beads", true},
-		{"enterprise host from GH_HOST", gheURL, "ghe.example.com", "gastownhall/beads", true},
-		{"enterprise checkout, selector defaults to github.com", gheURL, "", "gastownhall/beads", false},
-		{"other host", repoURL, "", "ghe.example.com/gastownhall/beads", false},
-		{"GH_HOST differs from checkout", repoURL, "ghe.example.com", "gastownhall/beads", false},
-		{"other repository", repoURL, "", "other/beads", false},
-		{"lookup fails", "", "", "gastownhall/beads", false},
-		{"unusable lookup answer", "https://github.com/gastownhall", "", "gastownhall/beads", false},
+		{"same slug", repoURL, "", "gastownhall/beads", current},
+		{"case differs", repoURL, "", "GasTownHall/Beads", current},
+		{"with host", repoURL, "", "GitHub.com/gastownhall/beads", current},
+		{"explicit host over GH_HOST", repoURL, "ghe.example.com", "github.com/gastownhall/beads", current},
+		{"enterprise host from GH_HOST", gheURL, "ghe.example.com", "gastownhall/beads", "ghe.example.com/gastownhall/beads"},
+		{"enterprise checkout, selector defaults to github.com", gheURL, "", "gastownhall/beads", ""},
+		{"other host", repoURL, "", "ghe.example.com/gastownhall/beads", ""},
+		{"GH_HOST differs from checkout", repoURL, "ghe.example.com", "gastownhall/beads", ""},
+		{"other repository", repoURL, "", "other/beads", ""},
+		{"lookup fails", "", "", "gastownhall/beads", ""},
+		{"unusable lookup answer", "https://github.com/gastownhall", "", "gastownhall/beads", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -111,8 +113,8 @@ func TestDiscoverGateRunMatches_CurrentRepoSelector(t *testing.T) {
 
 			wantQuery := "run list branch= repo=" + tt.selector + " workflow=ci.yml"
 			wantHintless := int64(0)
-			if tt.current {
-				wantQuery = "run list branch=feature repo=" + strings.ToLower(tt.selector) + " workflow="
+			if tt.queryAs != "" {
+				wantQuery = "run list branch=feature repo=" + tt.queryAs + " workflow="
 				wantHintless = 1
 			}
 			if want := []string{"repo view --json url", wantQuery}; !slices.Equal(calls, want) {
@@ -120,6 +122,84 @@ func TestDiscoverGateRunMatches_CurrentRepoSelector(t *testing.T) {
 			}
 			if matched["hintless"] != wantHintless || matched["hinted"] != 1 {
 				t.Errorf("matched = %v, want hintless=%d hinted=1", matched, wantHintless)
+			}
+		})
+	}
+}
+
+// Every spelling of the current repository is one repository: one query,
+// naming the host it was matched against. A gate without metadata.repo keeps
+// its own query without --repo.
+func TestDiscoverGateRunMatches_CurrentRepoSpellingsShareOneQuery(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	matched, calls := discoverWithFakeGH(t, "https://github.com/gastownhall/beads", false, recentRun(),
+		discoveryGate("implicit", "", ""),
+		discoveryGate("slug", "", "gastownhall/beads"),
+		discoveryGate("slug-case", "ci.yml", "GasTownHall/Beads"),
+		discoveryGate("hosted", "", "github.com/gastownhall/beads"),
+		discoveryGate("hosted-case", "ci.yml", "GitHub.com/GASTOWNHALL/BEADS"))
+
+	wantCalls := []string{
+		"run list branch=feature repo= workflow=",
+		"repo view --json url",
+		"run list branch=feature repo=github.com/gastownhall/beads workflow=",
+	}
+	if !slices.Equal(calls, wantCalls) {
+		t.Errorf("gh calls = %q, want %q", calls, wantCalls)
+	}
+	for id, want := range map[string]int64{"implicit": 1, "slug": 2, "slug-case": 2, "hosted": 2, "hosted-case": 2} {
+		if matched[id] != want {
+			t.Errorf("gate %s matched run %d, want %d", id, matched[id], want)
+		}
+	}
+}
+
+// A failed query for the current repository is made once and reported under
+// the resolved name for every gate that asked for it.
+func TestDiscoverGateRunMatches_CurrentRepoQueryError(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	wantErr := errors.New("HTTP 403")
+	var queried []string
+
+	results := discoverGateRunMatches([]*types.Issue{
+		discoveryGate("slug", "", "gastownhall/beads"),
+		discoveryGate("hosted", "ci.yml", "GitHub.com/GasTownHall/Beads"),
+	}, 3*time.Hour, "feature", false, 10,
+		func() (string, error) { return "github.com/gastownhall/beads", nil },
+		func(_ string, _ int, repo, _ string) ([]GHWorkflowRun, error) {
+			queried = append(queried, repo)
+			return nil, wantErr
+		})
+
+	if want := []string{"github.com/gastownhall/beads"}; !slices.Equal(queried, want) {
+		t.Errorf("queried repos = %q, want %q", queried, want)
+	}
+	for _, r := range results {
+		if !errors.Is(r.err, wantErr) || r.run != nil {
+			t.Errorf("gate %s: run = %v, err = %v, want the query error", r.gate.ID, r.run, r.err)
+		}
+	}
+	failures := gateDiscoveryQueryFailures(results)
+	if len(failures) != 1 || !errors.Is(failures["github.com/gastownhall/beads"], wantErr) {
+		t.Errorf("failures = %v, want one for github.com/gastownhall/beads", failures)
+	}
+}
+
+func TestCurrentGitHubRepo_RejectsUnusableAnswers(t *testing.T) {
+	for name, output := range map[string]string{
+		"not JSON":         "no default remote",
+		"no url":           `{}`,
+		"url not a string": `{"url":1}`,
+		"no host":          `{"url":"gastownhall/beads"}`,
+		"host with a port": `{"url":"https://ghe.example.com:8443/gastownhall/beads"}`,
+		"extra path":       `{"url":"https://github.com/gastownhall/beads/tree"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := currentGitHubRepo(func(...string) ([]byte, []byte, error) {
+				return []byte(output), nil, nil
+			})
+			if err == nil {
+				t.Errorf("currentGitHubRepo = %q, want an error", got)
 			}
 		})
 	}
@@ -137,7 +217,7 @@ func TestDiscoverGateRunMatches_MixedGates(t *testing.T) {
 	wantCalls := []string{
 		"run list branch=feature repo= workflow=",
 		"repo view --json url",
-		"run list branch=feature repo=gastownhall/beads workflow=",
+		"run list branch=feature repo=github.com/gastownhall/beads workflow=",
 		"run list branch= repo=other/repo workflow=ci.yml",
 	}
 	if !slices.Equal(calls, wantCalls) {
@@ -158,7 +238,7 @@ func TestDiscoverGateRunMatches_ExplicitBranchAppliesToEveryRepo(t *testing.T) {
 
 	want := []string{
 		"repo view --json url",
-		"run list branch=feature repo=gastownhall/beads workflow=",
+		"run list branch=feature repo=github.com/gastownhall/beads workflow=",
 		"run list branch=feature repo=other/repo workflow=ci.yml",
 	}
 	if !slices.Equal(calls, want) {

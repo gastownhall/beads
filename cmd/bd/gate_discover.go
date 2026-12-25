@@ -240,18 +240,19 @@ func gateDiscoveryQueryFailures(matches []gateDiscoveryMatch) map[string]error {
 }
 
 // discoverGateRunMatches matches gates against runs queried from each gate's
-// repository. A metadata.repo that names the current repository is still
-// queried with --repo, but takes the local branch filter and heuristics.
-// lookupRepo is called at most once, and only if a gate has a metadata.repo.
+// repository. A metadata.repo that names the current repository takes the
+// local branch filter and heuristics, and is queried with --repo as the
+// HOST/OWNER/REPO lookupRepo returned. lookupRepo is called at most once, and
+// only if a gate has a metadata.repo.
 func discoverGateRunMatches(
 	gates []*types.Issue, maxAge time.Duration, localBranchFilter string, userSpecifiedBranch bool, limit int,
 	lookupRepo func() (string, error),
 	queryRuns func(branch string, limit int, repo, workflow string) ([]GHWorkflowRun, error),
 ) []gateDiscoveryMatch {
-	isCurrentRepo := currentRepoMatcher(lookupRepo)
-	return matchGatesToRuns(gates, maxAge, isCurrentRepo, func(repo, workflowHint string) ([]GHWorkflowRun, error) {
+	currentRepo := currentRepoMatcher(lookupRepo)
+	return matchGatesToRuns(gates, maxAge, currentRepo, func(repo, workflowHint string) ([]GHWorkflowRun, error) {
 		filterRepo := repo
-		if isCurrentRepo(repo) {
+		if currentRepo(repo) != "" {
 			filterRepo = ""
 		}
 		return queryRuns(branchFilterForRepo(localBranchFilter, filterRepo, userSpecifiedBranch), limit, repo, workflowHint)
@@ -282,11 +283,11 @@ func currentGitHubRepo(runGH ghCommandRunner) (string, error) {
 	return validateGitHubRepo(selector)
 }
 
-// currentRepoMatcher reports whether a metadata.repo selector names the
-// repository lookupRepo returns, ignoring case. A selector without a host is
-// read as GH_HOST, else github.com. A failed lookup matches nothing, which
-// keeps the foreign-repository safeguards.
-func currentRepoMatcher(lookupRepo func() (string, error)) func(repo string) bool {
+// currentRepoMatcher returns the HOST/OWNER/REPO lookupRepo returns if a
+// metadata.repo selector names it, ignoring case, and "" otherwise. A selector
+// without a host is read as GH_HOST, else github.com. A failed lookup matches
+// nothing, which keeps the foreign-repository safeguards.
+func currentRepoMatcher(lookupRepo func() (string, error)) func(repo string) string {
 	current := sync.OnceValue(func() string {
 		selector, err := lookupRepo()
 		if err != nil {
@@ -294,9 +295,9 @@ func currentRepoMatcher(lookupRepo func() (string, error)) func(repo string) boo
 		}
 		return selector
 	})
-	return func(repo string) bool {
+	return func(repo string) string {
 		if repo == "" {
-			return false
+			return ""
 		}
 		if strings.Count(repo, "/") == 1 {
 			host := os.Getenv("GH_HOST")
@@ -305,7 +306,10 @@ func currentRepoMatcher(lookupRepo func() (string, error)) func(repo string) boo
 			}
 			repo = host + "/" + repo
 		}
-		return strings.EqualFold(repo, current())
+		if resolved := current(); strings.EqualFold(repo, resolved) {
+			return resolved
+		}
+		return ""
 	}
 }
 
@@ -335,7 +339,9 @@ func branchFilterForRepo(localBranchFilter, repo string, userSpecified bool) str
 // repo's runs of a same-named workflow, which would otherwise persist the
 // wrong await_id permanently (the persisted ID pins the gate).
 //
-// A gate is foreign only if it has a metadata.repo that isCurrentRepo rejects.
+// A gate is foreign only if it has a metadata.repo that currentRepo does not
+// recognize. Selectors it does recognize are all grouped, and queried, as the
+// one value it returns.
 //
 // queryRuns receives a workflowHint - the gate's AwaitID workflow name hint,
 // non-empty only for a foreign (cross-repo) query - so it can narrow the
@@ -344,7 +350,7 @@ func branchFilterForRepo(localBranchFilter, repo string, userSpecified bool) str
 // the specific workflow a gate is waiting on. The current repo's query is
 // never narrowed this way (workflowHint is always "" for it), matching
 // pre-existing `bd gate discover` behavior for local gates.
-func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, isCurrentRepo func(repo string) bool, queryRuns func(repo, workflowHint string) ([]GHWorkflowRun, error)) []gateDiscoveryMatch {
+func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, currentRepo func(repo string) string, queryRuns func(repo, workflowHint string) ([]GHWorkflowRun, error)) []gateDiscoveryMatch {
 	runsByKey := make(map[string][]GHWorkflowRun)
 	queryErrByKey := make(map[string]error)
 	results := make([]gateDiscoveryMatch, 0, len(gates))
@@ -356,10 +362,11 @@ func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, isCurrentRepo 
 			continue
 		}
 
-		foreign := repo != "" && !isCurrentRepo(repo)
-		if !foreign {
-			// Case variants of the current repository share one query.
-			repo = strings.ToLower(repo)
+		foreign := repo != ""
+		if foreign {
+			if current := currentRepo(repo); current != "" {
+				repo, foreign = current, false
+			}
 		}
 		hint := getWorkflowNameHint(gate)
 

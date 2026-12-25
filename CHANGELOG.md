@@ -1747,8 +1747,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped, and a gate without a workflow name hint was skipped. The command
   now asks `gh repo view`, once and only if a gate has `metadata.repo`, and
   compares the answer with the selector, ignoring case. A selector without a
-  host is read as `GH_HOST`, else `github.com`. A different repository or
-  host, or a failed lookup, is still treated as cross-repo.
+  host is read as `GH_HOST`, else `github.com`. A match is queried as the
+  `HOST/OWNER/REPO` that `gh repo view` returned. A different repository or
+  host, or a failed lookup, is still treated as cross-repo. A gate that names
+  the current repository and has a workflow name hint is now queried with the
+  local branch and without `--workflow`, so its run has to be among the newest
+  `--limit` runs of that branch; use `--branch` or a larger `--limit` if not.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
