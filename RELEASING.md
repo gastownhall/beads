@@ -200,6 +200,14 @@ Before starting a release:
       `Nightly` (see [Release Branches](#release-branches))
 - [ ] All tests passing (`make test`, the Bazel test lane)
 - [ ] npm package tests passing (`cd npm-package && npm run test:all`)
+- [ ] **Migration-test catalog and corpus bumped to the release last shipped**
+      — regenerate the release catalog
+      (`scripts/migration-test/catalog/README.md`, "Adding a release"), then
+      add the release to `EMBEDDED_DOLT_VERSIONS`, `WISP_PLANE_VERSIONS` and
+      the linux/amd64 pins in `scripts/migration-test/lib/versions.sh`, and to
+      the lists in `tests/migration/BUILD.bazel`. `//scripts:scripts_test`
+      fails when either corpus list lacks one of the catalog's two newest
+      linux/amd64 releases, but it cannot tell that the catalog is behind.
 - [ ] **Upgrade smoke tests pass** (`make test-upgrade`) — see [Release Stability Gate](engdocs/RELEASE-STABILITY-GATE.md)
 - [ ] **Regression tests pass**
       (`bazel test //tests/regression:regression_test --config=doltserver-cmd`)
