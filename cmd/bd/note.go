@@ -175,8 +175,8 @@ To read notes on an issue, use: bd show <id>`,
 		// A bd connect workspace does not serve the store's UpdateIssue, so
 		// there the same append goes to the server's updateIssue (#8919).
 		if storeIsRemoteBackend(issueStore) {
-			patch := lifecycleops.IssuePatch{AppendNotes: setField(noteText)}
-			if err := updateOnRemoteBackend(ctx, issueStore, result.ResolvedID, patch); err != nil {
+			req := lifecycleops.UpdateRequest{IssueID: result.ResolvedID, Patch: lifecycleops.IssuePatch{AppendNotes: setField(noteText)}}
+			if err := updateOnRemoteBackend(ctx, issueStore, req); err != nil {
 				return HandleErrorRespectJSON("updating %s: %v", id, err)
 			}
 		} else {

@@ -195,7 +195,6 @@ func TestEmbeddedUndefer(t *testing.T) {
 	})
 }
 
-// TestEmbeddedUndeferConcurrent exercises undefer operations concurrently.
 // TestEmbeddedUndeferCommitsWhatItWroteOnAPartialFailure: a bd undefer that
 // fails for one id still undefers the others, and still commits what it wrote.
 // The failure's nonzero exit skips the post-run hook that commits a successful
@@ -255,6 +254,7 @@ func TestEmbeddedUndeferCommitsWhatItWroteOnAPartialFailure(t *testing.T) {
 	}
 }
 
+// TestEmbeddedUndeferConcurrent exercises undefer operations concurrently.
 func TestEmbeddedUndeferConcurrent(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")

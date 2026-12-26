@@ -2,9 +2,9 @@
 
 package main
 
-// On an http workspace (`bd connect`) bd defer, bd undefer and bd note write
-// through the server's updateIssue, the operation bd update already uses there
-// (#8919). They used to call the store's UpdateIssue, which the http backend
+// On an http workspace (`bd connect`) bd defer, bd undefer, bd note, bd
+// priority and bd edit write through the server's updateIssue, the operation
+// bd update already uses there (#8919). They used to call the store's UpdateIssue, which the http backend
 // does not serve: each printed `operation "UpdateIssue" not supported by the
 // http backend`, wrote nothing, and defer and undefer still exited 0.
 //
@@ -14,6 +14,7 @@ package main
 // one the CLI never sent.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -21,6 +22,9 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,8 +50,9 @@ func httpDeferShow(t *testing.T, c *holderGuardClient, bd, id string) httpDeferR
 }
 
 // failingUpdateUpstream sits between the gateway double and bd serve and
-// answers the first updateIssue of failID with a 500, the way a server fault
-// would, so one id of a batch fails on the server and the others do not.
+// answers every updateIssue of failID with a 500 while failID is set, the way a
+// server fault would, so one id of a batch fails on the server and the others
+// do not.
 func failingUpdateUpstream(t *testing.T, upstream *url.URL, failID *atomic.Value) *url.URL {
 	t.Helper()
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -161,7 +166,7 @@ func TestHTTPWorkspaceDeferUndeferAndNoteWriteThroughTheServer(t *testing.T) {
 	// local workspace's bd defer and bd undefer still write one (the pending
 	// B8 ruling in template_guard_verbs_test.go). bd note refuses on both,
 	// before the write.
-	t.Run("the server refuses to defer, undefer or note a template", func(t *testing.T) {
+	t.Run("a template is refused, in the CLI's words", func(t *testing.T) {
 		tpl := &types.Issue{Title: "a template", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2, IsTemplate: true}
 		deferred := &types.Issue{Title: "a deferred template", IssueType: types.TypeTask, Status: types.StatusDeferred, Priority: 2, IsTemplate: true}
 		for _, issue := range []*types.Issue{tpl, deferred} {
@@ -169,20 +174,99 @@ func TestHTTPWorkspaceDeferUndeferAndNoteWriteThroughTheServer(t *testing.T) {
 				t.Fatalf("seed %q: %v", issue.Title, err)
 			}
 		}
-		for _, args := range [][]string{{"defer", tpl.ID}, {"note", tpl.ID, "a note"}, {"undefer", deferred.ID}} {
+		for _, args := range [][]string{{"defer", tpl.ID}, {"note", tpl.ID, "a note"}, {"priority", tpl.ID, "0"}, {"undefer", deferred.ID}} {
 			_, stderr, err := c.run(t, bd, args...)
 			if code := holderGuardExitCode(err); code != 1 {
 				t.Errorf("bd %s of a template: exit %d, want 1; stderr:\n%s", args[0], code, stderr)
 			}
-			if !strings.Contains(stderr, "template") {
-				t.Errorf("bd %s of a template: stderr %q does not name the template refusal", args[0], stderr)
+			// The CLI's own sentence, as bd update prints it, not the wire's
+			// template_read_only diagnostic.
+			if !strings.Contains(stderr, "cannot modify template "+args[1]+": templates are read-only") || strings.Contains(stderr, "template_read_only") {
+				t.Errorf("bd %s of a template: stderr %q, want the CLI's template refusal", args[0], stderr)
 			}
+		}
+		// bd edit too: the editor runs, the write is refused, and the edit is
+		// kept in a temp file.
+		editor := filepath.Join(t.TempDir(), "editor.sh")
+		if err := os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'edited template' > \"$1\"\n"), 0o755); err != nil {
+			t.Fatalf("write the editor: %v", err)
+		}
+		cmd := exec.Command(bd, "edit", tpl.ID, "--title")
+		cmd.Dir = c.dir
+		cmd.Env = append(append([]string{}, c.env...), "EDITOR="+editor)
+		var editErr bytes.Buffer
+		cmd.Stderr = &editErr
+		err := cmd.Run()
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Errorf("bd edit of a template: exit %d, want 1; stderr:\n%s", code, editErr.String())
+		}
+		if !strings.Contains(editErr.String(), "cannot modify template "+tpl.ID+": templates are read-only") || !strings.Contains(editErr.String(), "Your edits are preserved in:") {
+			t.Errorf("bd edit of a template: stderr %q, want the CLI's template refusal and the preserved-edits path", editErr.String())
 		}
 		if row := httpDeferShow(t, c, bd, tpl.ID); row.Status != "open" || row.Notes != "" {
 			t.Errorf("the template is %q with notes %q, want it open and untouched", row.Status, row.Notes)
 		}
+		var title []struct {
+			Title string `json:"title"`
+		}
+		if out := c.mustRun(t, bd, "show", tpl.ID, "--json"); json.Unmarshal([]byte(strings.TrimSpace(out)), &title) != nil || len(title) != 1 || title[0].Title != "a template" {
+			t.Errorf("the template's title is %q, want it unchanged", out)
+		}
 		if row := httpDeferShow(t, c, bd, deferred.ID); row.Status != "deferred" {
 			t.Errorf("the deferred template is %q, want it still deferred", row.Status)
+		}
+	})
+
+	t.Run("priority sets the priority", func(t *testing.T) {
+		id := c.create(t, bd, "priority over connect")
+		_, stderr, err := c.run(t, bd, "priority", id, "0")
+		if err != nil || strings.Contains(stderr, notSupported) {
+			t.Fatalf("bd priority: exit %d, stderr:\n%s", holderGuardExitCode(err), stderr)
+		}
+		out := c.mustRun(t, bd, "show", id, "--json")
+		var rows []struct {
+			Priority int `json:"priority"`
+		}
+		if jerr := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); jerr != nil || len(rows) != 1 || rows[0].Priority != 0 {
+			t.Errorf("after bd priority 0: %q (%v), want priority 0", out, jerr)
+		}
+	})
+
+	t.Run("edit replaces the field the editor changed, notes included", func(t *testing.T) {
+		editor := filepath.Join(t.TempDir(), "editor.sh")
+		if err := os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'edited over connect' > \"$1\"\n"), 0o755); err != nil {
+			t.Fatalf("write the editor: %v", err)
+		}
+		edit := func(t *testing.T, args ...string) (string, string, error) {
+			t.Helper()
+			cmd := exec.Command(bd, append([]string{"edit"}, args...)...)
+			cmd.Dir = c.dir
+			cmd.Env = append(append([]string{}, c.env...), "EDITOR="+editor)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			return stdout.String(), stderr.String(), err
+		}
+		id := c.create(t, bd, "edit over connect")
+		c.mustRun(t, bd, "update", id, "--append-notes", "the notes before", "--json")
+		for _, field := range []string{"--title", "--notes"} {
+			stdout, stderr, err := edit(t, id, field)
+			if err != nil || strings.Contains(stderr, notSupported) {
+				t.Fatalf("bd edit %s: exit %d, stdout:\n%s\nstderr:\n%s", field, holderGuardExitCode(err), stdout, stderr)
+			}
+		}
+		out := c.mustRun(t, bd, "show", id, "--json")
+		var rows []struct {
+			Title string `json:"title"`
+			Notes string `json:"notes"`
+		}
+		if jerr := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); jerr != nil || len(rows) != 1 {
+			t.Fatalf("parse show %s: %v\n%s", id, jerr, out)
+		}
+		// The notes are replaced whole, as the local route replaces them: the
+		// server's notes-overwrite fence does not refuse an editor's rewrite.
+		if rows[0].Title != "edited over connect" || rows[0].Notes != "edited over connect" {
+			t.Errorf("after bd edit: title %q, notes %q; want both %q", rows[0].Title, rows[0].Notes, "edited over connect")
 		}
 	})
 

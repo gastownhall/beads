@@ -98,11 +98,12 @@ Examples:
 			}
 
 			if remote {
-				err = updateOnRemoteBackend(ctx, store, fullID, undeferPatch(wasDeferred))
-			} else {
-				err = store.UpdateIssue(ctx, fullID, updates, currentActor())
-			}
-			if err != nil {
+				if err := updateOnRemoteBackend(ctx, store, issueops.UpdateRequest{IssueID: fullID, Patch: undeferPatch(wasDeferred)}); err != nil {
+					printRemoteUpdateFailure("undeferring", fullID, err)
+					hasError = true
+					continue
+				}
+			} else if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error undeferring %s: %v\n", fullID, err)
 				hasError = true
 				continue
@@ -125,6 +126,17 @@ Examples:
 			commandDidWrite.Store(true)
 		}
 
+		// Commit what a partial failure wrote, before the --json report: see
+		// bd defer.
+		if hasError && len(written) > 0 {
+			if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+				Command:  "undefer",
+				IssueIDs: written,
+			}); err != nil {
+				return HandleErrorRespectJSON("failed to commit: %v", err)
+			}
+		}
+
 		if jsonOutput && len(undeferredIssues) > 0 {
 			if err := outputJSON(undeferredIssues); err != nil {
 				return err
@@ -132,18 +144,6 @@ Examples:
 		}
 
 		if hasError {
-			// The nonzero exit skips the post-run hook that commits a
-			// successful write, so commit what was written here, as bd close
-			// does for a partial failure. It is a no-op off the embedded
-			// route and honors dolt.auto-commit.
-			if len(written) > 0 {
-				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
-					Command:  "undefer",
-					IssueIDs: written,
-				}); err != nil {
-					return HandleErrorRespectJSON("failed to commit: %v", err)
-				}
-			}
 			return SilentExit()
 		}
 		return nil

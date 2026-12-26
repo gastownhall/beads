@@ -107,8 +107,8 @@ Examples:
 		remote := storeIsRemoteBackend(store)
 		for _, fullID := range resolvedIDs {
 			if remote {
-				if err := updateOnRemoteBackend(ctx, store, fullID, deferPatch(deferUntil, reason)); err != nil {
-					fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
+				if err := updateOnRemoteBackend(ctx, store, issueops.UpdateRequest{IssueID: fullID, Patch: deferPatch(deferUntil, reason)}); err != nil {
+					printRemoteUpdateFailure("deferring", fullID, err)
 					hasError = true
 					continue
 				}
@@ -156,6 +156,20 @@ Examples:
 			}
 		}
 
+		// A failure's nonzero exit skips the post-run hook that commits a
+		// successful write, so commit what was written here, as bd close does
+		// for a partial failure. It is a no-op off the embedded route and
+		// honors dolt.auto-commit. It comes before the --json report, so a
+		// commit failure is the only document on stdout.
+		if hasError && len(written) > 0 {
+			if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+				Command:  "defer",
+				IssueIDs: written,
+			}); err != nil {
+				return HandleErrorRespectJSON("failed to commit: %v", err)
+			}
+		}
+
 		if jsonOutput && len(deferredIssues) > 0 {
 			if err := outputJSON(deferredIssues); err != nil {
 				return err
@@ -166,18 +180,6 @@ Examples:
 			commandDidWrite.Store(true)
 		}
 		if hasError {
-			// The nonzero exit skips the post-run hook that commits a
-			// successful write, so commit what was written here, as bd close
-			// does for a partial failure. It is a no-op off the embedded
-			// route and honors dolt.auto-commit.
-			if len(written) > 0 {
-				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
-					Command:  "defer",
-					IssueIDs: written,
-				}); err != nil {
-					return HandleErrorRespectJSON("failed to commit: %v", err)
-				}
-			}
 			return SilentExit()
 		}
 		return nil

@@ -909,12 +909,12 @@ commands:
   - command: bd edit
     cases:
       - id: edit
-        class: refuses
-        note: 'no native-fix row covers bd edit; the edited text is left in a temp file, outside .beads'
+        class: works
+        note: 'no native-fix row covers bd edit; it writes the edited field through the server''s updateIssue, as bd update does'
         env: ['EDITOR=sh {file:editor.sh}']
         args: [edit, e2e-tedit, '--title']
-        exit: 1
-        words: 'updating issue: operation "UpdateIssue" not supported by the http backend'
+        compare: text
+        verify: [[show, e2e-tedit, '--json']]
   - command: bd epic close-eligible
     cases:
       - id: epic-close-eligible
@@ -1711,11 +1711,10 @@ commands:
   - command: bd priority
     cases:
       - id: priority
-        class: refuses
+        class: works
         native_fix: [B1]
         args: [priority, e2e-tprio, '0', '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tprio, '--json']]
   - command: bd promote
     cases:
       - id: promote

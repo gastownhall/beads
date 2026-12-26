@@ -107,18 +107,15 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 				"t-bad":  {ID: "t-bad", Status: tc.status},
 				"t-good": {ID: "t-good", Status: tc.status},
 			}}
-			// Auto-commit on, as a workspace's default: the partial failure
-			// then commits what it wrote (commitPendingIfEmbedded) before its
-			// nonzero exit. Pinned here rather than left to whatever an
-			// earlier test in the process set.
-			oldStore, oldDidWrite, oldAutoCommit := store, commandDidWrite.Load(), doltAutoCommit
+			// The direct embedded route with auto-commit on, as a workspace's
+			// default, pinned rather than left to whatever an earlier test in
+			// the process set: the partial failure then commits what it wrote
+			// (commitPendingIfEmbedded) before its nonzero exit.
+			saveStorageMode(t)
+			serverMode, proxiedServerMode = false, false
+			oldDidWrite := commandDidWrite.Load()
 			store = stub
-			doltAutoCommit = "on"
-			t.Cleanup(func() {
-				store = oldStore
-				commandDidWrite.Store(oldDidWrite)
-				doltAutoCommit = oldAutoCommit
-			})
+			t.Cleanup(func() { commandDidWrite.Store(oldDidWrite) })
 
 			var err error
 			stderr := captureStderrDuring(t, func() { err = tc.run() })
