@@ -121,12 +121,14 @@ are ignored. Validation errors never echo a value.
 - The value is a variable *name* matching `[A-Za-z_][A-Za-z0-9_]*`.
 - The name MUST be one a project `.beads/.env` can never set. bd refuses, at
   configuration time, a name that the `.env` filter would admit (for example
-  any `BEADS_*` or `BD_*` name that does not end in `_SECRET`, or
-  `DOLT_REMOTE_PASSWORD`). A name outside `BEADS_*`/`BD_*`, like
-  `CI_BEADS_CLIENT_SECRET`, qualifies. `BEADS_CLIENT_SECRET` qualifies only
-  once bd refuses `BEADS_*`/`BD_*` names ending in `_SECRET` in `.beads/.env`,
-  which ships before or with this method; until then the `.env` filter would
-  admit it, so bd refuses it as a `client_secret_env` name.
+  any `BEADS_*` or `BD_*` name that does not end in `_SECRET`,
+  `DOLT_REMOTE_PASSWORD`, or `BD_LINEAR_OAUTH_CLIENT_SECRET`, an existing
+  `_SECRET` key the filter keeps admitting). A name outside `BEADS_*`/`BD_*`,
+  like `CI_BEADS_CLIENT_SECRET`, qualifies. `BEADS_CLIENT_SECRET` qualifies
+  only once bd refuses `BEADS_*`/`BD_*` names ending in `_SECRET` in
+  `.beads/.env`, which ships before or with this method; until then the
+  `.env` filter would admit it, so bd refuses it as a `client_secret_env`
+  name.
 - The variable MUST be set and non-empty, and MUST NOT have been imported from
   a project `.beads/.env` (a second, provenance check).
 - One trailing line ending is removed, and the content rules below apply.
