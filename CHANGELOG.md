@@ -1009,6 +1009,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bd ready` loads the parent epics it prints in one batch** instead of one
+  `GetIssue` per parent ([#6361](https://github.com/gastownhall/beads/pull/6361)),
+  on both the direct and the proxied route. On the proxied route that is one
+  statement; on the direct route it is one read transaction with the wisp
+  probe, the issues and the labels, instead of one such transaction per
+  parent. Only the number of statements changes, the epic filter and the
+  printed suffix are the same. Against a proxied Dolt server at 254 ms RTT a
+  ready list with four distinct parents spent about 2 s on those lookups
+  alone.
+
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
   the bead's status, so a bead created with `bd create -a agent-x` (or given
