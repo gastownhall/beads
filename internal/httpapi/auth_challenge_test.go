@@ -202,6 +202,16 @@ func TestWriteDefaultsTheChallenge(t *testing.T) {
 	if got := rec.Header().Get("WWW-Authenticate"); got != "" {
 		t.Errorf("a 404 carries WWW-Authenticate %q", got)
 	}
+
+	// A 401 with a code of its own (a RequestContext hook's refusal) still
+	// carries the challenge RFC 9110 requires, as the BDP doors' does.
+	rec = httptest.NewRecorder()
+	res := newResult(CodeUnauthenticated, "")
+	res.Problem.Code = "caller_unknown"
+	Write(rec, res)
+	if got := rec.Header().Values("WWW-Authenticate"); !slices.Equal(got, []string{challengeNoCode}) {
+		t.Errorf("a 401 with a custom code: %q, want %q", got, challengeNoCode)
+	}
 }
 
 // TestChallengeValuesEdgeCases: a member's challenge whose scheme sanitizes to
