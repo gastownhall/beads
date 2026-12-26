@@ -87,6 +87,9 @@ func (p *uowProvider) BlockingAnnotator() (publicops.BlockingAnnotator, error) {
 }
 func (p *uowProvider) TreeWalker() (publicops.TreeWalker, error)   { return uow.NewTreeWalker(p) }
 func (p *uowProvider) BatchGetter() (publicops.BatchGetter, error) { return uow.NewBatchGetter(p) }
+func (p *uowProvider) IssueHistory() (publicops.IssueHistory, error) {
+	return uow.NewIssueHistory(p)
+}
 
 // MoleculeStepper composes over this decorator's own roles, so the advance's
 // claim answers to the external-dependency policy the claimer applies.
@@ -250,6 +253,7 @@ var (
 	_ uow.LeaseReclaimerSource           = (*uowProvider)(nil)
 	_ uow.HeartbeaterSource              = (*uowProvider)(nil)
 	_ uow.BlockedListerSource            = (*uowProvider)(nil)
+	_ uow.IssueHistorySource             = (*uowProvider)(nil)
 	_ uow.MemoriesSource                 = (*uowProvider)(nil)
 	_ uow.EventsJournalCursorSource      = (*uowProvider)(nil)
 )

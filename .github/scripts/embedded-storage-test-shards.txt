@@ -274,6 +274,7 @@
 40 11 TestEmbeddedReaderListMaxRowsBoundaryIsLimitPlusOffset
 40 11 TestEmbeddedReadyClaimerRecordsOneHistoryEntryForAWin
 40 11 TestEventsJournal_ActorMatrixOnEmbedded
+40 11 TestIssueHistoryContract
 40 11 TestMemoriesContract
 40 11 TestWithPeerAuth_WarnsWhenStoredPeerSuppressesAmbientPasswordStored
 

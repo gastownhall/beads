@@ -204,6 +204,16 @@ client refuses a body over 32 MiB). The operation answers `has_more` so a
 later server can bound it; a client must refuse `has_more: true` rather than
 treat it as the whole listing.
 
+The issue-history reads (`GET /v0/beads/issues/{id}/events` behind
+`issues.events`, and `GET /v0/beads/issues/{id}/history` behind
+`issues.history`) are anchored on one issue. The audit trail pages with a
+cursor and caps `limit` at 1000 on every bind. The commit-history read takes
+an optional `limit` and runs under the store's long-timeout read, because a
+`dolt_history_issues` scan can take seconds to tens of seconds on a mature
+repository. A scan that outlives the request deadline answers 503, never a
+partial history. A backend that keeps no commit history answers
+`409 history_unavailable`.
+
 ## Probes
 
 | Probe | Route | What green means |

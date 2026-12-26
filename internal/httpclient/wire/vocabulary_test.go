@@ -71,6 +71,8 @@ func TestOperationIdsMatchTheServerRouteTable(t *testing.T) {
 		{OpReclaimIssues, httpapi.OpReclaimIssues},
 		{OpHeartbeatIssue, httpapi.OpHeartbeatIssue},
 		{OpListBlockedIssues, httpapi.OpListBlockedIssues},
+		{OpListIssueEvents, httpapi.OpListIssueEvents},
+		{OpListIssueHistory, httpapi.OpListIssueHistory},
 		{OpAdvanceMolecule, httpapi.OpAdvanceMolecule},
 	}
 

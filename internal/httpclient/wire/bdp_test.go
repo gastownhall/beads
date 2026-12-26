@@ -27,8 +27,8 @@ func TestBDPSpecIndexCoversEveryWireOp(t *testing.T) {
 		t.Fatal(err)
 	}
 	consts := wireOpConstants(t)
-	if len(consts) != 46 {
-		t.Fatalf("read %d Op constants from paths.go, want 46", len(consts))
+	if len(consts) != 48 {
+		t.Fatalf("read %d Op constants from paths.go, want 48", len(consts))
 	}
 	for _, op := range consts {
 		if ops[op] == nil {

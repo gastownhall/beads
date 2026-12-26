@@ -151,6 +151,9 @@ type IssueSQLRepository interface {
 	CountIssuesByGroup(ctx context.Context, filter types.IssueFilter, groupBy string) (map[string]int, error)
 	History(ctx context.Context, id string) ([]*storage.HistoryEntry, error)
 	IterEvents(ctx context.Context, id string, limit int) (storage.Iter[types.Event], error)
+	// IssueEventsPage answers one keyset page of an issue's audit trail
+	// (issueops.IssueHistory.Events).
+	IssueEventsPage(ctx context.Context, req publicops.IssueEventsRequest) (publicops.IssueEventsPage, error)
 	GetStaleIssues(ctx context.Context, filter types.StaleFilter) ([]*types.Issue, error)
 	GetEpicsEligibleForClosure(ctx context.Context) ([]*types.EpicStatus, error)
 	UnclaimIssue(ctx context.Context, id, actor string, force bool) error
@@ -426,6 +429,9 @@ type IssueUseCase interface {
 	CountIssuesByGroup(ctx context.Context, filter types.IssueFilter, groupBy string) (map[string]int, error)
 	History(ctx context.Context, id string) ([]*storage.HistoryEntry, error)
 	IterEvents(ctx context.Context, id string, limit int) (storage.Iter[types.Event], error)
+	// IssueEventsPage answers one keyset page of an issue's audit trail
+	// (issueops.IssueHistory.Events).
+	IssueEventsPage(ctx context.Context, req publicops.IssueEventsRequest) (publicops.IssueEventsPage, error)
 	GetStaleIssues(ctx context.Context, filter types.StaleFilter) ([]*types.Issue, error)
 	GetEpicsEligibleForClosure(ctx context.Context) ([]*types.EpicStatus, error)
 	Unclaim(ctx context.Context, id, actor string, force bool) error
@@ -2205,6 +2211,14 @@ func (u *issueUseCaseImpl) IterEvents(ctx context.Context, id string, limit int)
 	out, err := u.issueRepo.IterEvents(ctx, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("IterEvents: %w", err)
+	}
+	return out, nil
+}
+
+func (u *issueUseCaseImpl) IssueEventsPage(ctx context.Context, req publicops.IssueEventsRequest) (publicops.IssueEventsPage, error) {
+	out, err := u.issueRepo.IssueEventsPage(ctx, req)
+	if err != nil {
+		return publicops.IssueEventsPage{}, fmt.Errorf("IssueEventsPage: %w", err)
 	}
 	return out, nil
 }

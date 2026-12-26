@@ -819,6 +819,8 @@ func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database str
 	fail("Heartbeater")
 	cfg.BlockedLister, err = s.BlockedLister()
 	fail("BlockedLister")
+	cfg.IssueHistory, err = s.IssueHistory()
+	fail("IssueHistory")
 	cfg.Relations, err = s.IssueRelations()
 	fail("IssueRelations")
 	cfg.Commenter, err = s.Commenter()

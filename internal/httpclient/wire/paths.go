@@ -61,6 +61,8 @@ const (
 	OpReclaimIssues           = "reclaimIssues"
 	OpHeartbeatIssue          = "heartbeatIssue"
 	OpListBlockedIssues       = "listBlockedIssues"
+	OpListIssueEvents         = "listIssueEvents"
+	OpListIssueHistory        = "listIssueHistory"
 )
 
 // The paths that carry no caller-supplied segment. A path with one is built by
@@ -119,6 +121,8 @@ const (
 const (
 	SubresourceComments = "comments"
 	SubresourceRelated  = "related"
+	SubresourceEvents   = "events"
+	SubresourceHistory  = "history"
 )
 
 // IssuePath is the issue-detail path: GET reads it, PATCH updates it.
@@ -158,6 +162,18 @@ func IssueCommentsPath(id string) (string, error) {
 // IssueRelatedPath is the neighbor read anchored on one issue.
 func IssueRelatedPath(id string) (string, error) {
 	return issueSubresourcePath(id, SubresourceRelated)
+}
+
+// IssueEventsPath is the audit-trail read anchored on one issue
+// (listIssueEvents).
+func IssueEventsPath(id string) (string, error) {
+	return issueSubresourcePath(id, SubresourceEvents)
+}
+
+// IssueHistoryPath is the committed-snapshot read anchored on one issue
+// (listIssueHistory).
+func IssueHistoryPath(id string) (string, error) {
+	return issueSubresourcePath(id, SubresourceHistory)
 }
 
 // issueSubresourcePath joins a literal collection onto the escaped issue

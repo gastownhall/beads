@@ -106,6 +106,8 @@ func (s *Store) Heartbeater() (issueops.Heartbeater, error) { return role(s, uow
 
 func (s *Store) BlockedLister() (issueops.BlockedLister, error) { return role(s, uow.NewBlockedLister) }
 
+func (s *Store) IssueHistory() (issueops.IssueHistory, error) { return role(s, uow.NewIssueHistory) }
+
 func (s *Store) MoleculeStepper() (issueops.MoleculeStepper, error) {
 	return role(s, uow.NewMoleculeStepper)
 }

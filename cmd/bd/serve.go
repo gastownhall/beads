@@ -332,6 +332,7 @@ func runServe() error {
 			LeaseReclaimer:    roles.leaseReclaimer,
 			Heartbeater:       roles.heartbeater,
 			BlockedLister:     roles.blockedLister,
+			IssueHistory:      roles.issueHistory,
 			Relations:         roles.relations,
 			Commenter:         roles.commenter,
 			BlockingAnnotator: roles.blocking,
@@ -699,6 +700,7 @@ type serveRoleSource interface {
 	LeaseReclaimer() (issueops.LeaseReclaimer, error)
 	Heartbeater() (issueops.Heartbeater, error)
 	BlockedLister() (issueops.BlockedLister, error)
+	IssueHistory() (issueops.IssueHistory, error)
 	IssueRelations() (issueops.Relations, error)
 	Commenter() (issueops.Commenter, error)
 	BlockingAnnotator() (issueops.BlockingAnnotator, error)
@@ -769,6 +771,7 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"lease reclaimer", func() (err error) { roles.leaseReclaimer, err = src.LeaseReclaimer(); return }},
 		{"heartbeater", func() (err error) { roles.heartbeater, err = src.Heartbeater(); return }},
 		{"blocked lister", func() (err error) { roles.blockedLister, err = src.BlockedLister(); return }},
+		{"issue history", func() (err error) { roles.issueHistory, err = src.IssueHistory(); return }},
 		{"issue relations", func() (err error) { roles.relations, err = src.IssueRelations(); return }},
 		{"commenter", func() (err error) { roles.commenter, err = src.Commenter(); return }},
 		{"blocking annotator", func() (err error) { roles.blocking, err = src.BlockingAnnotator(); return }},
@@ -892,6 +895,7 @@ type serveRoles struct {
 	leaseReclaimer issueops.LeaseReclaimer
 	heartbeater    issueops.Heartbeater
 	blockedLister  issueops.BlockedLister
+	issueHistory   issueops.IssueHistory
 	relations      issueops.Relations
 	commenter      issueops.Commenter
 	blocking       issueops.BlockingAnnotator

@@ -381,6 +381,8 @@ func serveConfig(t *testing.T, s storage.DoltStorage) httpapi.Config {
 	fail("Heartbeater")
 	cfg.BlockedLister, err = s.BlockedLister()
 	fail("BlockedLister")
+	cfg.IssueHistory, err = s.IssueHistory()
+	fail("IssueHistory")
 
 	// THE JOURNAL IS NOT AN ACCESSOR, alone among the roles above: it is reached
 	// by TYPE ASSERTION, because it is not on storage.DoltStorage and a backend

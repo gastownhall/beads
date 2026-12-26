@@ -36,6 +36,9 @@ var (
 	_ apigen.BondRef                     = types.BondRef{}
 	_ apigen.Statistics                  = types.Statistics{}
 
+	// The audit row is the struct `bd history <id> --events --json` marshals.
+	_ apigen.Event = types.Event{}
+
 	// The cycle pair is pinned to the ROLE package rather than to
 	// internal/types, because that is where its canonical structs live: the
 	// role's result IS what `bd dep cycles --json` marshals.
@@ -78,6 +81,8 @@ var (
 	_ []issueops.IssueBlocking = apigen.BlockingAnnotations{}.Items
 	_ []types.Issue            = apigen.BatchCreateResponse{}.Items
 	_ []types.BatchGetIssue    = apigen.BatchGetIssuesResult{}.Issues
+	_ []types.Event            = apigen.IssueEventsPage{}.Events
+	_ types.Issue              = apigen.HistoryEntry{}.Issue
 	_ []types.ReclaimedLease   = apigen.ReclaimIssuesResult{}.Reclaimed
 
 	_ []eventsjournal.Record = apigen.EventsPage{}.Records

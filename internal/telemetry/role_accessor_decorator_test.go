@@ -184,6 +184,9 @@ func (s *roleAccessorStore) Heartbeater() (issueops.Heartbeater, error) {
 func (s *roleAccessorStore) BlockedLister() (issueops.BlockedLister, error) {
 	return s.surface, s.err
 }
+func (s *roleAccessorStore) IssueHistory() (issueops.IssueHistory, error) {
+	return s.surface, s.err
+}
 
 // roleAccessorSentinel implements thirty of the thirty-one roles at
 // once — every one but memoryops.Memories, whose List collides with
@@ -324,6 +327,12 @@ func (*roleAccessorSentinel) Heartbeat(context.Context, issueops.HeartbeatReques
 func (*roleAccessorSentinel) ListBlocked(context.Context, issueops.BlockedRequest) (issueops.BlockedResult, error) {
 	return issueops.BlockedResult{}, nil
 }
+func (*roleAccessorSentinel) Events(context.Context, issueops.IssueEventsRequest) (issueops.IssueEventsPage, error) {
+	return issueops.IssueEventsPage{}, nil
+}
+func (*roleAccessorSentinel) Snapshots(context.Context, issueops.IssueHistoryRequest) ([]issueops.IssueSnapshot, error) {
+	return nil, nil
+}
 
 // memoryRoleSentinel is the memory role's sentinel — see
 // memoryRoleSentinel is the remaining role's sentinel — see
@@ -403,6 +412,7 @@ func TestInstrumentedStorageInstrumentsEveryRoleAccessor(t *testing.T) {
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }, sentinel},
 		{"Heartbeater", func() (any, error) { return wrapped.Heartbeater() }, sentinel},
 		{"BlockedLister", func() (any, error) { return wrapped.BlockedLister() }, sentinel},
+		{"IssueHistory", func() (any, error) { return wrapped.IssueHistory() }, sentinel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()
@@ -516,6 +526,7 @@ func TestInstrumentedStorageRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }},
 		{"Heartbeater", func() (any, error) { return wrapped.Heartbeater() }},
 		{"BlockedLister", func() (any, error) { return wrapped.BlockedLister() }},
+		{"IssueHistory", func() (any, error) { return wrapped.IssueHistory() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()

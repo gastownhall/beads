@@ -320,6 +320,11 @@ type Config struct {
 	// the blocked rows with the blockers bd names for each. Required on the
 	// same terms as every field here.
 	BlockedLister issueops.BlockedLister
+	// IssueHistory is the audit-trail and commit-snapshot reads behind
+	// GET /v0/beads/issues/{id}/events and GET /v0/beads/issues/{id}/history:
+	// what `bd history` prints. Required on the same terms as every field
+	// here.
+	IssueHistory issueops.IssueHistory
 	// Relations is the single-anchor neighbor read behind
 	// GET /v0/beads/issues/{id}/related. It is a SEPARATE field from EdgeReader
 	// for the reason issueops.EdgeReader's own doc gives at length: that role
@@ -476,6 +481,7 @@ type Server struct {
 	issueReclaimer    issueops.LeaseReclaimer
 	issueHeartbeater  issueops.Heartbeater
 	issueBlocked      issueops.BlockedLister
+	issueHistory      issueops.IssueHistory
 	issueRelations    issueops.Relations
 	issueCommenter    issueops.Commenter
 	issueBlocking     issueops.BlockingAnnotator
@@ -691,6 +697,7 @@ func Listen(cfg Config) (*Server, error) {
 		issueReclaimer:    cfg.LeaseReclaimer,
 		issueHeartbeater:  cfg.Heartbeater,
 		issueBlocked:      cfg.BlockedLister,
+		issueHistory:      cfg.IssueHistory,
 		issueRelations:    cfg.Relations,
 		issueCommenter:    cfg.Commenter,
 		issueBlocking:     cfg.BlockingAnnotator,
@@ -813,12 +820,12 @@ func Listen(cfg Config) (*Server, error) {
 // "all or nothing" would turn an honest condition into a special case inside
 // three functions. It is checked once, on its own, below.
 func sourceRoles(cfg Config) []any {
-	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.Memories, cfg.MetadataCAS}
+	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.IssueHistory, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.Memories, cfg.MetadataCAS}
 }
 
 // roleSourceNames spells sourceRoles for the refusal message, in the same
 // order, so a caller reading the error learns the whole set it must pass.
-const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, Memories and MetadataCAS"
+const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, IssueHistory, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, Memories and MetadataCAS"
 
 func anyRoleSet(cfg Config) bool {
 	return slices.ContainsFunc(sourceRoles(cfg), func(r any) bool { return r != nil })
@@ -1242,6 +1249,17 @@ func (s *Server) blockedLister(r *http.Request) (issueops.BlockedLister, error) 
 	}
 	var src uow.BlockedListerSource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
 	return src.BlockedLister()
+}
+
+// issueHistoryRole returns the issue-history surface for one request, on the
+// same terms as every role above and held by INTERFACE so
+// uow.IssueHistorySource is load-bearing rather than decorative.
+func (s *Server) issueHistoryRole(r *http.Request) (issueops.IssueHistory, error) {
+	if s.provider == nil {
+		return s.issueHistory, nil
+	}
+	var src uow.IssueHistorySource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
+	return src.IssueHistory()
 }
 
 // relations returns the single-anchor neighbor surface for one request, built

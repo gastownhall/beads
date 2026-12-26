@@ -754,6 +754,25 @@ var routeTable = []route{
 		handler:     (*Server).handleListRelatedIssues,
 	},
 	{
+		op:     OpListIssueEvents,
+		method: http.MethodGet,
+		// A SUB-RESOURCE of the issue-detail path, spelled as /related is: a
+		// literal segment after a single-segment wildcard, so the router
+		// registers the documented path itself.
+		pattern:     "/v0/beads/issues/{id}/events",
+		capability:  "issues.events",
+		implemented: true,
+		handler:     (*Server).handleListIssueEvents,
+	},
+	{
+		op:          OpListIssueHistory,
+		method:      http.MethodGet,
+		pattern:     "/v0/beads/issues/{id}/history",
+		capability:  "issues.history",
+		implemented: true,
+		handler:     (*Server).handleListIssueHistory,
+	},
+	{
 		op:     OpAddComment,
 		method: http.MethodPost,
 		// The second SUB-RESOURCE row and the first that writes, spelled the way

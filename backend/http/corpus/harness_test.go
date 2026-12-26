@@ -161,6 +161,8 @@ func corpusServeConfig(t *testing.T, s storage.DoltStorage) httpapi.Config {
 	must("Heartbeater")
 	cfg.BlockedLister, err = s.BlockedLister()
 	must("BlockedLister")
+	cfg.IssueHistory, err = s.IssueHistory()
+	must("IssueHistory")
 	cfg.Relations, err = s.IssueRelations()
 	must("IssueRelations")
 	cfg.Commenter, err = s.Commenter()

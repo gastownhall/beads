@@ -11,6 +11,11 @@ import (
 
 // GetEventsInTx retrieves events for an issue. If limit <= 0, all events are returned.
 //
+// The order is created_at DESC, then id DESC: created_at is stored at whole
+// seconds and one mutation routinely writes several events in one instant, so
+// the id tie-break is what makes two reads of one trail agree, locally and
+// through issueops.IssueHistory.Events (which pages in the same order).
+//
 //nolint:gosec // G201: table is hardcoded via WispTableRouting
 func GetEventsInTx(ctx context.Context, tx DBTX, issueID string, limit int) ([]*types.Event, error) {
 	_, _, eventTable, _ := WispTableRouting(IsActiveWispInTx(ctx, tx, issueID))
@@ -19,7 +24,7 @@ func GetEventsInTx(ctx context.Context, tx DBTX, issueID string, limit int) ([]*
 		SELECT id, issue_id, event_type, actor, old_value, new_value, comment, created_at
 		FROM %s
 		WHERE issue_id = ?
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 	`, eventTable)
 	args := []interface{}{issueID}
 

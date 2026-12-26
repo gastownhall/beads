@@ -20,6 +20,7 @@ go_library(
         "heartbeater.go",
         "init_verifier.go",
         "issue_claimer.go",
+        "issue_history.go",
         "issue_operations.go",
         "issue_reader.go",
         "lease_reclaimer.go",

@@ -1168,10 +1168,27 @@ commands:
   - command: bd history
     cases:
       - id: history
-        class: refuses
+        class: works
+        note: 'listIssueHistory; commit hashes, committers and dates are each side''s own, so the exit and the shape are compared'
         args: [history, e2e-fdalpha, '--json']
-        exit: 1
-        words: 'operation "History" not supported by the http backend'
+        compare: exit
+        expect_stdout: '"CommitHash"'
+      - id: history-limit
+        class: works
+        note: 'bd history --limit over the wire answers like the embedded twin; that the limit is SENT as listIssueHistory limit= is pinned by TestHistoryLimitReachesTheRole (cmd/bd) and TestIssueHistoryRoleSnapshotsSendsTheLimit (httpclient), not here'
+        args: [history, e2e-fdalpha, '--limit', '1', '--json']
+        compare: exit
+        expect_stdout: '"CommitHash"'
+      - id: history-events
+        class: works
+        note: 'listIssueEvents; event ids are content digests that include the write instant, so they are each side''s own and are ignored; every other member of every event is compared'
+        args: [history, e2e-fdalpha, '--events', '--json']
+        ignore_fields: [id]
+        expect_stdout: '"event_type": "created"'
+      - id: history-events-missing
+        class: works
+        note: 'an id that names nothing has no audit trail: null on both sides, as locally'
+        args: [history, e2e-fdnope, '--events', '--json']
   - command: bd hooks install
     class: local-only
     reason: 'manages the local git checkout''s hooks; no issue-store state'

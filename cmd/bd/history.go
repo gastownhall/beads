@@ -11,6 +11,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var (
@@ -80,7 +81,7 @@ func runHistory(ctx context.Context, backend historyBackend, issueID string, lim
 		return nil
 	}
 
-	history, err := backend.History(ctx, issueID)
+	history, err := readHistory(ctx, backend, issueID, limit)
 	if err != nil {
 		return HandleErrorRespectJSON("failed to get history: %v", err)
 	}
@@ -126,6 +127,44 @@ func runHistory(ctx context.Context, backend historyBackend, issueID string, lim
 	}
 	fmt.Println()
 	return nil
+}
+
+// issueHistorySource is a backend that publishes the issueops.IssueHistory
+// role. Every storage.DoltStorage does, decorators included.
+type issueHistorySource interface {
+	IssueHistory() (issueops.IssueHistory, error)
+}
+
+// readHistory reads the snapshots `bd history` prints. With --limit it asks the
+// role for only the newest limit snapshots, so a connected workspace sends the
+// limit to the server instead of reading an issue's whole commit history (a
+// long-lived issue's would otherwise approach the client's response cap) and
+// truncating here. Without one, or on a backend with no role, it reads them
+// all. No snapshots is nil, as History answers, so --json prints `null` on
+// both paths.
+func readHistory(ctx context.Context, backend historyBackend, issueID string, limit int) ([]*storage.HistoryEntry, error) {
+	src, ok := backend.(issueHistorySource)
+	if limit <= 0 || !ok {
+		return backend.History(ctx, issueID)
+	}
+	role, err := src.IssueHistory()
+	if err != nil {
+		return nil, err
+	}
+	snaps, err := role.Snapshots(ctx, issueops.IssueHistoryRequest{IssueID: issueID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	var entries []*storage.HistoryEntry
+	for _, snap := range snaps {
+		entries = append(entries, &storage.HistoryEntry{
+			CommitHash: snap.CommitHash,
+			Committer:  snap.Committer,
+			CommitDate: snap.CommitDate,
+			Issue:      snap.Issue,
+		})
+	}
+	return entries, nil
 }
 
 func init() {

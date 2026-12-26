@@ -116,6 +116,13 @@ var opCapability = map[string]string{
 	// with a typed capability error naming blocked.list rather than dialing a
 	// route the older server lacks.
 	OpListBlockedIssues: "blocked.list",
+	// The issue's audit trail and committed snapshots, dialed by Store.IterEvents
+	// and Store.History (history.go). A server that predates them does not
+	// advertise the tokens, so Preflight refuses locally with a typed
+	// capability error naming the token rather than dialing a route the older
+	// server lacks. Neither read is ever composed client-side from the journal.
+	OpListIssueEvents:  "issues.events",
+	OpListIssueHistory: "issues.history",
 	// The advance-a-molecule role (molecule.go) dials it when served and
 	// refuses before dialing when not; it never composes a client-side copy.
 	OpAdvanceMolecule: "issues.advanceMolecule",

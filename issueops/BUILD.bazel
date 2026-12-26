@@ -26,6 +26,7 @@ go_library(
         "heartbeater.go",
         "importer.go",
         "initverifier.go",
+        "issuehistory.go",
         "issueops.go",
         "leasereclaimer.go",
         "metadatacas.go",
