@@ -4,7 +4,6 @@ package httpclient
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -118,17 +117,12 @@ func (d *httpDeleter) Delete(ctx context.Context, req issueops.DeleteRequest) (r
 // not just the parent-child tree this role promises — and its preview names
 // those rows too — so sending either would act on, or show, rows the caller
 // was told survive.
+//
+// The token is a silent capability (silentCapabilities): an older server
+// takes the member without complaint, so a handshake borrowed from the
+// cross-process context cache never answers this; the server is read live.
 func (d *httpDeleter) refuseAWideCascade(ctx context.Context) error {
-	snap, err := d.store.snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	// snap is nil when the Store has no transport and no cached handshake:
-	// nothing was advertised, so nothing is.
-	if snap == nil || !slices.Contains(snap.Capabilities, wire.CapDeleteContainmentCascade) {
-		return d.store.unsupportedCapability("Deleter.Delete", wire.CapDeleteContainmentCascade)
-	}
-	return nil
+	return d.store.requireCapability(ctx, "Deleter.Delete", wire.CapDeleteContainmentCascade)
 }
 
 // checkDeleteIDs applies the request-intrinsic refusals before the dial.

@@ -427,6 +427,10 @@ func TestRetryAfterIsParsedAndBounded(t *testing.T) {
 		// Server-controlled input: an unbounded honor is a server parking the
 		// caller's process for as long as it likes.
 		{"past the bound is clamped, not dropped", "3600", 30 * time.Second, 30 * time.Second},
+		// Past what a Duration can hold: clamped, not wrapped to a short or
+		// negative wait.
+		{"overflowing to negative", "9223372037", 30 * time.Second, 30 * time.Second},
+		{"overflowing to a short wait", "18446744074", 30 * time.Second, 30 * time.Second},
 		{"a date in the past", "Mon, 02 Jan 2006 15:04:05 GMT", 30 * time.Second, 0},
 	}
 	for _, tc := range cases {

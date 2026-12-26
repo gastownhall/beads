@@ -207,6 +207,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if ReasonProjectMismatch != string(httpapi.ReasonProjectMismatch) {
 		t.Errorf("ReasonProjectMismatch = %q, server says %q", ReasonProjectMismatch, httpapi.ReasonProjectMismatch)
 	}
+	if ReasonUnknownParameter != string(httpapi.ReasonUnknownParameter) {
+		t.Errorf("ReasonUnknownParameter = %q, server says %q", ReasonUnknownParameter, httpapi.ReasonUnknownParameter)
+	}
 	if ReasonEphemeral != string(httpapi.ReasonEphemeral) {
 		t.Errorf("ReasonEphemeral = %q, server says %q", ReasonEphemeral, httpapi.ReasonEphemeral)
 	}

@@ -232,7 +232,9 @@ type updateBody struct {
 	// convention: an explicit false is the default said twice). Absent is
 	// what an older server that predates a member reads correctly, which is
 	// what lets a request that sets none of them reach a server that knows
-	// none of them.
+	// none of them. The one exception is allow_template's explicit false
+	// (UpdateFlags.AllowTemplateExplicit), sent only when that refusal is
+	// the point.
 	Claim                 *bool `json:"claim,omitempty"`
 	ForceAssigneeTransfer *bool `json:"force_assignee_transfer,omitempty"`
 	ForceClaimBlocked     *bool `json:"force_claim_blocked,omitempty"`
@@ -278,6 +280,16 @@ type UpdateFlags struct {
 	// AllowTemplate stands the template read-only refusal down for this
 	// request (bd label, bd set-state edit templates by design).
 	AllowTemplate bool
+	// AllowTemplateExplicit sends `allow_template: false` when AllowTemplate
+	// is unset, rather than leaving the member out. The client sets it when
+	// it skipped its own template guard on the strength of a handshake
+	// BORROWED from the cross-process context cache (see ContextCache): a
+	// server that has the guard reads false exactly as it reads absent, and
+	// a server rolled back below CapIssuesUpdateAllowTemplate, which has no
+	// guard of its own, refuses the member as an unknown parameter instead
+	// of editing a template. Unset, the request is byte-identical to one
+	// built before the member existed.
+	AllowTemplateExplicit bool
 }
 
 // UpdateIssue patches one issue. It is the only PATCH on this surface: the
@@ -302,13 +314,24 @@ func (c *Client) UpdateIssue(ctx context.Context, id, actor string, patch map[st
 		ForceClaimBlocked:     trueOrAbsent(flags.ForceClaimBlocked),
 		ForceClosePolicy:      trueOrAbsent(flags.ForceClosePolicy),
 		ForceNotesOverwrite:   trueOrAbsent(flags.ForceNotesOverwrite),
-		AllowTemplate:         trueOrAbsent(flags.AllowTemplate),
+		AllowTemplate:         allowTemplateMember(flags),
 	}
 	r := Request{Op: OpUpdateIssue, Method: http.MethodPatch, Path: path, Body: body, IssueID: id}
 	if err := c.dispatch(ctx, r, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// allowTemplateMember spells `allow_template`: true when the stand-down is
+// asked for, an explicit false when AllowTemplateExplicit is set, and absent
+// otherwise.
+func allowTemplateMember(flags UpdateFlags) *bool {
+	if !flags.AllowTemplate && flags.AllowTemplateExplicit {
+		v := false
+		return &v
+	}
+	return trueOrAbsent(flags.AllowTemplate)
 }
 
 // trueOrAbsent spells an optional wire boolean: a pointer to true when set,
@@ -525,6 +548,13 @@ func (c *Client) ApplyBatch(ctx context.Context, body ApplyBatchRequest) (*apige
 	snap, err := c.Handshake(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if n := len(body.Items); n > defaultApplyBatchItemCap && !snap.Has(CapBatchApplyLarge) && snap.cached {
+		// Never refuse from a borrowed copy (context_cache.go): the server
+		// may have raised its ceiling since another process read it.
+		if snap, err = c.LiveHandshake(ctx); err != nil {
+			return nil, err
+		}
 	}
 	limit := defaultApplyBatchItemCap
 	if snap.Has(CapBatchApplyLarge) {

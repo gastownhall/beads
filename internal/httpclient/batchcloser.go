@@ -152,15 +152,8 @@ func (b *httpBatchCloser) CloseBatch(ctx context.Context, req issueops.CloseBatc
 // worked before the capability existed, so propagating there would newly fail
 // a `bd list` that succeeds today.
 func (b *httpBatchCloser) servesBatchClose(ctx context.Context) (bool, error) {
-	snap, err := b.store.snapshot(ctx)
-	if err != nil {
-		return false, err
-	}
-	if snap == nil {
-		return false, nil
-	}
 	token, _ := wire.CapabilityFor(wire.OpBatchCloseIssues)
-	return slices.Contains(snap.Capabilities, token), nil
+	return b.store.servesCapability(ctx, token, toChooseRoute)
 }
 
 // serveBatch sends the whole request on one issues:batchClose call and reads the
@@ -177,7 +170,8 @@ func (b *httpBatchCloser) serveBatch(ctx context.Context, req issueops.CloseBatc
 	}
 	resp, err := b.wire.BatchCloseIssues(ctx, body)
 	if err != nil {
-		return issueops.CloseBatchResult{}, err
+		token, _ := wire.CapabilityFor(wire.OpBatchCloseIssues)
+		return issueops.CloseBatchResult{}, b.store.confirmRouteServed(ctx, err, "BatchCloser.CloseBatch", token)
 	}
 	return decodeBatchCloseResult(req, resp)
 }
@@ -454,14 +448,7 @@ func (s *Store) requireClaimNext(ctx context.Context, req issueops.CloseBatchReq
 	if req.ClaimNext == nil {
 		return nil
 	}
-	served, err := s.servesCapability(ctx, wire.CapBatchCloseClaimNext)
-	if err != nil {
-		return err
-	}
-	if !served {
-		return s.unsupportedCapability("BatchCloser.CloseBatch(ClaimNext)", wire.CapBatchCloseClaimNext)
-	}
-	return nil
+	return s.requireCapability(ctx, "BatchCloser.CloseBatch(ClaimNext)", wire.CapBatchCloseClaimNext)
 }
 
 // checkServedClaim holds a served `claimed_next` to the role contract: a claim

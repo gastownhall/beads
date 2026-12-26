@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -136,18 +135,10 @@ func (b *httpBatchApplier) refuseUnservedDepAddLineage(ctx context.Context, req 
 	if !carriesLineage {
 		return nil
 	}
-	snap, err := b.store.snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
-	// handshake (a Store built with a nil wire): nothing was ever advertised,
-	// so this falls straight through to the refusal below rather than
-	// dereferencing a nil *apigen.ContextResponse.
-	if snap != nil && slices.Contains(snap.Capabilities, wire.CapBatchApplyDepAddLineage) {
-		return nil
-	}
-	return b.store.unsupportedCapability("BatchApplier.ApplyBatch", wire.CapBatchApplyDepAddLineage)
+	// A Store with no transport and no cached handshake advertises nothing,
+	// so it falls through to the refusal; a borrowed snapshot is confirmed
+	// against the server before it refuses (servesCapability).
+	return b.store.requireCapability(ctx, "BatchApplier.ApplyBatch", wire.CapBatchApplyDepAddLineage)
 }
 
 // requireGateTokens scans the whole plan once, before the dial, for a create

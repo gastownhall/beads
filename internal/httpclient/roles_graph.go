@@ -547,12 +547,8 @@ func (a httpBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issueop
 		// Refused before the dial against a server that does not advertise
 		// the parameter: it would answer unknown_parameter, and an answer
 		// without the flag must never pass for "nothing is blocked".
-		served, err := a.store.servesCapability(ctx, wire.CapBlockingIsBlocked)
-		if err != nil {
+		if err := a.store.requireCapability(ctx, "BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlocked); err != nil {
 			return issueops.BlockingResult{}, err
-		}
-		if !served {
-			return issueops.BlockingResult{}, a.store.unsupportedCapability("BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlocked)
 		}
 		q.Set("is_blocked", "true")
 	}
@@ -560,12 +556,8 @@ func (a httpBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issueop
 		// Refused before the dial for the reason is_blocked is: an older
 		// server answers unknown_parameter, and a read without the member
 		// would hand back the policy flag as though it were the column.
-		served, err := a.store.servesCapability(ctx, wire.CapBlockingIsBlockedColumn)
-		if err != nil {
+		if err := a.store.requireCapability(ctx, "BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlockedColumn); err != nil {
 			return issueops.BlockingResult{}, err
-		}
-		if !served {
-			return issueops.BlockingResult{}, a.store.unsupportedCapability("BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlockedColumn)
 		}
 		q.Set("is_blocked_column", "true")
 	}

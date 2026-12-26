@@ -12,11 +12,13 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // AllowInsecureCredentialEnv opts an entire process into sending a credential
@@ -124,6 +126,20 @@ func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Reque
 // guard has nothing of its own to add here.
 func (g *insecureCredentialGuard) Refresh(ctx context.Context) (bool, error) {
 	return g.inner.Refresh(ctx)
+}
+
+// errNoCredentialIdentity is what a guard around a provider with no stable
+// identity answers: no cross-process context cache for it.
+var errNoCredentialIdentity = errors.New("credential provider reports no stable identity")
+
+// CredentialIdentity forwards the inner provider's, when it has one. A guard
+// that would refuse the credential refuses every request anyway, so a cached
+// context keyed by it is never the only thing a command gets.
+func (g *insecureCredentialGuard) CredentialIdentity(ctx context.Context) (string, error) {
+	if ider, ok := g.inner.(wire.CredentialIdentifier); ok {
+		return ider.CredentialIdentity(ctx)
+	}
+	return "", errNoCredentialIdentity
 }
 
 // Source forwards the inner provider's provenance report, structurally

@@ -1262,6 +1262,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`BEADS_HTTP_POLICY_CACHE_TTL`, a duration, a number of seconds, or `off`),
   and a handshake the process already holds still wins. Claims and closes
   always ask the server.
+- Over an HTTP workspace, a `bd` process no longer reads the server's context
+  document (`GET /v0/beads/context`) when another process with the same
+  server URL, pinned project, wire protocol and credential read it within the
+  last 30 seconds. The document is kept under `beads/http-context/` in the
+  user cache directory (`BEADS_HTTP_CONTEXT_CACHE_TTL`, a duration, a number
+  of seconds, or `off`; at most 10 minutes, and each process varies its own
+  window by up to 15% either way). The file holds a digest of the
+  credential, never the credential, and is read only when it is a regular
+  file owned by the user with no group or other permissions, in a directory
+  owned by the user; a looser directory is tightened to 0700. Entries
+  nobody refreshed for a day (and day-old temp files an interrupted write
+  left behind), and the oldest beyond 256, are pruned at most once an
+  hour. A body read across a credential refresh is not cached. A
+  refusal a cached copy would cause (a missing capability, a batch over the
+  default apply size, `bd close --continue`, the holder's local assignee
+  check) is first checked against the server, and so is every capability an
+  older server would accept and quietly ignore
+  (`issues.delete.containmentCascade`, `issues.sweep.retainedTypes`,
+  `issues.create.defaultPriority`), so a `bd create` without `--priority`
+  still reads the context. An update that skips the client's template guard
+  because a cached copy advertised `issues.update.allowTemplate` sends
+  `allow_template: false`, which a server without that capability refuses
+  as an unknown parameter instead of editing the template. A cached copy
+  that lacks `issues.update.allowTemplate` or `issues.sweep.liveDependents`
+  is checked against the server before a template stand-down (`bd label`,
+  `bd set-state`) or an unprotected sweep's `protect_live_dependents: false`
+  is left off the request. A route chosen
+  from the copy that answers 404 is checked once against the server and
+  reported as unsupported if the server no longer advertises it, and an
+  answer that says the server changed (an unsupported wire revision, a
+  project mismatch, an unknown parameter) drops the entry. Within the
+  window, a server that dropped a capability can still be sent a request it
+  refuses (the command fails, the entry is dropped), and a server that
+  gained a capability whose absence only picks an older route or encoding
+  can still get the older one (the composed batch get, batch close,
+  claim-next and claim routes; a client-side list sort; the session
+  omitted with a notice; the exact labels read instead of a prefix). The
+  external-dependency policy cache is refreshed only from a live read. A
+  workspace connected without a project pin is not cached.
 - `bd serve` normalizes every RFC 3339 time bound on the issue listing and
   count (`created_*`, `updated_*`, `closed_*`, and the new `defer_*` and
   `due_*`) to UTC before it reaches storage. A bound carrying an offset
@@ -1740,6 +1779,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
+  re-runs the command when a token nears expiry or is refused.** When the
+  server refused a token the command's cache still considered valid (revoked,
+  an over-reported lifetime, or a server clock ahead of this one), the 401
+  retry re-resolved to the same cached token and was skipped, so every request
+  was refused until that cached expiry. A 401 now drops the refused token and
+  runs the command again. A long-running command, such as a batch
+  `bd dep list` over thousands of ids, also re-runs it 10 seconds before the
+  expiry it reported (`expirationTimestamp` or `expires_in`), at most once
+  every 5 seconds; if that early re-run fails, the token is used until it
+  actually expires. A command that reports no expiry, a static
+  `BEADS_HTTP_TOKEN` and a credentials-file token are held for the life of the
+  process, as before. An `expires_in` too large to represent is treated as not
+  reported. An orchestrator that wants its long-running children to refresh
+  should pass them `BEADS_HTTP_TOKEN_COMMAND`, not a token it resolved itself.
+
+- **A multi-id `bd dep list` stops at a request failure instead of skipping
+  every id.** In a batch, an id that failed to resolve was reported as a
+  `(skipped)` warning and the batch went on, even when the failure was about
+  the request rather than the id: a 401 after the client's refresh and retry,
+  a 403 or 407, a 429 or 5xx the client's retry did not get past, an
+  unreachable or stalled server, a token command that failed, or an
+  interrupted command. Every remaining id then failed the
+  same way. A batch of a few thousand ids sent a few thousand refused
+  requests to a server that was already refusing, then printed the ids that
+  got through as if they were the full listing, with exit 0. Such a failure
+  now ends the command, both from the one-read pass over exact local ids and
+  from per-id resolution: it exits 1 and, with `--json`, prints an
+  `{"error": …}` object on stdout instead of the dependency array. An id
+  that does not resolve (not found, ambiguous, a 400, 404 or 422 about the
+  id) is still skipped with a warning.
+
+- **A `bd connect` workspace comes back to a read that a 429 turned away.**
+  A rate-limiting gateway in front of an HTTP store answers 429 with
+  `Retry-After` when a caller is over its budget, and the CLI failed the
+  command on it, including on the context read a process makes before the
+  first command that needs the server's capability list, which had no retry
+  at all. A read (a GET, the
+  POST batch get, the context read) and the idempotent lease heartbeat are now
+  retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
+  was, and the context read is retried after either. Writes are still never
+  resent: the v0 wire carries no idempotency key a server could deduplicate a
+  resend by. The retry budget changes for 503s too: one read makes at most 3
+  attempts, as before, but the waits the server asked for (each
+  `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
+  none) may add up to at most 10s, where before each of the 2 retries honored
+  a `Retry-After` of up to 30s. Two of `bd serve`'s 5s contention answers still
+  fit; a `Retry-After` that would carry the total past 10s, such as a single
+  one above 10s, is not waited out, and the command fails at once with the
+  server's answer. Up to 1s of random jitter is added to each wait, outside
+  the 10s, so processes turned away together do not come back together, and
+  it never decides whether a retry happens. A `Retry-After` too large for a
+  duration is clamped like any other value past the 30s bound instead of
+  wrapping to a short or negative wait.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

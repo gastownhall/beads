@@ -48,3 +48,18 @@ type CredentialProvider interface {
 	// and retrying it again would only turn a clear refusal into a loop.
 	Refresh(ctx context.Context) (retry bool, err error)
 }
+
+// CredentialError is a request this client did not send, or did not re-send
+// after a 401, because its CredentialProvider failed: a token command that
+// exited non-zero, a malformed credential setting. Its text is the wrapped
+// error's, unchanged. It is typed so a caller can tell a failure of the
+// credential, which every later request would share, from an answer about one
+// request; it is neither a ProblemError (the server said nothing about it) nor
+// a ConnectError.
+type CredentialError struct {
+	Err error
+}
+
+func (e *CredentialError) Error() string { return e.Err.Error() }
+
+func (e *CredentialError) Unwrap() error { return e.Err }

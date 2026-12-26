@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -894,7 +895,13 @@ func retryAfter(header http.Header, max time.Duration) time.Duration {
 	}
 	var d time.Duration
 	if secs, err := strconv.Atoi(raw); err == nil {
-		d = time.Duration(secs) * time.Second
+		// Clamp before multiplying: a huge delta would overflow Duration and
+		// wrap to a short, or negative, wait.
+		if int64(secs) > math.MaxInt64/int64(time.Second) {
+			d = math.MaxInt64
+		} else {
+			d = time.Duration(secs) * time.Second
+		}
 	} else if at, err := http.ParseTime(raw); err == nil {
 		d = time.Until(at)
 	} else {

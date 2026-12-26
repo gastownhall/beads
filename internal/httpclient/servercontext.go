@@ -49,7 +49,9 @@ func (s *Store) Ping(ctx context.Context) error {
 		return fmt.Errorf("http backend: no transport to ping")
 	}
 	if s.cachedSnapshot() == nil {
-		_, err := s.snapshot(ctx)
+		// Live: a context another process cached says nothing about whether
+		// the server answers now.
+		_, err := s.liveSnapshot(ctx)
 		return err
 	}
 	var out apigen.ContextResponse

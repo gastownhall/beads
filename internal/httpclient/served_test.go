@@ -73,7 +73,20 @@ var (
 // once, after the last case: a composition that sent what the tier's protocol
 // forbids fails the package even though every case passed.
 func TestMain(m *testing.M) {
+	// Stores opened through NewFromConfig attach the on-disk context and
+	// policy caches under the user cache directory. Point it at a throwaway
+	// directory so no test reads or writes the real one, on every platform
+	// (userCacheEnv; a test that needs its own calls isolateUserCache).
+	cacheHome, err := os.MkdirTemp("", "httpclient-test-cache-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL: test cache dir: "+err.Error())
+		os.Exit(1)
+	}
+	for _, name := range userCacheEnv {
+		_ = os.Setenv(name, cacheHome)
+	}
 	code := m.Run()
+	_ = os.RemoveAll(cacheHome)
 	if report := compositionWitness.report(); report != "" {
 		fmt.Fprintln(os.Stderr, "FAIL: "+report)
 		if code == 0 {

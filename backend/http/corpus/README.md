@@ -161,7 +161,7 @@ What counts as a request:
 - A shape whose `setup` fails on the reference profile has no served run, so
   it has no transcript (only a pending shape may lack one).
 
-Two things a served run's requests would otherwise depend on are pinned:
+Three things a served run's requests would otherwise depend on are pinned:
 - **The policy cache.** `bd ready` asks the server whether it enforces the
   external-dependency policy, and remembers the answer for
   `BEADS_HTTP_POLICY_CACHE_TTL` (5m by default) in the user cache directory,
@@ -169,6 +169,12 @@ Two things a served run's requests would otherwise depend on are pinned:
   runs one `bd ready` after the seed, so every shape runs with the cache warm,
   as gc's polling finds it, and no transcript depends on which shape of its
   part ran first or on how long the part took.
+- **The context cache.** A `bd` process may take the server's context
+  document from what another process read within
+  `BEADS_HTTP_CONTEXT_CACHE_TTL` (30s by default, jittered), which would make
+  whether a shape sends `GET /v0/beads/context` depend on how long ago the
+  previous shape ran. The served side sets it to `off`, so every served
+  process reads the context itself, as it does with no cache.
 - **The read memo.** One `bd` process answers an identical `getIssue`,
   `getSetting` or `listSettings` read from memory for 5s (`wire.ReadMemoTTL`)
   unless it wrote in between. On a loaded host a long command (a `mol current`

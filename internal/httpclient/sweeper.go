@@ -5,7 +5,6 @@ package httpclient
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -161,32 +160,42 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 // A PLAIN sweep against a server without issues.sweep.retainedTypes goes on to
 // refuseAnUnguardedPlainSweep.
 func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) (liveDependentsServed bool, err error) {
-	snap, err := s.store.snapshot(ctx)
-	if err != nil {
+	// Every check goes through servesCapability: a refusal is confirmed
+	// against the server when the snapshot is borrowed from the cross-process
+	// context cache, and issues.sweep.retainedTypes — a silent capability,
+	// since an older server sweeps retained rows without complaint — is never
+	// answered from a borrowed one at all. A Store with no transport and no
+	// cached handshake advertises nothing.
+	if tier == apigen.WispsPlane {
+		if err := s.store.requireCapability(ctx, "Sweeper.Sweep", wire.CapSweepWispsPlane); err != nil {
+			return false, err
+		}
+	}
+	// toRefuse whatever the caller asked: an absent token either refuses (a
+	// protected sweep) or leaves the member off the wire, which a server that
+	// has since gained the token reads as protect-on (an unprotected sweep).
+	if liveDependentsServed, err = s.store.servesCapability(ctx, wire.CapSweepLiveDependents, toRefuse); err != nil {
 		return false, err
 	}
-	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
-	// handshake (a Store built with a nil wire): nothing was ever advertised,
-	// so every check below reads a nil capability list rather than
-	// dereferencing a nil *apigen.ContextResponse.
-	var capabilities []string
-	if snap != nil {
-		capabilities = snap.Capabilities
-	}
-	if tier == apigen.WispsPlane && !slices.Contains(capabilities, wire.CapSweepWispsPlane) {
-		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepWispsPlane)
-	}
-	liveDependentsServed = slices.Contains(capabilities, wire.CapSweepLiveDependents)
 	if req.ProtectLiveDependents && !liveDependentsServed {
 		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
 	}
-	if req.Limit != 0 && !slices.Contains(capabilities, wire.CapSweepLimit) {
-		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)
+	if req.Limit != 0 {
+		if err := s.store.requireCapability(ctx, "Sweeper.Sweep", wire.CapSweepLimit); err != nil {
+			return false, err
+		}
 	}
-	if req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainIDs) {
-		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainIDs)
+	if req.RetainIDs {
+		if err := s.store.requireCapability(ctx, "Sweeper.Sweep", wire.CapSweepRetainIDs); err != nil {
+			return false, err
+		}
+		return liveDependentsServed, nil
 	}
-	if !req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainedTypes) {
+	retainedTypesServed, err := s.store.servesCapability(ctx, wire.CapSweepRetainedTypes, toChooseRoute)
+	if err != nil {
+		return false, err
+	}
+	if !retainedTypesServed {
 		return liveDependentsServed, s.refuseAnUnguardedPlainSweep(ctx)
 	}
 	return liveDependentsServed, nil

@@ -131,7 +131,7 @@ func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*Cal
 	if res.status == http.StatusUnauthorized && c.creds != nil {
 		retry, err := c.creds.Refresh(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("call %s: refreshing the credential for the %s at %s: %w", path, bdpServer, c.base.Redacted(), err)
+			return nil, &CredentialError{Err: fmt.Errorf("call %s: refreshing the credential for the %s at %s: %w", path, bdpServer, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, cr, u, body); err != nil {

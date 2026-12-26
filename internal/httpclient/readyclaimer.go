@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/encode"
@@ -122,15 +121,8 @@ func (r *httpReadyClaimer) ClaimNext(ctx context.Context, req issueops.ClaimNext
 // capability list, so the check costs at most one round trip and none once the
 // handshake has run — servesBatchClose's shape exactly, for the same question.
 func (r *httpReadyClaimer) servesClaimNext(ctx context.Context) (bool, error) {
-	snap, err := r.store.snapshot(ctx)
-	if err != nil {
-		return false, err
-	}
-	if snap == nil {
-		return false, nil
-	}
 	token, _ := wire.CapabilityFor(wire.OpClaimNextIssue)
-	return slices.Contains(snap.Capabilities, token), nil
+	return r.store.servesCapability(ctx, token, toChooseRoute)
 }
 
 // serveClaimNext sends the whole request on one issues:claimNext call.
@@ -153,7 +145,8 @@ func (r *httpReadyClaimer) serveClaimNext(ctx context.Context, req issueops.Clai
 	}
 	res, err := r.wire.ClaimNextIssue(ctx, params, apigen.ClaimNextRequest{Actor: req.Actor})
 	if err != nil {
-		return issueops.ClaimNextResult{}, err
+		token, _ := wire.CapabilityFor(wire.OpClaimNextIssue)
+		return issueops.ClaimNextResult{}, r.store.confirmRouteServed(ctx, err, "ReadyClaimer.ClaimNext", token)
 	}
 	if err := checkServedClaimNext(res.Claimed); err != nil {
 		return issueops.ClaimNextResult{}, err

@@ -146,6 +146,8 @@ type Client struct {
 
 	handshake handshakeCache
 	expectID  string
+	// ctxCache is the optional cross-process context cache (context_cache.go).
+	ctxCache contextCacheSlot
 
 	// memo, when EnableReadMemo turned it on, answers a repeated identical
 	// single-row or settings read from the response already received
@@ -345,6 +347,16 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	err := c.do(ctx, r, out)
+	if err != nil && contextChangeSignal(err) {
+		// The server is no longer the one a cached context describes: the
+		// next process must ask it (context_cache.go).
+		c.invalidateRecordedContextCache()
+	}
+	return err
+}
+
+func (c *Client) do(ctx context.Context, r Request, out any) error {
 	if c.protocol == ProtocolBDP {
 		return c.doBDP(ctx, r, out)
 	}
@@ -402,7 +414,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 			// Fail closed: a credential source that errored is not a license to
 			// send the stale one again, and it is certainly not a license to
 			// send none.
-			return fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, body); err != nil {
@@ -725,7 +737,7 @@ func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
-			return fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)}
 		}
 	}
 	return nil
