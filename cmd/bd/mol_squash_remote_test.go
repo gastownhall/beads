@@ -834,6 +834,8 @@ func TestRemoteWriteRefused(t *testing.T) {
 		{"db_unavailable", servedRefusal("deleteIssues", http.StatusServiceUnavailable, "db_unavailable", wire.ErrDBUnavailable), false},
 		{"unknown 5xx code", servedRefusal("deleteIssues", http.StatusServiceUnavailable, "not_a_code_yet", wire.ErrBusy), false},
 		{"gateway 503", gatewayAnswer(http.StatusServiceUnavailable), false},
+		{"gateway 503 unavailable, nothing to say it was not sent", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Err: wire.ErrBusy}, false},
+		{"gateway 503 not_forwarded", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Reason: wire.ReasonNotForwarded, Err: wire.ErrBusy}, true},
 		{"gateway 504", gatewayAnswer(http.StatusGatewayTimeout), false},
 		{"gateway 401", &wire.ProblemError{Op: "deleteIssues", Status: http.StatusUnauthorized, Err: wire.ErrUnauthenticated}, false},
 		{"transport", errors.New("read tcp: connection reset by peer"), false},

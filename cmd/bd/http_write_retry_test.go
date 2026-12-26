@@ -28,11 +28,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
+	// gatewayNotForwardedBody is gascity/beads-team-server#563's
+	// v0gw.NotForwarded, member for member.
 	gatewayNotForwardedBody = `{"status":503,"title":"Service Unavailable","code":"unavailable",` +
-		`"detail":"the project's beads service is busy; this request was not sent to it",` +
+		`"detail":"the gateway's request slots for this project are in use, so this request was not sent and nothing was performed; retry after the indicated delay",` +
 		`"reason":"not_forwarded","request_id":"v0gw_writeretrytest"}`
 	gatewayUnavailableBody = `{"status":503,"title":"Service Unavailable","code":"unavailable",` +
 		`"detail":"the project's beads service is unavailable; retry after the indicated delay","request_id":"v0gw_writeretrytest"}`
@@ -41,9 +44,10 @@ const (
 )
 
 // refusingWriteGateway fronts a bd serve. When armed it answers the next
-// `times` writes (any method but GET and HEAD) with status and body, as the
+// `times` writes with status, body and a Retry-After of retryAfter, as the
 // hosted gateway answers, without forwarding them, and forwards everything
-// else. It records every write it saw and each write's body.
+// else. A write is any request but a GET, a HEAD and the POST batch get, which
+// is a read. It records every write it saw and each write's body.
 type refusingWriteGateway struct {
 	url string
 
@@ -51,6 +55,7 @@ type refusingWriteGateway struct {
 	times       int
 	status      int
 	body        string
+	retryAfter  string
 	refused     int
 	writes      []string
 	writeBodies [][]byte
@@ -66,7 +71,7 @@ func newRefusingWriteGateway(t *testing.T, upstream *url.URL) *refusingWriteGate
 		r.Host = upstream.Host
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || strings.HasSuffix(r.URL.Path, ":batchGet") {
 			proxy.ServeHTTP(w, r)
 			return
 		}
@@ -79,7 +84,7 @@ func newRefusingWriteGateway(t *testing.T, upstream *url.URL) *refusingWriteGate
 		g.writes = append(g.writes, r.Method+" "+r.URL.Path)
 		g.writeBodies = append(g.writeBodies, body)
 		refuse := g.times > 0
-		status, answer := g.status, g.body
+		status, answer, retryAfter := g.status, g.body, g.retryAfter
 		if refuse {
 			g.times--
 			g.refused++
@@ -89,8 +94,8 @@ func newRefusingWriteGateway(t *testing.T, upstream *url.URL) *refusingWriteGate
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Request-Id", "v0gw_writeretrytest")
-			if status == http.StatusServiceUnavailable {
-				w.Header().Set("Retry-After", "0")
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
 			}
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, answer)
@@ -104,11 +109,12 @@ func newRefusingWriteGateway(t *testing.T, upstream *url.URL) *refusingWriteGate
 	return g
 }
 
-// arm clears the log and refuses the next times writes with status and body.
-func (g *refusingWriteGateway) arm(times, status int, body string) {
+// arm clears the log and refuses the next times writes with status, body and
+// a Retry-After of retryAfter ("" for none).
+func (g *refusingWriteGateway) arm(times, status int, body, retryAfter string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.times, g.status, g.body = times, status, body
+	g.times, g.status, g.body, g.retryAfter = times, status, body, retryAfter
 	g.refused, g.writes, g.writeBodies = 0, nil, nil
 }
 
@@ -192,12 +198,12 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	}
 
 	// Every case leaves the gateway forwarding, whatever it consumed.
-	disarm := func(t *testing.T) { t.Cleanup(func() { gateway.arm(0, 0, "") }) }
+	disarm := func(t *testing.T) { t.Cleanup(func() { gateway.arm(0, 0, "", "") }) }
 
 	t.Run("a create the gateway did not forward twice is sent a third time and made once", func(t *testing.T) {
 		disarm(t)
 		const title = "created after two refusals"
-		gateway.arm(2, http.StatusServiceUnavailable, gatewayNotForwardedBody)
+		gateway.arm(2, http.StatusServiceUnavailable, gatewayNotForwardedBody, "0")
 		stdout, stderr, err := run("create", title, "--type", "task", "--json")
 		refused, writes, same := gateway.seen()
 		if err != nil {
@@ -217,7 +223,9 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("a claim the gateway did not forward is sent again and lands", func(t *testing.T) {
 		disarm(t)
 		id := create(t, "claimed after a refusal")
-		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody)
+		// The gateway's own Retry-After, honored: the resend waits a second.
+		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody, "1")
+		start := time.Now()
 		_, stderr, err := run("update", id, "--claim", "--json")
 		refused, writes, same := gateway.seen()
 		if err != nil {
@@ -225,6 +233,9 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 		}
 		if refused != 1 || len(writes) != 2 || !same {
 			t.Errorf("refused %d, sent %v (same body %v); want 1 refusal, then the same claim once more", refused, writes, same)
+		}
+		if waited := time.Since(start); waited < time.Second {
+			t.Errorf("the claim landed %v after its refusal, want the gateway's 1s Retry-After honored", waited)
 		}
 		if got := status(t, id); got != "in_progress" {
 			t.Errorf("after the claim: status %q, want in_progress", got)
@@ -234,7 +245,7 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("a close the gateway did not forward is sent again and lands", func(t *testing.T) {
 		disarm(t)
 		id := create(t, "closed after a refusal")
-		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody)
+		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody, "0")
 		_, stderr, err := run("close", id, "--json")
 		refused, writes, same := gateway.seen()
 		if err != nil {
@@ -251,7 +262,7 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("a gateway that keeps refusing gets three sends and the command fails", func(t *testing.T) {
 		disarm(t)
 		const title = "never forwarded"
-		gateway.arm(100, http.StatusServiceUnavailable, gatewayNotForwardedBody)
+		gateway.arm(100, http.StatusServiceUnavailable, gatewayNotForwardedBody, "0")
 		stdout, stderr, err := run("create", title, "--type", "task", "--json")
 		refused, writes, _ := gateway.seen()
 		if err == nil {
@@ -272,7 +283,7 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("the same 503 without not_forwarded is not resent", func(t *testing.T) {
 		disarm(t)
 		const title = "refused without the marker"
-		gateway.arm(1, http.StatusServiceUnavailable, gatewayUnavailableBody)
+		gateway.arm(1, http.StatusServiceUnavailable, gatewayUnavailableBody, "5")
 		_, _, err := run("create", title, "--type", "task", "--json")
 		refused, writes, _ := gateway.seen()
 		if err == nil {
@@ -289,7 +300,7 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("a 502 outcome_unknown is not resent", func(t *testing.T) {
 		disarm(t)
 		const title = "outcome unknown"
-		gateway.arm(1, http.StatusBadGateway, gatewayOutcomeUnknownBody)
+		gateway.arm(1, http.StatusBadGateway, gatewayOutcomeUnknownBody, "")
 		stdout, stderr, err := run("create", title, "--type", "task", "--json")
 		refused, writes, _ := gateway.seen()
 		if err == nil {

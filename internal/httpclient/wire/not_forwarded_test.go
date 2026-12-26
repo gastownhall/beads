@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -45,15 +46,14 @@ func TestNotForwardedIsTheGatewaysUnsentRefusalOnly(t *testing.T) {
 	}
 }
 
-// TestTheGatewaysNotForwardedAnswerDecodes: the bytes the gateway sends decode
-// to a problem that says so, carries the Retry-After, and is still the 503
-// every read already comes back to.
+// TestTheGatewaysNotForwardedAnswerDecodes: the body the gateway sends
+// (gascity/beads-team-server#563, v0gw.NotForwarded) decodes to a problem
+// that says so, carries the Retry-After, and is still the 503 every read
+// already comes back to.
 func TestTheGatewaysNotForwardedAnswerDecodes(t *testing.T) {
 	header := http.Header{}
 	header.Set("Retry-After", "2")
-	body := []byte(`{"status":503,"title":"Service Unavailable","code":"unavailable",` +
-		`"detail":"the project's beads service is busy; this request was not sent to it",` +
-		`"reason":"not_forwarded","request_id":"v0gw_7f512e676fb34d913ada6914"}`)
+	body := []byte(gatewayNotForwarded)
 	prob := mapProblem(target{op: OpCreateIssue, serverURL: "https://beads.example.com"}, http.StatusServiceUnavailable, header, body, DefaultMaxRetryAfter)
 	if !prob.NotForwarded() {
 		t.Fatalf("decoded %+v, want NotForwarded", prob)
@@ -178,11 +178,12 @@ func TestRetryNotForwardedReturnsTheRefusalWhenTheCallerGivesUp(t *testing.T) {
 }
 
 // gatewayNotForwarded is the body the hosted gateway sends with its refusal of
-// a request it never sent on, and gatewayUnavailable its other 503.
+// a request it never sent on (gascity/beads-team-server#563,
+// v0gw.NotForwarded, member for member), and gatewayUnavailable its other 503.
 const (
 	gatewayNotForwarded = `{"status":503,"title":"Service Unavailable","code":"unavailable",` +
-		`"detail":"the project's beads service is busy; this request was not sent to it",` +
-		`"reason":"not_forwarded","request_id":"v0gw_test"}`
+		`"detail":"the gateway's request slots for this project are in use, so this request was not sent and nothing was performed; retry after the indicated delay",` +
+		`"reason":"not_forwarded","request_id":"v0gw_7f512e676fb34d913ada6914"}`
 	gatewayUnavailable = `{"status":503,"title":"Service Unavailable","code":"unavailable",` +
 		`"detail":"the project's beads service is unavailable; retry after the indicated delay","request_id":"v0gw_test"}`
 	gatewayOutcomeUnknown = `{"status":502,"title":"Bad Gateway","code":"outcome_unknown",` +
@@ -212,7 +213,7 @@ func refuseFirst(n, status int, body string) http.HandlerFunc {
 }
 
 func createRequest() Request {
-	return Request{Op: OpCreateIssue, Method: http.MethodPost, Path: PathIssues, Body: map[string]string{"title": "t", "actor": "a"}}
+	return Request{Op: OpCreateIssue, Method: http.MethodPost, Path: PathIssues, Query: url.Values{"q": {"1"}}, Body: map[string]string{"title": "t", "actor": "a"}}
 }
 
 // TestDoResendsAWriteTheGatewayDidNotForward: the same bytes go out again,
@@ -229,8 +230,13 @@ func TestDoResendsAWriteTheGatewayDidNotForward(t *testing.T) {
 	first := rec.at(t, 0)
 	for i := 1; i < 3; i++ {
 		got := rec.at(t, i)
-		if got.method != first.method || got.path != first.path || !bytes.Equal(got.body, first.body) {
-			t.Errorf("send %d was %s %s %q, want the first send's %s %s %q", i, got.method, got.path, got.body, first.method, first.path, first.body)
+		if got.method != first.method || got.rawPath != first.rawPath || got.rawQuery != first.rawQuery || !bytes.Equal(got.body, first.body) {
+			t.Errorf("send %d was %s %s?%s %q, want the first send's %s %s?%s %q", i, got.method, got.rawPath, got.rawQuery, got.body, first.method, first.rawPath, first.rawQuery, first.body)
+		}
+		for _, h := range []string{"Content-Type", "Accept", ProjectIDHeader, WireRevisionHeader} {
+			if got.header.Get(h) != first.header.Get(h) {
+				t.Errorf("send %d's %s is %q, want the first send's %q", i, h, got.header.Get(h), first.header.Get(h))
+			}
 		}
 	}
 	if want := []time.Duration{2 * time.Second, 2 * time.Second}; len(*slept) != 2 || (*slept)[0] != want[0] || (*slept)[1] != want[1] {
@@ -310,5 +316,37 @@ func TestCloseIssueResendsWhenTheGatewayDidNotForward(t *testing.T) {
 	}
 	if resp.Revision != "99" || closes != 2 {
 		t.Errorf("revision %q after %d closes, want \"99\" after 2", resp.Revision, closes)
+	}
+}
+
+// TestBDPDoesNotResendAWriteOnNotForwarded: over BDP nothing is resent. A BDP
+// answer's status is the problem body's, lifted from a failure outcome of a
+// call the service ran as well as from a bare problem, so the marker proves
+// nothing there; and a resend would carry a second idempotency key.
+func TestBDPDoesNotResendAWriteOnNotForwarded(t *testing.T) {
+	stubReadRetry(t, noJitter)
+	refusal := `{"status":503,"title":"Service Unavailable","code":"unavailable","reason":"not_forwarded"}`
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"a bare problem":    {http.StatusServiceUnavailable, refusal},
+		"a failure outcome": {http.StatusOK, `{"outcome":{"kind":"failure","error":` + refusal + `},"cause":"c","callId":"i"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeBDP{}
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, f.handler(t, func(string, CallRequest) (int, string) {
+				return answer.status, answer.body
+			}))
+			err := c.Do(ctx(t), Request{Op: OpCreateIssue, Method: http.MethodPost, Path: PathIssues, Body: apigen.CreateIssueRequest{Title: "t"}}, nil)
+			if err == nil {
+				t.Fatal("Do succeeded against a service that only refuses")
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.calls) != 1 {
+				t.Errorf("the service got %d calls, want 1 (err %v)", len(f.calls), err)
+			}
+		})
 	}
 }

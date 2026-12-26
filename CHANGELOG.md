@@ -1891,7 +1891,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reported and never resent: the gateway's 503 without that marker,
   `bd serve`'s own 503s, a 429, and the gateway's 502 `outcome_unknown`, a
   write that may have been applied. Against a gateway that does not send the
-  marker, writes behave as before.
+  marker, and over BDP, writes behave as before.
 
 - **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
   re-runs the command when a token nears expiry or is refused.** When the
@@ -1933,9 +1933,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at all. A read (a GET, the
   POST batch get, the context read) and the idempotent lease heartbeat are now
   retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
-  was, and the context read is retried after either. Writes are still never
-  resent: the v0 wire carries no idempotency key a server could deduplicate a
-  resend by. The retry budget changes for 503s too: one read makes at most 3
+  was, and the context read is retried after either. A write is still not
+  resent after a 429, or after any 503 but a hosted gateway's `not_forwarded`
+  refusal (see the entry on that refusal): the v0 wire carries no
+  idempotency key a server could deduplicate a resend by. The retry budget
+  changes for 503s too: one read makes at most 3
   attempts, as before, but the waits the server asked for (each
   `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
   none) may add up to at most 10s, where before each of the 2 retries honored

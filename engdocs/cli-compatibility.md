@@ -270,7 +270,8 @@ the retry. On Windows a reset connection is retried only when it surfaces as
 an early EOF, because the check matches the Unix reset error (`ECONNRESET`),
 which a Windows reset (`WSAECONNRESET`) is not. A write gets no
 header timer (the server answers a write only after it commits, so a large
-one can be slow and healthy) and is never retried; if the 60s bound expires
+one can be slow and healthy) and is not retried after a stall or a reset; if
+the 60s bound expires
 after it was sent but before its headers, it fails with an error naming the
 server's host, because it may or may not have been applied. A batch apply of
 more than 100 items (a large `bd create --graph` plan, say) gets 6 minutes
@@ -296,15 +297,16 @@ jitter, capped at 1s. The waits before jitter may add up to at most 10s: a
 command fails with the server's answer instead, so a single `Retry-After`
 above 10s fails at once while two 5s ones are both waited.
 
-A write is sent again after one answer only: a 503 whose problem has `code`
+Apart from the one resend after a refreshed credential (a 401), a write is
+sent again after one answer only: a 503 whose problem has `code`
 `unavailable` and `reason` `not_forwarded`. A hosted gateway (Beads Cloud's)
 sends it when it turned the request away before sending it on to the
 project's service, because every slot was in use, so nothing was applied.
 Such a write is sent again unchanged, within the same bounds as a read: at
-most 3 attempts, and the same waits and 10s cap. Every other refusal of a write is
-reported as it came: the gateway's other 503s, `bd serve`'s own, a 429, and
-the gateway's 502 `outcome_unknown`, which means the write may have been
-applied.
+most 3 attempts, and the same waits and 10s cap. Every other refusal of a
+write is reported as it came: the gateway's other 503s, `bd serve`'s own, a
+429, and the gateway's 502 `outcome_unknown`, which means the write may have
+been applied. Over BDP (`--protocol bdp`) no write is resent.
 
 ### External dependency policy
 

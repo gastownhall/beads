@@ -323,8 +323,8 @@ type Request struct {
 // usable answer: the safe methods, or a read carried on POST that says so
 // (Idempotent). It is the one predicate both retries consult: the wire's
 // retry of a stalled or reset attempt on another connection, and the store's
-// bounded retry of a 503. A request that is not replayable is sent again only
-// after the hosted gateway said it never sent it on (Do, NotForwarded).
+// bounded retry of a 503. A v0 request that is not replayable is sent again
+// only after the hosted gateway said it never sent it on (Do, NotForwarded).
 func (r Request) Replayable() bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -346,16 +346,26 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 //
-// A request that is not Replayable (a write) is sent again in one case only:
-// after the hosted gateway's refusal of a request it never sent on
-// (ProblemError.NotForwarded). Nothing reached the server, so the resend is
-// the write's first delivery; RetryNotForwarded bounds it. Doing it here,
-// under every write method and the store's dispatch alike, is what makes it
-// hold for every write. A Replayable request is sent once: its caller wraps
-// RetryRead around Do (the store's dispatch, the handshake), so a loop here
-// would multiply that one.
+// On the v0 wire, a request that is not Replayable (a write) is sent again in
+// one case only: after the hosted gateway's refusal of a request it never sent
+// on (ProblemError.NotForwarded). Nothing reached the server, so the resend is
+// the write's first delivery; RetryNotForwarded bounds it. Doing it here
+// covers the v0 writes the operation methods send (their preflight-then-Do
+// dispatch) and the ones the store's dispatch sends.
+//
+// Over BDP nothing is resent. A BDP answer's status is the problem body's,
+// lifted from a failure or fault outcome of a call the service ran as well as
+// from a bare problem, so the HTTP-level guarantee behind NotForwarded does
+// not hold there; and a resend would mint a second idempotency key (doBDP),
+// where the design resends a call only with the key it first carried. BDP's
+// own writes and `bd call` go through roundTrip directly, and are never
+// resent either.
+//
+// A Replayable request is sent once per Do. Where a caller retries one, it
+// wraps RetryRead around Do (the store's dispatch, the handshake), so a loop
+// here would multiply that one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
-	if r.Replayable() {
+	if r.Replayable() || c.protocol == ProtocolBDP {
 		return c.doOnce(ctx, r, out)
 	}
 	return RetryNotForwarded(ctx, func() error { return c.doOnce(ctx, r, out) })
