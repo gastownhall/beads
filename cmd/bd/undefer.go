@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var undeferCmd = &cobra.Command{
@@ -62,6 +64,9 @@ Examples:
 		// One id's failure does not stop the others, and it does make the
 		// command fail: see bd defer.
 		hasError := false
+		// A bd connect workspace does not serve the store's UpdateIssue: the
+		// write goes to the server's updateIssue instead (#8919).
+		remote := storeIsRemoteBackend(store)
 		for _, fullID := range resolvedIDs {
 			issue, err := store.GetIssue(ctx, fullID)
 			if err != nil {
@@ -91,7 +96,12 @@ Examples:
 				updates["status"] = string(types.StatusOpen)
 			}
 
-			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
+			if remote {
+				err = updateOnRemoteBackend(ctx, store, fullID, undeferPatch(wasDeferred))
+			} else {
+				err = store.UpdateIssue(ctx, fullID, updates, currentActor())
+			}
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error undeferring %s: %v\n", fullID, err)
 				hasError = true
 				continue
@@ -124,6 +134,16 @@ Examples:
 		}
 		return nil
 	},
+}
+
+// undeferPatch is bd undefer's write as one patch, for a remote backend: it
+// clears defer_until, and opens the issue only when it was deferred.
+func undeferPatch(wasDeferred bool) issueops.IssuePatch {
+	patch := issueops.IssuePatch{DeferUntil: setField[*time.Time](nil)}
+	if wasDeferred {
+		patch.Status = setField(types.StatusOpen)
+	}
+	return patch
 }
 
 func init() {

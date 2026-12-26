@@ -137,6 +137,7 @@ files:
         {"key": "trestore", "id": "e2e-trestore", "title": "FD target restore", "type": "task"},
         {"key": "tdefer", "id": "e2e-tdefer", "title": "FD target defer", "type": "task"},
         {"key": "tundefer", "id": "e2e-tundefer", "title": "FD target undefer", "type": "task", "defer_until": "2099-01-01T00:00:00Z"},
+        {"key": "tundefernot", "id": "e2e-tundefernot", "title": "FD target undefer not deferred", "type": "task"},
         {"key": "tdeprm", "id": "e2e-tdeprm", "title": "FD target deprm", "type": "task", "deps": [{"target": "bravo"}]},
         {"key": "theartbeat", "id": "e2e-theartbeat", "title": "FD target heartbeat", "type": "task", "assignee": "worker"},
         {"key": "tunclaim", "id": "e2e-tunclaim", "title": "FD target unclaim", "type": "task", "assignee": "worker"},
@@ -705,11 +706,10 @@ commands:
   - command: bd defer
     cases:
       - id: defer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd defer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
-        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--reason', 'waiting on the API', '--json']
+        verify: [[show, e2e-tdefer, '--json']]
   - command: bd delete
     cases:
       - id: delete
@@ -1660,11 +1660,10 @@ commands:
   - command: bd note
     cases:
       - id: note
-        class: refuses
+        class: works
         native_fix: [B3]
         args: [note, e2e-tnote, a note, '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tnote, '--json']]
   - command: bd notion connect
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Notion database and its network API, which no test lane has, so its behavior over bd connect is unexercised'
@@ -2178,11 +2177,17 @@ commands:
   - command: bd undefer
     cases:
       - id: undefer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd undefer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
         args: [undefer, e2e-tundefer, '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        verify: [[show, e2e-tundefer, '--json']]
+      - id: undefer-not-deferred
+        class: refuses
+        native_fix: [C1]
+        args: [undefer, e2e-tundefernot, '--json']
+        exit: 1
+        words: 'e2e-tundefernot is not deferred \(status: open\)'
+        embedded_exit: 1
   - command: bd update
     cases:
       - id: update

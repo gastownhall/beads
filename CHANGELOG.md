@@ -1973,6 +1973,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Response bodies are unchanged, and bd's client still maps the 401 to
   "bd serve refused the credential".
 
+- **`bd defer`, `bd undefer` and `bd note` work on a `bd connect` workspace,
+  and a failed `bd defer` or `bd undefer` exits 1.** All three failed there
+  with `operation "UpdateIssue" not supported by the http backend`, and
+  `bd defer` and `bd undefer` still exited 0, so a script or an agent read the
+  issue as deferred or reopened when nothing was written. Over `bd connect`
+  each now sends the server's `updateIssue`, the operation `bd update` already
+  sends: `bd defer` sets the status, the `--until` date and the `--reason` in
+  one request, the reason appended to the notes on the server as
+  `bd update --append-notes` does; `bd undefer` clears the date and reopens a
+  deferred issue; `bd note` appends. On every workspace, `bd defer` and
+  `bd undefer` now exit 1 when any id fails, `bd undefer` of an issue that is
+  not deferred included; the other ids still run, and `--json` still prints
+  the ones that landed. Local workspaces write as before. One difference
+  remains: over `bd connect` the server refuses to defer or undefer a
+  template, as it refuses `bd update` of one, where a local workspace still
+  writes it. (#8919, #7972)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
