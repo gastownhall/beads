@@ -6,6 +6,7 @@
     {"method":"GET","operation_id":"listSettings","path":"/v0/beads/config","status":200},
     {"method":"GET","operation_id":"listIssues","path":"/v0/beads/issues","query":["limit"],"status":200},
     {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
-    {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200}
+    {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
+    {"method":"GET","operation_id":"listIssues","path":"/v0/beads/issues","query":["all","id","include_ephemeral","include_gates","include_infra","include_templates","limit"],"status":200}
   ]
 }

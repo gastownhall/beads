@@ -1133,7 +1133,7 @@ func commandRows() []Row {
 	}
 	return []Row{
 		row("F-ready-explain", "ready", "--explain", "`bd ready --explain` refuses",
-			"it dispatches onto raw GetBlockedIssues/GetIssuesByIDs/GetDependencyCounts/DetectCycles, three of which are on the unsupported allowlist"),
+			"it dispatches onto raw GetBlockedIssues/GetIssuesByIDs/GetDependencyCounts/DetectCycles, two of which (GetDependencyCounts, DetectCycles) are on the unsupported allowlist"),
 		row("F-ready-mol", "ready", "--mol", "`bd ready --mol` refuses",
 			"its molecule subgraph load reaches findHierarchicalChildren, an IDPrefix SearchIssues shape the parent-walk bridge cannot express (E-IssueFilter.noShape). GetDependencyRecords and GetDependentsWithMetadata, which the same load also calls, stopped being the blocker once they flipped onto the wire"),
 		row("F-ready-gated", "ready", "--gated", "`bd ready --gated` refuses",

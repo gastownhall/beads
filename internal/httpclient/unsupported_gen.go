@@ -322,11 +322,6 @@ func (unsupportedDoltStorage) GetIssueCommentsPage(_ context.Context, _ string, 
 	return
 }
 
-func (unsupportedDoltStorage) GetIssuesByIDs(_ context.Context, _ []string) (_ []*types.Issue, err error) {
-	err = errUnsupported("GetIssuesByIDs")
-	return
-}
-
 func (unsupportedDoltStorage) GetIssuesByLabel(_ context.Context, _ string) (_ []*types.Issue, err error) {
 	err = errUnsupported("GetIssuesByLabel")
 	return
@@ -717,4 +712,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (139 of 205 methods generated; 66 left to this package's hand-written set).
