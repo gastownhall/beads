@@ -241,7 +241,10 @@ func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.Refresh
 	// credentials-file method, which may act on it (a scope, a resource).
 	ladder := refreshLadder(p.base, info)
 	for _, s := range ladder {
-		if inv, ok := s.(creds.Invalidator); ok {
+		switch inv := s.(type) {
+		case contextInvalidator:
+			inv.InvalidateIfContext(ctx, refused)
+		case creds.Invalidator:
 			inv.InvalidateIf(refused)
 		}
 	}
@@ -730,13 +733,26 @@ func (s credentialsFileTokenSource) Resolve(ctx context.Context) (creds.Credenti
 	return creds.Credential{Value: plan.password, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
 }
 
-// InvalidateIf drops a method's cached token if it is still the refused one
-// (SectionInvalidator). A section without a method, or one whose method
-// caches nothing, has nothing to drop. It runs on every 401, whichever rung
-// supplied the refused token, so it reads nothing when no registered method
-// can drop a token, and never warns about the file's permissions: the
-// ladder's own read of the file already did.
+// contextInvalidator is a rung whose compare-and-invalidate can wait (a
+// method's shared disk entry is dropped under its lock), so it is handed the
+// 401's context: a canceled request does not keep the provider, whose mutex
+// RefreshChallenge holds, waiting on another process's lock.
+type contextInvalidator interface {
+	InvalidateIfContext(ctx context.Context, refused string)
+}
+
+// InvalidateIf is InvalidateIfContext with no deadline (creds.Invalidator).
 func (s credentialsFileTokenSource) InvalidateIf(refused string) {
+	s.InvalidateIfContext(context.Background(), refused)
+}
+
+// InvalidateIfContext drops a method's cached token if it is still the
+// refused one (SectionInvalidator). A section without a method, or one whose
+// method caches nothing, has nothing to drop. It runs on every 401, whichever
+// rung supplied the refused token, so it reads nothing when no registered
+// method may hold the token, and never warns about the file's permissions:
+// the ladder's own read of the file already did.
+func (s credentialsFileTokenSource) InvalidateIfContext(ctx context.Context, refused string) {
 	if s.Host == "" || s.Port <= 0 || !anyMethodMayHold(refused) {
 		return
 	}
@@ -746,7 +762,7 @@ func (s credentialsFileTokenSource) InvalidateIf(refused string) {
 	}
 	req := s.request(sec)
 	if inv, ok := planSection(sec, req.Where).impl.(SectionInvalidator); ok {
-		inv.InvalidateIf(req, refused)
+		inv.InvalidateIf(ctx, req, refused)
 	}
 }
 

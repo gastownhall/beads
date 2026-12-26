@@ -139,7 +139,7 @@ type cachingMethod struct {
 	asked *atomic.Int64
 }
 
-func (m cachingMethod) InvalidateIf(SectionRequest, string) { m.asked.Add(1) }
+func (m cachingMethod) InvalidateIf(context.Context, SectionRequest, string) { m.asked.Add(1) }
 
 // TestA401ReadsTheCredentialsFileQuietly: a 401 asks a caching
 // credentials-file method to drop the refused token whichever rung supplied

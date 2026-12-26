@@ -198,7 +198,16 @@ type SectionMethod interface {
 // what it resolves: after a 401, InvalidateIf drops the cached credential
 // only if it is still refused (compare and invalidate, as creds.Invalidator).
 type SectionInvalidator interface {
-	InvalidateIf(req SectionRequest, refused string)
+	InvalidateIf(ctx context.Context, req SectionRequest, refused string)
+}
+
+// SectionLogout is the optional half of a SectionMethod that keeps tokens
+// beyond one process (the client_credentials disk cache): Logout forgets the
+// section's tokens, every one this section's configuration made whatever
+// secret it used, and reports how many stored entries it deleted. It reads
+// no secret and contacts no server.
+type SectionLogout interface {
+	Logout(ctx context.Context, req SectionRequest) (removed int, err error)
 }
 
 // sectionMethods maps a method name to its implementation.
