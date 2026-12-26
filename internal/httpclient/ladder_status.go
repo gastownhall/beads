@@ -182,8 +182,13 @@ type SectionRequest struct {
 // method that is selected must either return one or an error (ok false with
 // no error is reported as an error). Describe reports, without network IO,
 // minting or running anything, the configuration and cache state bd auth
-// status shows. Neither ever puts a secret in text. No method is built in
-// yet: method = helper and method = client_credentials register here.
+// status shows. Neither ever puts a secret in text. method = client_credentials
+// and method = helper register here.
+//
+// A credential's Expiry is the end of its reuse window: BearerProvider sends
+// it right up to that instant, judged by ccNow, with no creds.ExpirySkew
+// margin, and resolves it again after. A method whose token reports a real
+// expiry must subtract its own margin before returning it.
 type SectionMethod interface {
 	Resolve(ctx context.Context, req SectionRequest) (creds.Credential, bool, error)
 	Describe(req SectionRequest) MethodStatus
@@ -198,18 +203,6 @@ type SectionInvalidator interface {
 
 // sectionMethods maps a method name to its implementation.
 var sectionMethods = map[string]SectionMethod{}
-
-// anySectionInvalidator reports whether a registered method caches what it
-// resolves (SectionInvalidator), so a 401 need not read the credentials file
-// when none does.
-func anySectionInvalidator() bool {
-	for _, m := range sectionMethods {
-		if _, ok := m.(SectionInvalidator); ok {
-			return true
-		}
-	}
-	return false
-}
 
 // LadderStatusFor reports what the default ladder (defaultLadder) would use
 // for base. Like the ladder, it reads the env rungs and the credentials file
@@ -438,5 +431,6 @@ func PlaintextRefused(target Target) bool {
 // supplies it, and "" when no rung does (bd auth token). It is the token
 // Authorize would send; the caller must treat it as the secret it is.
 func (p *BearerProvider) Token(ctx context.Context) (string, error) {
-	return p.current(ctx)
+	tok, _, err := p.current(ctx)
+	return tok, err
 }
