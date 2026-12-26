@@ -869,6 +869,21 @@ If you accidentally committed a Dolt data directory:
 Embedded mode is single-writer (enforced via file lock). If you need concurrent
 access, switch to server mode. See [Migrating Between Backends](#migrating-between-backends).
 
+On Linux and macOS, strict read-only commands do not wait for that lock: `bd --readonly`, the
+`--dry-run`/`--inspect` previews, and cross-repo hydration open the database
+read-only without the lock when another process holds it, after Dolt's short
+internal timeout (about 100 ms). They read the last committed state, which can
+trail a write still in progress in the other process. Because such a read does
+not wait, it can also fail if it opens while the other process runs `bd gc`, a
+large write or a schema migration on the same database. That failure is
+transient, even when its message suggests `dolt fsck` or `bd migrate schema`:
+run the command again once the other process finishes. A write command makes
+the same kind of read for the workspace identity check it runs before it opens
+the database writable, so it can be refused for the same transient reason; run
+it again too. The writable opens themselves, including ordinary `bd show` and
+`bd list` (without `--readonly`), still wait. On Windows every open, read-only
+or not, still waits for the lock.
+
 ## Configuration Reference
 
 ```yaml

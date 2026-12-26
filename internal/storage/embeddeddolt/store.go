@@ -348,7 +348,7 @@ func newStore(ctx context.Context, beadsDir, database, branch string, intent ope
 		database: database,
 		branch:   branch,
 		intent:   intent,
-		engine:   newEngineSlot(),
+		engine:   newEngineSlot(OpenSQL),
 	}
 
 	if err := s.initSchema(ctx); err != nil {
@@ -410,10 +410,10 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		database: database,
 		branch:   branch,
 		readOnly: true,
-		engine:   newEngineSlot(),
+		engine:   newEngineSlot(OpenSQLReadOnly),
 	}
 
-	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
+	db, cleanup, err := OpenSQLReadOnly(ctx, dataDir, database, branch)
 	if err != nil {
 		return nil, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}

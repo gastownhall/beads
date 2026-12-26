@@ -271,6 +271,7 @@
 40 11 TestEmbeddedGuardedUpdateMintsOnceAfterItsPatches
 40 11 TestEmbeddedMergeAndSettleRefusesUnknownTable
 40 11 TestEmbeddedMigration0074CreatesTheTombstoneTables
+40 11 TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock
 40 11 TestEmbeddedReaderListMaxRowsBoundaryIsLimitPlusOffset
 40 11 TestEmbeddedReadyClaimerRecordsOneHistoryEntryForAWin
 40 11 TestEventsJournal_ActorMatrixOnEmbedded
@@ -653,6 +654,7 @@
 40 34 TestEmbeddedIssueOperationsCreateAggregatesRelations
 40 34 TestEmbeddedReaderReadyDeferredAndEphemeralGates
 40 34 TestEmbeddedReaderReadyPageIsThePrefixOfTheUnboundedAnswerCountsIncluded
+40 34 TestLockFreeReadOnlyOpenPolicy
 40 34 TestMergeWithStrategy_TheirsResolvesAndCommits
 40 34 TestMissingRequiredColumnRefusesAtOpen
 40 34 TestQuerierContract
