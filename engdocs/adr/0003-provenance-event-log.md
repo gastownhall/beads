@@ -59,6 +59,9 @@ provenance events for the same `ON DELETE CASCADE` reason as any other issue
 deletion. This is an accepted consequence, not a gap: wisps are cheap,
 short-lived, ephemeral-by-design records, and there is deliberately no wisp
 counterpart to `provenance_events` to preserve history across the demotion.
+For the same reason, recording provenance on a wisp (an ephemeral or no-history
+issue) is refused with a typed error (`issueops.ErrProvenanceOnWisp`); `bd
+provenance record` points at `bd promote`, which keeps the id.
 
 Key design points:
 
@@ -75,9 +78,10 @@ Key design points:
   `occurred_at` (nulls last) then `id`.
 
 - **Idempotent recording.** `bd provenance record` computes a deterministic id
-  from `source:issue:kind:(ref or occurred_at)` and inserts with `INSERT
-  IGNORE`, so a producer firing twice is a harmless no-op (`inserted=false` on
-  the second call). The id is always content-addressed — a caller-supplied `id`
+  from `source:issue:kind:(ref or occurred_at)` and writes with a plain INSERT
+  where only a duplicate id is the no-op; any other refusal is an error. A
+  producer firing twice is a harmless no-op (`inserted=false` on the second
+  call). The id is always content-addressed — a caller-supplied `id`
   is never honored, so idempotency cannot be bypassed. Any event recorded
   *without* a `ref` requires `--at` so the id is caller-owned rather than minted
   from the wall clock — otherwise two distinct ref-less events would collapse to
@@ -137,8 +141,9 @@ conflict for the operator to resolve manually, like any other non-allowlisted
 table.
 
 This is safe to auto-resolve in a future change: the table is append-only, its
-ids are deterministic and content-addressed, and recording uses `INSERT IGNORE`,
-so concurrent inserts from independent clones are commutative (the union of rows
+ids are deterministic and content-addressed, and recording is a plain INSERT
+where only a duplicate id is the no-op (any other refusal is an error), so
+concurrent inserts from independent clones are commutative (the union of rows
 is the correct merge regardless of order, and duplicate ids are idempotent
 no-ops). Adding `provenance_events` to the auto-resolve allowlist is deferred as
 a separate change so the merge-policy surface is reviewed on its own.
