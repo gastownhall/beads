@@ -78,6 +78,9 @@ func TestEmbeddedDuplicate(t *testing.T) {
 		if issue.ClosedAt == nil {
 			t.Error("expected duplicate close to set closed_at")
 		}
+		if want := "duplicate of " + canonical.ID; issue.CloseReason != want {
+			t.Errorf("expected close_reason %q, got %q", want, issue.CloseReason)
+		}
 	})
 
 	// ===== Creates dependency link =====
