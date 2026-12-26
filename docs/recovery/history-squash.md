@@ -15,7 +15,9 @@ the old history becomes collectable, without touching your live data.
 This procedure rewrites history. Every other clone of the database becomes
 unmergeable and must re-clone, and remotes and backups must be re-pointed.
 Run it in a fenced window: all writers stopped **on every machine that syncs
-this database**, backup verified first.
+this database**, backup verified first. Current bd refuses to pull or push
+from a clone still holding the old history, but a machine running an older
+bd syncs it straight back, so the fence stays mandatory.
 </Warning>
 
 ## Symptoms
@@ -50,9 +52,12 @@ If `dolt gc --full` frees the space, you are done — no squash needed.
 services, and — easiest to miss — any scheduled sync job (cron, launchd,
 systemd) that pushes or pulls this database, on *every machine that syncs
 it*, not just the one you squash on. List the machines and their sync units
-by name and verify each is stopped. One live peer sync undoes the squash on
+by name and verify each is stopped. On a machine running a bd older than the
+unrelated-history check (see Step 5), one live peer sync undoes the squash on
 its next tick: it pulls the new baseline, cross-merges it into its old
-chain, and pushes the entire old history back to the fresh remote. In
+chain, and pushes the entire old history back to the fresh remote. A
+current bd refuses that pull, so its sync job fails on every tick instead
+until the machine re-clones. In
 server mode also stop the server after backing up. The backup is dolt-native
 and keeps the full history, so it remains your rollback.
 
@@ -183,9 +188,114 @@ bd list -n 5
 ```
 
 Every other clone of this database must be re-created from the squashed
-remote. Old clones must not pull: the two chains still share the root, so a
-pull can "succeed" as a cross-merge that re-anchors the entire old history —
-and a later push resurrects the bloat on the squashed remote.
+remote. The two chains still share the root, so to Dolt an old clone's pull
+is a clean cross-merge that re-anchors the entire old history, and a later
+push resurrects the bloat on the squashed remote. bd refuses both: a pull
+whose only shared commit with the remote predates the beads schema stops
+before merging, and a plain push carrying such a merge (made by an older
+bd) stops before pushing. The push fetches the remote's branch first and
+checks what it would publish against that, so it also stops the clone that
+pushed such a merge once the squash has been force-pushed over it again.
+When that fetch fails, the push is checked against the clone's whole
+history; a refusal then names the failure, since the remote may already hold
+the merge, and offers no force push unless the remote has no such branch.
+Such a refusal gives no steps to re-create the clone either: push again once
+the remote can be fetched, and if bd refuses the push again, that refusal
+gives them.
+The clone is left unchanged, `bd sync` exits 1, and the message says where
+each history starts. `bd dolt push --force` is not checked, and clones running an older
+bd get no such check.
+
+To re-create a clone that holds beads the remote lacks (written after its
+last sync), carry them over: save its beads, replace its database with a
+fresh clone of the squashed remote, and import the beads back. `bd bootstrap`
+alone keeps a database that already exists, so the old one goes first, and
+how depends on where it lives. `bd bootstrap` clones the remote that
+`sync.remote` names (git origin's Dolt data when it is unset), so when the
+refusal came from another remote, point `sync.remote` at that remote first.
+
+In embedded mode, the default, the database is `.beads/embeddeddolt`:
+
+```bash
+bd export --all -o stale-clone.jsonl   # every bead this clone holds
+bd config set sync.remote <url>        # only when sync.remote names another remote
+mv .beads/embeddeddolt .beads/embeddeddolt.stale
+bd bootstrap                           # re-clone the squashed remote
+bd import --dry-run --json stale-clone.jsonl   # what the import would replace
+bd import stale-clone.jsonl            # bring the clone's beads back
+```
+
+In server mode with the server bd runs for this workspace, the database is
+under `.beads/dolt` (or `dolt_data_dir`). Stop the server first: a running
+server keeps the moved database open, and `bd bootstrap` then fails with
+`database exists` (Error 1007):
+
+```bash
+bd export --all -o stale-clone.jsonl
+bd dolt stop
+mv .beads/dolt .beads/dolt.stale
+bd bootstrap
+bd import --dry-run --json stale-clone.jsonl
+bd import stale-clone.jsonl
+```
+
+A database on bd's shared server, or on a server bd does not run (one named
+by `dolt_server_port`, `BEADS_DOLT_SERVER_MODE=1` or another host), lives in
+that server's data directory, not under `.beads`, so moving a directory here
+replaces nothing. Replace that one database on the server; its other
+databases are left alone. Every clone that uses the database shares it, so
+do this once, while none of them writes:
+
+```bash
+bd export --all -o stale-clone.jsonl
+bd backup init <path>                  # unless a backup destination is set up
+bd backup sync                         # a full copy of the old database
+bd sql 'DROP DATABASE `<database>`'    # this clone's database: dolt_database in .beads/metadata.json
+bd dolt stop                           # bd's shared server; restart any other server yourself
+bd dolt start                          # bd's shared server only: it does not start on its own
+bd bootstrap                           # clone the squashed remote into a new <database>
+bd import --dry-run --json stale-clone.jsonl
+bd import stale-clone.jsonl
+```
+
+The server writes the backup, so `<path>` is a path on its machine. Restart
+the server before `bd bootstrap`: until it restarts, it can fail a clone of a
+git-backed remote into the dropped database's name (`not a git repository`
+under that database's `git-remote-cache`). bd never starts its shared server
+on demand, so start it again with `bd dolt start`; until then, every
+workspace on the shared server fails to reach it.
+
+The refusal prints the steps for the clone at hand and the way it stores its
+database, and lists the beads that are only in the clone and the ones that
+differ from the remote. For a bead both hold, `bd import` replaces the
+remote's copy with the clone's, as a whole, only when the clone's copy was
+updated later (a later `updated_at`):
+the remote's edits to that bead are then lost, and otherwise the clone's are.
+The dry run lists the beads the import would replace under `updated_issues`;
+to keep the remote's copy of one, delete its line from `stale-clone.jsonl`
+before the import. Beads deleted on the remote since the clone last synced
+come back with the import: close or delete them again.
+
+If a refusal names a merge commit already on the remote (an older bd pushed
+the old history back), it also says which of the two histories the clone
+holds. Never push from a clone that holds the old history, not even with
+`--force`: that puts the old history back. Re-create it, carrying its beads
+over (above), once step 2 has published the squash again; export its beads
+then, not before, so the beads it wrote while waiting come along. Keep the
+squash from one clone that holds only the squashed history: the clone that
+ran the squash, or one re-created from it.
+
+1. Check what a force push would drop. The refusal lists the beads the
+   remote holds beyond that clone, including any that other clones pushed
+   on top of the merge. Re-create the ones you need in that clone, or make
+   sure the clones that wrote them still hold them: they carry them over
+   when they are re-created (above).
+2. `bd dolt push --force` from that clone.
+3. Re-create every other clone, the one that made the merge first.
+4. Last, once nothing is missing, `bd dolt remote reset-data <name> --yes`.
+   It rebuilds the remote from that clone's HEAD, so pull there first if
+   another clone has pushed since step 2. What step 2 dropped is then gone
+   for good.
 
 Treat sync jobs and writers as separate switches. Re-enable each machine's
 sync job only after *that machine* has re-cloned — verified, not assumed —
