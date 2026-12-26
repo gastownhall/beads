@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -396,8 +397,13 @@ func TestChainReloadErrorsReachTheEvent(t *testing.T) {
 		line := findLogLine(t, ts.stderr.String(), "event=auth_reload_error")
 		reqLine := findLogLine(t, ts.stderr.String(), "event=request ")
 		id := strings.Fields(reqLine[strings.Index(reqLine, "request_id="):])[0]
-		if !strings.Contains(line, id) || !strings.Contains(line, path) {
-			t.Errorf("auth_reload_error does not carry %s and the path:\n%s", id, line)
+		// The error value holds spaces, so the event writes it strconv.Quote'd:
+		// look for the path in that form, or a Windows path (or any TMPDIR with
+		// a backslash) never matches because its backslashes are doubled.
+		quotedPath := strconv.Quote(path)
+		quotedPath = quotedPath[1 : len(quotedPath)-1]
+		if !strings.Contains(line, id) || !strings.Contains(line, quotedPath) {
+			t.Errorf("auth_reload_error does not carry %s and the path %s:\n%s", id, quotedPath, line)
 		}
 		if auth.ReloadError() != nil {
 			t.Error("the server's chain left the error pending on the ReloadReporter as well: it would be reported twice")
