@@ -750,3 +750,110 @@ func TestRemoveCodexRemovesSkillDirsThroughEnv(t *testing.T) {
 	}
 	requireDirKept(t, agents)
 }
+
+func TestInstallCodexSkipsDuplicateWhenManagedBeadsSectionExists(t *testing.T) {
+	env, stdout, _ := newCodexTestEnv(t)
+	path := codexInstructionsPath(env, false)
+	initial := "# Project\n\n<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->\n## Beads Issue Tracker\n\nUse bd.\n<!-- END BEADS INTEGRATION -->\n"
+	if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	if err := installCodex(env, false); err != nil {
+		t.Fatalf("installCodex returned error: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	content := string(data)
+	if content != initial {
+		t.Fatalf("AGENTS.md was modified when managed beads section already existed:\ngot:\n%s\nwant:\n%s", content, initial)
+	}
+	if strings.Contains(content, codexBeginMarker) {
+		t.Fatalf("unexpected Codex managed section appended to AGENTS.md:\n%s", content)
+	}
+	if got := strings.Count(content, "## Beads Issue Tracker"); got != 1 {
+		t.Fatalf("expected 1 '## Beads Issue Tracker' heading, got %d:\n%s", got, content)
+	}
+	if !strings.Contains(stdout.String(), "skipping duplicate Codex section") {
+		t.Fatalf("expected skip notice in stdout, got:\n%s", stdout.String())
+	}
+
+	// Skill and native hooks must still be installed and check must pass.
+	if _, err := os.Stat(agentSkillPath(env.projectDir)); err != nil {
+		t.Fatalf("expected agent skill installed: %v", err)
+	}
+	if !codexHooksJSONCurrent(env, false) {
+		t.Fatalf("expected Codex native hooks installed")
+	}
+	if err := checkCodex(env, false); err != nil {
+		t.Fatalf("checkCodex returned error when managed beads section satisfies instructions: %v", err)
+	}
+}
+
+func TestInstallAndCheckCodexRemovesExistingDuplicateSection(t *testing.T) {
+	env, _, _ := newCodexTestEnv(t)
+	if err := installAgentSkill(codexAgentSkillEnv(env, false)); err != nil {
+		t.Fatalf("install skill: %v", err)
+	}
+	if err := installCodexNativeHooks(env, false); err != nil {
+		t.Fatalf("install hooks: %v", err)
+	}
+
+	path := codexInstructionsPath(env, false)
+	managed := "# Project\n\n<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->\n## Beads Issue Tracker\n\nUse bd.\n<!-- END BEADS INTEGRATION -->\n"
+	duplicated := managed + "\n" + codexManagedSection() + "\n"
+	if err := os.WriteFile(path, []byte(duplicated), 0o644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	if err := checkCodex(env, false); !errors.Is(err, errCodexInstructionsStale) {
+		t.Fatalf("expected errCodexInstructionsStale for duplicate sections, got %v", err)
+	}
+
+	if err := installCodex(env, false); err != nil {
+		t.Fatalf("installCodex returned error: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	if string(data) != managed {
+		t.Fatalf("expected duplicate Codex section removed cleanly:\ngot:\n%q\nwant:\n%q", string(data), managed)
+	}
+	if err := checkCodex(env, false); err != nil {
+		t.Fatalf("checkCodex should pass after deduplication, got %v", err)
+	}
+}
+
+func TestInstallAgentsReplacesExistingCodexSection(t *testing.T) {
+	env, _, _ := newCodexTestEnv(t)
+	if err := installCodex(env, false); err != nil {
+		t.Fatalf("installCodex returned error: %v", err)
+	}
+
+	agentsPath := codexInstructionsPath(env, false)
+	aEnv := agentsEnv{
+		agentsPath: agentsPath,
+		stdout:     &bytes.Buffer{},
+		stderr:     &bytes.Buffer{},
+	}
+	if err := installAgents(aEnv, agentsIntegration{name: "Factory", setupCommand: "bd setup factory"}); err != nil {
+		t.Fatalf("installAgents returned error: %v", err)
+	}
+
+	data, err := os.ReadFile(agentsPath)
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	content := string(data)
+	if !containsBeadsMarker(content) {
+		t.Fatalf("expected managed beads integration section in AGENTS.md:\n%s", content)
+	}
+	if strings.Contains(content, codexBeginMarker) {
+		t.Fatalf("expected duplicate Codex section removed when installAgents ran:\n%s", content)
+	}
+}
