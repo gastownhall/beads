@@ -169,6 +169,9 @@ func (s *roleAccessorStore) DependencyEditor() (issueops.DependencyEditor, error
 func (s *roleAccessorStore) MetadataCAS() (issueops.MetadataCAS, error) {
 	return s.surface, s.err
 }
+func (s *roleAccessorStore) LabelEditor() (issueops.LabelEditor, error) {
+	return s.surface, s.err
+}
 func (s *roleAccessorStore) BatchApplier() (issueops.BatchApplier, error) {
 	return s.surface, s.err
 }
@@ -312,6 +315,12 @@ func (*roleAccessorSentinel) RemoveDependency(context.Context, issueops.RemoveDe
 func (*roleAccessorSentinel) CompareAndSetKey(context.Context, issueops.CompareAndSetKeyRequest) (issueops.CompareAndSetKeyResult, error) {
 	return issueops.CompareAndSetKeyResult{}, nil
 }
+func (*roleAccessorSentinel) RenameLabel(context.Context, issueops.RenameLabelRequest) (issueops.RenameLabelResult, error) {
+	return issueops.RenameLabelResult{}, nil
+}
+func (*roleAccessorSentinel) PropagateLabel(context.Context, issueops.PropagateLabelRequest) (issueops.PropagateLabelResult, error) {
+	return issueops.PropagateLabelResult{}, nil
+}
 func (*roleAccessorSentinel) Release(context.Context, issueops.ReleaseRequest) (issueops.ReleaseResult, error) {
 	return issueops.ReleaseResult{}, nil
 }
@@ -398,6 +407,7 @@ func TestInstrumentedStorageInstrumentsEveryRoleAccessor(t *testing.T) {
 		{"BatchCreator", func() (any, error) { return wrapped.BatchCreator() }, sentinel},
 		{"DependencyEditor", func() (any, error) { return wrapped.DependencyEditor() }, sentinel},
 		{"MetadataCAS", func() (any, error) { return wrapped.MetadataCAS() }, sentinel},
+		{"LabelEditor", func() (any, error) { return wrapped.LabelEditor() }, sentinel},
 		{"BatchApplier", func() (any, error) { return wrapped.BatchApplier() }, sentinel},
 		{"Releaser", func() (any, error) { return wrapped.Releaser() }, sentinel},
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }, sentinel},
@@ -511,6 +521,7 @@ func TestInstrumentedStorageRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"BatchCreator", func() (any, error) { return wrapped.BatchCreator() }},
 		{"DependencyEditor", func() (any, error) { return wrapped.DependencyEditor() }},
 		{"MetadataCAS", func() (any, error) { return wrapped.MetadataCAS() }},
+		{"LabelEditor", func() (any, error) { return wrapped.LabelEditor() }},
 		{"BatchApplier", func() (any, error) { return wrapped.BatchApplier() }},
 		{"Releaser", func() (any, error) { return wrapped.Releaser() }},
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }},

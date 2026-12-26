@@ -164,6 +164,23 @@ Created while Dolt auto-commit is in batch mode.
 		}
 	})
 
+	// propagate honors batch mode like label add does (main did, through
+	// transactHonoringAutoCommit; the LabelEditor route needs issueOpsContext).
+	t.Run("label_propagate", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "dlp")
+		parent := bdCreate(t, bd, dir, "Batch propagate parent")
+		child := bdCreate(t, bd, dir, "Batch propagate child", "--parent", parent.ID)
+		before := embeddedCurrentCommit(t, beadsDir, "dlp")
+
+		bdCommand(t, bd, dir, "--dolt-auto-commit", "batch", "label", "propagate", parent.ID, "batched")
+
+		assertEmbeddedHeadUnchanged(t, beadsDir, "dlp", before, "label propagate")
+		labels := showLabels(t, bd, dir, child.ID)
+		if !slices.Contains(labels, "batched") {
+			t.Fatalf("child labels = %v, want batched", labels)
+		}
+	})
+
 	t.Run("delete", func(t *testing.T) {
 		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "dd")
 		issue := bdCreate(t, bd, dir, "Batch delete target")

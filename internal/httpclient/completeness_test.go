@@ -106,6 +106,7 @@ var legitimatelyUnsupported = map[string]string{
 	// all, because each is about a database this process does not have.
 	"Bootstrapper":      "issue role: workspace bootstrap is a server-side act",
 	"InitVerifier":      "issue role: init verification is a server-side act",
+	"LabelEditor":       "issue role: no wire operation yet; labels:rename and labels:propagate land with the bd serve slice (L2) and the client wave (L3) moves this to wireBackedAccessors",
 	"VersionReconciler": "issue role: clone-local version markers, meaningless for a client",
 
 	// Raw issue writes. The served writes reach the wire through their roles
@@ -435,6 +436,10 @@ var wireBackedAccessors = []string{
 // process does not have, which no wire operation will ever answer for a client.
 var refusingAccessors = []string{
 	"VersionReconciler", "Bootstrapper", "InitVerifier",
+	// LabelEditor refuses only until its wire slice: the role landed first
+	// (L1) and labels:rename / labels:propagate follow, so it crosses to
+	// wireBackedAccessors with the client wave that dials them.
+	"LabelEditor",
 }
 
 // pendingWireBackedAccessors are the wire-backed rows of D8's matrix whose role
@@ -478,7 +483,7 @@ var pendingWireBackedAccessors = []string{}
 // This is the capability-matrix flip rule applied to the store: a refuse→served
 // flip lands in the same PR as the method that serves it.
 func TestAccessorMatrixMatchesDesign(t *testing.T) {
-	if got, want := len(wireBackedAccessors)+len(refusingAccessors), 29; got != want {
+	if got, want := len(wireBackedAccessors)+len(refusingAccessors), 30; got != want {
 		t.Fatalf("the matrix covers %d accessors, want %d", got, want)
 	}
 	for _, name := range wireBackedAccessors {

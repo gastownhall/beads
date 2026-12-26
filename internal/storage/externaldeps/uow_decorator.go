@@ -140,6 +140,7 @@ func (p *uowProvider) VersionReconciler() (publicops.VersionReconciler, error) {
 	return uow.NewVersionReconciler(p)
 }
 func (p *uowProvider) MetadataCAS() (publicops.MetadataCAS, error) { return uow.NewMetadataCAS(p) }
+func (p *uowProvider) LabelEditor() (publicops.LabelEditor, error) { return uow.NewLabelEditor(p) }
 func (p *uowProvider) Releaser() (publicops.Releaser, error)       { return uow.NewReleaser(p) }
 func (p *uowProvider) LeaseReclaimer() (publicops.LeaseReclaimer, error) {
 	return uow.NewLeaseReclaimer(p)
@@ -246,6 +247,7 @@ var (
 	_ uow.WorkspaceConfigSource          = (*uowProvider)(nil)
 	_ uow.VersionReconcilerSource        = (*uowProvider)(nil)
 	_ uow.MetadataCASSource              = (*uowProvider)(nil)
+	_ uow.LabelEditorSource              = (*uowProvider)(nil)
 	_ uow.ReleaserSource                 = (*uowProvider)(nil)
 	_ uow.LeaseReclaimerSource           = (*uowProvider)(nil)
 	_ uow.HeartbeaterSource              = (*uowProvider)(nil)
@@ -375,7 +377,7 @@ func (u *issueUseCase) GetBlockedIssues(ctx context.Context, filter types.WorkFi
 	}
 	// GetMany reads both planes with labels hydrated, as the store decorator's
 	// reads do; GetIssuesByIDs here would leave Labels empty, so the label
-	// filter below could not judge these rows and they would print unlabelled.
+	// filter below could not judge these rows and they would print unlabeled.
 	issues, err := getManyChunked(ctx, u.IssueUseCase, missing)
 	if err != nil {
 		return nil, fmt.Errorf("external dependencies: load blocked sources: %w", err)

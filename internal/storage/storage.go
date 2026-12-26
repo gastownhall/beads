@@ -360,6 +360,15 @@ type Storage interface {
 	// update to an issue, which is a hook the vocabulary publishes. See
 	// hook_metadata_cas.go.
 	MetadataCAS() (issueops.MetadataCAS, error)
+	// LabelEditor returns the workspace-wide label surface for this store:
+	// rename a label on every carrier, and propagate a label to every child of
+	// a parent, each in ONE transaction that also reads the set it writes. It
+	// is its own role rather than more Lifecycle verbs because its unit is not
+	// one named issue but every issue a label or a parent reaches.
+	//
+	// It is a WRITE role and its hook decorator WRAPS: every touched issue is
+	// an update the hook vocabulary publishes. See hook_label_editor.go.
+	LabelEditor() (issueops.LabelEditor, error)
 	// BatchApplier returns the guarded apply-many surface for this store:
 	// a HETEROGENEOUS list of creates, updates, closes and edges applied in
 	// declaration order as one durable act. It is its own role rather than a

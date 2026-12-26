@@ -182,6 +182,7 @@ type roleAccessorStore struct {
 	bootstrapper   issueops.Bootstrapper
 	verifier       issueops.InitVerifier
 	metadataCAS    issueops.MetadataCAS
+	labelEditor    issueops.LabelEditor
 	releaser       issueops.Releaser
 	leaseReclaimer issueops.LeaseReclaimer
 	heartbeater    issueops.Heartbeater
@@ -218,6 +219,7 @@ func newRoleAccessorStore() *roleAccessorStore {
 		bootstrapper:   sentinel,
 		verifier:       sentinel,
 		metadataCAS:    sentinel,
+		labelEditor:    sentinel,
 		releaser:       sentinel,
 		leaseReclaimer: sentinel,
 		heartbeater:    sentinel,
@@ -285,6 +287,9 @@ func (s *roleAccessorStore) BatchGetter() (issueops.BatchGetter, error) {
 }
 func (s *roleAccessorStore) MetadataCAS() (issueops.MetadataCAS, error) {
 	return s.metadataCAS, s.err
+}
+func (s *roleAccessorStore) LabelEditor() (issueops.LabelEditor, error) {
+	return s.labelEditor, s.err
 }
 func (s *roleAccessorStore) BatchApplier() (issueops.BatchApplier, error) {
 	return s.applier, s.err
@@ -424,6 +429,12 @@ func (*roleAccessorSentinel) RemoveDependency(context.Context, issueops.RemoveDe
 func (*roleAccessorSentinel) CompareAndSetKey(context.Context, issueops.CompareAndSetKeyRequest) (issueops.CompareAndSetKeyResult, error) {
 	return issueops.CompareAndSetKeyResult{}, nil
 }
+func (*roleAccessorSentinel) RenameLabel(context.Context, issueops.RenameLabelRequest) (issueops.RenameLabelResult, error) {
+	return issueops.RenameLabelResult{}, nil
+}
+func (*roleAccessorSentinel) PropagateLabel(context.Context, issueops.PropagateLabelRequest) (issueops.PropagateLabelResult, error) {
+	return issueops.PropagateLabelResult{}, nil
+}
 func (*roleAccessorSentinel) Release(context.Context, issueops.ReleaseRequest) (issueops.ReleaseResult, error) {
 	return issueops.ReleaseResult{}, nil
 }
@@ -496,6 +507,7 @@ func TestHookFiringStoreWrapsTheWriteRolesAndPassesTheReadsThrough(t *testing.T)
 		{"BatchCreator", func() (any, error) { return store.BatchCreator() }, inner.creator, true},
 		{"DependencyEditor", func() (any, error) { return store.DependencyEditor() }, inner.editor, true},
 		{"MetadataCAS", func() (any, error) { return store.MetadataCAS() }, inner.metadataCAS, true},
+		{"LabelEditor", func() (any, error) { return store.LabelEditor() }, inner.labelEditor, true},
 		{"BatchApplier", func() (any, error) { return store.BatchApplier() }, inner.applier, true},
 		{"Releaser", func() (any, error) { return store.Releaser() }, inner.releaser, true},
 		{"LeaseReclaimer", func() (any, error) { return store.LeaseReclaimer() }, inner.leaseReclaimer, true},
@@ -557,6 +569,7 @@ func TestHookFiringStoreRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"BatchCreator", func() (any, error) { return store.BatchCreator() }},
 		{"DependencyEditor", func() (any, error) { return store.DependencyEditor() }},
 		{"MetadataCAS", func() (any, error) { return store.MetadataCAS() }},
+		{"LabelEditor", func() (any, error) { return store.LabelEditor() }},
 		{"BatchApplier", func() (any, error) { return store.BatchApplier() }},
 		{"Releaser", func() (any, error) { return store.Releaser() }},
 		{"LeaseReclaimer", func() (any, error) { return store.LeaseReclaimer() }},

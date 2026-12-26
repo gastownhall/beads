@@ -482,6 +482,25 @@ var roleContractCases = []roleContract{
 		RunJournalEveryMutationKindLandsARow,
 	),
 
+	roleCases("LabelEditor", "LabelEditor()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *LabelEditorFixture { return b.LabelEditor },
+		RunLabelEditorRenameMovesTheLabelEverywhereAndCountsMerges,
+		RunLabelEditorRenameWritesOneLabelRenamedEventPerCarrier,
+		RunLabelEditorRenameWithNoCarriersIsANoOp,
+		RunLabelEditorRenameRecordsOneHistoryEntry,
+		RunLabelEditorRenameRefusesAnUnusableRequest,
+		RunLabelEditorPropagateLabelsEveryChildAndNothingElse,
+		RunLabelEditorPropagateWritesNothingForALabeledChild,
+		RunLabelEditorPropagateRecordsOneHistoryEntry,
+		RunLabelEditorPropagateRefusesAMissingParent,
+		RunLabelEditorPropagateRefusesAnUnusableRequest,
+		RunLabelEditorPropagateJournalsOnlyTheLabeledChild,
+		RunLabelEditorPropagateFromAWispParent,
+		RunLabelEditorLabelIdentityIsCaseSensitive,
+		RunLabelEditorRenameFaultLeavesNothing,
+		RunLabelEditorPropagateFaultLeavesNothing,
+	),
+
 	roleCases("LifecycleCloseReopen", "IssueLifecycle()", oncePerRole,
 		func(b RoleContractBundle) func(t *testing.T) *LifecycleCloseReopenFixture {
 			return b.LifecycleCloseReopen
