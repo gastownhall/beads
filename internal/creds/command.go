@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -311,9 +314,21 @@ func (s CommandSource) InvalidateIf(refused string) {
 const ExpirySkew = 10 * time.Second
 
 const (
-	credCommandTimeout = 30 * time.Second // a helper that hangs must not wedge an open
-	credDefaultTTL     = 60 * time.Second // cache window when the helper reports no expiry
-	credExpirySkew     = ExpirySkew       // refresh this long before the reported expiry
+	credDefaultTTL = 60 * time.Second // cache window when the helper reports no expiry
+	credExpirySkew = ExpirySkew       // refresh this long before the reported expiry
+)
+
+// Variables so tests can shorten them.
+var (
+	// credCommandTimeout bounds one run: a helper that hangs must not wedge
+	// an open.
+	credCommandTimeout = 30 * time.Second
+	// credCommandWaitDelay bounds how long a run waits for the helper's
+	// stdout and stderr to close once the helper has exited or been killed
+	// (exec.Cmd.WaitDelay). Without it, a background child that inherited
+	// stdout (an agent the helper started, say) holds the run, and every
+	// resolve waiting on it, until the child exits, past credCommandTimeout.
+	credCommandWaitDelay = 2 * time.Second
 )
 
 // execCredential is the union of stdout envelopes accepted: the kubectl
@@ -352,10 +367,43 @@ var (
 		} else {
 			cmd = exec.CommandContext(ctx, "sh", "-c", command)
 		}
+		// Stopping the helper signals the process bd started only (the
+		// shell; the helper itself only when the shell exec'd it, which dash
+		// and cmd.exe never do), not a process group: putting it in a group
+		// of its own would move it out of the terminal's foreground group,
+		// and a helper that reads a passphrase from /dev/tty itself (a shell
+		// helper's `read -s`, a password manager CLI's unlock prompt) would
+		// stop on SIGTTIN.
+		//
+		// At the timeout, on POSIX, the process bd started is asked to stop
+		// with SIGTERM first, so a helper run directly that was interrupted
+		// mid-prompt can restore the terminal's echo; WaitDelay later, exec
+		// kills it. An abandoned run is killed at
+		// once instead (runProcess.kill, from the last caller's leave), before
+		// that caller returns: the WaitDelay kill runs inside bd, so a helper
+		// that ignored SIGTERM would outlive a bd that exits right after
+		// giving up. WaitDelay also bounds what a surviving child can still
+		// hold: its copy of stdout or stderr no longer keeps the run alive.
+		if runtime.GOOS != "windows" {
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		}
+		cmd.WaitDelay = credCommandWaitDelay
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
+		err := cmd.Start()
+		if err == nil {
+			if rp, ok := ctx.Value(runProcessKey{}).(*runProcess); ok {
+				rp.set(cmd.Process)
+			}
+			err = cmd.Wait()
+		}
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The helper itself exited 0 and only a child it left behind
+			// still held a pipe: its answer is what it wrote before exiting.
+			err = nil
+		}
+		if err != nil {
 			if msg := strings.TrimSpace(stderr.String()); msg != "" {
 				return nil, fmt.Errorf("%w: %s", err, msg)
 			}
@@ -382,6 +430,17 @@ var (
 // but not its cancellation (context.WithoutCancel), bounded by
 // credCommandTimeout, so a caller that gives up never fails the others. Every
 // caller, the first included, waits on its own context.
+//
+// When every caller waiting on a run has given up before it completes, the
+// run is abandoned: the process bd started for it is killed (SIGKILL, before
+// the last caller returns, so even one that ignores SIGTERM dies with a bd
+// that exits right after), its context is canceled, and it leaves the
+// in-flight table, so the next resolve starts a fresh run instead of joining
+// a dying one. A signal that cancels bd's root context therefore kills the
+// process bd started for a command only that command was waiting on. That
+// process is the shell: the helper dies with it only when the shell exec'd
+// it (bash and zsh do for a single simple command; dash, /bin/sh on Debian
+// and Ubuntu, and cmd.exe never do).
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
 	credCacheMu.Lock()
 	if c, ok := credCache[command]; ok && time.Now().Before(c.expires.Add(-credExpirySkew)) {
@@ -393,12 +452,15 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 	if joined {
 		call.waiters++
 	} else {
-		call = &credCall{done: make(chan struct{}), err: errCredentialRunIncomplete}
+		proc := &runProcess{}
+		runCtx, cancel := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), runProcessKey{}, proc))
+		call = &credCall{done: make(chan struct{}), err: errCredentialRunIncomplete, ctx: runCtx, cancel: cancel, proc: proc}
 		credInflight[command] = call
 	}
+	call.remaining++
 	credCacheMu.Unlock()
 	if !joined {
-		go call.run(context.WithoutCancel(ctx), command)
+		go call.run(command)
 	}
 
 	select {
@@ -410,8 +472,63 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 		}
 		return call.cred.token, call.cred.username, call.cred.reported, call.err
 	case <-ctx.Done():
+		call.leave(command)
 		return "", "", time.Time{}, fmt.Errorf("credential command: %w", ctx.Err())
 	}
+}
+
+// runProcess is the helper process of one run, so the run's last caller
+// can kill it synchronously when it leaves. The real runner finds it in the
+// run's context (runProcessKey); a stub runner ignores it.
+type runProcess struct {
+	mu     sync.Mutex
+	p      *os.Process
+	killed bool
+}
+
+type runProcessKey struct{}
+
+// set records the started helper, killing it at once if the run was
+// abandoned before it started.
+func (rp *runProcess) set(p *os.Process) {
+	rp.mu.Lock()
+	rp.p = p
+	killed := rp.killed
+	rp.mu.Unlock()
+	if killed {
+		_ = p.Kill()
+	}
+}
+
+// kill kills the helper now, or as soon as it starts. Killing one that has
+// already been reaped is a no-op (os.ErrProcessDone).
+func (rp *runProcess) kill() {
+	if rp == nil {
+		return
+	}
+	rp.mu.Lock()
+	rp.killed = true
+	p := rp.p
+	rp.mu.Unlock()
+	if p != nil {
+		_ = p.Kill()
+	}
+}
+
+// leave records that one caller stopped waiting on call. The last one to
+// leave a run that is still in flight abandons it.
+func (call *credCall) leave(command string) {
+	credCacheMu.Lock()
+	defer credCacheMu.Unlock()
+	call.remaining--
+	if call.remaining > 0 || credInflight[command] != call {
+		// Someone still wants the answer, or the run already finished.
+		return
+	}
+	call.abandoned = true
+	delete(credInflight, command)
+	call.cancel()
+	call.proc.kill()
 }
 
 // errCredentialRunIncomplete is a run's result until it completes, so a run
@@ -425,29 +542,67 @@ type credCall struct {
 	cred     cachedCred
 	err      error
 	panicked any
+	// ctx is the run's own context, belonging to no caller; cancel ends it
+	// when the run is abandoned.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// proc is the helper process, which an abandoning leave kills.
+	proc *runProcess
 	// waiters counts the resolves that joined the run (under credCacheMu);
 	// tests use it to know a waiter has joined.
 	waiters int
+	// remaining counts the resolves still waiting on the run, the one that
+	// started it included (under credCacheMu). When it reaches zero before
+	// the run completes, the run is abandoned.
+	remaining int
+	// abandoned is set (under credCacheMu) when the last waiter left: the
+	// run is no longer in credInflight, and its result is not cached, so a
+	// late success cannot overwrite what a newer run cached.
+	abandoned bool
 }
 
 // run runs the helper once and publishes the result. The cache store, the
 // in-flight delete and the close happen in a defer, so a panicking run never
 // wedges the command for every later resolve.
-func (call *credCall) run(ctx context.Context, command string) {
+func (call *credCall) run(command string) {
 	defer func() {
 		if r := recover(); r != nil {
-			call.panicked = r
+			call.panicked = credRunPanic{value: r, stack: debug.Stack()}
 			call.err = errors.New("credential command runner panicked")
 		}
+		call.cancel()
 		credCacheMu.Lock()
-		if call.err == nil {
+		if call.err == nil && !call.abandoned {
 			credCache[command] = call.cred
 		}
-		delete(credInflight, command)
+		if credInflight[command] == call {
+			delete(credInflight, command)
+		}
 		credCacheMu.Unlock()
 		close(call.done)
 	}()
-	call.cred, call.err = runCredentialCommand(ctx, command)
+	call.cred, call.err = runCredentialCommand(call.ctx, command)
+}
+
+// credRunPanic is a panic recovered from a run, re-raised in the caller that
+// started it. It keeps the run goroutine's stack, which the re-raise would
+// otherwise replace with the caller's.
+type credRunPanic struct {
+	value any
+	stack []byte
+}
+
+func (p credRunPanic) String() string {
+	return fmt.Sprintf("%v\n\ncredential command run goroutine stack:\n%s", p.value, p.stack)
+}
+
+func (p credRunPanic) Error() string { return p.String() }
+
+// Unwrap returns the recovered value when it is an error, so errors.Is and
+// errors.As still see a runtime.Error or a sentinel through the re-raise.
+func (p credRunPanic) Unwrap() error {
+	err, _ := p.value.(error)
+	return err
 }
 
 // runCredentialCommand runs the helper once and parses its answer.

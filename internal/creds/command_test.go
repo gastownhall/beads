@@ -69,7 +69,21 @@ func resetCache(t *testing.T) {
 	credCache = map[string]cachedCred{}
 	credCacheMu.Unlock()
 	orig := credRunner
-	t.Cleanup(func() { credRunner = orig })
+	t.Cleanup(func() {
+		// A run still in flight would read credRunner after it is restored:
+		// wait for every run to leave the in-flight table first.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			credCacheMu.Lock()
+			n := len(credInflight)
+			credCacheMu.Unlock()
+			if n == 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		credRunner = orig
+	})
 }
 
 // resolveCredentialToken caches by command until near expiry, then re-runs the helper.

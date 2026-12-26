@@ -2024,6 +2024,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes it, and a proxied-server workspace already refuses to edit one.
   (#8919, #7972)
 
+- **A credential command nobody waits for any more is killed, and a child it
+  leaves holding its output no longer holds the run.** When every caller
+  waiting on a shared run of `BEADS_HTTP_TOKEN_COMMAND` or
+  `BEADS_DOLT_CREDENTIAL_COMMAND` gives up (bd interrupted by a signal, a
+  request deadline), the process bd started for it, the shell (`sh -c`; on
+  Windows `cmd.exe /C`), is killed (SIGKILL) before the last caller returns,
+  even if it ignores SIGTERM, and the next resolve starts a fresh run. The
+  helper dies with it only if the shell replaced itself with the helper:
+  bash and zsh do that for a single simple command, but dash (`/bin/sh` on
+  Debian and Ubuntu) and `cmd.exe` start every command as a child, as every
+  shell does for a compound command or a pipeline, and such a helper can
+  outlive a bd that exits right after. Start the command with `exec` to make
+  the helper the process bd signals. A helper that exits but leaves a
+  background child holding stdout or stderr is now released 2 s after it
+  exits, keeping what it printed, instead of when the child exits. When a
+  run hangs past the 30 s timeout, the process bd started gets SIGTERM on
+  POSIX, so a helper it runs directly can restore the terminal, and is
+  killed 2 s later if it ignores it. Only that one process is signalled, not
+  its process group, so a helper that prompts on the terminal keeps working
+  (on an interactive Ctrl-C the terminal already sends it SIGINT).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
