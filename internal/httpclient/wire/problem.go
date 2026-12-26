@@ -293,8 +293,9 @@ func (e *ProblemError) Error() string {
 func (e *ProblemError) Unwrap() error { return e.Err }
 
 // Retryable reports whether the server said to come back. Only the 503 class
-// says so: an unknown 4xx is a client bug and every other 5xx is a fault the
-// same request will earn again.
+// says so: an unknown 4xx is a client bug, a 501 is an operation the server
+// does not support, and every other 5xx is a fault the same request will earn
+// again.
 func (e *ProblemError) Retryable() bool {
 	return e.Status == http.StatusServiceUnavailable ||
 		errors.Is(e.Err, ErrBusy) || errors.Is(e.Err, ErrDBUnavailable)
@@ -794,6 +795,17 @@ func sentinelFor(e *ProblemError, t target) error {
 		return ErrUnauthenticated
 	case e.Status == http.StatusServiceUnavailable:
 		return ErrBusy
+	case e.Status == http.StatusNotImplemented:
+		// A 501 says the server cannot do what was asked, not that it failed
+		// at it, so it is the portable unsupported refusal the embedded store
+		// answers for the same request. A Beads Cloud cell sends one, coded
+		// "unsupported", for any write that carries expected_version: its
+		// backend keeps opaque revisions and cannot honor bd's. Read as
+		// ErrServerFault, an --if-revision write reported a plain failure
+		// rather than conditional_write_unsupported, so a caller could not
+		// stop sending the guard. The ProblemError text still carries the
+		// server's own detail.
+		return &issueops.ErrUnsupported{Op: e.Op, Backend: "http"}
 	case e.Status >= 500:
 		return ErrServerFault
 	case e.Status >= 400:
