@@ -262,6 +262,11 @@ the command refuses with the fixes (`bd connect <url> --ca-file <file>`,
 On `main`, as in 1.4.0, `--allow-plaintext` is still recorded in the
 sidecar for every later command against that server.
 
+On `main`, `bd auth status` shows which of those rungs would supply the
+credential for the workspace's server (or a `<url>`), without printing it or
+sending anything; `bd auth status --check` also asks the server whether it
+accepts it. `bd auth token <url>` prints the token for scripts.
+
 ### Retries and timeouts
 
 Each read (a GET, or the POST batch get) gives its first attempt 15s, from
