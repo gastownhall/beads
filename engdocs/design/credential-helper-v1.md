@@ -46,7 +46,9 @@ quoting or escaping.
 ignored by this bd and kept for older bd, which reads only `password`;
 `bd auth status` warns about it. Any other key is a hard error naming the
 file, the section and the key, never a value. This is the same policy as every
-other credentials-file method.
+other credentials-file method. Key names are case-sensitive and must be lower
+case, `helper.<key>` names included (`helper.account`, not `helper.Account`):
+a key with an upper-case letter is refused, and so is a key set twice.
 
 Rules that follow from that placement:
 
@@ -92,9 +94,11 @@ through a shell, so nothing secret or user-controlled is on the command line.
 | `login` | no | Only from `bd auth login <url>`. |
 | `logout` | no | Only from `bd auth logout <url>`. |
 
-A helper that does not implement `login` or `logout` answers
-`unsupported_action` (see [Errors](#errors)). bd then reports that the helper
-does not support that action.
+A helper answers `unsupported_action` (see [Errors](#errors)) for any action
+it does not implement: `login` or `logout`, and any action a later v1
+revision adds. It MUST NOT treat an action it does not know as `get`. bd then
+reports that the helper does not support that action. New actions therefore
+stay additive within v1.
 
 ### Request transport
 
@@ -106,9 +110,9 @@ many or too long `helper.<key>` values), with an error naming the section.
 
 | Stream | `get` and `logout` | `login` |
 |---|---|---|
-| stdin | the null device | the user's terminal |
+| stdin | the null device | bd's own stdin (normally the user's terminal) |
 | stdout | captured: the response | captured: the response |
-| stderr | captured: the first 4 KiB kept, the rest read and discarded so the helper never blocks on a full pipe; control characters stripped; appended to bd's error on failure | the user's terminal |
+| stderr | captured: the first 4 KiB kept, the rest read and discarded so the helper never blocks on a full pipe; control characters stripped; appended to bd's error on failure | bd's own stderr (normally the user's terminal) |
 
 Routine commands never prompt. Only `login`, run by `bd auth login`, may
 interact with the user. A `get` that needs the user MUST answer
@@ -205,7 +209,7 @@ ships no later than the `method = helper` implementation.
 | `apiVersion` | always | The version bd is speaking. `beads.credential/v1` for this page. |
 | `kind` | always | `CredentialRequest`. |
 | `action` | always | `get`, `login` or `logout`, the same as argv. |
-| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. |
+| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. **Project-controlled input:** the path comes from the workspace's `http_target.json`, which a cloned repository can supply; only its origin is bound by the user's credentials-file section. A helper MUST NOT treat the path as trusted (see the `access_denied` advice below). |
 | `origin` | always | The scheme, host and port the credentials-file section matched, normalised: lowercase, IDNA, the port always spelled out. |
 | `interactive` | always | `true` exactly when `action` is `login`. |
 | `refresh` | always | `true` only on the single `get` bd sends after the server refused a token. The helper MUST NOT answer from a cache entry holding that token. |
@@ -377,6 +381,17 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
   ignores request fields it does not know, and bd ignores response fields it
   does not know (other than reserved names). A change that removes a field,
   changes a meaning or adds a required field is `beads.credential/v2`.
+- A later v1 revision that defines a new member name also makes its case
+  variants refused, as for every name this page defines. A helper MUST spell
+  every member exactly and MUST NOT send case variants of any name.
+- `config` belongs to the user: it holds only the section's `helper.<key>`
+  entries, and bd never adds keys of its own there. Anything bd adds to a
+  request is a new top-level field.
+- A v1 revision may add an opt-in extension: a request field older helpers
+  ignore, together with a response field a helper returns to acknowledge it
+  honoured the field. bd fails closed when it sent the field and the
+  acknowledgement is missing; a request without the field behaves exactly as
+  before. Such a pair is additive, not a new required field.
 
 ## Caching and refresh
 
@@ -404,14 +419,18 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 
 ## Host scoping
 
-- A section binds a helper to one exact `host:port`, normalised as for the
-  credentials file (lowercase, IDNA, default ports spelled out).
+- A section binds a helper to one exact `host:port`. bd looks the section up
+  by the host as the workspace URL spells it, with the port spelled out (the
+  default port filled in), so write the header that way; the request's
+  `origin` is that origin rendered lowercase and IDNA.
 - A token from a helper is attached only to requests to that origin. bd
   refuses every HTTP redirect, so a token never follows one to another host.
 - bd refuses to send any credential over plain `http://` to a non-loopback
-  host unless the user has explicitly accepted that risk (`bd connect
-  --allow-plaintext`, or `BEADS_HTTP_ALLOW_INSECURE=1` from the user's own
-  environment; a project `.beads/.env` cannot set it).
+  host unless the user has explicitly accepted that risk with
+  `BEADS_HTTP_ALLOW_INSECURE` (`=<host[:port]>` for one server, or `=1`) in
+  their own environment. A project `.beads/.env` cannot set it, an
+  `allow_plaintext` in the workspace's `http_target.json` grants nothing, and
+  `bd connect --allow-plaintext` covers only connect's own handshake.
 
 ## Security requirements for helpers
 
