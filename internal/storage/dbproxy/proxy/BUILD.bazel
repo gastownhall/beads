@@ -34,6 +34,7 @@ go_library(
         "//internal/doltserver",
         "//internal/fdhygiene",
         "//internal/lockfile",
+        "//internal/managedroot",
         "//internal/procid",
         "//internal/storage/dbproxy/identity",
         "//internal/storage/dbproxy/pidfile",
@@ -67,6 +68,8 @@ go_test(
     srcs = [
         "backend_dial_timeout_test.go",
         "control_test.go",
+        "data_network_guard_test.go",
+        "endpoint_confinement_unix_test.go",
         "endpoint_executable_unix_test.go",
         "endpoint_mismatch_test.go",
         "endpoint_no_data_probe_test.go",
@@ -74,6 +77,7 @@ go_test(
         "endpoint_spawn_stop_unix_test.go",
         "external_transport_lifecycle_internal_test.go",
         "force_stop_linux_test.go",
+        "root_password_exit_test.go",
         "server_epoch_internal_test.go",
         "server_test.go",
         "upstream_error_test.go",
@@ -82,6 +86,7 @@ go_test(
     deps = [
         "//internal/configfile",
         "//internal/doltserver",
+        "//internal/managedroot",
         "//internal/procid",
         "//internal/storage/dbproxy/identity",
         "//internal/storage/dbproxy/pidfile",

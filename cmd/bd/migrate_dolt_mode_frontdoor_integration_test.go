@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,9 +19,12 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
+	"github.com/steveyegge/beads/internal/testutil"
+	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,6 +87,21 @@ func migrationFrontDoorBinary(t *testing.T) string {
 	return out
 }
 
+// requireRootPasswordFrontDoor gates the root-password front-door tests
+// out of proxied-server mode. Unlike the rest of this file they run under Bazel whenever the
+// file is built (bd_dolt_server_test in --config=doltserver-cmd and the
+// dolt-int union), because they are the only end-to-end check that the
+// migrations out of proxied-server mode clear the root password; outside
+// Bazel they keep the BEADS_TEST_MIGRATION_FRONTDOOR=1 opt-in. Either way
+// BEADS_TEST_SKIP=dolt skips them, as testutil.RequireDoltBinary does.
+func requireRootPasswordFrontDoor(t *testing.T) {
+	t.Helper()
+	if os.Getenv("BEADS_TEST_MIGRATION_FRONTDOOR") != "1" && !bazeltest.IsBazel() {
+		t.Skip("set BEADS_TEST_MIGRATION_FRONTDOOR=1")
+	}
+	testutil.RequireDoltBinary(t)
+}
+
 func migrationFrontDoorEnv(home string) []string {
 	env := make([]string, 0)
 	for _, kv := range os.Environ() {
@@ -105,9 +124,7 @@ func migrationFrontDoorEnv(home string) []string {
 // TestMigrateDoltModeFrontDoor exercises migration through the real bd
 // executable. It is opt-in because it requires a local Dolt installation.
 func TestMigrateDoltModeFrontDoor(t *testing.T) {
-	if os.Getenv("BEADS_TEST_MIGRATION_FRONTDOOR") != "1" {
-		t.Skip("set BEADS_TEST_MIGRATION_FRONTDOOR=1")
-	}
+	requireRootPasswordFrontDoor(t)
 	bd := migrationFrontDoorBinary(t)
 	dir := t.TempDir()
 	home := t.TempDir()
@@ -228,6 +245,237 @@ func TestMigrateDoltModeFrontDoor(t *testing.T) {
 	if err != nil || !json.Valid([]byte(list)) || !strings.Contains(list, "front-door sentinel updated") {
 		t.Fatalf("direct list JSON: %v\n%s", err, list)
 	}
+	requireRootPasswordClearedAfterRoundTrip(t, dir)
+}
+
+// requireRootPasswordClearedAfterRoundTrip checks what the reverse migration
+// out of proxied-server mode leaves on the server-mode server the closing
+// commands auto-started. In this release server and shared-server mode do
+// not protect root, so `bd migrate from-proxied-server-to-server` clears the
+// password proxied mode set and removes root_password: root_password must be
+// gone (temp links too), and the server-mode server must take root with an
+// EMPTY password again, as a never-proxied server-mode server does.
+func requireRootPasswordClearedAfterRoundTrip(t *testing.T, dir string) {
+	t.Helper()
+	beadsDir := filepath.Join(dir, ".beads")
+	pwPath := filepath.Join(beadsDir, "dolt", doltserver.RootPasswordFileName)
+	if _, err := os.Stat(pwPath); !os.IsNotExist(err) {
+		t.Fatalf("root_password must be removed by the reverse migration; stat %s: %v", pwPath, err)
+	}
+	temps, _ := filepath.Glob(filepath.Join(beadsDir, "dolt", "."+doltserver.RootPasswordFileName+".*"))
+	require.Empty(t, temps, "no root_password temp links may survive the migration")
+
+	portText, err := os.ReadFile(filepath.Join(beadsDir, doltserver.PortFileName))
+	require.NoError(t, err, "the server-mode server's port file")
+	port, err := strconv.Atoi(strings.TrimSpace(string(portText)))
+	require.NoError(t, err)
+	db, err := sql.Open("mysql", util.DoltServerDSN{Host: "127.0.0.1", Port: port, User: "root", Password: ""}.String())
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	require.NoError(t, db.Ping(), "after the migration cleared the password, root must take an empty password in server mode")
+}
+
+// TestMigrateDoltModeFrontDoorLeftoverRootPassword covers a workspace that
+// left proxied-server mode without the migration that clears the root
+// password (here by hand, the way an older bd's migration left it: dolt_mode
+// back to server, the sidecar and proxy controls gone, root_password and the
+// password on the account still in place). Server mode, which does not
+// present that password in this release, is refused for root with a hint
+// that names root_password and the two migrations and carries no password;
+// following the hint (back to proxied-server mode, then out again) clears the
+// password, so server mode logs in as root with an empty password once more.
+func TestMigrateDoltModeFrontDoorLeftoverRootPassword(t *testing.T) {
+	requireRootPasswordFrontDoor(t)
+	bd := migrationFrontDoorBinary(t)
+	dir := t.TempDir()
+	home := t.TempDir()
+	env := migrationFrontDoorEnv(home)
+	t.Cleanup(func() { _, _ = runBDExecWithBinary(t, bd, dir, env, "dolt", "stop") })
+	beadsDir := filepath.Join(dir, ".beads")
+	rootDir := filepath.Join(beadsDir, "dolt")
+	stopAll := func() {
+		t.Helper()
+		for i := 0; i < 2; i++ {
+			if out, err := runBDExecWithBinary(t, bd, dir, env, "dolt", "stop"); err != nil && !strings.Contains(strings.ToLower(out), "not running") {
+				t.Fatalf("dolt stop: %v\n%s", err, out)
+			}
+		}
+	}
+
+	out, err := runBDExecWithBinary(t, bd, dir, env, "init", "--backend", "dolt", "--server", "--prefix", "lr", "--quiet")
+	require.NoError(t, err, "init: %s", out)
+	createOut, err := runBDExecWithBinary(t, bd, dir, env, "create", "leftover sentinel", "--json")
+	require.NoError(t, err, "create: %s", createOut)
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(createOut), &created), "create JSON: %s", createOut)
+	stopAll()
+	out, err = runBDExecWithBinary(t, bd, dir, env, "migrate", "from-server-to-proxied-server")
+	require.NoError(t, err, "forward migration: %s", out)
+	out, err = runBDExecWithBinary(t, bd, dir, env, "list", "--json")
+	require.NoError(t, err, "proxied list: %s", out)
+	// The migrated store existed before proxied-server mode, so it keeps its
+	// passwordless root until it opts in.
+	none, err := storedRootPasswordForTest(rootDir)
+	require.NoError(t, err)
+	require.Empty(t, none, "an existing store migrated to proxied-server mode keeps its passwordless root")
+	out, err = runBDExecWithBinary(t, bd, dir, env, "dolt", "secure-root")
+	require.NoError(t, err, "bd dolt secure-root: %s", out)
+	stopAll()
+	stored, err := storedRootPasswordForTest(rootDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, stored, "precondition: bd dolt secure-root secured the server")
+
+	// Leave proxied-server mode by hand, without clearing the password.
+	cfg, err := configfile.Load(beadsDir)
+	require.NoError(t, err)
+	cfg.DoltMode = configfile.DoltModeServer
+	require.NoError(t, cfg.Save(beadsDir))
+	require.NoError(t, os.Remove(configfile.ProxiedServerClientInfoPath(beadsDir)))
+	require.Empty(t, proxy.PurgeControlFiles(rootDir))
+
+	out, err = runBDExecWithBinary(t, bd, dir, env, "list", "--json")
+	require.Error(t, err, "server mode must be refused for root while the account has the password: %s", out)
+	for _, want := range []string{"1045", server.RootPasswordPath(rootDir), "bd dolt stop", "bd migrate from-server-to-proxied-server", "bd migrate from-proxied-server-to-server"} {
+		assert.Contains(t, out, want)
+	}
+	assert.NotContains(t, out, stored, "the hint must not carry the password")
+	stopAll()
+
+	out, err = runBDExecWithBinary(t, bd, dir, env, "migrate", "from-server-to-proxied-server")
+	require.NoError(t, err, "back to proxied-server mode: %s", out)
+	out, err = runBDExecWithBinary(t, bd, dir, env, "migrate", "from-proxied-server-to-server")
+	require.NoError(t, err, "out of proxied-server mode: %s", out)
+	assert.Contains(t, out, "Cleared the root password proxied-server mode set")
+	list, err := runBDExecWithBinary(t, bd, dir, env, "list", "--json")
+	require.NoError(t, err, "server-mode list after the clear: %s", list)
+	require.Contains(t, list, created.ID)
+	requireRootPasswordClearedAfterRoundTrip(t, dir)
+}
+
+// TestMigrateDoltModeFrontDoorSharedRootStaysOpenToSiblings covers a
+// workspace moved from shared-server mode to proxied-server mode on a host
+// where another workspace still uses the shared server. The proxied server
+// then serves the shared server's data, which gets no managed root password
+// in this release: its starts create no root_password and leave root without a
+// password, so the sibling shared-server workspace keeps logging in as root.
+// The migration and the first proxied open say so (the open once, across bd
+// processes); the migration back to shared-server mode has nothing to clear.
+// A workspace migrated onto a proxied root of its own keeps its passwordless
+// root, gets the opt-in advisory, and is secured by bd dolt secure-root.
+func TestMigrateDoltModeFrontDoorSharedRootStaysOpenToSiblings(t *testing.T) {
+	requireRootPasswordFrontDoor(t)
+	bd := migrationFrontDoorBinary(t)
+	home := t.TempDir()
+	sharedDir := filepath.Join(home, "shared-server")
+	sharedRoot := filepath.Join(sharedDir, "dolt")
+	portProbe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := portProbe.Addr().(*net.TCPAddr).Port
+	require.NoError(t, portProbe.Close())
+	base := migrationFrontDoorEnv(home)
+	sharedEnv := append(append([]string(nil), base...), "BEADS_SHARED_SERVER_DIR="+sharedDir, "BEADS_DOLT_SHARED_SERVER=1", "BEADS_DOLT_SERVER_PORT="+strconv.Itoa(port))
+	ownEnv := append(append([]string(nil), base...), "BEADS_SHARED_SERVER_DIR="+sharedDir)
+	proxiedDir, siblingDir, ownDir := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, d := range []struct {
+		dir string
+		env []string
+	}{{proxiedDir, sharedEnv}, {siblingDir, sharedEnv}, {ownDir, ownEnv}} {
+		d := d
+		t.Cleanup(func() { _, _ = runBDExecWithBinary(t, bd, d.dir, d.env, "dolt", "stop") })
+	}
+	bdOK := func(dir string, env []string, args ...string) (string, string) {
+		t.Helper()
+		stdout, stderr, err := runBDExecSeparated(t, bd, dir, env, args...)
+		require.NoError(t, err, "bd %v: %s%s", args, stdout, stderr)
+		return stdout, stderr
+	}
+	stopAll := func(dir string, env []string) {
+		t.Helper()
+		for i := 0; i < 2; i++ {
+			if out, err := runBDExecWithBinary(t, bd, dir, env, "dolt", "stop"); err != nil && !strings.Contains(strings.ToLower(out), "not running") {
+				t.Fatalf("dolt stop in %s: %v\n%s", dir, err, out)
+			}
+		}
+	}
+	createID := func(dir string, env []string, title string) string {
+		t.Helper()
+		out, _ := bdOK(dir, env, "create", title, "--json")
+		var row struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &row), "create JSON: %s", out)
+		require.NotEmpty(t, row.ID)
+		return row.ID
+	}
+	const notice = "keeps its data in the shared server's directory"
+
+	bdOK(proxiedDir, sharedEnv, "init", "--backend", "dolt", "--shared-server", "--prefix", "sa", "--quiet")
+	proxiedID := createID(proxiedDir, sharedEnv, "proxied-on-shared sentinel")
+	bdOK(siblingDir, sharedEnv, "init", "--backend", "dolt", "--shared-server", "--prefix", "sb", "--quiet")
+	siblingID := createID(siblingDir, sharedEnv, "shared sibling sentinel")
+	stopAll(proxiedDir, sharedEnv)
+
+	stdout, stderr := bdOK(proxiedDir, sharedEnv, "migrate", "from-shared-server-to-proxied-server")
+	require.Contains(t, stdout, "Switched to proxied-server mode")
+	require.Contains(t, stderr, notice, "the migration onto the shared data must say the root is not protected")
+	stdout, stderr = bdOK(proxiedDir, sharedEnv, "show", proxiedID)
+	require.Contains(t, stdout, "proxied-on-shared sentinel")
+	require.Contains(t, stderr, notice, "the first proxied open says it")
+	require.NotContains(t, stderr, "bd dolt secure-root", "the shared data gets the shared-root notice, not the opt-in advisory")
+	_, stderr = bdOK(proxiedDir, sharedEnv, "show", proxiedID)
+	require.NotContains(t, stderr, notice, "a later bd process does not repeat it")
+	list, _ := bdOK(proxiedDir, sharedEnv, "list", "--json")
+	require.True(t, json.Valid([]byte(list)), "proxied list JSON: %s", list)
+	_, statErr := os.Lstat(filepath.Join(sharedRoot, server.RootPasswordFileName))
+	require.True(t, os.IsNotExist(statErr), "proxied-server mode must not create root_password on the shared data (stat: %v)", statErr)
+	stopAll(proxiedDir, sharedEnv)
+
+	// The sibling still in shared-server mode logs in to the same data as
+	// root with no password.
+	bdOK(siblingDir, sharedEnv, "dolt", "start")
+	stdout, _ = bdOK(siblingDir, sharedEnv, "show", siblingID, "--json")
+	require.Contains(t, stdout, "shared sibling sentinel")
+	stopAll(siblingDir, sharedEnv)
+
+	// Back to shared-server mode: there is no password to clear.
+	stdout, stderr = bdOK(proxiedDir, sharedEnv, "migrate", "from-proxied-server-to-shared-server")
+	require.Contains(t, stdout, "Switched to shared-server mode")
+	require.NotContains(t, stdout+stderr, "Cleared the root password", "nothing was set, so nothing is cleared")
+	bdOK(proxiedDir, sharedEnv, "dolt", "start")
+	stdout, _ = bdOK(proxiedDir, sharedEnv, "show", proxiedID, "--json")
+	require.Contains(t, stdout, "proxied-on-shared sentinel")
+	stopAll(proxiedDir, sharedEnv)
+
+	// A proxied-server workspace with a root of its own, migrated from server
+	// mode, keeps its existing passwordless root and gets the opt-in advisory
+	// instead; bd dolt secure-root secures it.
+	bdOK(ownDir, ownEnv, "init", "--backend", "dolt", "--server", "--prefix", "sc", "--quiet")
+	createID(ownDir, ownEnv, "own-root sentinel")
+	stopAll(ownDir, ownEnv)
+	bdOK(ownDir, ownEnv, "migrate", "from-server-to-proxied-server")
+	_, stderr = bdOK(ownDir, ownEnv, "list")
+	require.NotContains(t, stderr, notice, "a root of its own gets no shared-root notice")
+	require.Contains(t, stderr, "bd dolt secure-root", "an existing passwordless root of its own gets the opt-in advisory")
+	ownRoot := filepath.Join(ownDir, ".beads", "dolt")
+	none, err := storedRootPasswordForTest(ownRoot)
+	require.NoError(t, err)
+	require.Empty(t, none, "an existing store migrated to proxied-server mode keeps its passwordless root")
+	bdOK(ownDir, ownEnv, "dolt", "secure-root")
+	bdOK(ownDir, ownEnv, "list")
+	stored, err := storedRootPasswordForTest(ownRoot)
+	require.NoError(t, err)
+	require.NotEmpty(t, stored, "bd dolt secure-root gives a proxied-server root of its own a managed root password")
+	backend, err := pidfile.Read(ownRoot, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, backend, "no backend record in %s", ownRoot)
+	db, err := sql.Open("mysql", util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: backend.Port, User: "root"}.String())
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	pingErr := db.Ping()
+	require.True(t, server.IsAccessDenied(pingErr), "root on a root of its own must refuse an empty password, got %v", pingErr)
+	stopAll(ownDir, ownEnv)
 }
 
 func TestMigrateDoltModeFrontDoorRefusesMalformedSidecar(t *testing.T) {
