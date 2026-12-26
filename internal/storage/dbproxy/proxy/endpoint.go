@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/fdhygiene"
 	"github.com/steveyegge/beads/internal/lockfile"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
@@ -260,7 +262,10 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 
 	want := intendedUpstreamID(opts)
 
-	var lastSpawnErr error
+	// lastSpawnErr is the last spawn's error, and informativeSpawnErr the
+	// last that was not the open deadline cutting a spawn short: when the
+	// deadline ends the open, it is the better account of what went wrong.
+	var lastSpawnErr, informativeSpawnErr error
 	for {
 		discovery := readAndDial(rootDir)
 		switch discovery.status {
@@ -312,8 +317,15 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 				registerDataAddress(rootDir, ep)
 				return ep, nil
 			}
-			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) {
+			// A refusal to confine the server's file access, and a server
+			// whose root password cannot be applied, would only repeat on
+			// every respawn until the deadline.
+			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) ||
+				errors.Is(lastSpawnErr, ErrConfinementRefused) || errors.Is(lastSpawnErr, ErrRootPassword) {
 				return Endpoint{}, lastSpawnErr
+			}
+			if !errors.Is(lastSpawnErr, errSpawnDeadline) {
+				informativeSpawnErr = lastSpawnErr
 			}
 		case !lockfile.IsLocked(err):
 			return Endpoint{}, fmt.Errorf("probe proxy lock: %w", err)
@@ -335,12 +347,32 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 		select {
 		case <-timeout.C:
 			if lastSpawnErr != nil {
-				return Endpoint{}, lastSpawnErr
+				return Endpoint{}, preferInformativeSpawnErr(lastSpawnErr, informativeSpawnErr)
 			}
 			return Endpoint{}, fmt.Errorf("timeout waiting for proxy on %s", rootDir)
 		case <-poll.C:
 		}
 	}
+}
+
+// errSpawnDeadline is spawnAndHandoff's error when the open's deadline cut
+// a spawn short.
+var errSpawnDeadline = errors.New("timeout waiting for proxy to become ready")
+
+// ErrRootPassword reports that the proxy child could not start its backend
+// because the managed Dolt server's root password could not be read or
+// applied (it exited with RootPasswordExitCode). The open fails at once: a
+// respawn meets the same refusal.
+var ErrRootPassword = errors.New("the bd-managed Dolt server's root password could not be applied")
+
+// preferInformativeSpawnErr is the error an open ends with when the open
+// deadline passed: last, unless last only says the deadline cut a spawn
+// short and an earlier spawn said why it failed, which then leads.
+func preferInformativeSpawnErr(last, informative error) error {
+	if informative == nil || !errors.Is(last, errSpawnDeadline) {
+		return last
+	}
+	return fmt.Errorf("%w (then: %v)", informative, last)
 }
 
 // isPreMACIdentRefusal reports whether a silent IDENT refusal comes from a
@@ -486,14 +518,25 @@ func spawnAndHandoff(
 				childErr = errors.New("child exited without reporting an error")
 			}
 			// A LockHeldExitCode exit is a lost spawn race, not a listen
-			// failure; any other exit gets the child's log path so the real
-			// error (listen, backend start, ...) is findable.
+			// failure; a ConfinementRefusedExitCode or RootPasswordExitCode
+			// exit is a refusal a respawn would repeat; any exit but a lost race gets the child's
+			// log path so the real error (listen, backend start, ...) is
+			// findable.
 			var exitErr *exec.ExitError
 			if errors.As(childErr, &exitErr) && exitErr.ExitCode() == LockHeldExitCode {
 				return Endpoint{}, fmt.Errorf(
 					"proxy child lost the proxy.lock spawn race for %s: %w",
 					rootDir, childErr,
 				)
+			}
+			if errors.As(childErr, &exitErr) && exitErr.ExitCode() == ConfinementRefusedExitCode {
+				return Endpoint{}, fmt.Errorf("%w (see %s)", ErrConfinementRefused, opts.LogFilePath)
+			}
+			if errors.As(childErr, &exitErr) && exitErr.ExitCode() == RootPasswordExitCode {
+				if reason := rootPasswordFailureReason(opts.LogFilePath); reason != "" {
+					return Endpoint{}, fmt.Errorf("%w: %s (log: %s)", ErrRootPassword, reason, opts.LogFilePath)
+				}
+				return Endpoint{}, fmt.Errorf("%w; the reason is in %s", ErrRootPassword, opts.LogFilePath)
 			}
 			if opts.Port != 0 {
 				return Endpoint{}, fmt.Errorf(
@@ -516,9 +559,40 @@ func spawnAndHandoff(
 			if err := killSpawnedChild(child); err != nil {
 				return Endpoint{}, fmt.Errorf("timeout waiting for proxy on %s; safe child kill failed: %w", describeSpawnPort(opts.Port), err)
 			}
-			return Endpoint{}, fmt.Errorf("timeout waiting for proxy to become ready on %s", describeSpawnPort(opts.Port))
+			return Endpoint{}, fmt.Errorf("%w on %s", errSpawnDeadline, describeSpawnPort(opts.Port))
 		}
 	}
+}
+
+// rootPasswordTailBytes bounds how much of the server log
+// rootPasswordFailureReason reads.
+const rootPasswordTailBytes = 64 << 10
+
+// rootPasswordFailureReason is the reason a proxy child that exited with
+// RootPasswordExitCode printed on its last line starting
+// RootPasswordFailurePrefix in logPath, or "" when there is none.
+func rootPasswordFailureReason(logPath string) string {
+	f, err := os.Open(logPath) //nolint:gosec // G304: the server log the parent opened for the child
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err == nil && info.Size() > rootPasswordTailBytes {
+		if _, err := f.Seek(info.Size()-rootPasswordTailBytes, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	tail, err := io.ReadAll(io.LimitReader(f, rootPasswordTailBytes))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(tail), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if rest, ok := strings.CutPrefix(strings.TrimRight(lines[i], "\r"), RootPasswordFailurePrefix); ok {
+			return rest
+		}
+	}
+	return ""
 }
 
 // describeSpawnPort renders a requested spawn port for wait/timeout
@@ -610,7 +684,9 @@ func forkExecChild(rootDir string, opts OpenOpts, port int, stopEpoch string, lo
 	}
 	doltserver.MaybeRotateLogFile(filepath.Join(rootDir, LogFileName))
 
-	logFile, err := os.OpenFile(opts.LogFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // G304: logFilePath is caller-derived (workspace path), not user-request input
+	// O_NOFOLLOW: the server log is in the workspace, where a checkout
+	// could put a symlink to another file of the user's for bd to append to.
+	logFile, err := os.OpenFile(opts.LogFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|managedroot.OpenNoFollowFlag, 0o600) //nolint:gosec // G304: logFilePath is caller-derived (workspace path), not user-request input
 	if err != nil {
 		return nil, fmt.Errorf("open log file %q: %w", opts.LogFilePath, err)
 	}

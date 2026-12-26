@@ -47,26 +47,26 @@ const doltHostClassifierFile = "internal/configfile/dolt_host.go"
 // configfile.IsLocalHostString, by "file:declaration". Each asks whether a
 // host is this machine, not whether bd runs a Dolt server there.
 var isLocalHostStringCallers = map[string]string{
-	"internal/configfile/configfile.go:HostImpliesServerMode":                  "GH#3545 mode inference: a host on another machine implies server mode",
-	"internal/httpclient/credential.go:NewBearerProvider":                      "HTTP plaintext-credential guard (not a Dolt host)",
-	"internal/httpclient/insecure_credential_guard.go:guardInsecureCredential": "HTTP plaintext-credential guard (not a Dolt host)",
-	"cmd/bd/connect.go:connectCmd":                                             "bd connect plaintext guard (not a Dolt host)",
-	"cmd/bd/init_policy.go:detectInitRemoteHostConflict":                       "same question as mode inference",
-	"cmd/bd/backup_auto.go:clientServerShareFilesystem":                        "whether client and server share a filesystem",
-	"cmd/bd/create.go:refuseUninitializableTarget":                             "dolt.mode-empty branch repeats mode inference",
-	"cmd/bd/foreign_workspace.go:targetSelectsServerMode":                      "a foreign target's server intent repeats mode inference",
+	"internal/configfile/configfile.go:HostImpliesServerMode": "GH#3545 mode inference: a host on another machine implies server mode",
+	"cmd/bd/init_policy.go:detectInitRemoteHostConflict":      "same question as mode inference",
+	"cmd/bd/backup_auto.go:clientServerShareFilesystem":       "whether client and server share a filesystem",
+	"cmd/bd/create.go:refuseUninitializableTarget":            "dolt.mode-empty branch repeats mode inference",
+	"cmd/bd/foreign_workspace.go:targetSelectsServerMode":     "a foreign target's server intent repeats mode inference",
 }
 
 // isLoopbackFiles may call IsLoopback(): they check the bind address of a
-// listener bd itself opens, not a Dolt server host.
+// listener bd itself opens, or (the http backend) whether a dial target is this
+// machine's loopback, not a Dolt server host.
 var isLoopbackFiles = map[string]string{
-	"internal/httpapi/server.go":    "bd serve bind-address policy",
-	"internal/proxiedopen/paths.go": "listener of the proxy child bd launches itself",
+	"internal/httpapi/server.go":      "bd serve bind-address policy",
+	"internal/proxiedopen/paths.go":   "listener of the proxy child bd launches itself",
+	"internal/httpclient/loopback.go": "http backend's strict loopback predicate (plaintext-credential guard and proxy bypass; not a Dolt host, and 0.0.0.0 / [::] are deliberately not loopback there)",
 }
 
 // hostListFiles may list loopback literals: they are not Dolt hosts.
 var hostListFiles = map[string]string{
-	"internal/ado/client.go": "Azure DevOps API URL plaintext check",
+	"internal/ado/client.go":          "Azure DevOps API URL plaintext check",
+	"internal/httpclient/loopback.go": "http backend's strict loopback predicate (not a Dolt host)",
 }
 
 // isLoopbackHostLiteral reports whether e is a string literal naming a

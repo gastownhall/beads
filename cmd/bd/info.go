@@ -231,6 +231,14 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.4.1",
+		Date:    "2026-12-18",
+		Changes: []string{
+			"SECURITY: settings in .beads/http_target.json can no longer weaken the http backend's transport security; the file lives in the workspace, where a repository can ship one (#8854). Its \"allow_plaintext\" is ignored and no longer written, and 'bd connect --allow-plaintext' covers that connect's handshake only. A sidecar ca_file is trusted only when the file the dial opens lies outside the workspace and every enclosing git checkout and not under /proc or /dev. 0.0.0.0 and [::] are no longer loopback for the plaintext guard, and the http backend never proxies a loopback host.",
+			"UPGRADE: a workspace connected with 'bd connect --allow-plaintext' to a plain-http, non-loopback server now refuses to send its credential until BEADS_HTTP_ALLOW_INSECURE is set in the shell environment: =<host[:port]> for that server, or =1 for every server (0/false grant nothing). Tools that run bd for you (gates, supervisors) must pass the variable through. A server reached as http://0.0.0.0 or http://[::] should be re-connected as http://127.0.0.1 or http://[::1]. A sidecar ca_file inside the workspace or its repository (for example one recorded from 'bd connect --ca-file ./ca.pem') is refused by every command that dials, which names the fixes: 'bd connect <url> --ca-file <file outside the workspace>', BEADS_HTTP_CA_FILE=<host>=<file> in the shell environment, or 'bd connect --clear'. A ca_file outside the workspace, including a root-owned system bundle, keeps working.",
+		},
+	},
+	{
 		Version: "1.3.4",
 		Date:    "2026-11-04",
 		Changes: []string{
