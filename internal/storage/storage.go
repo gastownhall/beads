@@ -418,6 +418,15 @@ type Storage interface {
 	// on_update, as every claim does.
 	MoleculeStepper() (issueops.MoleculeStepper, error)
 
+	// Importer returns the bulk-import surface for this store: `bd import`'s
+	// upsert of interchange rows, one batch in ONE transaction with ONE
+	// history entry (issueops.Importer). Every local backend runs the shared
+	// body, internal/storage/issueops.ImportBatchInTx.
+	//
+	// It is a WRITE role and its hook decorator recurses UNWRAPPED: an import
+	// fires no hooks by design. See hook_importer.go.
+	Importer() (issueops.Importer, error)
+
 	// Issue CRUD
 
 	// CreateIssue and CreateIssues write back to the caller's structs the IDs

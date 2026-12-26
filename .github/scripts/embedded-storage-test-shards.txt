@@ -200,6 +200,7 @@
 40 5 TestEmbeddedReaderListKeysetPositionResumesTheCreatedDescIDAscOrder
 40 5 TestRecordVersionKeepsSubSecondChangeAt
 40 5 TestWithPeerAuth
+40 5 TestImporterRefusesAValueWiderThanTheDoltColumnByIndex
 
 40 6 TestCreateBatchFastPathsMatchPerRowApplyWaitsFor_Embedded
 40 6 TestEmbeddedIgnoredMigration0030RestoresALostTombstoneTable
@@ -461,6 +462,7 @@
 40 22 TestStateHasherContract
 
 40 23 TestAsOfReadContract
+40 23 TestDoltImportStorageBoundsMatchTheSchema
 40 23 TestEmbeddedBatchCloserBackendFailureReturnsNoOutcomes
 40 23 TestEmbeddedBatchCloserClaimNextHydratesWhenSomethingClosed
 40 23 TestEmbeddedDependencyEditorAcceptsBlockingAcrossIssueTypes
@@ -489,6 +491,7 @@
 40 24 TestUniqueIndexAllowsManyUnstampedWisps
 
 40 25 TestBatchGetterContract
+40 25 TestImporterContract
 40 25 TestDatabases
 40 25 TestDualWriteFixtureKitIsWired
 40 25 TestEmbeddedBatchCloserClaimNextIsNilWhenNothingClosed

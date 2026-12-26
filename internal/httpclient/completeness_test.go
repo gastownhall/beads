@@ -107,6 +107,12 @@ var legitimatelyUnsupported = map[string]string{
 	"Bootstrapper":      "issue role: workspace bootstrap is a server-side act",
 	"InitVerifier":      "issue role: init verification is a server-side act",
 	"VersionReconciler": "issue role: clone-local version markers, meaningless for a client",
+	// Importer is the one entry here that IS waiting on something: bd serve
+	// publishes importIssues (issues.import), and the client's importer lands
+	// with `bd import` over HTTP, which ports bd-enterprise's chunked client.
+	// Until then the generated shell refuses it, typed, rather than a
+	// hand-written accessor that could only refuse the same way.
+	"Importer": "issue role: importIssues is served; the client importer lands with bd import over HTTP",
 
 	// Raw issue writes. The served writes reach the wire through their roles
 	// (Lifecycle, BatchCreator, DependencyEditor, Sweeper, Deleter); these legacy

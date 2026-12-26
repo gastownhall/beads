@@ -206,4 +206,4 @@ func (unsupportedStorage) UpdateIssueType(_ context.Context, _ string, _ string,
 	return
 }
 
-// NOTE: partial shell (38 of 110 methods generated; 72 left to this package's hand-written set).
+// NOTE: partial shell (38 of 111 methods generated; 73 left to this package's hand-written set).

@@ -407,6 +407,11 @@ func (unsupportedDoltStorage) ImportIssueComment(_ context.Context, _ string, _ 
 	return
 }
 
+func (unsupportedDoltStorage) Importer() (_ issueops.Importer, err error) {
+	err = errUnsupported("Importer")
+	return
+}
+
 func (unsupportedDoltStorage) InitVerifier() (_ issueops.InitVerifier, err error) {
 	err = errUnsupported("InitVerifier")
 	return
@@ -717,4 +722,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (141 of 206 methods generated; 65 left to this package's hand-written set).

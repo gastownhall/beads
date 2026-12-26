@@ -97,3 +97,30 @@ func TestIsMissingTable(t *testing.T) {
 		t.Error("IsMissingTable should match table names case-insensitively")
 	}
 }
+
+// Ported from bd-enterprise (internal/storage/dberrors/errors_test.go@b5794e35),
+// contributed by gascity under the MIT license; the PostgreSQL cases stay there.
+func TestValueTooLongColumn(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		err        error
+		wantColumn string
+		want       bool
+	}{
+		{"nil", nil, "", false},
+		{"dolt 1105 names the column", &mysql.MySQLError{Number: 1105, Message: "string 'aaaa' is too large for column 'id'"}, "id", true},
+		{"dolt text through a wrap", fmt.Errorf("failed to insert issue x: %w", errors.New("Error 1105: string 'aaaa' is too large for column 'payload'")), "payload", true},
+		{"mysql 1406", &mysql.MySQLError{Number: 1406, Message: "Data too long for column 'waiters' at row 1"}, "waiters", true},
+		{"mysql 1406 without a column", &mysql.MySQLError{Number: 1406, Message: "Data too long"}, "", true},
+		{"another 1105", &mysql.MySQLError{Number: 1105, Message: "something else"}, "", false},
+		{"duplicate key", &mysql.MySQLError{Number: 1062, Message: "Duplicate entry"}, "", false},
+		{"plain", errors.New("boom"), "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			column, ok := ValueTooLongColumn(test.err)
+			if ok != test.want || column != test.wantColumn {
+				t.Errorf("ValueTooLongColumn = (%q, %v), want (%q, %v)", column, ok, test.wantColumn, test.want)
+			}
+		})
+	}
+}

@@ -184,6 +184,9 @@ func (s *roleAccessorStore) Heartbeater() (issueops.Heartbeater, error) {
 func (s *roleAccessorStore) BlockedLister() (issueops.BlockedLister, error) {
 	return s.surface, s.err
 }
+func (s *roleAccessorStore) Importer() (issueops.Importer, error) {
+	return s.surface, s.err
+}
 
 // roleAccessorSentinel implements thirty of the thirty-one roles at
 // once — every one but memoryops.Memories, whose List collides with
@@ -324,6 +327,9 @@ func (*roleAccessorSentinel) Heartbeat(context.Context, issueops.HeartbeatReques
 func (*roleAccessorSentinel) ListBlocked(context.Context, issueops.BlockedRequest) (issueops.BlockedResult, error) {
 	return issueops.BlockedResult{}, nil
 }
+func (*roleAccessorSentinel) ImportBatch(context.Context, issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	return issueops.ImportBatchResult{}, nil
+}
 
 // memoryRoleSentinel is the memory role's sentinel — see
 // memoryRoleSentinel is the remaining role's sentinel — see
@@ -403,6 +409,7 @@ func TestInstrumentedStorageInstrumentsEveryRoleAccessor(t *testing.T) {
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }, sentinel},
 		{"Heartbeater", func() (any, error) { return wrapped.Heartbeater() }, sentinel},
 		{"BlockedLister", func() (any, error) { return wrapped.BlockedLister() }, sentinel},
+		{"Importer", func() (any, error) { return wrapped.Importer() }, sentinel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()
@@ -516,6 +523,7 @@ func TestInstrumentedStorageRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"LeaseReclaimer", func() (any, error) { return wrapped.LeaseReclaimer() }},
 		{"Heartbeater", func() (any, error) { return wrapped.Heartbeater() }},
 		{"BlockedLister", func() (any, error) { return wrapped.BlockedLister() }},
+		{"Importer", func() (any, error) { return wrapped.Importer() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()

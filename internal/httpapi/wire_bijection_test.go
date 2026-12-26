@@ -24,9 +24,10 @@ import (
 // pinning.go proves those three are aliases; only this test proves the document
 // still describes them.
 // The import path is per-entry rather than one constant, because the canonical
-// structs do not all live in one package: ten are internal/types, and the
-// three that are not — the cycle pair and IssueBlocking — live in the role
-// package issueops, where the results of issueops.CycleDetector and
+// structs do not all live in one package: most are internal/types (Issue and
+// ImportIssue are both pinned to types.Issue), and the three that are not —
+// the cycle pair and IssueBlocking — live in the role package issueops,
+// where the results of issueops.CycleDetector and
 // issueops.BlockingAnnotator are declared, and EventRecord lives in
 // internal/eventsjournal, which owns the journal's published envelope for both
 // front doors. Asserting the declared path per schema keeps the pin's TARGET
@@ -51,6 +52,13 @@ var pinnedSchemas = []struct {
 	{"CycleMember", "issueops.CycleMember", canonicalRolesImport, issueops.CycleMember{}},
 	{"IssueBlocking", "issueops.IssueBlocking", canonicalRolesImport, issueops.IssueBlocking{}},
 	{"EventRecord", "eventsjournal.Record", canonicalJournalImport, eventsjournal.Record{}},
+	// The one REQUEST schema here: importIssues' row carries the interchange
+	// record exactly as `bd export` writes it, so it is pinned to the same
+	// struct as Issue and repeats Issue's properties — this entry is what keeps
+	// the two lists, and the struct, one contract. Ported from bd-enterprise
+	// (internal/httpapi/wire_bijection_test.go@b5794e35), contributed by
+	// gascity under the MIT license.
+	{"ImportIssue", "types.Issue", canonicalTypesImport, types.Issue{}},
 }
 
 const (

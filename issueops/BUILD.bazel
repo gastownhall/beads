@@ -24,6 +24,7 @@ go_library(
         "gates.go",
         "graphcounter.go",
         "heartbeater.go",
+        "import_row_refusal.go",
         "importer.go",
         "initverifier.go",
         "issueops.go",
@@ -52,6 +53,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//beadserrors",
+        "//internal/jsonnul",
         "//internal/types",
     ],
 )
@@ -64,6 +66,9 @@ go_test(
         "export_test.go",
         "gates_test.go",
         "heartbeater_test.go",
+        "import_row_refusal_nul_test.go",
+        "import_row_refusal_test.go",
+        "importer_external_test.go",
         "issueops_external_test.go",
         "molecule_internal_test.go",
         "molecule_test.go",

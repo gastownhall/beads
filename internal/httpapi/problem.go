@@ -646,6 +646,11 @@ const (
 	// close-policy conflict, the claim's assignee fence and both of the graph's
 	// conflicts, because it performs all three families of write.
 	OpApplyBatch = "applyBatch"
+	// OpImportIssues upserts interchange rows — the write half of `bd import` —
+	// as one transaction. It is the tolerant sibling of OpApplyBatch: a stale
+	// row is reported rather than refused, a dependency that cannot land is
+	// dropped and reported, and nothing about a row is minted.
+	OpImportIssues = "importIssues"
 	// OpRememberMemory stores one memory, behind memoryops.Memories. It is the
 	// first operation on this surface that reaches a role outside issueops: the
 	// memory plane is user data riding in the config table, not settings, and
@@ -1077,6 +1082,15 @@ var operationCodes = map[string][]Code{
 		CodeDependencyCycle, CodeDependencyExists, CodeIdempotencyExpired,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
+	// NO 404 AND NO CONFLICT CODE, and both absences are the contract. An
+	// upsert addresses no resource it could fail to find — a row naming nothing
+	// inserts — and a stored row that is newer is REPORTED in
+	// stale_rejected_ids rather than refused, so there is no state for a 409 to
+	// describe. A dependency that cannot land is dropped and reported the same
+	// way. The 400 is the body vocabulary plus the role's row refusals, each
+	// naming its row; the 503 busy includes the one-wide large-write slot a
+	// request over 100 rows takes.
+	OpImportIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// getDependencyTree's row, and it is the same shape for the same two
 	// reasons: ONE anchor, so an id that names nothing is the 404 it is rather
 	// than a per-item flag, and a 400 that is BOTH the transport's and the
