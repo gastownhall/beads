@@ -68,7 +68,7 @@ var CredentialRedirectEnvKeys = []string{
 	// BEADS_HTTP_ALLOW_INSECURE lets the http backend send the caller's bearer
 	// over plain http to a non-loopback server; from .beads/.env it would make
 	// that the workspace's decision instead of the caller's
-	// (bd connect --allow-plaintext records the caller's).
+	// (only the caller's shell or user config may grant it).
 	"BEADS_HTTP_ALLOW_INSECURE",
 	// BEADS_SERVE_TOKEN_FILE names the file of bearer tokens bd serve accepts,
 	// and having one is what lets serve bind beyond loopback; a .beads/.env that
