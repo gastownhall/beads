@@ -28,6 +28,15 @@ type deferPerIDFailureStore struct {
 	issues  map[string]*types.Issue
 	failID  string
 	written []string
+	// commits records each Dolt commit the command asked the store for.
+	commits []string
+}
+
+// Commit records the commit a partial failure makes of what it wrote before
+// its nonzero exit (the exit skips the post-run hook that would make it).
+func (s *deferPerIDFailureStore) Commit(_ context.Context, message string) error {
+	s.commits = append(s.commits, message)
+	return nil
 }
 
 func (s *deferPerIDFailureStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
@@ -98,11 +107,17 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 				"t-bad":  {ID: "t-bad", Status: tc.status},
 				"t-good": {ID: "t-good", Status: tc.status},
 			}}
-			oldStore, oldDidWrite := store, commandDidWrite.Load()
+			// Auto-commit on, as a workspace's default: the partial failure
+			// then commits what it wrote (commitPendingIfEmbedded) before its
+			// nonzero exit. Pinned here rather than left to whatever an
+			// earlier test in the process set.
+			oldStore, oldDidWrite, oldAutoCommit := store, commandDidWrite.Load(), doltAutoCommit
 			store = stub
+			doltAutoCommit = "on"
 			t.Cleanup(func() {
 				store = oldStore
 				commandDidWrite.Store(oldDidWrite)
+				doltAutoCommit = oldAutoCommit
 			})
 
 			var err error
@@ -123,6 +138,17 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 			}
 			if !slices.Equal(stub.written, []string{"t-good"}) {
 				t.Errorf("wrote %v, want the other id to have run", stub.written)
+			}
+			// On an embedded workspace the id that was written is committed
+			// before the exit, under this command's name; the failed one is
+			// not named. Off the embedded route nothing is committed here.
+			if isEmbeddedMode() {
+				if len(stub.commits) != 1 || !strings.Contains(stub.commits[0], tc.name+" ") ||
+					!strings.Contains(stub.commits[0], "t-good") || strings.Contains(stub.commits[0], "t-bad") {
+					t.Errorf("commits %q, want one bd %s commit naming t-good and not t-bad", stub.commits, tc.name)
+				}
+			} else if len(stub.commits) != 0 {
+				t.Errorf("commits %q off the embedded route, want none", stub.commits)
 			}
 		})
 	}
