@@ -1144,22 +1144,20 @@ func TestParityUpdateNoIDAndNoLastTouchedExits1(t *testing.T) {
 	}
 }
 
-// TestParityUpdateGuardsRequireFieldUpdate pins the second pre-write
-// short-circuit (cmd/bd/update.go:788-798): --if-assignee/--if-status with
-// only label/parent edits is rejected before any write, exit 1.
-func TestParityUpdateGuardsRequireFieldUpdate(t *testing.T) {
+func TestParityUpdateGuardedReparentRequiresFieldUpdate(t *testing.T) {
 	env := newParityEnv(t)
 	env.seed("test-upd6", "Guard needs field", nil)
 
 	env.setFlags(updateCmd, map[string]string{
 		"if-status": "open",
 		"add-label": "x",
+		"parent":    "test-other",
 	})
 	res := env.run(updateCmd, "test-upd6")
 	if res.exitCode != 1 {
 		t.Fatalf("exit = %d, want 1; stderr=%s", res.exitCode, res.stderr)
 	}
-	const want = "Error: --if-assignee/--if-status/--if-revision require at least one field update (e.g. -a, -s); label and parent edits are not covered by the guard\n"
+	const want = "Error: --if-assignee/--if-status/--if-revision require a field update or a label-only edit\n"
 	if res.stderr != want {
 		t.Errorf("stderr = %q, want %q", res.stderr, want)
 	}

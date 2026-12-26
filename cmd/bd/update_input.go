@@ -283,8 +283,7 @@ func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, e
 	// bd-wsqvw conditional-update guards, mirroring the non-proxied path's
 	// updateGuardsFromFlags rules: Changed()-detected presence (so
 	// `--if-assignee ""` guards on unassigned), --if-status validated against
-	// the live status set, mutually exclusive with --claim, and requiring a
-	// field update to ride on.
+	// the live status set, mutually exclusive with --claim.
 	if cmd.Flags().Changed("if-assignee") {
 		v, _ := cmd.Flags().GetString("if-assignee")
 		in.ifAssignee = &v
@@ -307,8 +306,8 @@ func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, e
 		if in.claim {
 			return nil, HandleErrorRespectJSON("cannot combine --if-assignee/--if-status/--if-revision with --claim (--claim is already an atomic compare-and-set)")
 		}
-		if len(in.fields) == 0 && !in.hasAppendNotes && len(in.mergeMetadataIn) == 0 && len(in.setMetadata) == 0 && len(in.unsetMetadata) == 0 {
-			return nil, HandleErrorRespectJSON("--if-assignee/--if-status/--if-revision require at least one field update (e.g. -a, -s); label and parent edits are not covered by the guard")
+		if !in.hasFieldUpdate() && (in.reparent != nil || !in.hasLabelUpdate()) {
+			return nil, HandleErrorRespectJSON(guardedUpdateError)
 		}
 	}
 	return in, nil
@@ -335,18 +334,14 @@ func validateUpdateStatus(ctx context.Context, status string) error {
 	return HandleErrorRespectJSON("invalid status %q (allowed: %s)", status, strings.Join(names, ", "))
 }
 
+func (in *updateInput) hasFieldUpdate() bool {
+	return len(in.fields) > 0 || in.hasAppendNotes || len(in.mergeMetadataIn) > 0 || len(in.setMetadata) > 0 || len(in.unsetMetadata) > 0
+}
+
+func (in *updateInput) hasLabelUpdate() bool {
+	return in.setLabels != nil || len(in.addLabels) > 0 || len(in.removeLabels) > 0
+}
+
 func isUpdateInputNoop(in *updateInput) bool {
-	if in.claim {
-		return false
-	}
-	if len(in.fields) > 0 || in.hasAppendNotes || in.setLabels != nil || in.reparent != nil {
-		return false
-	}
-	if len(in.addLabels) > 0 || len(in.removeLabels) > 0 {
-		return false
-	}
-	if len(in.mergeMetadataIn) > 0 || len(in.setMetadata) > 0 || len(in.unsetMetadata) > 0 {
-		return false
-	}
-	return true
+	return !in.claim && in.reparent == nil && !in.hasFieldUpdate() && !in.hasLabelUpdate()
 }

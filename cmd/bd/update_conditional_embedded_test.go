@@ -122,6 +122,20 @@ func TestEmbeddedUpdateIfGuardsCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("label_only_update_checks_both_guards", func(t *testing.T) {
+		issue := bdCreate(t, bd, dir, "Guarded labels", "--assignee", "worker")
+		bdUpdate(t, bd, dir, issue.ID, "--if-assignee", "worker", "--if-status", "open", "--set-labels", "keep")
+		for _, guard := range [][2]string{{"--if-assignee", "other"}, {"--if-status", "closed"}} {
+			out, code := bdUpdateFailCode(t, bd, dir, issue.ID, guard[0], guard[1], "--set-labels", "")
+			if code != ExitGuardMismatch {
+				t.Errorf("%s exit = %d, want %d: %s", guard[0], code, ExitGuardMismatch, out)
+			}
+		}
+		if got := showLabels(t, bd, dir, issue.ID); len(got) != 1 || got[0] != "keep" {
+			t.Errorf("labels after refused clears = %v, want [keep]", got)
+		}
+	})
+
 	t.Run("mixed_batch_failure_exits_1_not_13", func(t *testing.T) {
 		// ExitGuardMismatch means "every failure was a stale guard — a racer
 		// won, don't retry". A batch that ALSO hit a non-guard failure (here a
@@ -140,8 +154,7 @@ func TestEmbeddedUpdateIfGuardsCLI(t *testing.T) {
 
 // TestEmbeddedUpdateIfGuardsFlagValidation drives the CLI-surface rules that keep the
 // guard contract unambiguous: guards cannot combine with --claim (which is its
-// own compare-and-set), guards require a field update to ride on (label-only
-// edits run outside the guarded transaction), and an --if-status typo is
+// own compare-and-set), and an --if-status typo is
 // rejected up front instead of mismatching forever. Every rejection must write
 // nothing.
 func TestEmbeddedUpdateIfGuardsFlagValidation(t *testing.T) {
@@ -165,13 +178,6 @@ func TestEmbeddedUpdateIfGuardsFlagValidation(t *testing.T) {
 		}
 		if got := bdShow(t, bd, dir, issue.ID); got.Assignee != "" {
 			t.Errorf("rejected flag combo still claimed the issue: assignee = %q", got.Assignee)
-		}
-	})
-
-	t.Run("guards_require_a_field_update", func(t *testing.T) {
-		out := bdUpdateFail(t, bd, dir, issue.ID, "--if-assignee", "", "--add-label", "x")
-		if !strings.Contains(out, "field update") {
-			t.Errorf("expected the field-update requirement in the error, got:\n%s", out)
 		}
 	})
 

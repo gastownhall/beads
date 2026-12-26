@@ -458,6 +458,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dry_run` on `POST /v0/beads/issues:reclaim` (additive; a server without it
   answers `unknown_parameter` and sweeps nothing).
 
+- **`bd update` accepts guards on label-only edits.** For example,
+  `bd update bd-42 --if-assignee alice --if-status open --add-label reviewed`
+  adds the label only if Alice still owns the open issue. A stale guard
+  exits 13 without changing labels. `--if-revision` checks the issue row;
+  editing labels alone does not advance its revision. (#8930)
+
 - **`--ttl <duration>` on `bd update --claim`, `bd ready --claim` and
   `bd heartbeat`: a worker chooses its lease length.** A claim's lease
   expires the default lease length after the claim or the last heartbeat,
