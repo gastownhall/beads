@@ -453,11 +453,21 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		// when the ignored cursor table exists (here it does not).
 		expectIsBlockedRepairOwedProbe(mock, false)
 	}
-	// The pending (latest) migration is 0063_create_provenance_events, a
-	// plain CREATE TABLE body with no bare CALL — execMigrationBody routes
-	// such bodies through ExecContext, not DrainCall.
-	mock.ExpectExec("(?s).*").
-		WillReturnResult(sqlmock.NewResult(0, 0))
+	// The pending migration is the main source's latest, resolved by version
+	// rather than hard-coded — this staging rots the next time a migration
+	// lands otherwise. Every body takes the drained apply path (#8818): one
+	// QueryContext per split statement, each returning a drained-empty
+	// result set.
+	pendingName := ""
+	for _, mf := range mainSource.list() {
+		if mf.version == latest {
+			pendingName = mf.name
+		}
+	}
+	if pendingName == "" {
+		t.Fatalf("no main migration at version %d", latest)
+	}
+	expectDrainedBody(mock, migrationBody(t, pendingName))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO schema_migrations (version, content_hash) VALUES (?, ?)")).
 		WithArgs(latest, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))

@@ -255,16 +255,19 @@ func TestMigrationWatchdogIntervalDuration(t *testing.T) {
 // slowMigrationDB makes the first migration body take long enough for a
 // short-interval watchdog to fire, so the wiring between runMigrations and
 // runMigrationWithWatchdog can be exercised end to end rather than asserted
-// on a package variable.
+// on a package variable. Bodies arrive on the drained apply path (#8818) one
+// split statement at a time, so the sleep sits on QueryContext and every
+// statement is answered with a drained-empty result set from bodies.
 type slowMigrationDB struct {
 	mockDB
-	once sync.Once
-	d    time.Duration
+	bodies *sql.DB
+	once   sync.Once
+	d      time.Duration
 }
 
-func (s *slowMigrationDB) ExecContext(ctx context.Context, q string, a ...any) (sql.Result, error) {
+func (s *slowMigrationDB) QueryContext(ctx context.Context, q string, a ...any) (*sql.Rows, error) {
 	s.once.Do(func() { time.Sleep(s.d) })
-	return s.mockDB.ExecContext(ctx, q, a...)
+	return s.bodies.QueryContext(ctx, q, a...)
 }
 
 // TestRunMigrationsWatchdogSurvivesNonTTY covers the review point on #5997:
@@ -298,7 +301,7 @@ func TestRunMigrationsWatchdogSurvivesNonTTY(t *testing.T) {
 
 	t.Setenv(migrationWatchdogIntervalEnv, "10ms")
 
-	db := &slowMigrationDB{d: 80 * time.Millisecond}
+	db := &slowMigrationDB{d: 80 * time.Millisecond, bodies: newDrainedBodyDB(t)}
 	if _, err := runMigrations(context.Background(), db, mainSource, 0, 39, false); err != nil {
 		t.Fatalf("runMigrations: %v", err)
 	}

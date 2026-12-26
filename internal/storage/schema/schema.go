@@ -1188,6 +1188,24 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	if err != nil && len(touchedDirtyTables) == 0 {
 		return finished, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
 	}
+	// gastownhall/beads#8818: an earlier pass that stopped inside the next
+	// step's body before recording it, and could not undo it, left the
+	// tables that step created. When the leftovers are provably that step's
+	// own (discardUnrecordedStep's checks, with a clean cursor and nothing
+	// the ignored series refuses), discard them and let the step re-run
+	// instead of refusing them as user changes.
+	if len(touchedDirtyTables) > 0 && !cursorDirty && err == nil && len(touchedIgnoredDirtyTables) == 0 {
+		discarded, discardErr := mainSource.discardUnrecordedStep(ctx, db, mainVersionBefore, touchedDirtyTables)
+		if discardErr != nil {
+			return finished, errors.Join(&DirtyTablesError{Tables: touchedDirtyTables}, discardErr)
+		}
+		if discarded != nil {
+			for _, table := range touchedDirtyTables {
+				delete(dirtyBefore, table)
+			}
+			touchedDirtyTables = nil
+		}
+	}
 	if len(touchedDirtyTables) > 0 || len(touchedIgnoredDirtyTables) > 0 {
 		tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
 		sort.Strings(tables)
@@ -2139,14 +2157,12 @@ func migrationSQLTouchesTable(sqlText, table string) bool {
 	return false
 }
 
-// procedureCallRe matches a stored-procedure invocation (CALL ...) at a
-// statement boundary, case-insensitively. It decides whether a migration body
-// must have its result sets drained explicitly (see execMigrationBody).
-var procedureCallRe = regexp.MustCompile(`(?i)(?:^|;|\n)\s*CALL\s`)
-
 // DrainCall runs a statement (or multi-statement body) that invokes a Dolt
 // stored procedure and fully consumes EVERY result set it returns, leaving the
-// pinned connection clean for the next command.
+// pinned connection clean for the next command. Since #8818 every migration
+// body statement takes this path too (see execMigrationBody): a multi-
+// statement batch that fails mid-file strands result sets in a way no drain
+// can recover, which is why bodies are split before they run.
 //
 // Why this matters is an ERROR-PATH asymmetry in go-sql-driver/mysql, not a
 // happy-path gap: mysqlConn.exec (behind ExecContext) does end with
@@ -2309,9 +2325,15 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 }
 
 // execMigrationBody applies one migration file's SQL on the pinned migration
-// connection. Bodies that invoke a stored procedure (today 0040 and 0041, both
-// CALL DOLT_COMMIT) are routed through DrainCall so their result sets are
-// consumed; all other migrations keep the unchanged ExecContext path.
+// connection, one statement at a time, each through DrainCall so its result
+// sets are consumed. Statement-at-a-time is load-bearing on the error path,
+// not the happy path (#8818): Dolt's server executes a multi-statement batch
+// past a statement that errors, and go-sql-driver cannot drain the results it
+// then streams behind the error, so a failed batch leaves the pinned
+// connection unusable ("busy buffer") — precisely the connection the
+// failed-step revert (#8818) must keep using to read dolt_status and check
+// the step's tables out. A failing single statement is its own last unread
+// response; the connection stays clean (see splitMigrationBody).
 //
 // sqlText is always a compile-time embedded migration body (go:embed above;
 // frozen once merged per scripts/check-migration-hygiene.sh), or that body
@@ -2320,11 +2342,12 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 // unaltered apart from those plans is the migration contract, so SAST
 // "SQL injection" findings on this call are accepted by design.
 func execMigrationBody(ctx context.Context, db DBConn, sqlText string) error {
-	if !procedureCallRe.MatchString(sqlText) {
-		_, err := db.ExecContext(ctx, sqlText)
-		return err
+	for _, stmt := range splitMigrationBody(sqlText) {
+		if err := DrainCall(ctx, db, stmt); err != nil {
+			return err
+		}
 	}
-	return DrainCall(ctx, db, sqlText)
+	return nil
 }
 
 // migrate brings the source up to its latest version and returns the number of
@@ -2396,8 +2419,13 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // the step. No pass runs for a stranded step that is the series' latest when
 // nothing else is pending: its cursor row already reads latest, so
 // migrationWorkNeeded (and alreadyConverged) report no work, and the step
-// stays uncommitted until a later commit carries it. A kill before the cursor
-// row leaves a body of unknown completeness, and a stranded step beside a
+// stays uncommitted until a later commit carries it. A step that returns an
+// error before its cursor INSERT is attempted (its updated_at snapshot,
+// pre-repair, body or updated_at restore) has the tables it newly dirtied
+// returned to HEAD before the error comes back (revertFailedStep,
+// gastownhall/beads#8818), so a refused statement leaves the working set as
+// the step found it. A kill before the cursor row, or a revert that failed,
+// leaves a body of unknown completeness, and a stranded step beside a
 // dirty table it does not touch cannot be told apart from user writes; neither
 // is finished, and both reach the guard as before. The guard refuses when a
 // pending migration touches a dirty table. When none does (a stranded 0073
@@ -2409,7 +2437,8 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // pre-repair, body, updated_at restore, cursor row or step commit, that carries
 // a schema-encoding-drift signature comes back as a *SchemaEncodingDriftError
 // naming that step (gastownhall/beads#5699). The pass still stops where it did:
-// nothing is skipped, retried or rolled back, and a raw panic is not caught.
+// nothing is skipped or retried, a drift stop is not rolled back (not even
+// by revertFailedStep), and a raw panic is not caught.
 func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersion, upTo int, commitEachStep bool) (count int, err error) {
 	// selected is the numbered step in progress, nil outside one, so a drift
 	// error is never attributed to a step it did not come from.
@@ -2483,13 +2512,26 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		// Snapshot updated_at before the repair and the body can stamp it,
 		// for the frozen migrations registered in updatedAtGuards (#5981);
 		// nil and query-free for every other step.
+		// From here until the cursor INSERT is attempted, a failed step undoes
+		// the tables it newly dirtied (gastownhall/beads#8818), so its partial
+		// body never reaches the next pass's dirty-table guard. The window
+		// closes before the INSERT: a client-side cancel can fail that
+		// statement after the server applied the row, and a reverted body
+		// beside a surviving cursor row would let findStrandedStep record the
+		// step as applied without its changes.
+		failStep := func(stepErr error) error {
+			if !commitEachStep {
+				return stepErr
+			}
+			return revertFailedStep(ctx, db, src.cursorTable, mf.name, dirtyBeforeStep, stepErr)
+		}
 		stamps, err := snapshotUpdatedAtForStep(ctx, db, src, mf.version)
 		if err != nil {
-			return count, fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err))
 		}
 
 		if err := src.preMigrationRepair(ctx, db, mf.version); err != nil {
-			return count, fmt.Errorf("pre-repair for migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("pre-repair for migration %s: %w", mf.name, err))
 		}
 
 		fmt.Fprintf(stderr, "Applying migration %04d: %s…\n", mf.version, humanMigrationName(mf.name))
@@ -2516,12 +2558,17 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		if err := runMigrationWithWatchdog(ctx, watchdogStderr, mf.version, humanMigrationName(mf.name), migrationWatchdogIntervalDuration(),
 			func(ctx context.Context) error { return execMigrationBody(ctx, db, body) },
 		); err != nil {
-			return count, fmt.Errorf("migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("migration %s: %w", mf.name, err))
+		}
+		if migrateStepBodyFaultHook != nil {
+			if err := migrateStepBodyFaultHook(ctx, db, mf.version); err != nil {
+				return count, failStep(fmt.Errorf("migration %s: %w", mf.name, err))
+			}
 		}
 		// Restore before the cursor row and the per-step commit, so neither
 		// the step's commit nor a later pass ever records the stamped values.
 		if err := stamps.restore(ctx, db); err != nil {
-			return count, fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err))
 		}
 		sum := sha256.Sum256(data)
 		contentHash := hex.EncodeToString(sum[:])

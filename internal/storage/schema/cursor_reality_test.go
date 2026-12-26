@@ -936,7 +936,8 @@ func TestMigrateAppliesUnderContradictedCursor(t *testing.T) {
 	// The proof: the applier reaches ignored/0001's SQL. Fail it distinctively
 	// rather than mocking the whole series.
 	boom := errors.New("stop here: the applier disbelieved the cursor")
-	mock.ExpectExec(".*").WillReturnError(boom)
+	// The replayed body arrives on the drained apply path (#8818).
+	mock.ExpectQuery(".*").WillReturnError(boom)
 
 	_, _, err = ignoredSource.migrate(context.Background(), db, 0)
 	if err == nil {
@@ -995,7 +996,7 @@ func TestMigrateStartsAboveTheFloorUnderColumnContradiction(t *testing.T) {
 	}
 
 	boom := errors.New("stop here: the applier resumed above the floor")
-	mock.ExpectExec(".*").WillReturnError(boom)
+	mock.ExpectQuery(".*").WillReturnError(boom)
 
 	_, _, err = ignoredSource.migrate(context.Background(), db, 0)
 	if err == nil {

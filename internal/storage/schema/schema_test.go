@@ -737,7 +737,7 @@ func TestRunMigrationsSnapshotsDirtyTablesBeforeRepairSoRepairMutationsCommitAto
 	// the body flipped and stamped (compare-and-swap on the stamped value),
 	// and checks its joinStamped wisps (absent here), BEFORE the cursor row
 	// is recorded.
-	mock.ExpectExec(`SET FOREIGN_KEY_CHECKS = 0`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectDrainedBody(mock, migrationBody(t, "0053_repair_rig_wisps.up.sql"))
 	guardExpectColumns(mock, "issues", "id", "updated_at", "ephemeral")
 	mock.ExpectQuery(`SELECT id, updated_at, ephemeral FROM issues ORDER BY id`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "updated_at", "ephemeral"}).AddRow("bd-1", "2026-11-02 04:00:00", 0))
@@ -967,7 +967,8 @@ type wispIsBlockedDriftDB struct {
 	real              *sql.DB
 	mock              sqlmock.Sqlmock
 	cursorTable       string
-	migrationBody     string
+	bodyStmts         []string
+	bodyIdx           int
 	wantCursorVersion int
 
 	hasIsBlockedColumn bool
@@ -1020,10 +1021,18 @@ func newWispIsBlockedDriftDB(t *testing.T, migrationFile string, wantCursorVersi
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
 
 	// The body the runner executes: the frozen bytes, or for ignored/0015
-	// those bytes with its registered execution plan applied (#6520).
+	// those bytes with its registered execution plan applied (#6520). Every
+	// body takes the drained apply path (#8818), so its success shape is a
+	// drained-empty result set consumed after the repair's probes.
 	body, err := ignoredSource.plannedMigrationSQL(migrationFile)
 	if err != nil {
 		t.Fatalf("plannedMigrationSQL(%s): %v", migrationFile, err)
+	}
+	// Bodies run statement-by-statement on the drained apply path (#8818),
+	// so the fake stages one drained-empty result set per split statement.
+	for _, stmt := range splitMigrationBody(body) {
+		mock.ExpectQuery(regexp.QuoteMeta(stmt)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	}
 
 	return &wispIsBlockedDriftDB{
@@ -1031,7 +1040,7 @@ func newWispIsBlockedDriftDB(t *testing.T, migrationFile string, wantCursorVersi
 		real:              db,
 		mock:              mock,
 		cursorTable:       ignoredSource.cursorTable,
-		migrationBody:     body,
+		bodyStmts:         splitMigrationBody(body),
 		wantCursorVersion: wantCursorVersion,
 	}
 }
@@ -1040,8 +1049,29 @@ func (d *wispIsBlockedDriftDB) QueryRowContext(ctx context.Context, query string
 	return d.real.QueryRowContext(ctx, query, args...)
 }
 
-func (d *wispIsBlockedDriftDB) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
-	panic("wispIsBlockedDriftDB: QueryContext not expected on the ignored pre-repair path")
+func (d *wispIsBlockedDriftDB) QueryContext(ctx context.Context, query string, _ ...any) (*sql.Rows, error) {
+	d.t.Helper()
+	if d.bodyIdx < len(d.bodyStmts) && query == d.bodyStmts[d.bodyIdx] {
+		// The pending migration's executed body, one split statement at a
+		// time and byte-for-byte (#8818). A wisps table still missing
+		// is_blocked fails on the first body statement with the same error
+		// a real engine gives; once the column exists (the repair ran
+		// first) each statement succeeds -- matching runMigrations' real
+		// ordering (preMigrationRepair before execMigrationBody). Success
+		// is the drained-empty result set staged on the embedded sqlmock
+		// above; the body counts as executed only when its last statement
+		// has run.
+		if !d.hasIsBlockedColumn {
+			return nil, errors.New("column 'is_blocked' could not be found in any table in scope")
+		}
+		d.bodyIdx++
+		if d.bodyIdx == len(d.bodyStmts) {
+			d.bodyExecuted = true
+		}
+		return d.real.QueryContext(ctx, query)
+	}
+	d.t.Fatalf("wispIsBlockedDriftDB: unexpected QueryContext query:\n%.200s", query)
+	return nil, nil // unreachable: t.Fatalf stops this goroutine
 }
 
 func (d *wispIsBlockedDriftDB) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
@@ -1052,17 +1082,6 @@ func (d *wispIsBlockedDriftDB) ExecContext(_ context.Context, query string, args
 		return execOK{}, nil
 	case wispIsBlockedIndexDDL:
 		d.hasIsBlockedIndex = true
-		return execOK{}, nil
-	case d.migrationBody:
-		// The pending migration's executed body, byte-for-byte. A wisps
-		// table still missing is_blocked fails on its first statement with
-		// the same error a real engine gives; once the column exists (the
-		// repair ran first) it succeeds -- matching runMigrations' real
-		// ordering (preMigrationRepair before execMigrationBody).
-		if !d.hasIsBlockedColumn {
-			return nil, errors.New("column 'is_blocked' could not be found in any table in scope")
-		}
-		d.bodyExecuted = true
 		return execOK{}, nil
 	case "INSERT IGNORE INTO " + d.cursorTable + " (version, content_hash) VALUES (?, ?)":
 		if len(args) == 0 {
@@ -2744,6 +2763,20 @@ func (m *mockDB) QueryRowContext(_ context.Context, _ string, _ ...any) *sql.Row
 	panic("not called")
 }
 
+// drainedBodiesDB extends mockDB with the one QueryContext a bounded
+// mockDB-backed runMigrations pass now issues: migration bodies on the
+// drained apply path (#8818), one split statement at a time, each answered
+// with a drained-empty result set from the driver fake behind
+// newDrainedBodyDB. Anything else still panics via mockDB.
+type drainedBodiesDB struct {
+	mockDB
+	bodies *sql.DB
+}
+
+func (d *drainedBodiesDB) QueryContext(ctx context.Context, q string, a ...any) (*sql.Rows, error) {
+	return d.bodies.QueryContext(ctx, q, a...)
+}
+
 // wispsAbsentDB extends mockDB's blind-success ExecContext / panicking
 // QueryContext with TWO answerable QueryRowContext queries, same pattern:
 // the ignored/7 and ignored/15 pre-migration repairs (both dispatch to
@@ -2759,7 +2792,8 @@ func (m *mockDB) QueryRowContext(_ context.Context, _ string, _ ...any) *sql.Row
 // events restore finds no source and changes nothing.
 type wispsAbsentDB struct {
 	mockDB
-	real *sql.DB
+	real   *sql.DB
+	bodies *sql.DB
 }
 
 func newWispsAbsentDB(t *testing.T) *wispsAbsentDB {
@@ -2794,15 +2828,35 @@ func newWispsAbsentDB(t *testing.T) *wispsAbsentDB {
 			t.Errorf("wispsAbsentDB: unmet sql expectations: %v", err)
 		}
 	})
-	return &wispsAbsentDB{real: db}
+	// The pass this fake serves applies ignored 1..32 (upTo=39); each body
+	// runs statement-by-statement on the drained apply path (#8818), every
+	// statement answered with a drained-empty result set.
+	return &wispsAbsentDB{real: db, bodies: newDrainedBodyDB(t)}
 }
 
 func (w *wispsAbsentDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	return w.real.QueryRowContext(ctx, query, args...)
 }
 
+// QueryContext routes the pass's two query kinds: the pre-migration repairs'
+// probes — the staged shapes above — answer from real, and migration bodies
+// consume a staged drained-empty result set from bodies. Probes are matched
+// by prefix, not substring: bodies are multi-statement SQL that starts with
+// comments or DDL and never with one of the probes' SELECT/SHOW heads, while
+// ignored/0012's own text counts INFORMATION_SCHEMA.TABLES internally, so
+// substring routing would misroute that body onto the probe mock.
 func (w *wispsAbsentDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return w.real.QueryContext(ctx, query, args...)
+	for _, probe := range [...]string{
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA",
+		"SELECT commit_hash FROM dolt_log",
+		"SHOW TABLES AS OF",
+		"SELECT id FROM wisps",
+	} {
+		if strings.HasPrefix(query, probe) {
+			return w.real.QueryContext(ctx, query, args...)
+		}
+	}
+	return w.bodies.QueryContext(ctx, query, args...)
 }
 
 func TestRunMigrationsStderrOutput(t *testing.T) {
@@ -2826,8 +2880,10 @@ func TestRunMigrationsStderrOutput(t *testing.T) {
 	// probes (see TestPreMigrationRepairScopedToMain0047 /
 	// TestPreMigrationRepairScopedToMain0053) — none of which the panic-stub mock
 	// supports. This test only exercises the stderr lines, not the repair or
-	// proc-drain paths.
-	n, err := runMigrations(context.Background(), &mockDB{}, mainSource, 0, 39, false)
+	// proc-drain paths. The bodies themselves take the drained apply path
+	// (#8818), answered by the staged drained-empty result sets.
+	n, err := runMigrations(context.Background(),
+		&drainedBodiesDB{bodies: newDrainedBodyDB(t)}, mainSource, 0, 39, false)
 	if err != nil {
 		t.Fatalf("runMigrations: %v", err)
 	}
@@ -2869,7 +2925,8 @@ func TestRunMigrationsUsesProvidedSource(t *testing.T) {
 	// TestRunMigrationsStderrOutput: mockDB can't answer the queries the
 	// preMigrationRepairs at versions 40/41/47/53 (and 40/41's CALL DOLT_*
 	// bodies) issue on the pinned connection.
-	main, err := runMigrations(context.Background(), &mockDB{}, mainSource, 0, 39, false)
+	main, err := runMigrations(context.Background(),
+		&drainedBodiesDB{bodies: newDrainedBodyDB(t)}, mainSource, 0, 39, false)
 	if err != nil {
 		t.Fatalf("runMigrations(mainSource): %v", err)
 	}
@@ -2915,8 +2972,11 @@ func TestRunMigrationsLargeRigNoticeOnlyOnMainSource(t *testing.T) {
 	stderr = &mainBuf
 	// Bounded below migration 40 for the same reason as
 	// TestRunMigrationsStderrOutput: the panic-stub mock can't answer the
-	// queries versions 40/41/47/53 issue on the pinned connection.
-	if _, err := runMigrations(context.Background(), &mockDB{}, mainSource, 0, 39, false); err != nil {
+	// queries versions 40/41/47/53 issue on the pinned connection. The
+	// bodies take the drained apply path (#8818), answered by the staged
+	// drained-empty result sets.
+	if _, err := runMigrations(context.Background(),
+		&drainedBodiesDB{bodies: newDrainedBodyDB(t)}, mainSource, 0, 39, false); err != nil {
 		stderr = orig
 		t.Fatalf("runMigrations(mainSource): %v", err)
 	}
@@ -2931,7 +2991,8 @@ func TestRunMigrationsLargeRigNoticeOnlyOnMainSource(t *testing.T) {
 	// not depend on applying every ignored migration, so bound below the
 	// {ignored_schema_migrations, 7} repair rather than answering it (7, not
 	// 15: ensureWispIsBlockedForRecompute now dispatches at both versions).
-	_, err := runMigrations(context.Background(), &mockDB{}, ignoredSource, 0, 6, false)
+	_, err := runMigrations(context.Background(),
+		&drainedBodiesDB{bodies: newDrainedBodyDB(t)}, ignoredSource, 0, 6, false)
 	stderr = orig
 	if err != nil {
 		t.Fatalf("runMigrations(ignoredSource): %v", err)

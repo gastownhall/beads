@@ -25,10 +25,10 @@ const (
 	driftRecoveryURL = "https://beads.gascity.com/recovery/schema-encoding-drift"
 )
 
-// migrationBody returns exactly the text the runner hands to ExecContext or
-// DrainCall for one main-source migration: the shipped SQL, or, for a
-// migration with a registered execution plan (0059, #6520), the planned body
-// built from it.
+// migrationBody returns exactly the text the runner hands to the drained
+// apply path (execMigrationBody, #8818) for one main-source migration: the
+// shipped SQL, or, for a migration with a registered execution plan (0059,
+// #6520), the planned body built from it.
 func migrationBody(t *testing.T, name string) string {
 	t.Helper()
 	version, err := parseVersion(name)
@@ -114,8 +114,7 @@ func TestRunMigrationsEncodingDriftRefuses(t *testing.T) {
 				// expectation list is the whole permitted statement sequence.
 				mock.ExpectQuery(guardDirtyStatusQuery).
 					WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}))
-				mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, step.migration))).
-					WillReturnError(tc.err)
+				expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, step.migration), tc.err)
 
 				applied, err := runMigrations(context.Background(), db, mainSource, step.version-1, step.version+1, true)
 
@@ -214,7 +213,7 @@ func TestRunMigrationsEncodingDriftRefusesDrainedBody(t *testing.T) {
 	mock.ExpectQuery(`dolt_nonlocal_tables`).
 		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(4))
 	cause := errors.New("Error 1105 (HY000): panic recovered: invalid hash length: 1")
-	mock.ExpectQuery(regexp.QuoteMeta(migrationBody(t, migration0041))).WillReturnError(cause)
+	expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, migration0041), cause)
 
 	applied, err := runMigrations(context.Background(), db, mainSource, 40, 41, false)
 
@@ -386,7 +385,7 @@ func TestRunMigrationsEncodingDriftStepPhases(t *testing.T) {
 			name: "updated_at restore", src: mainSource, from: 58, to: 60, commitEachStep: false,
 			guard: stubbedGuard(&updatedAtSnapshot{spec: updatedAtGuardSpec{restore: []string{"issues"}}}, nil),
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(ok)
+				expectDrainedBody(mock, migrationBody(t, migration0059))
 				mock.ExpectQuery(`.`).WillReturnError(cause)
 			},
 			migration: migration0059, version: 59,
@@ -395,7 +394,7 @@ func TestRunMigrationsEncodingDriftStepPhases(t *testing.T) {
 			name: "cursor write", src: mainSource, from: 58, to: 60, commitEachStep: false,
 			guard: stubUpdatedAtGuard,
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(ok)
+				expectDrainedBody(mock, migrationBody(t, migration0059))
 				mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(59, sqlmock.AnyArg()).WillReturnError(cause)
 			},
 			migration: migration0059, version: 59,
@@ -407,7 +406,7 @@ func TestRunMigrationsEncodingDriftStepPhases(t *testing.T) {
 			guard: stubUpdatedAtGuard,
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(emptyStatus())
-				mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(ok)
+				expectDrainedBody(mock, migrationBody(t, migration0059))
 				mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(59, sqlmock.AnyArg()).WillReturnResult(ok)
 				mock.ExpectQuery(guardDirtyStatusQuery).
 					WillReturnRows(emptyStatus().AddRow("schema_migrations", false))
@@ -466,7 +465,7 @@ func TestRunMigrationsEncodingDriftAttributionBounds(t *testing.T) {
 			t.Fatalf("sqlmock.New: %v", err)
 		}
 		defer db.Close()
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnError(fmt.Errorf("nested: %w", inner))
+		expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, migration0059), fmt.Errorf("nested: %w", inner))
 
 		_, err = runMigrations(context.Background(), db, mainSource, 58, 60, false)
 
@@ -490,7 +489,7 @@ func TestRunMigrationsEncodingDriftAttributionBounds(t *testing.T) {
 			t.Fatalf("sqlmock.New: %v", err)
 		}
 		defer db.Close()
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectDrainedBody(mock, migrationBody(t, migration0059))
 		mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WillReturnResult(sqlmock.NewResult(0, 0))
 
 		applied, err := runMigrations(context.Background(), db, mainSource, 58, 60, false)
@@ -518,9 +517,9 @@ func TestRunMigrationsEncodingDriftAttributionBounds(t *testing.T) {
 			t.Fatalf("sqlmock.New: %v", err)
 		}
 		defer db.Close()
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(ok)
+		expectDrainedBody(mock, migrationBody(t, migration0059))
 		mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(59, sqlmock.AnyArg()).WillReturnResult(ok)
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, "0060_add_storage_class.up.sql"))).WillReturnResult(ok)
+		expectDrainedBody(mock, migrationBody(t, "0060_add_storage_class.up.sql"))
 		mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(60, sqlmock.AnyArg()).WillReturnResult(ok)
 
 		applied, err := runMigrations(context.Background(), db, mainSource, 58, 60, false)
@@ -537,11 +536,16 @@ func TestRunMigrationsEncodingDriftAttributionBounds(t *testing.T) {
 	})
 }
 
-// panickingBodyDB panics out of ExecContext the way the embedded engine's
-// unconverted decode paths do.
+// panickingBodyDB panics out of the body's apply path (QueryContext since
+// every body drains, #8818; ExecContext kept for the repair DDL before it)
+// the way the embedded engine's unconverted decode paths do.
 type panickingBodyDB struct{ mockDB }
 
 func (*panickingBodyDB) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	panic("invalid hash length: 19")
+}
+
+func (*panickingBodyDB) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
 	panic("invalid hash length: 19")
 }
 
@@ -565,9 +569,9 @@ func TestMigrationDriftClassificationPreservesOtherFailures(t *testing.T) {
 			t.Fatalf("sqlmock.New: %v", err)
 		}
 		defer db.Close()
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnResult(ok)
+		expectDrainedBody(mock, migrationBody(t, migration0059))
 		mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(59, sqlmock.AnyArg()).WillReturnResult(ok)
-		mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, "0060_add_storage_class.up.sql"))).WillReturnResult(ok)
+		expectDrainedBody(mock, migrationBody(t, "0060_add_storage_class.up.sql"))
 		mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(60, sqlmock.AnyArg()).WillReturnResult(ok)
 
 		applied, err := runMigrations(context.Background(), db, mainSource, 58, 60, false)
@@ -603,7 +607,7 @@ func TestMigrationDriftClassificationPreservesOtherFailures(t *testing.T) {
 				t.Fatalf("sqlmock.New: %v", err)
 			}
 			defer db.Close()
-			mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0059))).WillReturnError(tc.err)
+			expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, migration0059), tc.err)
 
 			applied, err := runMigrations(context.Background(), db, mainSource, 58, 60, false)
 
