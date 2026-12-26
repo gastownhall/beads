@@ -157,13 +157,13 @@ func TestAuthStatusMethodSections(t *testing.T) {
 		}
 	})
 	t.Run("unknown method with password warns and uses it", func(t *testing.T) {
-		authEnv(t, "[api.example.com:443]\nmethod = helper\npassword = "+authCanary+"\n")
+		authEnv(t, "[api.example.com:443]\nmethod = x-no-such-method\npassword = "+authCanary+"\n")
 		r := runStatus(t, authStatusOptions{URL: "https://api.example.com"})
 		r.mustNotLeak(t)
 		if r.code != 0 {
 			t.Errorf("exit = %d", r.code)
 		}
-		if !strings.Contains(r.stdout, `method "helper" is not supported by this bd`) || !strings.Contains(r.stdout, "Warning") {
+		if !strings.Contains(r.stdout, `method "x-no-such-method" is not supported by this bd`) || !strings.Contains(r.stdout, "Warning") {
 			t.Errorf("no password-fallback warning:\n%s", r.stdout)
 		}
 	})
@@ -173,7 +173,7 @@ func TestAuthStatusJSONGolden(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the golden spells the credentials file's path as JSON escapes it, which differs on Windows")
 	}
-	path := authEnv(t, "[api.example.com:443]\nmethod = helper\npassword = "+authCanary+"\n")
+	path := authEnv(t, "[api.example.com:443]\nmethod = x-no-such-method\npassword = "+authCanary+"\n")
 	t.Setenv(httpclient.TokenEnv, "other.example.com="+authCanary)
 	r := runStatus(t, authStatusOptions{URL: "https://api.example.com/beads", JSON: true})
 	r.mustNotLeak(t)

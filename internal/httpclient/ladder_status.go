@@ -183,7 +183,7 @@ type SectionRequest struct {
 // no error is reported as an error). Describe reports, without network IO,
 // minting or running anything, the configuration and cache state bd auth
 // status shows. Neither ever puts a secret in text. method = client_credentials
-// and method = helper register here.
+// and method = helper (helper_method.go) register here.
 //
 // A credential's Expiry is the end of its reuse window: BearerProvider sends
 // it right up to that instant, judged by ccNow, with no creds.ExpirySkew

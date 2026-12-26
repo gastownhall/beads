@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "fakehelper_lib",
+    testonly = True,
+    srcs = [
+        "main.go",
+        "proc_other.go",
+        "proc_unix.go",
+    ],
+    importpath = "github.com/steveyegge/beads/internal/httpclient/credhelper/testdata/fakehelper",
+    visibility = ["//visibility:private"],
+)
+
+# A beads.credential/v1 test double, run by the credhelper, httpclient and
+# backend/http tests. testonly: never part of a release build.
+go_binary(
+    name = "bd-credential-fake",
+    testonly = True,
+    embed = [":fakehelper_lib"],
+    visibility = ["//:__subpackages__"],
+)

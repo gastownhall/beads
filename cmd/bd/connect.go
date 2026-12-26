@@ -333,7 +333,9 @@ Examples:
 			target.Protocol = string(protocol)
 		}
 
-		ctx := context.Background()
+		// The root context: Ctrl-C cancels the handshake and kills a
+		// credential helper it is running.
+		ctx := getRootContext()
 		var (
 			hs     httpclient.HandshakeResult
 			report = connectProtocolReport{protocol: protocol}
@@ -706,7 +708,7 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 	if err != nil {
 		return HandleError("reading %s: %v", httpclient.TargetFileName, err)
 	}
-	report := discoverBDP(context.Background(), target, httpclient.DialOptions{
+	report := discoverBDP(getRootContext(), target, httpclient.DialOptions{
 		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
 	})
 	if jsonOutput {
