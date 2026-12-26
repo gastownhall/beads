@@ -101,6 +101,7 @@ Examples:
 		// command fail: printing it and exiting 0 told a script the issue was
 		// deferred when nothing was written.
 		hasError := false
+		var written []string
 		// A bd connect workspace does not serve the store's UpdateIssue: the
 		// write goes to the server's updateIssue instead (#8919).
 		remote := storeIsRemoteBackend(store)
@@ -144,6 +145,7 @@ Examples:
 				}
 			}
 
+			written = append(written, fullID)
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
 				if issue != nil {
@@ -164,6 +166,18 @@ Examples:
 			commandDidWrite.Store(true)
 		}
 		if hasError {
+			// The nonzero exit skips the post-run hook that commits a
+			// successful write, so commit what was written here, as bd close
+			// does for a partial failure. It is a no-op off the embedded
+			// route and honors dolt.auto-commit.
+			if len(written) > 0 {
+				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+					Command:  "defer",
+					IssueIDs: written,
+				}); err != nil {
+					return HandleErrorRespectJSON("failed to commit: %v", err)
+				}
+			}
 			return SilentExit()
 		}
 		return nil
