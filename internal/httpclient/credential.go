@@ -4,6 +4,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -402,7 +403,26 @@ func (s commandTokenSource) Resolve(ctx context.Context) (creds.Credential, bool
 	if err != nil || !ok {
 		return creds.Credential{}, false, err
 	}
-	return creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
+	cred, configured, err := creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
+	if err != nil {
+		return cred, configured, err
+	}
+	// A DPoP-bound token is useless as a bearer and bd cannot sign the proofs
+	// it needs, so it is refused here, on the HTTP rung only. The shared
+	// parser stays type-blind, so the Dolt credential command is unaffected.
+	// Bearer in any case, N_A and an absent type are accepted.
+	// The type is compared trimmed; one with anything but printable ASCII (a
+	// control character, a zero-width or other format character, a letter
+	// outside ASCII) is refused outright, so no spelling of "DPoP" can slip
+	// past the comparison.
+	tokenType := strings.TrimSpace(cred.TokenType)
+	if strings.ContainsFunc(tokenType, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		return creds.Credential{}, true, errors.New("this credential command returned a token_type that is not printable ASCII")
+	}
+	if strings.EqualFold(tokenType, "dpop") {
+		return creds.Credential{}, true, errors.New("this credential command returned a DPoP-bound token; bd cannot sign DPoP requests")
+	}
+	return cred, configured, nil
 }
 
 // InvalidateIf drops refused from the token command's cache if the cache still
