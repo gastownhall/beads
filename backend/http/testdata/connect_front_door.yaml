@@ -1324,12 +1324,8 @@ commands:
   - command: bd label list-all
     cases:
       - id: label-list-all
-        class: refuses
-        native_fix: [B16]
-        ledger: [E-IssueFilter.noShape]
+        class: works
         args: [label, list-all, '--json']
-        exit: 1
-        words: a raw SearchIssues call matching neither expressible shape refuses
   - command: bd label propagate
     cases:
       - id: label-propagate
@@ -1346,10 +1342,8 @@ commands:
   - command: bd label rename
     cases:
       - id: label-rename-dry-run
-        class: refuses
+        class: works
         args: [label, rename, 'fd:shared', 'fd:common', '--dry-run', '--json']
-        exit: 1
-        words: 'operation "GetIssuesByLabel" not supported by the http backend'
       - id: label-rename
         class: refuses
         note: renaming on the oracle would change the shared labels of its later runs
@@ -1976,10 +1970,8 @@ commands:
   - command: bd ship
     cases:
       - id: ship
-        class: refuses
+        class: works
         args: [ship, fd-cap, '--dry-run', '--json']
-        exit: 1
-        words: 'operation "GetIssuesByLabel" not supported by the http backend'
   - command: bd show
     cases:
       - id: show
