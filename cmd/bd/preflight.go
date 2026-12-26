@@ -436,50 +436,143 @@ func runFmtCheck() CheckResult {
 }
 
 func runFmtCheckAt(root string) CheckResult {
-	command := "gofmt -l ."
+	gofmt := selectGofmt(root)
+	result := CheckResult{Name: "Formatting", Command: gofmt.command + " -l .", Dir: root}
+	// The note leads the output so that truncation cannot drop it.
+	note := ""
+	if gofmt.fallback != "" {
+		note = fmt.Sprintf("Using gofmt from PATH, which may format differently from the project toolchain: %s\n", gofmt.fallback)
+	}
 
 	// Check if gofmt is available
-	if _, err := exec.LookPath("gofmt"); err != nil {
-		return CheckResult{
-			Name:    "Formatting",
-			Passed:  false,
-			Output:  "gofmt not found in PATH (install Go toolchain)",
-			Command: command,
-			Dir:     root,
+	if gofmt.path == "gofmt" {
+		if _, err := exec.LookPath(gofmt.path); err != nil {
+			result.Output = note + "gofmt not found in PATH (install Go toolchain)"
+			return result
 		}
 	}
 
-	cmd := exec.Command("gofmt", "-l", ".")
+	cmd := exec.Command(gofmt.path, "-l", ".")
 	cmd.Dir = root
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
-		return CheckResult{
-			Name:    "Formatting",
-			Passed:  false,
-			Output:  string(output),
-			Command: command,
-			Dir:     root,
+		// A formatter that never started has no output of its own.
+		if len(output) == 0 {
+			output = []byte(err.Error())
 		}
+		result.Output = note + string(output)
+		return result
 	}
 
-	unformatted := strings.TrimSpace(string(output))
-	if unformatted != "" {
-		return CheckResult{
-			Name:    "Formatting",
-			Passed:  false,
-			Output:  fmt.Sprintf("Unformatted files:\n%s\nRun: gofmt -w .", unformatted),
-			Command: command,
-			Dir:     root,
-		}
+	if unformatted := strings.TrimSpace(string(output)); unformatted != "" {
+		result.Output = fmt.Sprintf("%sUnformatted files:\n%s\nRun: %s -w .", note, unformatted, gofmt.command)
+		return result
 	}
 
-	return CheckResult{
-		Name:    "Formatting",
-		Passed:  true,
-		Command: command,
-		Dir:     root,
+	result.Passed = true
+	result.Warning = note != ""
+	result.Output = strings.TrimSpace(note)
+	return result
+}
+
+// gofmtChoice is the formatter preflight runs for one project root.
+type gofmtChoice struct {
+	path     string // executable to run
+	command  string // how the reported command and repair advice name it
+	fallback string // why the project's toolchain could not supply it
+}
+
+// selectGofmt picks the gofmt for root. GOFMT overrides everything. A Go
+// project gets the gofmt of the toolchain it selects, as scripts/ci/gofmt-bin.sh
+// does for this repository, and otherwise the one on PATH.
+func selectGofmt(root string) gofmtChoice {
+	if override := os.Getenv("GOFMT"); override != "" {
+		return gofmtChoice{path: override, command: quoteExecutable(override)}
 	}
+	choice := gofmtChoice{path: "gofmt", command: "gofmt"}
+	if !fileExists(root, "go.mod") && !fileExists(root, "go.work") {
+		return choice
+	}
+	path, err := toolchainGofmt(root, pinnedGoToolchain(root))
+	if err != nil {
+		choice.fallback = err.Error()
+		return choice
+	}
+	return gofmtChoice{path: path, command: quoteExecutable(path)}
+}
+
+// pinnedGoToolchain returns the toolchain that root's go.mod pins, or "" to
+// leave the choice to Go. A toolchain directive pins. A go directive is only a
+// minimum, except in Beads, which is checked at exactly that version when it
+// has no toolchain directive.
+func pinnedGoToolchain(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod")) //nolint:gosec // path is constructed internally (repo root + fixed filename)
+	if err != nil {
+		return ""
+	}
+	minimum := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch {
+		// "toolchain default" names no version.
+		case fields[0] == "toolchain" && strings.HasPrefix(fields[1], "go"):
+			return fields[1]
+		case fields[0] == "go":
+			minimum = fields[1]
+		}
+	}
+	if minimum == "" || !isBeadsRepo(root) {
+		return ""
+	}
+	// Toolchain names carry a patch number; "go 1.26" is a legal directive.
+	if strings.Count(minimum, ".") == 1 {
+		minimum += ".0"
+	}
+	return "go" + minimum
+}
+
+// toolchainGofmt returns the gofmt of the toolchain Go selects in root, or of
+// pin when it is not empty. It never downloads a toolchain: a check should not
+// install software.
+func toolchainGofmt(root, pin string) (string, error) {
+	toolchain := "the project's Go toolchain"
+	if pin != "" {
+		toolchain = "the project's " + pin + " toolchain"
+	}
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Dir = root
+	cmd.Env = append(cmd.Environ(), "GOPROXY=off")
+	if pin != "" {
+		cmd.Env = append(cmd.Env, "GOTOOLCHAIN="+pin)
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			lines := strings.Split(strings.TrimSpace(string(exit.Stderr)), "\n")
+			if last := lines[len(lines)-1]; last != "" {
+				err = errors.New(last)
+			}
+		}
+		return "", fmt.Errorf("go env GOROOT could not select %s without downloading it: %w", toolchain, err)
+	}
+	path, err := exec.LookPath(filepath.Join(strings.TrimSpace(string(output)), "bin", "gofmt"))
+	if err != nil {
+		return "", fmt.Errorf("%s has no usable gofmt: %w", toolchain, err)
+	}
+	return path, nil
+}
+
+// quoteExecutable quotes an executable path that a shell would otherwise split.
+func quoteExecutable(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `"` + path + `"`
+	}
+	return path
 }
 
 // runBeadsPollutionCheck detects .beads/issues.jsonl modifications vs merge base.

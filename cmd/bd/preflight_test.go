@@ -265,13 +265,17 @@ func TestLintInvocationForRootMatchesChecklistAndProjectType(t *testing.T) {
 	}
 }
 
-func TestRunLintCheckAtBeadsExecutesCheckoutDriverAndReportsJSONCommand(t *testing.T) {
-	helperDir := t.TempDir()
-	helperName := "go"
+// preflightExecutable returns the file name an executable has in dir.
+func preflightExecutable(dir, name string) string {
 	if runtime.GOOS == "windows" {
-		helperName += ".exe"
+		name += ".exe"
 	}
-	helperPath := filepath.Join(helperDir, helperName)
+	return filepath.Join(dir, name)
+}
+
+// installPreflightFixture writes the testdata/preflight-go.go executable to path.
+func installPreflightFixture(t *testing.T, path string) {
+	t.Helper()
 	if bazeltest.IsBazel() {
 		fixture, err := bazeltest.RunfileEnv("BEADS_TEST_PREFLIGHT_GO")
 		if err != nil {
@@ -281,19 +285,24 @@ func TestRunLintCheckAtBeadsExecutesCheckoutDriverAndReportsJSONCommand(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(helperPath, data, 0o755); err != nil {
+		if err := os.WriteFile(path, data, 0o755); err != nil {
 			t.Fatal(err)
 		}
-	} else {
-		realGo, err := exec.LookPath("go")
-		if err != nil {
-			t.Fatalf("locate Go toolchain for subprocess fixture: %v", err)
-		}
-		build := exec.Command(realGo, "build", "-o", helperPath, "testdata/preflight-go.go")
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build fake Go executable: %v\n%s", err, output)
-		}
+		return
 	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("locate Go toolchain for subprocess fixture: %v", err)
+	}
+	build := exec.Command(realGo, "build", "-o", path, "testdata/preflight-go.go")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake Go executable: %v\n%s", err, output)
+	}
+}
+
+func TestRunLintCheckAtBeadsExecutesCheckoutDriverAndReportsJSONCommand(t *testing.T) {
+	helperDir := t.TempDir()
+	installPreflightFixture(t, preflightExecutable(helperDir, "go"))
 
 	beads := writeMarkerDir(t, map[string]string{"go.mod": "module github.com/steveyegge/beads\n"})
 	marker := filepath.Join(t.TempDir(), "invocation.json")
@@ -346,6 +355,8 @@ func TestRunLintCheckAtBeadsExecutesCheckoutDriverAndReportsJSONCommand(t *testi
 // while exercising the production PATH lookup in runFmtCheckAt.
 func usePreflightGofmt(t *testing.T) {
 	t.Helper()
+	// An ambient override would replace the formatter under test.
+	t.Setenv("GOFMT", "")
 	if !bazeltest.IsBazel() {
 		return
 	}
@@ -402,6 +413,250 @@ func TestRunFmtCheckAtFindsUnformattedFileOutsideCallerSubtree(t *testing.T) {
 	}
 	if !strings.Contains(result.Output, "bad.go") {
 		t.Fatalf("root formatting check missed sibling file: %s", result.Output)
+	}
+}
+
+// preflightFormatters is a host whose PATH gofmt differs from the gofmt in the
+// GOROOT that its go command reports.
+type preflightFormatters struct {
+	goCommand, pathGofmt, sdkGofmt string
+	goroot, goMarker, gofmtMarker  string
+}
+
+func installPreflightFormatters(t *testing.T) preflightFormatters {
+	t.Helper()
+	pathDir := t.TempDir()
+	markers := t.TempDir()
+	// The space makes the reported command quote the executable.
+	goroot := filepath.Join(t.TempDir(), "go sdk")
+	host := preflightFormatters{
+		goCommand:   preflightExecutable(pathDir, "go"),
+		pathGofmt:   preflightExecutable(pathDir, "gofmt"),
+		sdkGofmt:    preflightExecutable(filepath.Join(goroot, "bin"), "gofmt"),
+		goroot:      goroot,
+		goMarker:    filepath.Join(markers, "go.json"),
+		gofmtMarker: filepath.Join(markers, "gofmt.json"),
+	}
+	installPreflightFixture(t, host.goCommand)
+	data, err := os.ReadFile(host.goCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(host.sdkGofmt), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{host.pathGofmt, host.sdkGofmt} {
+		if err := os.WriteFile(path, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", pathDir)
+	t.Setenv("GOFMT", "")
+	t.Setenv("GOTOOLCHAIN", "auto")
+	t.Setenv("PREFLIGHT_GOROOT", goroot)
+	t.Setenv("PREFLIGHT_GO_MARKER", host.goMarker)
+	t.Setenv("PREFLIGHT_GOFMT_MARKER", host.gofmtMarker)
+	return host
+}
+
+// reportUnformatted makes the formatter at path list file as unformatted.
+func reportUnformatted(t *testing.T, path, file string) {
+	t.Helper()
+	if err := os.WriteFile(path+".unformatted", []byte(file+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireFormatterRun checks which gofmt ran, with what arguments and where.
+func requireFormatterRun(t *testing.T, host preflightFormatters, executable, root string) {
+	t.Helper()
+	var run struct {
+		Exe  string   `json:"exe"`
+		Args []string `json:"args"`
+		Dir  string   `json:"dir"`
+	}
+	readPreflightMarker(t, host.gofmtMarker, &run)
+	requireSamePath(t, "formatter executable", run.Exe, executable)
+	requireSamePath(t, "formatter directory", run.Dir, root)
+	if want := []string{"-l", "."}; !reflect.DeepEqual(run.Args, want) {
+		t.Fatalf("formatter args = %#v, want %#v", run.Args, want)
+	}
+}
+
+func readPreflightMarker(t *testing.T, path string, into any) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read invocation marker: %v", err)
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		t.Fatalf("decode invocation marker: %v", err)
+	}
+}
+
+func requireSamePath(t *testing.T, what, got, want string) {
+	t.Helper()
+	gotInfo, err := os.Stat(got)
+	if err != nil {
+		t.Fatalf("stat %s: %v", what, err)
+	}
+	wantInfo, err := os.Stat(want)
+	if err != nil {
+		t.Fatalf("stat expected %s: %v", what, err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("%s = %q, want %q", what, got, want)
+	}
+}
+
+func TestRunFmtCheckAtUsesProjectSelectedGofmt(t *testing.T) {
+	tests := []struct {
+		name, file, content string
+		wantToolchain       string // GOTOOLCHAIN the go command must see
+	}{
+		{"toolchain directive", "go.mod", "module example.com/app\n\ngo 1.26\n\ntoolchain go1.27.5 // pin\n", "go1.27.5"},
+		{"go directive is only a minimum outside beads", "go.mod", "module example.com/app\n\ngo 1.26\n", "auto"},
+		{"workspace without a root module", "go.work", "go 1.26\n", "auto"},
+		{"beads go directive pins", "go.mod", "module github.com/steveyegge/beads\n\ngo 1.26\n", "go1.26.0"},
+		{"beads toolchain default", "go.mod", "module github.com/steveyegge/beads\n\ngo 1.26.5\n\ntoolchain default\n", "go1.26.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host := installPreflightFormatters(t)
+			reportUnformatted(t, host.pathGofmt, "path-verdict.go")
+			root := writeMarkerDir(t, map[string]string{tt.file: tt.content})
+			command := `"` + host.sdkGofmt + `"`
+
+			result := runFmtCheckAt(root)
+			if !result.Passed || result.Warning {
+				t.Fatalf("result = %#v, want a clean pass from the selected toolchain", result)
+			}
+			requireFormatterRun(t, host, host.sdkGofmt, root)
+			if want := command + " -l ."; result.Command != want {
+				t.Fatalf("reported command = %q, want %q", result.Command, want)
+			}
+			var lookup struct {
+				Dir         string `json:"dir"`
+				Gotoolchain string `json:"gotoolchain"`
+				Goproxy     string `json:"goproxy"`
+			}
+			readPreflightMarker(t, host.goMarker, &lookup)
+			requireSamePath(t, "go env directory", lookup.Dir, root)
+			if lookup.Gotoolchain != tt.wantToolchain || lookup.Goproxy != "off" {
+				t.Fatalf("go env saw GOTOOLCHAIN=%q GOPROXY=%q, want %q and off",
+					lookup.Gotoolchain, lookup.Goproxy, tt.wantToolchain)
+			}
+
+			reportUnformatted(t, host.sdkGofmt, "bad.go")
+			result = runFmtCheckAt(root)
+			if result.Passed || !strings.Contains(result.Output, "bad.go") {
+				t.Fatalf("result = %#v, want bad.go reported", result)
+			}
+			if want := "Run: " + command + " -w ."; !strings.Contains(result.Output, want) {
+				t.Fatalf("output %q lacks repair %q", result.Output, want)
+			}
+		})
+	}
+}
+
+func TestRunFmtCheckAtHonorsGofmtOverride(t *testing.T) {
+	host := installPreflightFormatters(t)
+	override := host.sdkGofmt
+	t.Setenv("GOFMT", override)
+	root := writeMarkerDir(t, map[string]string{"go.mod": "module example.com/app\n\ngo 1.26\n\ntoolchain go1.27.5\n"})
+
+	result := runFmtCheckAt(root)
+	if !result.Passed || result.Warning {
+		t.Fatalf("result = %#v, want a clean pass", result)
+	}
+	requireFormatterRun(t, host, override, root)
+	if want := `"` + override + `" -l .`; result.Command != want {
+		t.Fatalf("reported command = %q, want %q", result.Command, want)
+	}
+	if _, err := os.Stat(host.goMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an override must not consult go: %v", err)
+	}
+
+	t.Setenv("GOFMT", filepath.Join(t.TempDir(), "missing-gofmt"))
+	result = runFmtCheckAt(root)
+	if result.Passed || !strings.Contains(result.Output, "missing-gofmt") {
+		t.Fatalf("result = %#v, want the unusable override reported", result)
+	}
+}
+
+func TestRunFmtCheckAtFallsBackToPathGofmtLoudly(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, host preflightFormatters)
+		want  string
+	}{
+		{"toolchain unavailable", func(t *testing.T, _ preflightFormatters) {
+			t.Setenv("PREFLIGHT_GOROOT", "")
+		}, "go: synthetic toolchain not available"},
+		{"GOROOT without gofmt", func(t *testing.T, _ preflightFormatters) {
+			t.Setenv("PREFLIGHT_GOROOT", t.TempDir())
+		}, "go1.27.5"},
+		{"go not installed", func(t *testing.T, host preflightFormatters) {
+			if err := os.Remove(host.goCommand); err != nil {
+				t.Fatal(err)
+			}
+		}, "go1.27.5"},
+	}
+	goMod := map[string]string{"go.mod": "module example.com/app\n\ngo 1.26\n\ntoolchain go1.27.5\n"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host := installPreflightFormatters(t)
+			tt.setup(t, host)
+			root := writeMarkerDir(t, goMod)
+
+			result := runFmtCheckAt(root)
+			if !result.Passed || !result.Warning {
+				t.Fatalf("result = %#v, want a pass with a warning", result)
+			}
+			requireFormatterRun(t, host, host.pathGofmt, root)
+			if result.Command != "gofmt -l ." {
+				t.Fatalf("reported command = %q, want the PATH gofmt", result.Command)
+			}
+			for _, want := range []string{"gofmt from PATH", tt.want} {
+				if !strings.Contains(result.Output, want) {
+					t.Fatalf("warning %q lacks %q", result.Output, want)
+				}
+			}
+
+			// A failing fallback run must stay a failure, not a warning.
+			reportUnformatted(t, host.pathGofmt, "bad.go")
+			result = runFmtCheckAt(root)
+			if result.Passed || result.Warning {
+				t.Fatalf("result = %#v, want a failure", result)
+			}
+			for _, want := range []string{"gofmt from PATH", "bad.go", "Run: gofmt -w ."} {
+				if !strings.Contains(result.Output, want) {
+					t.Fatalf("output %q lacks %q", result.Output, want)
+				}
+			}
+
+			if err := os.Remove(host.pathGofmt); err != nil {
+				t.Fatal(err)
+			}
+			result = runFmtCheckAt(root)
+			if result.Passed || result.Warning || !strings.Contains(result.Output, "gofmt not found in PATH") {
+				t.Fatalf("result = %#v, want the missing formatter reported", result)
+			}
+		})
+	}
+}
+
+func TestRunFmtCheckAtWithoutGoProjectKeepsPathGofmt(t *testing.T) {
+	host := installPreflightFormatters(t)
+	root := writeMarkerDir(t, map[string]string{"package.json": "{}\n"})
+
+	result := runFmtCheckAt(root)
+	if !result.Passed || result.Warning || result.Output != "" || result.Command != "gofmt -l ." {
+		t.Fatalf("result = %#v, want the unchanged PATH gofmt check", result)
+	}
+	requireFormatterRun(t, host, host.pathGofmt, root)
+	if _, err := os.Stat(host.goMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a project without go.mod must not consult go: %v", err)
 	}
 }
 

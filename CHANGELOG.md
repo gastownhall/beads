@@ -1741,6 +1741,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd preflight --check` formats with the project's `gofmt`.** The Formatting
+  check ran whatever `gofmt` was first on `PATH` and advised `gofmt -w .`, so
+  its verdict could differ from a CI that pins another Go version. In a project
+  with `go.mod` or `go.work` at its root it now runs the `gofmt` of the selected
+  toolchain (a `toolchain` directive in `go.mod` pins it; outside Beads itself
+  a `go` directive alone stays a minimum), and both the reported command and
+  the repair advice name that executable. `GOFMT` overrides the choice.
+  Preflight never downloads a toolchain: if the project's is not available on
+  the host, the check uses the `PATH` `gofmt` and reports a warning instead of
+  a plain pass.
+  ([#7079](https://github.com/gastownhall/beads/issues/7079))
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
