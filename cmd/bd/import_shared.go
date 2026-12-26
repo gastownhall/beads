@@ -1259,6 +1259,9 @@ func importRowChangeSummary(local, incoming *types.Issue) string {
 	if local.Assignee != incoming.Assignee {
 		parts = append(parts, "assignee")
 	}
+	if local.Owner != incoming.Owner {
+		parts = append(parts, "owner")
+	}
 	if local.Title != incoming.Title {
 		parts = append(parts, "title")
 	}

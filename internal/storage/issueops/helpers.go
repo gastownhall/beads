@@ -71,7 +71,7 @@ func TableRouting(issue *types.Issue) (issueTable, eventTable string) {
 // TestIssueInsertAndUpsertColumnsExcludeArrivalSeq holds it.
 var issueUpsertColumns = []string{
 	"content_hash", "title", "description", "design", "acceptance_criteria",
-	"notes", "status", "priority", "issue_type", "assignee",
+	"notes", "status", "priority", "issue_type", "assignee", "owner",
 	"estimated_minutes", "started_at", "closed_at", "external_ref",
 	"source_repo", "close_reason", "closed_by_session", "metadata",
 	"row_lock", "updated_at",
