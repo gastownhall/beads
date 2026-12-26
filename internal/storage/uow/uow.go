@@ -22,6 +22,7 @@ type UnitOfWork interface {
 	CommentUseCase() domain.CommentUseCase
 	RawSQLUseCase() domain.RawSQLUseCase
 	EventsJournalUseCase() domain.EventsJournalUseCase
+	ProvenanceUseCase() domain.ProvenanceUseCase
 }
 
 type UnitOfWorkProvider interface {
@@ -49,6 +50,7 @@ type baseUOW struct {
 	commentUseCase       domain.CommentUseCase
 	rawSQLUseCase        domain.RawSQLUseCase
 	eventsJournalUseCase domain.EventsJournalUseCase
+	provenanceUseCase    domain.ProvenanceUseCase
 }
 
 func (u *baseUOW) Commit(ctx context.Context, message string) error {
@@ -145,4 +147,15 @@ func (u *baseUOW) EventsJournalUseCase() domain.EventsJournalUseCase {
 		u.eventsJournalUseCase = domain.NewEventsJournalUseCase(db.NewEventsJournalSQLRepository(u.tx.Runner()))
 	}
 	return u.eventsJournalUseCase
+}
+
+// ProvenanceUseCase serves `bd provenance` in proxied-server mode: the same
+// issueops provenance SQL the DoltStore runs, on this unit of work's pinned
+// transaction. Its writes pass this accessor like every other use case's, so
+// no decorator is peeled to reach them.
+func (u *baseUOW) ProvenanceUseCase() domain.ProvenanceUseCase {
+	if u.provenanceUseCase == nil {
+		u.provenanceUseCase = domain.NewProvenanceUseCase(db.NewProvenanceRepository(u.tx.Runner()))
+	}
+	return u.provenanceUseCase
 }

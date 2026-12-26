@@ -175,6 +175,7 @@
 
 34 19 TestProxiedServerCreate
 34 19 TestProxiedServerMolCurrent
+34 19 TestProxiedServerProvenance
 34 19 TestProxiedServerServeBatchClose
 34 19 TestProxiedServerShow3
 34 19 TestServerModeTypesAgreeWithCreate
