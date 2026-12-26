@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -532,12 +533,21 @@ func CheckOperatorValue(value any) error {
 
 // WideValue reports why an absolute secure_file_priv value is wide enough
 // to warn about, or "" when it is not: the home directory or one that holds
-// it, or a directory other users can write. It reads the file system only to
-// stat value.
+// it, a directory other users can write, or (except on Windows) one in a
+// directory other users can write. It reads the file system only to stat
+// value and the directory that holds it.
 func WideValue(value string) string {
 	clean := filepath.Clean(value)
 	if info, err := os.Stat(clean); err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0 {
 		return "other users can write it"
+	}
+	// The server takes a file as inside the value when the file's path
+	// starts with the value's text, so a directory someone else creates
+	// beside it with a longer name (<value>-x) counts as inside it.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(filepath.Dir(clean)); err == nil && info.Mode().Perm()&0o022 != 0 && !groupWritableOnlyByMe(info) {
+			return "other users can write the directory that holds it, and a directory created there whose name starts with this one's counts as inside it"
+		}
 	}
 	if home, err := Home(); err == nil {
 		if rel, err := filepath.Rel(clean, home); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -710,18 +720,46 @@ func KeepOperatorValue() bool { return os.Getenv(KeepEnv) == "keep" }
 // CheckKeptValue refuses a config's own secure_file_priv (kept by KeepEnv)
 // that confines nothing (CheckOperatorValue), or that resolves, through any
 // symlink, to /, to the home directory or anything in it other than
-// ~/.beads, or to a directory that holds the home directory, or that lies
-// inside workspace (the directory that holds the server root; "" skips
-// this) or inside any git work tree. It also refuses when configPath, the
+// ~/.beads, or to a directory that holds the home directory or ~/.beads,
+// or that lies inside workspace (the directory that holds the server root;
+// "" skips this) or holds it, or that lies inside any git work tree. It also refuses when configPath, the
 // config that names the value, lies in the workspace or a git work tree: a
 // repository must not choose it.
+//
+// A value that does not exist yet is judged where it will be made: its
+// deepest existing directory is resolved and the rest joined back on
+// (canonicalPath), and the home directory and the workspace are compared in
+// their resolved form as well as as given. On Windows the resolution also
+// expands 8.3 short names and takes each name's case from the disk, and
+// paths compare without regard to case. Every directory on the value's path
+// that exists is also compared by identity (os.SameFile) with the home
+// directory, ~/.beads and the workspace, so a spelling no text comparison
+// sees (a Windows junction or mount point, a case-insensitive macOS volume,
+// a bind mount) is judged too. A value with a ".." element is refused (the
+// system applies ".." after following a symlink, so the cleaned path is not
+// where the server would write), and so is one whose existing part cannot
+// be reached (a dangling or looping link, a directory bd cannot search, a
+// file used as a directory).
 func CheckKeptValue(value any, workspace, configPath string) error {
+	var workspaces []string
+	var wsInfo os.FileInfo
+	if workspace != "" {
+		workspaces = spellings(workspace)
+		wsInfo, _ = os.Stat(workspace)
+	}
 	if configPath != "" {
-		cp := filepath.Clean(configPath)
-		if r, err := filepath.EvalSymlinks(cp); err == nil {
-			cp = r
+		cp, err := canonicalPath(configPath)
+		if err != nil {
+			cp = filepath.Clean(configPath)
 		}
-		if workspace != "" && isStrictAncestor(workspace, cp) {
+		inWorkspace := false
+		for _, ws := range workspaces {
+			inWorkspace = inWorkspace || isStrictAncestor(ws, cp)
+		}
+		for _, d := range existingDirsOnPath(configPath) {
+			inWorkspace = inWorkspace || (d.path != filepath.Clean(configPath) && sameDir(d.info, wsInfo))
+		}
+		if inWorkspace {
 			return fmt.Errorf("%s=keep: the config %s is inside the workspace; a kept %s must come from a config outside it "+
 				"(BEADS_PROXIED_SERVER_CONFIG), or unset %s", KeepEnv, configPath, Variable, KeepEnv)
 		}
@@ -733,38 +771,331 @@ func CheckKeptValue(value any, workspace, configPath string) error {
 	if err := CheckOperatorValue(value); err != nil {
 		return err
 	}
-	v := filepath.Clean(value.(string))
-	resolved := v
-	if r, err := filepath.EvalSymlinks(v); err == nil {
-		resolved = r
-	}
+	raw := value.(string)
+	v := filepath.Clean(raw)
 	refuse := func(why string) error {
 		return fmt.Errorf("%s=keep: the config sets %s to %q, which %s; set it to a directory of its own outside your home "+
 			"directory (or under ~/.beads) and outside any workspace, or unset %s and bd confines the server to its private directory",
 			KeepEnv, Variable, v, why, KeepEnv)
 	}
+	// Dolt gets the value as written, and the system applies ".." after
+	// following a symlink before it, so the cleaned path need not be where
+	// the server writes.
+	if slices.Contains(strings.Split(filepath.ToSlash(raw), "/"), "..") {
+		return refuse(`has a ".." element, which the system resolves after symlinks; spell the directory without ".."`)
+	}
+	resolved, err := canonicalPath(v)
+	if err != nil {
+		return refuse(fmt.Sprintf("cannot be resolved (%v)", err))
+	}
+	var homes []string
 	home, homeErr := Home()
+	if homeErr == nil {
+		homes = spellings(home)
+	}
+	protected := protectedDirs(homes)
 	for _, p := range []string{v, resolved} {
 		if filepath.Dir(p) == p {
 			return refuse("resolves to the file system root")
 		}
-		if homeErr == nil {
+		for _, home := range homes {
 			dotBeads := filepath.Join(home, ".beads")
-			if p == home || isStrictAncestor(p, home) {
+			if samePath(p, home) || isStrictAncestor(p, home) {
 				return refuse("resolves to your home directory or a directory that holds it")
 			}
 			if isStrictAncestor(home, p) && !isStrictAncestor(dotBeads, p) {
 				return refuse("resolves inside your home directory")
 			}
 		}
-		if workspace != "" && (p == filepath.Clean(workspace) || isStrictAncestor(workspace, p)) {
-			return refuse("is inside the workspace")
+		for _, ws := range workspaces {
+			if samePath(p, ws) || isStrictAncestor(ws, p) {
+				return refuse("is inside the workspace")
+			}
+			if isStrictAncestor(p, ws) {
+				return refuse("holds the workspace, so SQL could read and write it")
+			}
+		}
+		for _, home := range homes {
+			for _, b := range spellings(filepath.Join(home, ".beads")) {
+				if isStrictAncestor(p, b) {
+					return refuse("holds ~/.beads, where bd keeps its private files")
+				}
+			}
 		}
 		if inGitWorkTree(p) {
 			return refuse("is inside a git work tree")
 		}
+		// The server takes a file as inside secure_file_priv when its path
+		// starts with the value's text, with no separator boundary, so a
+		// value that is a leading part of the home's, ~/.beads's or the
+		// workspace's text (/home/m for /home/me) admits files in them.
+		// (A directory above the home is a leading part of the home's text
+		// too, so the home's spellings cover those.)
+		for _, home := range homes {
+			for _, t := range append([]string{home}, spellings(filepath.Join(home, ".beads"))...) {
+				if textPrefix(p, t) {
+					return refuse("is a leading part of the text of your home directory's path, and the server compares paths as text")
+				}
+			}
+		}
+		for _, ws := range workspaces {
+			if textPrefix(p, ws) {
+				return refuse("is a leading part of the text of the workspace's path, and the server compares paths as text")
+			}
+		}
+		for _, t := range protected {
+			if samePath(p, t) || isStrictAncestor(t, p) || isStrictAncestor(p, t) || textPrefix(p, t) {
+				return refuse(fmt.Sprintf("reaches %s, where bd keeps its own private files: it is that directory, is inside it, holds it, "+
+					"or is a leading part of its path's text (the server compares paths as text)", t))
+			}
+		}
+	}
+	if homeErr == nil {
+		if why := homeIdentity(v, home); why != "" {
+			return refuse(why)
+		}
+	}
+	dirs := existingDirsOnPath(v)
+	for _, t := range protected {
+		info, err := os.Stat(t)
+		if err != nil {
+			continue
+		}
+		reaches := len(dirs) > 0 && dirs[0].path == v && holdsByIdentity(dirs[0].info, t)
+		for _, d := range dirs {
+			reaches = reaches || sameDir(d.info, info)
+		}
+		if reaches {
+			return refuse(fmt.Sprintf("reaches %s, where bd keeps its own private files: it is that directory, is inside it, or holds it", t))
+		}
+	}
+	for _, d := range dirs {
+		if sameDir(d.info, wsInfo) {
+			return refuse("is inside the workspace")
+		}
+	}
+	if workspace != "" && len(dirs) > 0 && dirs[0].path == v && holdsByIdentity(dirs[0].info, workspace) {
+		return refuse("holds the workspace, so SQL could read and write it")
 	}
 	return nil
+}
+
+// protectedDirNames are the directories under ~/.beads that hold bd's own
+// files a kept secure_file_priv must not reach: the binding key's private
+// directory, the private secure_file_priv directories of every server, and
+// the shared server's data (which BEADS_SHARED_SERVER_DIR may also put
+// elsewhere: protectedDirs adds it).
+var protectedDirNames = []string{"private", baseDirName, "shared-server"}
+
+// protectedDirs is every spelling (as given and resolved) of the
+// directories a kept secure_file_priv must not be, be inside, hold or be a
+// leading part of the text of: protectedDirNames under each home's ~/.beads,
+// the shared server's directory BEADS_SHARED_SERVER_DIR names
+// (SharedServerDirFromEnv), and the fallback root (FallbackRoot) when it
+// exists.
+func protectedDirs(homes []string) []string {
+	var dirs []string
+	for _, home := range homes {
+		for _, name := range protectedDirNames {
+			dirs = append(dirs, spellings(filepath.Join(home, ".beads", name))...)
+		}
+	}
+	if shared, _ := SharedServerDirFromEnv(); shared != "" {
+		dirs = append(dirs, spellings(shared)...)
+	}
+	if fb := FallbackRoot(); fb != "" {
+		if _, err := os.Stat(fb); err == nil {
+			dirs = append(dirs, spellings(fb)...)
+		}
+	}
+	return dirs
+}
+
+// holdsByIdentity reports whether info is the directory of a strict
+// ancestor of p (os.SameFile with each directory above p on its path).
+func holdsByIdentity(info os.FileInfo, p string) bool {
+	for a := filepath.Dir(filepath.Clean(p)); ; a = filepath.Dir(a) {
+		if ai, err := os.Stat(a); err == nil && sameDir(ai, info) {
+			return true
+		}
+		if filepath.Dir(a) == a {
+			return false
+		}
+	}
+}
+
+// homeIdentity is why v is refused when compared with home by identity
+// rather than by spelling, or "" when it is not: v, or a directory above it
+// on its path, is the home directory (other than through ~/.beads below it),
+// or v is a directory that holds the home directory.
+func homeIdentity(v, home string) string {
+	homeInfo, err := os.Stat(home)
+	if err != nil {
+		return ""
+	}
+	beadsInfo, _ := os.Stat(filepath.Join(home, ".beads"))
+	dirs := existingDirsOnPath(v)
+	for _, d := range dirs {
+		if d.path != v && sameDir(d.info, beadsInfo) {
+			break
+		}
+		if sameDir(d.info, homeInfo) {
+			if d.path == v {
+				return "resolves to your home directory or a directory that holds it"
+			}
+			if under := filepath.Join(d.path, ".beads"); isStrictAncestor(under, v) {
+				break // ~/.beads, not created yet, spelled through this
+			}
+			return "resolves inside your home directory"
+		}
+	}
+	if len(dirs) == 0 || dirs[0].path != v {
+		return ""
+	}
+	if holdsByIdentity(dirs[0].info, home) {
+		return "resolves to your home directory or a directory that holds it"
+	}
+	return ""
+}
+
+// dirOnPath is a directory on a path and what os.Stat reports for it.
+type dirOnPath struct {
+	path string
+	info os.FileInfo
+}
+
+// existingDirsOnPath is p and every directory above it on its path as
+// written that os.Stat reaches (through any symlink, junction or mount
+// point), deepest first.
+func existingDirsOnPath(p string) []dirOnPath {
+	var dirs []dirOnPath
+	for d := filepath.Clean(p); ; d = filepath.Dir(d) {
+		if info, err := os.Stat(d); err == nil {
+			dirs = append(dirs, dirOnPath{d, info})
+		}
+		if filepath.Dir(d) == d {
+			return dirs
+		}
+	}
+}
+
+// SharedServerDirEnv names the shared server's directory in place of
+// ~/.beads/shared-server.
+const SharedServerDirEnv = "BEADS_SHARED_SERVER_DIR"
+
+// SharedServerDirFromEnv is the shared server's directory as
+// SharedServerDirEnv sets it in bd's environment: dir is the value when it
+// is an absolute path, and "" when it is unset or relative; relative is a
+// relative value, which bd ignores (it would name a different directory in
+// every working directory). internal/doltserver's SharedServerPath resolves
+// the directory through it, so the two cannot disagree.
+func SharedServerDirFromEnv() (dir, relative string) {
+	d := os.Getenv(SharedServerDirEnv)
+	if d == "" {
+		return "", ""
+	}
+	if filepath.IsAbs(d) {
+		return d, ""
+	}
+	return "", d
+}
+
+// groupWritableOnlyByMe reports whether info, a directory others cannot
+// write, is group-writable only through the user's own private group (a
+// umask of 002 with per-user groups), which lets no one else in.
+func groupWritableOnlyByMe(info os.FileInfo) bool {
+	if info.Mode().Perm()&0o002 != 0 {
+		return false
+	}
+	gid, ok := fileGroup(info)
+	return ok && privateGroup(gid)
+}
+
+// sameDir reports whether a and b, both non-nil, are the same file.
+func sameDir(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b)
+}
+
+// spellings is p as given and, when it differs, as canonicalPath resolves
+// it.
+func spellings(p string) []string {
+	clean := filepath.Clean(p)
+	if r, err := canonicalPath(clean); err == nil && r != clean {
+		return []string{clean, r}
+	}
+	return []string{clean}
+}
+
+// textPrefix reports whether p is a leading part of t's text that does not
+// end at a separator in t (t is longer, and the next character of t is not
+// a separator): t is not under p as a directory, but a comparison of text
+// takes it for one. On Windows and macOS, whose file systems usually ignore
+// case, the text compares without regard to case.
+func textPrefix(p, t string) bool {
+	if len(t) <= len(p) || os.IsPathSeparator(t[len(p)]) {
+		return false
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(t[:len(p)], p)
+	}
+	return strings.HasPrefix(t, p)
+}
+
+// samePath reports whether a and b name the same path, by the platform's
+// rules for comparing names (filepath.Rel's: without regard to case on
+// Windows).
+func samePath(a, b string) bool {
+	rel, err := filepath.Rel(filepath.Clean(a), filepath.Clean(b))
+	return err == nil && rel == "."
+}
+
+// canonicalPath is p, an absolute path, with its deepest existing ancestor
+// (p itself when it exists) resolved through every symlink
+// (filepath.EvalSymlinks, which on Windows also expands 8.3 short names and
+// takes each name's case from the disk) and the part that does not exist yet
+// joined back on, so a directory still to be created is judged where it
+// will be. A component that exists but does not resolve (a dangling or
+// looping link, a directory it cannot search, a file used as a directory) is
+// an error: what lies past it cannot be known. On Windows the resolved
+// part then goes through the system's own resolution (finalPath), which
+// follows the junctions and mount points EvalSymlinks leaves as written or
+// fails on; one that cannot be resolved that way either is kept as written
+// for CheckKeptValue's identity check.
+func canonicalPath(p string) (string, error) {
+	d := filepath.Clean(p)
+	var tail []string
+	for {
+		r, err := filepath.EvalSymlinks(d)
+		if err == nil {
+			// EvalSymlinks leaves a Windows junction or mount point as
+			// written (Go does not treat one as a link); the system's
+			// own resolution follows it.
+			if fp, ferr := finalPath(r); ferr == nil {
+				r = fp
+			}
+			return filepath.Join(append([]string{r}, tail...)...), nil
+		}
+		if _, lerr := os.Lstat(d); !errors.Is(lerr, fs.ErrNotExist) {
+			// It exists. One EvalSymlinks cannot follow but the system
+			// reaches as a directory (a Windows junction or mount point)
+			// is resolved by the system itself (finalPath), or, failing
+			// that, kept as written for CheckKeptValue's identity check. Anything else (a dangling or looping link, a directory
+			// it cannot search, a file used as a directory) is an error.
+			if info, serr := os.Stat(d); serr == nil && info.IsDir() {
+				if fp, ferr := finalPath(d); ferr == nil {
+					return filepath.Join(append([]string{fp}, tail...)...), nil
+				}
+				return filepath.Join(append([]string{d}, tail...)...), nil
+			}
+			return "", err
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return "", err
+		}
+		tail = append([]string{filepath.Base(d)}, tail...)
+		d = parent
+	}
 }
 
 // inGitWorkTree reports whether p or a directory above it holds .git.

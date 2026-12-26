@@ -322,6 +322,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignores them there with a warning; set them in your shell. A relative
   `BEADS_SHARED_SERVER_DIR` is ignored too.
 
+- **A kept `secure_file_priv` is checked where the server would write.**
+  With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a config's own
+  `secure_file_priv` inside your home directory (other than under
+  `~/.beads`), inside the workspace or inside a git work tree. bd judged the
+  path as written once it was cleaned, so three kinds of value were
+  accepted: one with a `..` after a symlink (the system applies `..` after
+  following the link, and Dolt gets the value as written), a directory not
+  created yet reached through a symlink into your home directory or the
+  workspace, and on Windows a directory not created yet spelled with an 8.3
+  short name of your home directory. bd now refuses any value with a `..`
+  element. It resolves the deepest existing directory of the path through
+  its symlinks (on Windows, to its long name) and joins the rest back on. It
+  compares the home directory and the workspace in their resolved form too,
+  without regard to case on Windows. A Windows junction or mount point is
+  followed to where it leads. bd also compares every existing directory on
+  the path with your home directory, `~/.beads` and the workspace by
+  identity. bd also now refuses a value whose path runs through a
+  symlink it cannot resolve (dangling or looping), a directory it cannot
+  search, or a file used as a directory. A value that holds the workspace
+  (a directory above it, through which SQL could read and write the
+  repository and its `.beads`) or that holds `~/.beads` is refused, as one
+  that holds the home directory already was. And a value that is a leading
+  part of the text of the home directory's, `~/.beads`'s or the workspace's
+  path (`/home/m` for `/home/me`) is refused, since the server compares
+  paths as text (without regard to case on Windows and macOS). bd's own
+  directories, `~/.beads/private` (which holds the key bd binds its files
+  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` (or the
+  directory `BEADS_SHARED_SERVER_DIR` names) and the fallback directory
+  `<temp>/bd-<uid>` when it exists, are treated like the
+  home directory, with no `~/.beads` exception: a value that is one of
+  them, is inside one, holds one or is a leading part of one's text is
+  refused. For the same reason as the text comparison, bd now also warns
+  about a `secure_file_priv` in a directory other users can write (outside
+  Windows, and not when only your own private group can write it): a
+  directory created beside it whose name starts with its name counts as
+  inside it.
+
+- **The one-time notice for a passwordless proxied-server root is bound to
+  that root.** bd records that it has shown the notice in
+  `.bd_root_passwordless_noticed` in the server root. Any file of that name
+  kept the notice from being shown, including one committed to the
+  repository or copied from another root. The record now carries a MAC
+  under your per-user key over the server root's path, as the shared-root
+  record does; a record without a valid one is ignored, the notice is shown,
+  and the record is rewritten. The `.beads/.gitignore` bd writes for a new
+  workspace now ignores bd's notice records, and `bd doctor` flags tracked
+  copies of them.
+
 ### Added
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**

@@ -32,6 +32,9 @@ const (
 	// PurposeSharedRoot is the shared-root record's purpose
 	// (internal/doltserver).
 	PurposeSharedRoot = "shared_root"
+	// PurposePasswordlessNotice is the passwordless-root notice record's
+	// purpose (internal/storage/dbproxy/server).
+	PurposePasswordlessNotice = "passwordless_notice"
 )
 
 // BindingMAC is the hex MAC binding a file of purpose, whose own FileInfo is
