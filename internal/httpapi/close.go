@@ -26,7 +26,7 @@ const autoCloseMoleculeMember = "auto_close_molecule"
 // handleClose closes one issue: the second half of the loop this surface exists
 // to serve, and the half that still forked a subprocess.
 //
-// It carries the claim's posture verbatim. The actor is caller-ASSERTED
+// It carries the claim's posture verbatim. An unbound actor is caller-asserted
 // provenance for the audit trail and not authenticated identity; hooks do not
 // fire and the per-command auto-commit machinery does not run, exactly as for
 // POST /v0/beads/issues/{id}:claim. The only durable effect is the single
@@ -140,35 +140,13 @@ func (s *Server) closeRequest(w http.ResponseWriter, r *http.Request, id string)
 	}, true
 }
 
-// bodyActor validates `actor` under the claim's rules, shared rather than
-// restated: the value lands in the same columns and the same storage commit
-// message, so a newline forges the same audit-trail lines.
-//
-// It is batchCreateActor's body, lifted so that every operation carrying an
-// actor in an object body reads it the same way. The claim keeps its own
-// because its body has exactly one member and it refuses the rest by name
-// before looking at any of them.
+// bodyActor uses the operator's validated binding in preference to any
+// caller-supplied actor. Unbound requests retain the normal wire rules.
 func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, members map[string]json.RawMessage) (string, bool) {
-	raw, ok := members[claimActorMember]
-	if !ok {
-		s.fail(w, r, InvalidArgument(claimActorMember, ReasonInvalidValue, "`"+claimActorMember+"` is required"))
-		return "", false
+	if actor := requestInfo(r.Context()).boundActor; actor != "" {
+		return actor, true
 	}
-	// Through a POINTER so that `null` reaches the type-mismatch branch, for
-	// the reason claimActor gives: unmarshaling JSON null into a string is a
-	// no-op, which would report a null as "empty after trimming" — the right
-	// status attached to prose that misdescribes what the client sent.
-	var actor *string
-	if err := json.Unmarshal(raw, &actor); err != nil || actor == nil {
-		s.fail(w, r, InvalidArgument(claimActorMember, ReasonInvalidValue, "`"+claimActorMember+"` must be a string"))
-		return "", false
-	}
-	trimmed, res := validateActor(*actor)
-	if res != nil {
-		s.fail(w, r, *res)
-		return "", false
-	}
-	return trimmed, true
+	return s.requiredNameMember(w, r, members, claimActorMember)
 }
 
 // storedTextMember reads an optional string member destined for a stored

@@ -1815,12 +1815,13 @@ func (s *Server) mounts() []mount {
 // reqInfo is the per-request record the log line is assembled from. Layers fill
 // in what they know; the outermost middleware writes it.
 type reqInfo struct {
-	id      string
-	op      string
-	status  int
-	code    Code
-	semWait time.Duration
-	uowWait time.Duration
+	boundActor string
+	id         string
+	op         string
+	status     int
+	code       Code
+	semWait    time.Duration
+	uowWait    time.Duration
 	// refused is the caller-supplied value a middleware turned down: the Host
 	// this server does not answer to, or the unrecognized parameter name. It
 	// goes on the request line so a refusal is attributable — a rebinding probe
@@ -2094,45 +2095,56 @@ func (s *Server) route(rt route) http.Handler {
 	})
 }
 
-// authorize verifies the request's bearer credential, writing the 401 itself
+// authorize verifies the request's bearer credential, writing the 401 or 403 itself
 // and reporting whether the handler may run.
 //
 // The presented credential appears in NO log field and NO response byte. It is
 // deliberately not recorded through rec.refuse, which is defined as an echoed
 // CALLER VALUE and goes on the request line: a Host header or a parameter name
 // is attacker-controlled text worth attributing, and a token is a secret. What
-// the log gets instead is the reason — which of the three client mistakes it
-// was — and the request id that ties it to the response.
+// the log gets instead is the reason and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	if s.credentialAccepted(r, rec) {
-		return true
+	if code := s.checkCredential(r, rec); code != "" {
+		s.fail(w, r, newResult(code, ""))
+		return false
 	}
-	s.fail(w, r, newResult(CodeUnauthenticated, ""))
-	return false
+	return true
 }
 
-// credentialAccepted verifies the request's bearer credential and logs a
+// checkCredential verifies the request's bearer credential and logs a
 // refusal. It writes nothing: v0 (authorize) and BDP (bdpRoute) each answer a
 // refusal in their own vocabulary.
-func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) bool {
+func (s *Server) checkCredential(r *http.Request, rec *reqInfo) Code {
 	token, reason := bearerCredential(r.Header.Get("Authorization"))
 	if reason == "" {
-		ok, reloadErr := s.auth.Verify(token)
+		entry, reloadErr := s.auth.lookup(token)
 		if reloadErr != nil {
 			// A reload that failed leaves the last-good token set in force, so
 			// this is not a refusal on its own — but it means the file the
 			// operator is rotating is unreadable, and nothing else would say so.
 			s.event("auth_reload_error", "request_id", rec.id, "error", reloadErr.Error())
 		}
-		if ok {
-			return true
+		if entry != nil {
+			op := rec.op
+			// An asbuilt call names its v0 operation in the route wildcard.
+			if op == "bdpCall" {
+				op = r.PathValue("op")
+			}
+			if entry.ops == nil || entry.ops[op] {
+				rec.boundActor = entry.actor
+				return ""
+			}
+			reason = "forbidden"
+		} else {
+			reason = "unknown_token"
 		}
-		reason = "unknown_token"
 	}
-
 	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
 		"reason", reason, "remote_addr", r.RemoteAddr)
-	return false
+	if reason == "forbidden" {
+		return CodeForbidden
+	}
+	return CodeUnauthenticated
 }
 
 // bearerCredential extracts the token from an Authorization header value. It

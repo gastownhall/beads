@@ -179,20 +179,12 @@ func (s *Server) deleteRequest(w http.ResponseWriter, r *http.Request) (issueops
 		request.ExpectedVersion = expectedVersion
 	}
 
-	if raw, ok := members[deleteActorMember]; ok {
-		var value *string
-		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-			s.fail(w, r, InvalidArgument(deleteActorMember, ReasonInvalidValue,
-				"`"+deleteActorMember+"` must be a string"))
+	if _, present := members[deleteActorMember]; present || requestInfo(r.Context()).boundActor != "" {
+		actor, ok := s.bodyActor(w, r, members)
+		if !ok {
 			return issueops.DeleteRequest{}, false
 		}
-		// The claim's rules, unchanged.
-		trimmed, res := validateActor(*value)
-		if res != nil {
-			s.fail(w, r, *res)
-			return issueops.DeleteRequest{}, false
-		}
-		request.Actor = trimmed
+		request.Actor = actor
 	}
 
 	for _, flag := range []struct {

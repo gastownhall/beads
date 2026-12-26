@@ -17,7 +17,7 @@ import (
 // The wire adapter over issueops.Lifecycle.Create: ONE issue, its parent, its
 // explicit edges and its waits-for gate, written as one transaction.
 //
-// It carries the claim's posture verbatim. The actor is caller-ASSERTED
+// It carries the claim's posture verbatim. An unbound actor is caller-asserted
 // provenance for the audit trail and not authenticated identity; hooks do not
 // fire and the per-command auto-commit machinery does not run. The only durable
 // effect is the single storage commit the role makes inside its own

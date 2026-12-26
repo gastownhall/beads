@@ -804,3 +804,46 @@ func readAll(t *testing.T, resp *http.Response) string {
 	}
 	return string(b)
 }
+
+func TestTokenPolicyAtDispatch(t *testing.T) {
+	issues := &fakeIssues{issue: seededIssue("bd-1", "worker", types.StatusInProgress)}
+	auth := authTokenFile(t, "legacy", "reader ops=getContext,listReadyWork", "writer actor=worker ops=claimIssue", "bound actor=bot", "claimant ops=claimIssue")
+	ts := newTestServer(t, Config{Auth: auth, Protocol: ServeProtocolBoth, Provider: &fakeProvider{issues: issues}})
+	for _, tc := range []struct {
+		token, method, path, body string
+		status                    int
+	}{
+		{"reader", "GET", "/v0/beads/context", "", 200},
+		{"writer", "GET", "/v0/beads/context", "", 403},
+		{"reader", "POST", claimPath, "bad JSON", 403},
+		{"reader", "POST", bdpCallPath(OpClaimIssue), "{}", 403},
+		{"reader", "GET", BDPMountPath + bdpChangesPullPath, "", 403},
+		{"reader", "POST", bdpCallPath(OpGetContext), bdpCallBody(t, nil), 200},
+		{"writer", "POST", claimPath, `{"actor":"mallory"}`, 200},
+		{"writer", "POST", bdpCallPath(OpClaimIssue), bdpCallBody(t, [][2]string{{"id", `"bd-1"`}, {"actor", `"mallory"`}}), 200},
+		{"bound", "POST", claimPath, "{}", 200},
+		{"claimant", "POST", claimPath, `{"actor":"client"}`, 200},
+		{"legacy", "POST", claimPath, `{"actor":"alice"}`, 200},
+	} {
+		status, raw := ts.send(t, tc.method, tc.path, tc.body, map[string]string{"Authorization": "Bearer " + tc.token})
+		if status != tc.status {
+			t.Errorf("%s %s = %d, want %d: %s", tc.token, tc.path, status, tc.status, raw)
+		}
+		if tc.status == 403 && (!strings.Contains(string(raw), `"forbidden"`) || strings.Contains(string(raw), tc.token)) {
+			t.Errorf("unexpected refusal: %s", raw)
+		}
+	}
+	want := []claimCall{{"bd-1", "worker"}, {"bd-1", "worker"}, {"bd-1", "bot"}, {"bd-1", "client"}, {"bd-1", "alice"}}
+	if got := issues.claimed(); !slices.Equal(got, want) {
+		t.Errorf("claims = %v, want %v", got, want)
+	}
+}
+
+func TestBoundActorOnOptionalMember(t *testing.T) {
+	deleter := &roleDeleter{}
+	ts := newTestServer(t, rolesConfig(Config{Deleter: deleter, Auth: authTokenFile(t, "bound actor=bot")}))
+	status, raw := ts.send(t, "POST", deletePath, `{"ids":["bd-1"]}`, map[string]string{"Authorization": "Bearer bound"})
+	if got := deleter.requests(); status != 200 || len(got) != 1 || got[0].Actor != "bot" {
+		t.Fatalf("delete requests = %+v, response %d %s", got, status, raw)
+	}
+}

@@ -95,6 +95,7 @@ var bdpCodes = map[string]struct {
 	status int
 	title  string
 }{
+	"forbidden":                {http.StatusForbidden, "Forbidden"},
 	"unauthenticated":          {http.StatusUnauthorized, "Authentication required"},
 	"resource-not-found":       {http.StatusNotFound, "No such resource"},
 	"capability-not-supported": {http.StatusMethodNotAllowed, "Capability not supported"},
@@ -167,9 +168,11 @@ func (s *Server) bdpRoute(op string, h http.HandlerFunc) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), requestDeadline)
 		defer cancel()
 		r = r.WithContext(ctx)
-		if s.auth != nil && !s.credentialAccepted(r, rec) {
-			s.failBDP(w, r, "unauthenticated", "")
-			return
+		if s.auth != nil {
+			if code := s.checkCredential(r, rec); code != "" {
+				s.failBDP(w, r, string(code), "")
+				return
+			}
 		}
 		h(w, r)
 	})

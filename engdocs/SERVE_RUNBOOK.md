@@ -117,7 +117,38 @@ reports the repo root, the beads directory and the database name. `/healthz` is
 the one exemption, because a kubelet probe presents no credential and a
 liveness endpoint that 401s is a pod that restarts forever.
 
-The file holds **one token per line, and every non-empty line is accepted**.
+Use one entry per line. Blank lines are ignored. Replace these examples
+with independent random secrets.
+
+```text
+example-admin
+example-probe ops=listReadyWork
+example-worker actor=worker-1 ops=getContext,listReadyWork,claimIssue
+```
+
+A bare token grants all operations and lets the caller choose the actor.
+Add either or both fields after the token, separated by whitespace, in
+either order. Use single-word values.
+
+- `actor=` supplies the request actor wherever the operation takes one.
+  It overrides a supplied actor and fills in an omitted one. Send the usual
+  JSON object. The separate comment `author` and assignment fields remain
+  caller-controlled.
+- `ops=` lists exact, case-sensitive v0 OpenAPI operation IDs separated by
+  commas. Include `getContext` if the client checks workspace identity.
+  Capabilities still describe the build. A valid token gets `403 forbidden`
+  for an unlisted operation, before any database work. The same IDs allow
+  BDP asbuilt calls. Scoped tokens cannot use BDP-only routes, including
+  changefeed pulls. Liveness stays public.
+- Permissions cover whole operations, including their options and batch
+  effects. They do not restrict individual issues or keys.
+
+Use distinct tokens for different policies. Empty values, unknown operations,
+unknown or repeated fields on a policy line and duplicate tokens involving
+a policy fail startup. On reload they keep the previous file in effect.
+Legacy whole-line tokens still work unless a word after the first starts
+with `actor=` or `ops=`. Rotate any such credential before upgrading.
+
 There is no `--auth-token` flag: an argument is readable out of `ps` by every
 local user. `BEADS_SERVE_TOKEN_FILE` is the environment fallback, and it
 applies only when the flag was not passed.
@@ -143,11 +174,6 @@ code. Each one logs `event=auth_refused` with `reason=missing`,
 a misconfigured client from a stale token. The check runs **before** the
 database semaphore, so a storm of refusals costs one SHA-256 each and can never
 occupy the slots authenticated clients are waiting for.
-
-A token is a shared secret granting the **whole** surface. It is not an
-identity and carries no scopes, so it never makes `actor` an authenticated
-principal — `actor` stays caller-asserted provenance for the audit trail, and
-any client the token admits can claim as any name.
 
 Confirm the posture from the startup line rather than from the absence of a
 flag: `event=startup` carries `auth=none` or `auth=bearer (<path>)`.
@@ -483,7 +509,7 @@ Other events on the same stream:
 | Event | When |
 |---|---|
 | `startup` | Bound address, mode, database source (`db=provider` or `db=roles`), workspace, beads directory, database, host allowlist, capabilities, and `auth` — `none`, or `bearer (<token file path>)`. Check `auth` after a deploy rather than inferring it from a process listing. |
-| `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. |
+| `auth_refused` | A `401` or `403`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`, `forbidden`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. |
 | `auth_reload_error` | The token file could not be re-read. **Not** a refusal — the last-good set stays in force — but the file an operator is rotating is unreadable and nothing else says so. |
 | `limits` | The operating envelope this build compiled in. Log it, then compare against this page. |
 | `request_error` | Accompanies a ≥500, carrying the real error the body withholds. Join on `request_id`. Not emitted when the client hung up (see above). |

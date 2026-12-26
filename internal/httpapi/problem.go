@@ -288,6 +288,7 @@ const (
 	// — telling them apart on the wire would tell an unauthenticated caller
 	// which of its guesses was closer.
 	CodeUnauthenticated Code = "unauthenticated"
+	CodeForbidden       Code = "forbidden"
 	// CodeBusy is retryable contention: the transaction retry budget was
 	// exhausted, or the in-flight request limit was saturated.
 	CodeBusy Code = "busy"
@@ -310,6 +311,7 @@ var codeStatus = map[Code]int{
 	CodeInvalidArgument:  http.StatusBadRequest,
 	CodeInvalidCursor:    http.StatusBadRequest,
 	CodeUnauthenticated:  http.StatusUnauthorized,
+	CodeForbidden:        http.StatusForbidden,
 	CodeNotFound:         http.StatusNotFound,
 	CodeAlreadyClaimed:   http.StatusConflict,
 	CodeNotClaimable:     http.StatusConflict,
@@ -400,6 +402,7 @@ const (
 // every client log and proxy trace between here and the caller.
 var staticDetail = map[Code]string{
 	CodeUnauthenticated: "missing or invalid bearer token",
+	CodeForbidden:       "operation not permitted for this bearer token",
 	CodeBusy:            "the server is busy; retry shortly",
 	CodeDBUnavailable:   "database temporarily unavailable; retry",
 	CodeInternal:        "internal server error",
@@ -714,15 +717,15 @@ const specBearerScheme = "bearerToken"
 // Keep the two documents in step: a row here and the document-level prose are
 // the only two places that carve-out exists.
 //
-// The 401 is NOT one of those uniform rules and does appear in the rows below.
+// The 401 and 403 are per-operation rules and appear in the rows below.
 // It is per-operation surface, and the policy is every operation except
 // liveness: auth is enforced in route() for every row whose authExempt column
 // is false, and OpHealth is the only row that sets it, so a probe can answer
 // with no credential. Stating it per-operation rather than once at the document
-// level is what makes TestSpecStatusCodesMatchHandlerTable require the 401s to
+// level is what makes TestSpecStatusCodesMatchHandlerTable require both refusals to
 // be documented in the same change as the check that emits them — including for
 // an operation added later, which inherits enforcement the moment it is routed
-// and so must carry CodeUnauthenticated here from its first commit.
+// and so must carry CodeUnauthenticated and CodeForbidden here from its first commit.
 var operationCodes = map[string][]Code{
 	// Liveness answers from the process, touches nothing that can fail, and
 	// carries no credential: it is the one auth-exempt row of the route table.
@@ -730,22 +733,22 @@ var operationCodes = map[string][]Code{
 	// v0 serves a startup snapshot without touching the database, so there is
 	// no 503 here. If a later slice makes this a DB-probing readiness
 	// endpoint, db_unavailable joins this row and the spec in the same change.
-	OpGetContext:    {CodeUnauthenticated, CodeInternal},
-	OpListReadyWork: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
-	OpListIssues:    {CodeInvalidArgument, CodeInvalidCursor, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetContext:    {CodeUnauthenticated, CodeForbidden, CodeInternal},
+	OpListReadyWork: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListIssues:    {CodeInvalidArgument, CodeInvalidCursor, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 400 is this operation's own, the getStats precedent: a malformed
 	// `include_comments` or `include_dependents` is a bad value on a parameter
 	// this server knows, not the document-level unknown-key rule this table
 	// omits.
-	OpGetIssue: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetIssue: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No 400 of its own: the operation takes no parameters, so the only
 	// invalid_argument it can raise is the document-level unknown-query-key
 	// rule this table deliberately omits.
-	OpListSettings: {CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListSettings: {CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No 404: a key nothing stored and a key stored as the empty string are one
 	// answer on this surface, so the only refusal a key can earn is the 400
 	// that says it was not a key.
-	OpGetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// getSetting's row PLUS the ROLE's refusals, which is the whole difference
 	// between the read half and the write half. Two of the role's three are
 	// reachable — `issue_prefix` in either spelling, and a `status.custom` that
@@ -757,7 +760,7 @@ var operationCodes = map[string][]Code{
 	// there is no resource this write can fail to address; and the write is an
 	// unconditional replace, so there is no state for it to lose a race against.
 	// A `revision` guard would need a row version this plane does not hold.
-	OpSetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpSetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// getSetting's row EXACTLY, and that is this operation's whole error story:
 	// it takes the same parameter, judges it the same way, and reaches a role
 	// whose only refusal — an empty key — the path bound has already made
@@ -768,19 +771,19 @@ var operationCodes = map[string][]Code{
 	// held nothing under. That role reports Found; this one cannot — the storage
 	// seam discards the affected-row count on all three legs — so a 404 here
 	// would publish a distinction this server would have to invent.
-	OpUnsetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpUnsetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 400 here is this operation's own, not the document-level
 	// unknown-parameter rule: a malformed `skip_blocked`, and the EMPTY
 	// `assignee` the document refuses rather than answering with the rows that
 	// have no assignee.
-	OpGetStats: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetStats: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The cycle sweep takes no parameters at all, so it has no 400 of its own:
 	// the two uniform ones above are the whole of its invalid-argument story.
-	OpListDependencyCycles: {CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListDependencyCycles: {CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No not_found here, deliberately: an id that names nothing is reported in
 	// the response's `missing` member, so a batch keeps the answers for the ids
 	// that were found. A 404 would discard them.
-	OpListDependencies: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListDependencies: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The stored-edge read's vocabulary exactly, and no not_found for its
 	// reason: an id that names nothing is reported on its own anchor, so a
 	// batch keeps the answers for the ids that were found. The role has no
@@ -796,18 +799,18 @@ var operationCodes = map[string][]Code{
 	// empty id, and a dependency type no edge could carry. Each reaches the
 	// client as the 400 it is, on the sentinel, with the parameter named in the
 	// validator's own order.
-	OpCountDependencyEdges: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpCountDependencyEdges: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No not_found, for OpListDependencies' reason restated about issues rather
 	// than edges: an id naming no stored row is reported in `missing`, not
 	// refused, so this operation's only 400s are the role's own — an oversized
 	// `ids` (*issueops.TooManyIDsError) and a blank entry. An empty `ids` is
 	// legal and answers with an empty result, so it earns no refusal at all.
-	OpBatchGetIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpBatchGetIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No not_found and no conflict: an id that is not a stale lease is left out
 	// of `reclaimed` rather than refused, and the sweep guards nothing a caller
 	// named a version of. Its only 400s are the role's own refusals and the
 	// handler's shape checks.
-	OpReclaimIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpReclaimIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// Two 409s, and they answer different questions. `already_claimed` is a
 	// live FOREIGN holder, in the claim's own shape: `assignee` names the
 	// holder and `issue_status` the status, both from the refusing
@@ -815,14 +818,14 @@ var operationCodes = map[string][]Code{
 	// actor holding no live claim at all, with `issue_status`. No
 	// precondition_failed: the fence is the holder, not a revision.
 	OpHeartbeatIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodeAlreadyClaimed, CodeLeaseNotHeld,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// The same vocabulary as the stored-edge read beside it, and no not_found
 	// for a stronger version of the same reason: this operation probes no id's
 	// existence at all, so there is nothing it could 404 on.
-	OpListBlockingAnnotations: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListBlockingAnnotations: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// getDependencyTree's row exactly, and for its reasons: ONE anchor, so a
 	// miss is the 404 it is rather than a per-anchor flag — there is no other
 	// answer to preserve by reporting it in the body, and an empty neighbor
@@ -836,21 +839,21 @@ var operationCodes = map[string][]Code{
 	// named. The validator's third refusal, an empty anchor id, is unreachable
 	// here: the id is a PATH segment this handler bounds before the role is
 	// asked, and an id that fails that bound is the 404 a real miss gets.
-	OpListRelatedIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListRelatedIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 404 is the difference from the row above: this operation has ONE
 	// anchor, so there is no other answer to preserve by reporting the miss in
 	// the body. Its 400 is its own — an empty root, a direction outside the
 	// closed set, a non-positive max_depth — all three the ROLE's ErrValidation
 	// reaching the wire.
-	OpGetDependencyTree: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetDependencyTree: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The same vocabulary as the listing it sizes: it takes the same filters
 	// and can refuse them the same way. limit=0's mode-dependent refusal has no
 	// analog here because there is no limit to pass.
-	OpCountReadyWork: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpCountReadyWork: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The blocked listing has no page, so no cursor or unlimited-read refusal,
 	// and no 404: nothing blocked is an empty list. Its 400s are the
 	// transport's (an unknown parameter, a repeated `parent`).
-	OpListBlockedIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListBlockedIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// A cardinality has no page, so there is no cursor or unlimited-read
 	// refusal. It has no 404 either: a predicate matching nothing is 0.
 	//
@@ -868,18 +871,18 @@ var operationCodes = map[string][]Code{
 	// An unrecognized `status` or `type` is not a refusal; the role promises
 	// it matches nothing and answers 0. Nor is an unrecognized `exclude_type`,
 	// which excludes nothing.
-	OpCountIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpCountIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The listing's vocabulary minus the cursor: this operation has none, so
 	// invalid_cursor cannot arise. An unparseable EXPRESSION is an
 	// invalid_argument on `q` rather than a code of its own — a client's
 	// recovery is the same as for any other malformed parameter value.
-	OpQueryIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpQueryIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 400 here is the widest on this surface, and most of it is not this
 	// handler's: the unfiltered durable sweep, the unrecognized tier and the
 	// malformed glob are all the ROLE's ErrValidation reaching the wire through
 	// failSweepErr. No 404 — this operation names no id — and no 409: a bead
 	// another sweep already took is simply not in the set.
-	OpSweepIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpSweepIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// CodeNotFound is the one this operation has and the sweep does not: a
 	// sweep describes a set that can legitimately be empty, while a delete
 	// names beads and an id that resolves to nothing is a caller mistake.
@@ -894,11 +897,11 @@ var operationCodes = map[string][]Code{
 	// The ARITY refusal is a 400 rather than a second conflict: a token beside
 	// two distinct ids is a malformed request, not a statement about state.
 	OpDeleteIssues: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodePreconditionFailed,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodePreconditionFailed,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	OpClaimIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeAlreadyClaimed, CodeNotClaimable,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeAlreadyClaimed, CodeNotClaimable,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// The NARROWEST write vocabulary on this surface, and the narrowness is the
@@ -909,7 +912,7 @@ var operationCodes = map[string][]Code{
 	// item's outcome inside a 200. A 404 here would say the operation went to
 	// the wrong place, and a 409 would say the whole batch was refused, and
 	// neither is ever true of a per-item refusal.
-	OpBatchCloseIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpBatchCloseIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// NO 409 AND NO 404, and both absences are this operation's contract rather
 	// than an omission. There is no id to have missed, and a row a racing agent
 	// took is simply not in the set this claim scanned — the role walks past it
@@ -919,7 +922,7 @@ var operationCodes = map[string][]Code{
 	// The 400 is the ready listing's filter vocabulary plus this operation's own
 	// `limit` refusal plus the body rules, and the ROLE's ErrValidation behind
 	// them, which is defensively unreachable.
-	OpClaimNextIssue: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpClaimNextIssue: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// THREE conflict codes, and only one of them is new. `already_claimed` is
 	// the ownership fence, inherited from updateIssue's assignee arm: the same
 	// situation — a live foreign owner refusing a write — with the same two
@@ -934,7 +937,7 @@ var operationCodes = map[string][]Code{
 	// `not_claimable` here even though the claim's status refusal is the nearest
 	// neighbor — see CodeNotReleasable for why that reuse was refused.
 	OpReleaseIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodeAlreadyClaimed, CodeNotReleasable, CodePreconditionFailed,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
@@ -957,7 +960,7 @@ var operationCodes = map[string][]Code{
 	// (issueops.Lifecycle.Close). `force` bypasses policy and never it: the two
 	// members make unrelated claims.
 	OpCloseIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeNotClosable, CodePreconditionFailed,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeNotClosable, CodePreconditionFailed,
 		CodeTemplateReadOnly, CodeIssuePinned, CodeNotAssignee,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
@@ -965,7 +968,7 @@ var operationCodes = map[string][]Code{
 	// a claimable status, is skipped for the next one rather than refused —
 	// the role's own rule — so the only 404 is the path id's.
 	OpAdvanceMolecule: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// ONE 409, and it is a PRECONDITION rather than a policy. Close has a policy
@@ -976,7 +979,7 @@ var operationCodes = map[string][]Code{
 	// own premise, which every write can have wrong. The idempotent case is
 	// still a 200 carrying `already_open`, unless a guard came with it.
 	OpReopenIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodePreconditionFailed,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodePreconditionFailed,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// FOUR conflict codes, and the three members that publish them are exactly
@@ -1007,7 +1010,7 @@ var operationCodes = map[string][]Code{
 	// templates are read-only, no force flag waives it, and only
 	// `allow_template` stands it down.
 	OpUpdateIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodePreconditionFailed, CodeNotClosable, CodeAlreadyClaimed, CodeNotesOverwrite,
 		CodeTemplateReadOnly,
 		CodeNotClaimable, CodeDependencyCycle, CodeDependencyExists,
@@ -1022,7 +1025,7 @@ var operationCodes = map[string][]Code{
 	// No conflict code either: this operation publishes no `id` member, so no
 	// item can collide with a stored row and the role's ErrAlreadyExists is
 	// unreachable from the wire.
-	OpBatchCreateIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpBatchCreateIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The batch's row plus the two codes its narrower vocabulary cannot earn,
 	// and both additions are members rather than judgement calls.
 	//
@@ -1046,7 +1049,7 @@ var operationCodes = map[string][]Code{
 	// stored edge can name a pair whose endpoint is an id this request is
 	// minting.
 	OpCreateIssue: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeAlreadyExists, CodeDependencyCycle,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeAlreadyExists, CodeDependencyCycle,
 		CodeIdempotencyExpired,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
@@ -1071,7 +1074,7 @@ var operationCodes = map[string][]Code{
 	// conforming to addDependencies — nothing in that refusal is about a
 	// resource this operation was asked to address.
 	OpApplyBatch: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodePreconditionFailed, CodeNotClosable, CodeAlreadyClaimed, CodeNotesOverwrite, CodeAlreadyExists,
 		CodeTemplateReadOnly, CodeIssuePinned, CodeNotAssignee,
 		CodeDependencyCycle, CodeDependencyExists, CodeIdempotencyExpired,
@@ -1095,12 +1098,12 @@ var operationCodes = map[string][]Code{
 	// bound is the 404 a real miss gets. So the blank body is the whole of what
 	// the role can refuse over this wire, which is why failAddComment names one
 	// parameter rather than re-asking the validator's questions.
-	OpAddComment: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpAddComment: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// No 404 and no conflict code: this is an UPSERT with a server-derivable
 	// key, so there is no resource it can fail to address and no row it can
 	// collide with. Its 400 is the body vocabulary plus the ROLE's two
 	// refusals — empty content, and content no key can be derived from.
-	OpRememberMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpRememberMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// THE 404 IS THE DIVERGENCE, and it is deliberate. OpGetSetting has none
 	// because on that plane an absent key and a key stored empty are one answer
 	// the CLI itself prints identically, so a 404 would publish an invented
@@ -1109,17 +1112,17 @@ var operationCodes = map[string][]Code{
 	// value, so the 404 reports a distinction that exists. Found is row
 	// existence: a row stored as the empty string is a 200 with an empty value,
 	// and only an absent row is the 404, which the document states.
-	OpGetMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpGetMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The read's vocabulary exactly, because the two operations address the same
 	// resource the same way and this one's Found false is the same answer: a key
 	// nothing stored is a 404 and nothing was removed. No 409 — a memory another
 	// caller already forgot is simply not there, which is what the 404 says.
-	OpForgetMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpForgetMemory: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 400 here IS this operation's own, unlike listSettings' absent row: it
 	// has one parameter, and a repeated `q` is refused rather than resolved to
 	// one of its values. No 404 — a search matching nothing is an empty page,
 	// because a question about a set has an answer even when the set is empty.
-	OpListMemories: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpListMemories: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The two journal codes are this operation's alone and neither has a
 	// precedent elsewhere on this surface, because no other operation reads a
 	// LOG. The 400 is its own too: `since` is required, and a negative or
@@ -1132,7 +1135,7 @@ var operationCodes = map[string][]Code{
 	// missing resource, and a poller that got a 404 for being up to date would
 	// have to treat the surface's miss vocabulary as a normal steady state.
 	OpListEvents: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeEventsJournalDisabled, CodeEventsJournalTruncated,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeEventsJournalDisabled, CodeEventsJournalTruncated,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// THE PAGED READ'S VOCABULARY PLUS ONE, and the shared part is the point:
@@ -1147,7 +1150,7 @@ var operationCodes = map[string][]Code{
 	// therefore documents three codes where every other operation's documents
 	// two.
 	OpWatchEvents: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeEventsJournalDisabled, CodeEventsJournalTruncated,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeEventsJournalDisabled, CodeEventsJournalTruncated,
 		CodeEventsWatchSaturated, CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	// NO 404, for a stronger version of the batch create's reason: an edge that
@@ -1163,10 +1166,10 @@ var operationCodes = map[string][]Code{
 	// that loop needs next into a problem extension member. The 404 is here for
 	// the id, which is the one refusal a caller cannot converge on.
 	OpCompareAndSetMetadata: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeNotFound,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeNotFound,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
-	OpRemoveDependency: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpRemoveDependency: {CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The two conflict codes are this operation's alone, and both say the same
 	// kind of thing: the request is fine as a request and the GRAPH refuses it,
 	// which the caller cannot know without reading state it does not have. That
@@ -1180,7 +1183,7 @@ var operationCodes = map[string][]Code{
 	// so it joins the 400 with every other body refusal (batchCreateIssues'
 	// argument). Nothing was written in any of these cases.
 	OpAddDependencies: {
-		CodeInvalidArgument, CodeUnauthenticated, CodeDependencyCycle, CodeDependencyExists,
+		CodeInvalidArgument, CodeUnauthenticated, CodeForbidden, CodeDependencyCycle, CodeDependencyExists,
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 }

@@ -30,18 +30,14 @@ var releaseRequestMembers = []string{claimActorMember, releaseExpectedAssigneeMe
 // handleRelease gives back the claim on one issue: the claim's inverse, and the
 // verb `bd unclaim` spells.
 //
-// It carries the claim's posture verbatim. The actor is caller-ASSERTED
+// It carries the claim's posture verbatim. An unbound actor is caller-asserted
 // provenance and not authenticated identity; hooks do not fire and the
 // per-command auto-commit machinery does not run. The only durable effect is
 // the single storage commit the role makes inside its own transaction.
 //
 // THE ACTOR IS ALSO THE OWNERSHIP FENCE'S SUBJECT here, which it is on no other
 // operation: a release carrying neither guard nor force succeeds only while the
-// actor is the holder. That is not authorization: the actor is not the
-// authenticated principal even where a bearer is required, because the token a
-// deployment configures is shared and admits a client to the whole surface. It
-// is the anti-yank guard the claim gets from refusing a foreign holder, pointed
-// the other way, and it is the role's rather than this handler's.
+// actor is the holder. The effective actor comes from bodyActor.
 //
 // PLANES, as for close and reopen and unlike the claim: the id resolves across
 // both. A wisp can hold a claim, so an operation that refused to release one

@@ -7,24 +7,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Bearer authentication over a file of accepted tokens.
 //
-// The whole design is one rule: every non-empty line of the file is an accepted
-// token, and the file is re-read while the server runs. That single rule is
-// what makes rotation hitless and revocation possible without a restart —
-// write {new,old}, roll the clients, drop old — and it is why there is no
-// second mechanism here. A startup snapshot would instead make rotation a
-// process restart and leave a leaked token live for as long as the process is.
-//
-// There is no token MINTING here and no identity: a token is a shared secret
-// that grants the whole surface. Per-client identity, scopes and TLS are
-// separate concerns that this file deliberately does not pretend to have.
+// One entry per line. Reload the digest and its optional restrictions together
+// so rotation never pairs a credential with a different snapshot's policy.
+type tokenEntry struct {
+	digest [sha256.Size]byte
+	actor  string
+	ops    map[string]bool
+}
 
 const (
 	// authReloadInterval is the floor between two reload ATTEMPTS, and so both
@@ -56,10 +55,10 @@ type TokenFileAuth struct {
 	reloadGate time.Duration
 	now        func() time.Time
 
-	// digests is the last-good accepted set, swapped as a whole. Readers take
+	// entries is the last-good accepted set, swapped as a whole. Readers take
 	// it with a single atomic load, so the hot path takes no lock and a reload
 	// never makes the server briefly accept nothing.
-	digests atomic.Pointer[[][sha256.Size]byte]
+	entries atomic.Pointer[[]tokenEntry]
 	// lastAttempt is the unix-nanos of the last reload ATTEMPT — attempt, not
 	// success, because the point is to bound the rate at which a storm of
 	// unknown tokens can touch the filesystem.
@@ -84,11 +83,11 @@ func NewTokenFileAuth(path string) (*TokenFileAuth, error) {
 		return nil, errors.New("no token file path given")
 	}
 	a := &TokenFileAuth{path: path}
-	digests, modTime, size, err := readTokenFile(path)
+	entries, modTime, size, err := readTokenFile(path)
 	if err != nil {
 		return nil, err
 	}
-	a.digests.Store(&digests)
+	a.entries.Store(&entries)
 	a.modTime, a.size = modTime, size
 	return a, nil
 }
@@ -113,8 +112,13 @@ func NewTokenFileAuth(path string) (*TokenFileAuth, error) {
 // background goroutine and no work at all while the server is idle: the check
 // rides the requests that care about it.
 func (a *TokenFileAuth) Verify(token string) (ok bool, reloadErr error) {
+	entry, err := a.lookup(token)
+	return entry != nil, err
+}
+
+func (a *TokenFileAuth) lookup(token string) (entry *tokenEntry, reloadErr error) {
 	if token == "" {
-		return false, nil
+		return nil, nil
 	}
 	// A caller that loses the gate to a concurrent reload compares against the
 	// set that reload is about to replace, rather than blocking on it. That is
@@ -124,17 +128,18 @@ func (a *TokenFileAuth) Verify(token string) (ok bool, reloadErr error) {
 	if a.claimReloadSlot() {
 		reloadErr = a.reload()
 	}
-	return a.accepts(sha256.Sum256([]byte(token))), reloadErr
-}
-
-// accepts compares want against every cached digest with no early exit, so the
-// time taken says nothing about WHICH token was closest.
-func (a *TokenFileAuth) accepts(want [sha256.Size]byte) bool {
-	match := 0
-	for _, d := range *a.digests.Load() {
-		match |= subtle.ConstantTimeCompare(d[:], want[:])
+	// Scan every digest before selecting a policy, even on a hit.
+	want := sha256.Sum256([]byte(token))
+	entries := *a.entries.Load()
+	index := -1
+	for i := range entries {
+		match := subtle.ConstantTimeCompare(entries[i].digest[:], want[:])
+		index = subtle.ConstantTimeSelect(match, i, index)
 	}
-	return match == 1
+	if index < 0 {
+		return nil, reloadErr
+	}
+	return &entries[index], reloadErr
 }
 
 // claimReloadSlot admits at most one reload attempt per gate interval across
@@ -178,18 +183,18 @@ func (a *TokenFileAuth) reload() error {
 	if fi.ModTime().Equal(a.modTime) && fi.Size() == a.size {
 		return nil
 	}
-	digests, modTime, size, err := readTokenFile(a.path)
+	entries, modTime, size, err := readTokenFile(a.path)
 	if err != nil {
 		return err
 	}
-	a.digests.Store(&digests)
+	a.entries.Store(&entries)
 	a.modTime, a.size = modTime, size
 	return nil
 }
 
 // readTokenFile reads and parses the whole file, returning the stat it read it
 // under so the caller's cache describes the bytes it actually holds.
-func readTokenFile(path string) (digests [][sha256.Size]byte, modTime time.Time, size int64, err error) {
+func readTokenFile(path string) (entries []tokenEntry, modTime time.Time, size int64, err error) {
 	// #nosec G304 -- opening an operator-named path IS the feature: the path
 	// comes from --auth-token-file (or its BEADS_SERVE_* alias), which only the
 	// person starting the process supplies. No request influences it.
@@ -218,27 +223,66 @@ func readTokenFile(path string) (digests [][sha256.Size]byte, modTime time.Time,
 			path, maxTokenFileBytes)
 	}
 
-	digests = parseTokens(data)
-	if len(digests) == 0 {
+	entries, err = parseTokens(data)
+	if err != nil {
+		return nil, time.Time{}, 0, fmt.Errorf("token file %s: %w", path, err)
+	}
+	if len(entries) == 0 {
 		return nil, time.Time{}, 0, fmt.Errorf("token file %s contains no tokens", path)
 	}
-	return digests, fi.ModTime(), fi.Size(), nil
+	return entries, fi.ModTime(), fi.Size(), nil
 }
 
-// parseTokens turns the file into the accepted digest set: every non-empty
-// line, trimmed, is one token. Trimming handles CRLF and stray indentation; no
-// comment syntax is invented, because a "#" line would be a token an operator
-// believed was disabled.
-func parseTokens(data []byte) [][sha256.Size]byte {
-	var out [][sha256.Size]byte
+// Never include line contents in errors: reload errors reach the server log.
+func parseTokens(data []byte) ([]tokenEntry, error) {
+	var out []tokenEntry
+	seen := make(map[[sha256.Size]byte]bool)
+	lineNo := 0
 	for line := range strings.SplitSeq(string(data), "\n") {
-		tok := strings.TrimSpace(line)
-		if tok == "" {
+		lineNo++
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		out = append(out, sha256.Sum256([]byte(tok)))
+		fields := strings.Fields(line)
+		// Preserve legacy whole-line credentials with embedded whitespace
+		// unless a trailing field introduces a policy.
+		var entry tokenEntry
+		if slices.ContainsFunc(fields[1:], func(field string) bool {
+			return strings.HasPrefix(field, "actor=") || strings.HasPrefix(field, "ops=")
+		}) {
+			line = fields[0]
+			for _, field := range fields[1:] {
+				key, value, _ := strings.Cut(field, "=")
+				switch {
+				case key == "actor" && entry.actor == "":
+					if _, res := validateActor(value); res != nil || !utf8.ValidString(value) {
+						return nil, fmt.Errorf("line %d: invalid actor", lineNo)
+					}
+					// A substring would keep the entire credential file alive.
+					entry.actor = strings.Clone(value)
+				case key == "ops" && entry.ops == nil:
+					entry.ops = make(map[string]bool)
+					for op := range strings.SplitSeq(value, ",") {
+						if _, known := operationCodes[op]; !known || op == OpHealth {
+							return nil, fmt.Errorf("line %d: invalid operation", lineNo)
+						}
+						entry.ops[strings.Clone(op)] = true
+					}
+				default:
+					return nil, fmt.Errorf("line %d: unknown or repeated token field", lineNo)
+				}
+			}
+		}
+		entry.digest = sha256.Sum256([]byte(line))
+		restricted := entry.actor != "" || entry.ops != nil
+		if prev, found := seen[entry.digest]; found && (prev || restricted) {
+			return nil, fmt.Errorf("line %d: duplicate token with policy", lineNo)
+		}
+		seen[entry.digest] = restricted
+		out = append(out, entry)
 	}
-	return out
+	return out, nil
 }
 
 // ValidateAuthPosture refuses the flag combinations that would ship a server

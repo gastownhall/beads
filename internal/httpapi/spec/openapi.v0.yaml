@@ -183,10 +183,15 @@ info:
     hide nothing.
 
 
-    A token ROTATES by rewriting the token file, with no restart: every
-    non-empty line is an accepted token, so an operator writes the new token
-    alongside the old, rolls clients over, then removes the old one. Both the
-    addition and the removal take effect within about a second.
+    A bare token grants all operations. A token with an operation allowlist
+    receives `403` / `code: forbidden` for every unlisted operation. A bound
+    actor replaces the request's `actor` wherever the operation takes one,
+    including when omitted. Otherwise the caller supplies it as documented.
+    The separate comment `author` field remains caller-supplied.
+
+
+    Rotate by writing the new entry alongside the old, rolling clients over,
+    then removing the old entry. Both changes take effect within about a second.
 
 
     There is NO TLS on this surface. A deployment beyond loopback is expected
@@ -380,6 +385,8 @@ paths:
                 $ref: '#/components/schemas/ContextResponse'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -604,6 +611,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -687,6 +696,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -778,6 +789,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -827,6 +840,8 @@ paths:
                 $ref: '#/components/schemas/CyclesPage'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -965,6 +980,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -1123,6 +1140,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -2165,6 +2184,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -2316,6 +2337,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: >-
             The request is well-formed and the STATE refuses it, and NOTHING WAS
@@ -2496,6 +2519,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -3000,6 +3025,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -3081,6 +3108,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -3292,6 +3321,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3525,6 +3556,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -3571,12 +3604,8 @@ paths:
         ## `author` is caller-asserted, and it is not `actor`
 
 
-        The caller always names the author and the server never infers one, for
-        `POST /v0/beads/issues/{id}:claim`'s reason. IT IS NOT THE AUTHENTICATED
-        PRINCIPAL even where a bearer is required: the token a deployment
-        configures admits a client to the whole surface and names nobody, so it
-        can neither confirm nor contradict the name in `author`. A reader of the
-        thread is reading a claim the writer made about itself.
+        The caller supplies the comment author even with an actor-bound
+        token. Treat this value as a claim by the writer.
 
 
         It is spelled `author` rather than the `actor` every issue mutation here
@@ -3658,6 +3687,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -3670,9 +3701,8 @@ paths:
       operationId: claimIssue
       summary: Claim an issue for an actor
       description: >-
-        Compare-and-set claim. The caller always names the actor: the server
-        never infers one, because its own identity is meaningless for remote
-        callers.
+        Compare-and-set claim. The token binding supplies the actor when
+        configured. Otherwise the caller must name the actor.
 
 
         A re-claim by the CURRENT holder is idempotent — 200 with
@@ -3716,6 +3746,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3752,15 +3784,9 @@ paths:
         at all.
 
 
-        The caller always names the actor, for
-        `POST /v0/beads/issues/{id}:claim`'s reason. HERE IT IS ALSO THE
-        OWNERSHIP FENCE'S SUBJECT: a release carrying neither
-        `expected_assignee` nor `force` succeeds only while `actor` is the
-        current holder. That is not authentication — `actor` is caller-asserted
-        provenance exactly as it is on the claim, and it is NOT the
-        authenticated principal even where a bearer is required: the token a
-        deployment configures admits a client to the whole surface and names
-        nobody, so it can neither confirm nor contradict the name in `actor`.
+        As on claim, a token binding overrides the caller's actor.
+        A release carrying neither `expected_assignee` nor `force` succeeds
+        only while the effective actor is the current holder.
         The fence is the same anti-yank guard the claim gets from refusing a
         foreign holder, pointed the other way.
 
@@ -3905,6 +3931,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4045,6 +4073,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4207,6 +4237,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4296,6 +4328,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -4407,6 +4441,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4543,6 +4579,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -4638,6 +4676,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -4778,6 +4818,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: >-
             At least one id named no stored bead, and nothing was deleted.
@@ -4901,6 +4943,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5002,6 +5046,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5084,6 +5130,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5304,6 +5352,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: >-
             A `target` of an `update` or a `close` named no stored row, and
@@ -5556,6 +5606,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5826,6 +5878,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5860,11 +5914,8 @@ paths:
         SETTINGS WHOSE KEY MARKS THEM AS CREDENTIAL-BEARING ARE WITHHELD. Their
         entry is present with `redacted: true` and no `value`, so a client can
         see that the key is configured without the surface handing a secret to
-        every process that can reach the port. A CONFIGURED BEARER DOES NOT
-        NARROW IT: authentication on this surface is a deployment posture and the
-        credential, where there is one, is a single shared token that names
-        nobody — it decides WHO may call, never what a caller who is let in may
-        read — and there is no TLS either. The rule is the KEY's and is the same
+        every process that can reach the port. Tokens restrict operations.
+        The redaction rule is the KEY's and is the same
         for every caller. See `Setting`, and `PUT` on this key's own path for the
         write half, which withholds the value in its response for the same
         reason and permits the write.
@@ -5886,6 +5937,8 @@ paths:
                 $ref: '#/components/schemas/SettingsPage'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -5928,6 +5981,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6000,8 +6055,7 @@ paths:
         DOES NOT OWN IS WRITABLE, and that is
         deliberate rather than an oversight in the redaction posture. Redaction
         is a rule about DISCLOSURE: it withholds a value from a reader because a
-        bearer on this surface is shared and surface-wide and cannot decide that
-        one caller may read a credential and another may not. A writer supplies
+        token cannot grant access to individual keys. A writer supplies
         the value, so refusing the write protects nothing that is not already in
         the caller's hand — and it would leave a workspace whose credentials can
         be seen to EXIST and never configured. The role refuses no key for being
@@ -6077,6 +6131,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6159,6 +6215,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6268,6 +6326,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6453,6 +6513,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6590,6 +6652,8 @@ paths:
           $ref: '#/components/responses/InvalidArgument'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6694,6 +6758,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: >-
             The graph refuses the requested edge set, and NOTHING WAS WRITTEN.
@@ -6800,6 +6866,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6896,6 +6964,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6971,6 +7041,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -7042,6 +7114,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: >-
             This workspace holds no memory under that key. A row stored as the
@@ -7126,6 +7200,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: >-
             This workspace holds no memory under that key, and NOTHING WAS
@@ -7309,6 +7385,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: >-
             The durable events journal is NOT ENABLED on this workspace, so it
@@ -7563,6 +7641,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: >-
             The durable events journal is NOT ENABLED on this workspace, so
@@ -7626,9 +7706,8 @@ components:
       type: http
       scheme: bearer
       description: >-
-        A shared bearer token from the server's token file. It carries no
-        identity and no scopes: presenting an accepted token grants every
-        operation. Which token is presented is never observable in a response.
+        A bearer token from the server's token file, optionally bound to an
+        actor or restricted to a set of operation IDs.
 
   parameters:
     SettingKey:
@@ -7665,6 +7744,13 @@ components:
         type: string
 
   responses:
+    Forbidden:
+      description: The bearer token does not allow this operation.
+      x-bd-codes: [forbidden]
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Unauthenticated:
       description: >-
         The bearer credential was missing, malformed, or is not one this server
@@ -9766,10 +9852,8 @@ components:
 
 
             It defaults FALSE, which is the guarded mode, and the default is
-            the protection. Authentication here is a deployment posture, and
-            where it is configured it is a single shared bearer that admits a
-            client to the WHOLE surface — it names no principal this operation
-            could weigh and grants no narrower right — so an omitted member
+            the protection. Operation scopes cannot distinguish between
+            modes of the same operation, so an omitted member
             must not silently choose the answer that changes another bead's
             graph.
         dry_run:
@@ -10166,10 +10250,7 @@ components:
 
 
             It DEFAULTS ON here, unlike the library default, and that is
-            deliberate. This is the only destructive operation on the surface,
-            and the bearer a deployment may configure is not a per-caller
-            right: one shared token admits a client to everything published
-            here, so being authenticated says nothing about whether this
+            deliberate. Permission to sweep says nothing about whether this
             particular deletion was meant. A caller that omits the member must
             therefore not get weaker protection than the operator typing `bd
             prune`, which protects unless `--ignore-references`. The inverse —
@@ -10814,8 +10895,8 @@ components:
         because settings keys are configured names; memory keys are derived from
         the content, so the same rule would withhold a memory about credentials
         and serve one containing a credential under an innocuous slug. A
-        configured bearer would not close that either — it admits a client to
-        the whole surface rather than to particular keys — so this schema
+        bearer can restrict operations but cannot grant access to individual
+        keys, so this schema
         states the exposure rather than implying a protection it does not have.
       properties:
         key:
@@ -14231,7 +14312,7 @@ components:
             may dispatch on. v0's vocabulary: `invalid_argument` (400, also
             emitted by the Host-header middleware on any route),
             `invalid_cursor` (400), `unauthenticated` (401, only on a server
-            configured with a token file), `not_found` (404),
+            configured with a token file), `forbidden` (403), `not_found` (404),
             `already_claimed` (409), `not_claimable` (409),
             `not_closable` (409), `not_releasable` (409),
             `lease_not_held` (409),
