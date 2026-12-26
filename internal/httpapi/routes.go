@@ -428,6 +428,12 @@ const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
 // token is never advertised by a server that does not enforce the policy.
 const CapExternalDependencies = "policy.external_dependencies"
 
+// CapIssuesImport is importIssues' operation token. It is build-level like
+// every operation token, with one exception advertisedCapabilities applies: a
+// server whose backend has no import role (Config.ImportUnavailable) leaves it
+// out, so a client refuses the import before dialing.
+const CapIssuesImport = "issues.import"
+
 // conditionalCapabilities are the behavior tokens a server advertises only
 // when its configuration says the behavior is in force. Capabilities() never
 // lists them; advertisedCapabilities adds each one whose condition holds.
@@ -935,6 +941,25 @@ var routeTable = []route{
 		handler:     (*Server).handleApplyBatch,
 	},
 	{
+		op:     OpImportIssues,
+		method: http.MethodPost,
+		// A collection-level custom method beside issues:batchApply, and a
+		// SIBLING of it rather than a mode: that operation is a strict
+		// all-or-nothing plan that mints ids, this one is the tolerant upsert
+		// that carries interchange rows with their own ids, timestamps and
+		// provenance and reports what it dropped. One operationId carrying both
+		// contracts would document two of everything.
+		//
+		// Like batchApply it carries NO maxDeadline: a request over
+		// largeApplyItemThreshold rows takes the one-wide large-write slot and
+		// its EXTENDED budget (Server.acquireLargeApply); every other request
+		// keeps the ordinary requestDeadline.
+		pattern:     "/v0/beads/issues:import",
+		capability:  CapIssuesImport,
+		implemented: true,
+		handler:     (*Server).handleImportIssues,
+	},
+	{
 		op:      OpClaimIssue,
 		method:  http.MethodPost,
 		pattern: customMethodPattern,
@@ -1278,6 +1303,9 @@ func Capabilities() []string {
 // build-level Capabilities() plus each conditional token cfg puts in force.
 func advertisedCapabilities(cfg Config) []string {
 	out := Capabilities()
+	if cfg.ImportUnavailable {
+		out = slices.DeleteFunc(out, func(token string) bool { return token == CapIssuesImport })
+	}
 	if cfg.ExternalDependencyPolicy {
 		out = append(out, CapExternalDependencies)
 		slices.Sort(out)

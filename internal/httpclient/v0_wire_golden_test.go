@@ -958,7 +958,7 @@ func TestV0WireGoldenCatchesADrift(t *testing.T) {
 			"site wire/writes.go:(*Client).ClaimIssue is waived but a row drives it",
 			"waiver \"nowhere.go:gone\" names no literal site and no Op constant",
 			"waiver \"OpClaimIssue\" gives no reason",
-			"3 census waivers, ceiling 0",
+			fmt.Sprintf("3 census waivers, ceiling %d", v0WireCensusWaiverCeiling),
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("the census lacks %q:\n%s", want, got)

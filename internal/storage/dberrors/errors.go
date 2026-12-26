@@ -146,3 +146,40 @@ func IsMissingForeignKeyTarget(err error) bool {
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "error 1452") || strings.Contains(s, "error 1216")
 }
+
+// valueTooLongColumnPattern extracts the column a width refusal names: Dolt's
+// "string '…' is too large for column 'id'" and MySQL's 1406 "Data too long
+// for column 'payload' at row 1".
+var valueTooLongColumnPattern = regexp.MustCompile(`(?i)(?:is too large|data too long) for column '([^']*)'`)
+
+// ValueTooLongColumn reports whether err is a backend refusing a value wider
+// than its column, and the column it names ("" when the error names none):
+// MySQL 1406 (ER_DATA_TOO_LONG), and Dolt's "string '…' is too large for
+// column '…'", which it reports under the generic 1105.
+//
+// It is the CALLER'S input refused by the schema, not a fault, so a write path
+// may answer it as a validation refusal — but never by quoting err: Dolt's and
+// MySQL's texts quote (or locate) the offending value, which is row content.
+//
+// Ported from bd-enterprise (internal/storage/dberrors/errors.go@b5794e35),
+// contributed by gascity under the MIT license; the PostgreSQL arm is
+// bd-enterprise's own and stays there.
+func ValueTooLongColumn(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		if mysqlErr.Number != 1406 && mysqlErr.Number != 1105 {
+			return "", false
+		}
+		if m := valueTooLongColumnPattern.FindStringSubmatch(mysqlErr.Message); m != nil {
+			return m[1], true
+		}
+		return "", mysqlErr.Number == 1406
+	}
+	if m := valueTooLongColumnPattern.FindStringSubmatch(err.Error()); m != nil {
+		return m[1], true
+	}
+	return "", false
+}

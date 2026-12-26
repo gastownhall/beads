@@ -1,0 +1,38 @@
+=== request 1 of 2: getContext
+GET /v0/beads/context
+Accept: application/json, application/problem+json
+Accept-Encoding: gzip
+Authorization: Bearer <BEADS_HTTP_TOKEN>
+Bd-Project-Id: proj-v0-wire-golden
+Bd-Wire-Revision: 2
+User-Agent: bd-http-backend/v0
+
+=== request 2 of 2: importIssues
+POST /v0/beads/issues:import
+Accept: application/json, application/problem+json
+Accept-Encoding: gzip
+Authorization: Bearer <BEADS_HTTP_TOKEN>
+Bd-Project-Id: proj-v0-wire-golden
+Bd-Wire-Revision: 2
+Content-Length: 221
+Content-Type: application/json
+Idempotency-Key: golden-invocation:rows:1
+User-Agent: bd-http-backend/v0
+
+{
+  "actor": "golden-actor",
+  "issues": [
+    {
+      "issue": {
+        "id": "bd-1",
+        "title": "golden",
+        "status": "open",
+        "priority": 2,
+        "issue_type": "task",
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "source": "golden.jsonl"
+}

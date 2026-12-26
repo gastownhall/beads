@@ -1222,17 +1222,19 @@ commands:
   - command: bd import
     cases:
       - id: import
-        class: refuses
+        class: works
         native_fix: [B12]
+        fresh: true
+        note: 'fresh: the import writes e2e-nimport, and the part''s import-dry-run must still see it as new; source is each side''s own copy of import.jsonl'
         args: [import, '{file:import.jsonl}', '--json']
-        exit: 1
-        words: 'operation "GetIssuesByIDs" not supported by the http backend'
+        ignore_fields: [source]
+        verify: [[show, e2e-nimport, '--json']]
       - id: import-dry-run
-        class: refuses
+        class: works
         native_fix: [B15]
+        note: 'source is each side''s own copy of import.jsonl, so its path differs by construction'
         args: [import, '{file:import.jsonl}', '--dry-run', '--json']
-        exit: 1
-        words: 'operation "GetIssuesByIDs" not supported by the http backend'
+        ignore_fields: [source]
   - command: bd info
     cases:
       - id: info
@@ -1399,11 +1401,11 @@ commands:
         note: '--limit 0: the default limit (50) would cut through rows created in the same second, which land in a different order on two workspaces seeded seconds apart'
         args: [list, '--limit', '0', '--json']
       - id: list-text
-        class: pending-ruling
+        class: works
         native_fix: [D1]
-        ruling: 'D1: over connect pretty bd list renders no row as gated (the gate-target read is refused and swallowed), so e2e-fdgated shows as open and the legend has no gated entry; D1 reads the gate targets and renders the marker'
+        note: 'the gate-target read is GetIssuesByIDs, served over listIssues id (B15), so e2e-fdgated renders gated as it does locally'
         args: [list, '--limit', '0']
-        observed: {exit: 0, stdout: ○ e2e-fdgated P2 FD gated, stdout_absent: ⊘, writes: none}
+        compare: text
       - id: list-watch
         class: refuses
         ledger: [L10, E-IssueFilter.noShape]
@@ -1805,10 +1807,10 @@ commands:
         class: pending-ruling
         native_fix: [D4]
         ledger: [F-ready-explain]
-        ledger_drift: F-ready-explain says the flag refuses; it exits 0 with blank blockers
-        ruling: 'D4: over connect --explain answers with zeroed blocker rows (priority 0) and no unblock counts, because its raw reads are refused and logged at debug; D4 reads them and makes a failed read the command''s failure'
+        ledger_drift: F-ready-explain says the flag refuses; it exits 0 and its ready rows carry dependency records the embedded twin's do not
+        ruling: 'D4: over connect --explain answers its ready rows with their dependency records (e2e-fdepic.1''s parent-child edge), where a local workspace answers none; its blocker rows are whole since GetIssuesByIDs is served (B15). D4 makes the two shapes one'
         args: [ready, '--explain', '--json']
-        observed: {exit: 0, stdout: '"title": ""', writes: none}
+        observed: {exit: 0, stdout: '"type": "parent-child"', writes: none}
       - id: ready-gated
         class: refuses
         native_fix: [B16]

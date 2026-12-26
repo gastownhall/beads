@@ -688,6 +688,23 @@ func writeShapes() []writeShape {
 				"ID":  member("id"),
 			},
 		},
+		{
+			// The interchange upsert. Rows travel whole — an ImportRow is the
+			// types.Issue itself plus its plane marker — and the three members
+			// the wire deliberately lacks (memories, the prefix
+			// reconciliation, and asking FOR the prefix rule) refuse by W- row.
+			name:   "importIssues",
+			source: reflect.TypeOf(issueops.ImportBatchRequest{}),
+			body:   reflect.TypeOf(apigen.ImportIssuesRequest{}),
+			carried: map[string]carriage{
+				"Actor":        member("actor"),
+				"Issues":       member("issues"),
+				"AllowStale":   member("allow_stale"),
+				"ConflictSkip": member("conflict_skip"),
+				"DryRun":       member("dry_run"),
+				"Source":       member("source"),
+			},
+		},
 	}
 }
 

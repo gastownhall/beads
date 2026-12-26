@@ -367,6 +367,7 @@ var (
 	_ uow.DependencyEditorSource    = timedProvider{}
 	_ uow.MetadataCASSource         = timedProvider{}
 	_ uow.BatchApplierSource        = timedProvider{}
+	_ uow.ImporterSource            = timedProvider{}
 	_ uow.MemoriesSource            = timedProvider{}
 	_ uow.EventsJournalCursorSource = timedProvider{}
 
@@ -586,6 +587,13 @@ func (p timedProvider) MetadataCAS() (issueops.MetadataCAS, error) {
 // would report uow_ms=0.000 for exactly the requests whose timing matters most.
 func (p timedProvider) BatchApplier() (issueops.BatchApplier, error) {
 	return uow.NewBatchApplier(p)
+}
+
+// Importer builds the interchange upsert OVER THIS WRAPPER, for the same
+// reason as the roles above: its one write unit of work — which may carry a
+// thousand rows — must land in this request's uow_ms.
+func (p timedProvider) Importer() (issueops.Importer, error) {
+	return uow.NewImporter(p)
 }
 
 // Memories builds the persistent-memory role OVER THIS WRAPPER, for the same

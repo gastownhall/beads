@@ -43,3 +43,24 @@ func TestCreateAnswersTheStoredArrivalSeq(t *testing.T) {
 		})
 	}
 }
+
+// TestImportAcceptsArrivalSeqAndLeavesItToTheStore pins the request half of
+// the token: a row read from a server that publishes arrival_seq, and sent back
+// as-is, is accepted rather than refused as an unknown member. The value is
+// forwarded untouched and storage ignores it (PrepareIssueForInsert and the
+// insert column list never bind it), which is what its description promises.
+//
+// Ported from bd-enterprise (internal/httpapi/arrival_seq_test.go@b5794e35),
+// contributed by gascity under the MIT license.
+func TestImportAcceptsArrivalSeqAndLeavesItToTheStore(t *testing.T) {
+	importer := &roleImporter{result: issueops.ImportBatchResult{Created: 1}}
+	ts := newImportServer(t, importer)
+
+	resp := ts.claim(t, importPath, importBody(importRowJSON("bd-1", `"arrival_seq":999`)))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 — arrival_seq is a documented ImportIssue member: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if len(importer.requests()) != 1 {
+		t.Fatalf("the role was called %d times, want 1", len(importer.requests()))
+	}
+}

@@ -60,6 +60,7 @@ type stubWire struct {
 	created    *apigen.BatchCreateResponse
 	created1   *apigen.Issue
 	cas        *apigen.CompareAndSetMetadataResponse
+	imported   *apigen.ImportIssuesResponse
 	applied    *apigen.ApplyBatchResponse
 	released   *apigen.ReleaseIssueResponse
 	// commented is the appended comment the stub answers with. A nil one is
@@ -95,6 +96,7 @@ type stubWire struct {
 	lastCreate      apigen.CreateIssueRequest
 	lastCAS         apigen.CompareAndSetMetadataRequest
 	lastApply       wire.ApplyBatchRequest
+	lastImports     []apigen.ImportIssuesRequest
 	lastRelease     apigen.ReleaseIssueRequest
 	lastComment     apigen.AddCommentRequest
 
@@ -242,6 +244,28 @@ func (s *stubWire) AddComment(_ context.Context, id string, body apigen.AddComme
 		return nil, err
 	}
 	return s.commented, nil
+}
+
+// ImportIssues is the stub half of the Importer role (importer.go).
+func (s *stubWire) ImportIssues(_ context.Context, body apigen.ImportIssuesRequest) (*apigen.ImportIssuesResponse, error) {
+	s.lastImports = append(s.lastImports, body)
+	if err := s.record("importIssues"); err != nil {
+		return nil, err
+	}
+	if s.imported == nil {
+		// The shape the operation promises: every row landed, `ids` in request
+		// order, every array present.
+		ids := make([]string, 0, len(body.Issues))
+		for _, row := range body.Issues {
+			ids = append(ids, row.Issue.ID)
+		}
+		return &apigen.ImportIssuesResponse{
+			Applied: len(body.Issues), Ids: ids, StaleRejectedIds: []string{},
+			SkippedDependencies: []apigen.ImportSkippedDependency{},
+			DryRun:              body.DryRun != nil && *body.DryRun,
+		}, nil
+	}
+	return s.imported, nil
 }
 
 func (s *stubWire) CompareAndSetMetadata(_ context.Context, id string, body apigen.CompareAndSetMetadataRequest) (*apigen.CompareAndSetMetadataResponse, error) {

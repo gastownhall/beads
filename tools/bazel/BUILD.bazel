@@ -226,6 +226,7 @@ release_cross_build(
         "//internal/idgen:idgen",
         "//internal/initprocs:initprocs",
         "//internal/jira:jira",
+        "//internal/jsonnul:jsonnul",
         "//internal/linear:linear",
         "//internal/lockfile:lockfile",
         "//internal/memoryapi:memoryapi",

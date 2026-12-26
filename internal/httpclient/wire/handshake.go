@@ -73,11 +73,15 @@ var opCapability = map[string]string{
 	// blind, which is the failure the set-equality gate exists to stop. The
 	// tokens land here in the sync that absorbs the wave; the accessors land in
 	// the client waves that follow.
-	OpClaimNextIssue:          "issues.claimNext",
-	OpReleaseIssue:            "issues.release",
-	OpCountIssues:             "issues.count",
-	OpCreateIssue:             "issues.create",
-	OpApplyBatch:              "issues.batchApply",
+	OpClaimNextIssue: "issues.claimNext",
+	OpReleaseIssue:   "issues.release",
+	OpCountIssues:    "issues.count",
+	OpCreateIssue:    "issues.create",
+	OpApplyBatch:     "issues.batchApply",
+	// Classified ahead of its client role: `bd import` over HTTP wires the
+	// Importer that dials it. Until then the store refuses Importer() through
+	// its generated shell.
+	OpImportIssues:            "issues.import",
 	OpCompareAndSetMetadata:   "issues.casMetadata",
 	OpListEvents:              "events.list",
 	OpWatchEvents:             "events.watch",

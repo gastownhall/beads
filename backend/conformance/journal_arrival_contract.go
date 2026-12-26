@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -226,9 +227,11 @@ type ArrivalRoleSource interface {
 	DependencyEditor() (publicops.DependencyEditor, error)
 }
 
-// ArrivalImporterSource is the Importer accessor a source may also hand out
-// (today only the unit-of-work provider does). ArrivalHooksFromSource binds
-// Import through it when source has it, and leaves Import nil otherwise.
+// ArrivalImporterSource is the Importer accessor a source may also hand out.
+// ArrivalHooksFromSource binds Import through it when source has it and it
+// answers a role, and leaves Import nil otherwise: a source that has the
+// accessor but refuses it as unsupported (the http client, until its
+// importer lands) skips the import cases rather than failing them.
 type ArrivalImporterSource interface {
 	Importer() (publicops.Importer, error)
 }
@@ -247,7 +250,11 @@ func ArrivalHooksFromSource(t *testing.T, source ArrivalRoleSource, promote func
 	}
 	var importer publicops.Importer
 	if imports, ok := source.(ArrivalImporterSource); ok {
-		if importer, err = imports.Importer(); err != nil {
+		var unsupported *storage.ErrUnsupported
+		switch importer, err = imports.Importer(); {
+		case errors.As(err, &unsupported):
+			importer = nil
+		case err != nil:
 			t.Fatalf("Importer(): %v", err)
 		}
 	}

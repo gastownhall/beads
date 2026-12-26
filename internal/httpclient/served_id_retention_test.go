@@ -22,7 +22,7 @@ import (
 // waived for this leg by name (no transaction spans requests), and so are the
 // two cases that drive the upsert-shaped single create (UpsertCreate), since
 // the wire has none (createIssue is create-only), and the two import cases:
-// the wire publishes no import operation, so the client hands out no Importer.
+// bd serve publishes importIssues, but the client hands out no Importer yet.
 
 func newServedIDRetentionFixture(t *testing.T, prefix string) conformance.IDRetentionFixture {
 	t.Helper()

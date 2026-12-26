@@ -2495,6 +2495,471 @@
       "required": true
     },
     {
+      "schema": "ImportIssue",
+      "member": "acceptance_criteria",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "actor",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "arrival_seq",
+      "type": "integer",
+      "format": "int64",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "assignee",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "await_id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "await_type",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "bonded_from",
+      "type": "array",
+      "required": false,
+      "item_type": "object"
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "close_reason",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "closed_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "closed_by_session",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "comments",
+      "type": "array",
+      "required": false,
+      "item_type": "object"
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "compacted_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "compacted_at_commit",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "compaction_level",
+      "type": "integer",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "created_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "created_by",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "defer_until",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "dependencies",
+      "type": "array",
+      "required": false,
+      "item_type": "object"
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "description",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "design",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "due_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "ephemeral",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "estimated_minutes",
+      "type": "integer",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "event_kind",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "external_ref",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "heartbeat_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "is_blocked",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "is_template",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "issue_type",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "labels",
+      "type": "array",
+      "required": false,
+      "item_type": "string"
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "lease_expires_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "lease_granted_node",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "metadata",
+      "type": "object",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "mol_type",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "no_history",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "notes",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "original_size",
+      "type": "integer",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "owner",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "payload",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "pinned",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "priority",
+      "type": "integer",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "sender",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "source_formula",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "source_location",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "source_system",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "spec_id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "started_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "status",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "storage_class",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "target",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "timeout",
+      "type": "integer",
+      "format": "int64",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "title",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "updated_at",
+      "type": "string",
+      "format": "date-time",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "waiters",
+      "type": "array",
+      "required": false,
+      "item_type": "string"
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "wisp_type",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssue",
+      "member": "work_type",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "actor",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "allow_stale",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "conflict_skip",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "dry_run",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "issues",
+      "type": "array",
+      "required": true,
+      "item_type": "object"
+    },
+    {
+      "schema": "ImportIssuesRequest",
+      "member": "source",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "applied",
+      "type": "integer",
+      "required": true
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "dry_run",
+      "type": "boolean",
+      "required": true
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "ids",
+      "type": "array",
+      "required": true,
+      "item_type": "string"
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "retired_ids",
+      "type": "array",
+      "required": false,
+      "item_type": "string"
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "skipped_dependencies",
+      "type": "array",
+      "required": true,
+      "item_type": "object"
+    },
+    {
+      "schema": "ImportIssuesResponse",
+      "member": "stale_rejected_ids",
+      "type": "array",
+      "required": true,
+      "item_type": "string"
+    },
+    {
+      "schema": "ImportRow",
+      "member": "issue",
+      "type": "object",
+      "required": true
+    },
+    {
+      "schema": "ImportRow",
+      "member": "wisp_plane",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ImportSkippedDependency",
+      "member": "depends_on_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "ImportSkippedDependency",
+      "member": "issue_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "ImportSkippedDependency",
+      "member": "reason",
+      "type": "string",
+      "required": true
+    },
+    {
       "schema": "Issue",
       "member": "acceptance_criteria",
       "type": "string",
@@ -7248,7 +7713,7 @@
     "BlockedPage": "response",
     "Blocker": "response",
     "BlockingAnnotations": "response",
-    "BondRef": "response",
+    "BondRef": "both",
     "ClaimNextRequest": "request",
     "ClaimNextResponse": "response",
     "ClaimRequest": "request",
@@ -7256,7 +7721,7 @@
     "CloseIssueRequest": "request",
     "CloseIssueResponse": "response",
     "CloseOutcome": "response",
-    "Comment": "response",
+    "Comment": "both",
     "CompareAndSetMetadataRequest": "request",
     "CompareAndSetMetadataResponse": "response",
     "ContextResponse": "response",
@@ -7274,7 +7739,7 @@
     "DeleteIssuesResult": "response",
     "DeleteIssuesResult.deleted_ids[]": "response",
     "DeleteIssuesResult.orphaned[]": "response",
-    "Dependency": "response",
+    "Dependency": "both",
     "DependencyEdge": "both",
     "DependencyEdges": "response",
     "DependencyEdges.missing[]": "response",
@@ -7288,6 +7753,17 @@
     "Health": "response",
     "HeartbeatIssueRequest": "request",
     "HeartbeatIssueResponse": "response",
+    "ImportIssue": "request",
+    "ImportIssue.labels[]": "request",
+    "ImportIssue.metadata": "request",
+    "ImportIssue.waiters[]": "request",
+    "ImportIssuesRequest": "request",
+    "ImportIssuesResponse": "response",
+    "ImportIssuesResponse.ids[]": "response",
+    "ImportIssuesResponse.retired_ids[]": "response",
+    "ImportIssuesResponse.stale_rejected_ids[]": "response",
+    "ImportRow": "request",
+    "ImportSkippedDependency": "response",
     "Issue": "response",
     "Issue.labels[]": "response",
     "Issue.metadata": "response",

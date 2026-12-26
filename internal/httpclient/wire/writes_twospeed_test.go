@@ -136,6 +136,13 @@ func writeOps() []writeOp {
 			})
 			return err
 		}},
+		{OpImportIssues, func(ctx context.Context, c *Client) error {
+			_, err := c.ImportIssues(ctx, apigen.ImportIssuesRequest{
+				Actor:  "w",
+				Issues: []apigen.ImportRow{{Issue: apigen.ImportIssue{ID: "bd-1", Title: "t"}}},
+			})
+			return err
+		}},
 		{OpRememberMemory, func(ctx context.Context, c *Client) error {
 			_, err := c.RememberMemory(ctx, apigen.RememberRequest{})
 			return err

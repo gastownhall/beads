@@ -1,3 +1,5 @@
+// Contributed by gascity from bd-enterprise (internal/storage/uow/importer_contract_test.go@b5794e35)
+// to OSS beads under the MIT license.
 package uow
 
 import (
@@ -8,18 +10,11 @@ import (
 )
 
 // TestImporterContract runs the Importer contract against the unit-of-work
-// provider, which is the ONLY implementation there is: ImporterSource is the
-// one capability accessor in this package with no storage.DoltStorage
-// counterpart, so the two store backends serve `bd import` through the raw
-// CreateIssuesWithFullOptions seam and have no role for the contract to hold.
-// That is stated at length in the contract file's header.
-//
-// What this wiring is worth is therefore not a third vote on a shared body but
-// the ONLY vote on this one. The engine underneath
-// (issueops.CreateIssuesInTxWithResult) is shared with the store legs and the
-// audit tier already observes it there; the mapping on top — StaleRejectedIDs,
-// its dedup, the Created arithmetic, SkippedDependencies — is written here in
-// uow/importer.go and nothing anywhere ran it.
+// provider. The body is shared with every store leg
+// (storageissueops.ImportBatchInTx); what this leg adds is its own
+// transaction discipline — RunTxResult's whole-attempt replay, and DryRun
+// spelled as the empty commit message that closes the unit of work without
+// committing.
 //
 // One provider for the whole suite (each newUOWRoleFixtureProvider boots a
 // real Dolt sql-server) and NO t.Parallel, for the reason the sibling role
@@ -40,6 +35,30 @@ func TestImporterContract(t *testing.T) {
 	t.Run("ReportsTheCycleEdgeItDropped", func(t *testing.T) {
 		conformance.RunImporterReportsTheCycleEdgeItDropped(t, ctx, fixture)
 	})
+	t.Run("ConflictSkipKeepsTheStoredRowAndMergesItsAux", func(t *testing.T) {
+		conformance.RunImporterConflictSkipKeepsTheStoredRowAndMergesItsAux(t, ctx, fixture)
+	})
+	t.Run("DryRunWritesNothingAndReportsWhatWouldLand", func(t *testing.T) {
+		conformance.RunImporterDryRunWritesNothingAndReportsWhatWouldLand(t, ctx, fixture)
+	})
+	t.Run("AttributesARefusedRowByIndex", func(t *testing.T) {
+		conformance.RunImporterAttributesARefusedRowByIndex(t, ctx, fixture)
+	})
+	t.Run("AttributesACrossPlaneCollisionByIndex", func(t *testing.T) {
+		conformance.RunImporterAttributesACrossPlaneCollisionByIndex(t, ctx, fixture)
+	})
+	t.Run("AttributesACommentIDClashByIndex", func(t *testing.T) {
+		conformance.RunImporterAttributesACommentIDClashByIndex(t, ctx, fixture)
+	})
+	t.Run("HandsBackOnlyTheRowsThatLanded", func(t *testing.T) {
+		conformance.RunImporterHandsBackOnlyTheRowsThatLanded(t, ctx, fixture)
+	})
+	t.Run("AllowStaleRewritesAnOlderRow", func(t *testing.T) {
+		conformance.RunImporterAllowStaleRewritesAnOlderRow(t, ctx, fixture)
+	})
+	t.Run("DryRunRollsBackEveryTable", func(t *testing.T) {
+		conformance.RunImporterDryRunRollsBackEveryTable(t, ctx, fixture)
+	})
 }
 
 func newUOWImporterFixture(t *testing.T, ctx context.Context, prefix string) conformance.ImporterFixture {
@@ -57,8 +76,9 @@ func newUOWImporterFixture(t *testing.T, ctx context.Context, prefix string) con
 	}
 	kit := newUOWRoleFixtureKit(provider, prefix)
 	return conformance.ImporterFixture{
-		IssuePrefix: kit.IssuePrefix,
-		Importer:    importer,
-		QueryScalar: kit.QueryScalar,
+		IssuePrefix:  kit.IssuePrefix,
+		Importer:     importer,
+		QueryScalar:  kit.QueryScalar,
+		CountHistory: kit.CountHistory,
 	}
 }

@@ -786,6 +786,36 @@ func TestBlockedListerExposesTypedUnsupportedError(t *testing.T) {
 	}
 }
 
+// TestImporterKeepsTelemetryOutermost: an import fires no completion hooks by
+// design (it replays interchange rows), so the hook decorator adds no layer and
+// the telemetry wrapper is the outermost one.
+func TestImporterKeepsTelemetryOutermost(t *testing.T) {
+	t.Setenv("BD_OTEL_STDOUT", "true")
+	instrumented, ok := telemetry.WrapStorage(&dolt.DoltStore{}).(*telemetry.InstrumentedStorage)
+	if !ok {
+		t.Fatal("WrapStorage() did not create InstrumentedStorage")
+	}
+
+	importer, err := storage.NewHookFiringStore(instrumented, nil).Importer()
+	if err != nil {
+		t.Fatalf("Importer() error = %v", err)
+	}
+	if got := reflect.TypeOf(importer).String(); got != "*telemetry.instrumentedImporter" {
+		t.Fatalf("outer layer = %s, want the telemetry wrapper unwrapped by the hook decorator", got)
+	}
+}
+
+func TestImporterExposesTypedUnsupportedError(t *testing.T) {
+	importer, err := (*dolt.DoltStore)(nil).Importer()
+	if importer != nil {
+		t.Fatalf("Importer() surface = %T, want nil", importer)
+	}
+	var unsupported *beads.ErrUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("Importer() error = %v, want *beads.ErrUnsupported", err)
+	}
+}
+
 // TestQuerierKeepsTelemetryOutermost is the READ answer again: a query fires no
 // completion hooks, so the hook decorator adds no layer.
 func TestQuerierKeepsTelemetryOutermost(t *testing.T) {

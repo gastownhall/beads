@@ -83,6 +83,14 @@ func writeAutoImportStamp(beadsDir string, info os.FileInfo) {
 // The function is best-effort: failures are logged as warnings but do not
 // prevent the store from being used.
 func maybeAutoImportJSONL(ctx context.Context, s storage.DoltStorage, beadsDir string) {
+	// An http workspace never auto-imports: the server is shared and is the
+	// source of truth, so a local issues.jsonl is not imported into it as a
+	// pre-run side effect. This used to hold only because the http store could
+	// not write (ledger row L6); now that it serves bd import it is an
+	// explicit skip, before any read of the file or the server.
+	if isHTTPWorkspaceStore(s) {
+		return
+	}
 	// Quick check: does the JSONL file exist and have content?
 	jsonlPath := configuredImportJSONLPath(beadsDir)
 	info, err := os.Stat(jsonlPath)

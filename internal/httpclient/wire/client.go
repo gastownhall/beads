@@ -723,6 +723,9 @@ func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http
 			req.Header.Set(ProjectIDHeader, c.expectID)
 		}
 	}
+	if err := stampIdempotencyKey(ctx, op, req); err != nil {
+		return err
+	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
 			return fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
+	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 	publicops "github.com/steveyegge/beads/issueops"
 )
@@ -446,8 +447,13 @@ func TestImporterUOW(t *testing.T) {
 // later Commit passes through.
 type importReplayFaultProvider struct {
 	UnitOfWorkProvider
-	between func(context.Context)
-	faults  int
+	// inAttempt runs inside attempt 1's transaction, just before it is rolled
+	// back: the one place attempt 1's minted ids are observable now that each
+	// attempt normalizes its own copy of the rows and the caller's rows are
+	// left as sent until an attempt lands.
+	inAttempt func(context.Context, storageissueops.DBTX)
+	between   func(context.Context)
+	faults    int
 }
 
 func (p *importReplayFaultProvider) NewUOW(ctx context.Context) (UnitOfWork, error) {
@@ -471,6 +477,13 @@ func (u *importReplayFaultUOW) Commit(ctx context.Context, message string) error
 		return u.UnitOfWork.Commit(ctx, message)
 	}
 	u.provider.faults++
+	if u.provider.inAttempt != nil {
+		runner, err := importStatementRunner(u.UnitOfWork)
+		if err != nil {
+			return err
+		}
+		u.provider.inAttempt(ctx, runner)
+	}
 	// A real rollback; RunTxResult's deferred close then has nothing to do.
 	u.UnitOfWork.Close(ctx)
 	if u.provider.between != nil {
@@ -574,10 +587,19 @@ func TestImporterUOWReplayReMintsUnsetIDs(t *testing.T) {
 			},
 		}
 		provider := &importReplayFaultProvider{UnitOfWorkProvider: inner}
+		provider.inAttempt = func(ctx context.Context, tx storageissueops.DBTX) {
+			// Attempt 1 minted row A's id onto its OWN copy of the row, so
+			// it is read back from attempt 1's transaction by title.
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM issues WHERE title = ?", run.rowA.Title).Scan(&run.attempt1ID); err != nil {
+				t.Fatalf("read attempt 1's mint for row A: %v", err)
+			}
+		}
 		provider.between = func(context.Context) {
-			run.attempt1ID = run.rowA.ID
 			if run.attempt1ID == "" {
 				t.Fatal("attempt 1 committed no mint onto row A; the fault fired before the engine ran")
+			}
+			if run.rowA.ID != "" {
+				t.Fatalf("row A carries %q between the attempts; a rolled-back attempt must leave the caller's rows as sent", run.rowA.ID)
 			}
 			if competitor != nil {
 				run.competitorRow = competitor(t, run.attempt1ID)

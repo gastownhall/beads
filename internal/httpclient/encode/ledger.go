@@ -215,6 +215,7 @@ var (
 	tyApplyDepAddItem = reflect.TypeOf(issueops.DepAddItem{})
 
 	tyCloseBatchRequest = reflect.TypeOf(issueops.CloseBatchRequest{})
+	tyImportBatch       = reflect.TypeOf(issueops.ImportBatchRequest{})
 	tySweepRequest      = reflect.TypeOf(issueops.SweepRequest{})
 )
 
@@ -223,8 +224,9 @@ var (
 // every other citation resolve to, and dropping them here would leave those
 // citations pointing at prose only.
 func designRows() []Row {
-	// pinnedElsewhere is for the three PRE-RUN degradations of D4 — molecule
-	// auto-load (L5), auto-import (L6), the ready view's parent-epic map (L13) —
+	// pinnedElsewhere is for the PRE-RUN degradations of D4 — molecule
+	// auto-load (L5) and the ready view's parent-epic map (L13); auto-import
+	// (L6) is retired by an explicit skip —
 	// whose observable behavior is a cmd/bd invocation's, not a store call's.
 	// They are the subprocess parity tier's, and that tier is the one this wiring
 	// did not build. A since-closed per-request project-id enforcement follow-up
@@ -304,13 +306,12 @@ func designRows() []Row {
 			PinnedBy: pinnedElsewhere,
 		},
 		{
-			ID: "L6", Kind: KindDegrade,
-			What: "a pre-run auto-import ATTEMPT reaches an http workspace and fails as a best-effort stderr warning; nothing is imported",
-			Why: "THE MECHANISM THIS ROW USED TO NAME DOES NOT EXIST. It said the path was \"force-disabled through an import.auto=false env override\", and there is no such override anywhere: shouldRunAutoImportJSONL (cmd/bd/main.go) reads the config key, whose default is true (internal/config/config.go), and no http path sets it false. " +
-				"WHAT ACTUALLY HAPPENS is that maybeAutoImportJSONL runs — on any non-read-only, non-global, non-server-mode command — and is stopped by its own guards rather than by a switch: a missing or empty issues.jsonl, the attempt stamp, or the emptiness guard, which is a GetStatistics the server serves. Where all three pass (an empty server beside a non-empty local JSONL) the import is attempted and fails, because the client is not a jsonlImporter and the fallback importer's first write — SetConfig, or CreateIssuesWithFullOptions — is on the unsupported allowlist. The function is documented best-effort, so the failure is an stderr warning and the command proceeds. " +
-				"The DEGRADATION is therefore that nothing imports, which is the outcome the design wanted for the right reason — importing a local JSONL into a shared server is not a pre-run side effect — reached by refusal rather than by configuration. It stays a degrade because the command proceeds and the answer is not narrower or wider than the caller asked for. The retirement path is a real skip on the http backend, so the warning stops being the mechanism",
-			SpecRow:  "D9 L6, D4",
-			PinnedBy: pinnedElsewhere,
+			ID: "L6", Kind: KindRetired,
+			What: "RETIRED — a pre-run auto-import ATTEMPT reached an http workspace and failed as a best-effort stderr warning; nothing was imported",
+			Why: "retired by the real skip this row named as its retirement path: maybeAutoImportJSONL (cmd/bd/auto_import_upgrade.go) returns before any read of the file or the server when the store is an http workspace's, so a local issues.jsonl is never imported into a shared server as a pre-run side effect. " +
+				"The row used to degrade by REFUSAL: the client could not write, so the attempt failed. Now that the client serves `bd import` (issues.import), that refusal would have become a write; the explicit skip keeps the outcome the design wanted for the right reason. The git-hook sync lane (importJSONLForSync) skips an http workspace the same way, as it skips one with a sync.remote",
+			SpecRow:  "D9 L6 (RETIRED), D4",
+			PinnedBy: "TestMaybeAutoImportJSONLSkipsAnHTTPWorkspace",
 		},
 		{
 			ID: "L7", Kind: KindDegrade,
@@ -911,6 +912,64 @@ func writeSideRows() []Row {
 			PinnedBy: pinnedByS3Conformance,
 		},
 		{
+			// The issues:import population. The operation carries issue rows
+			// and four request modes; the three members below are what the
+			// role request has that the wire, deliberately, does not.
+			ID: "W-ImportBatchRequest.Memories", Kind: KindRefuse,
+			Type: tyImportBatch, Field: "Memories",
+			What: "an import batch carrying memory records refuses",
+			Why: "issues:import carries issue rows only (ImportIssuesRequest publishes actor, issues, allow_stale, conflict_skip, dry_run and source). Memory records ride their own operation, memories.remember, which `bd import` over HTTP dispatches for the stream's memories (bd-wire.md D5). " +
+				"Dropping them would report an import that landed every line of the file while the memories it carried were never written",
+			SpecRow:  "bd-wire.md D5; D8 refuse-not-drop",
+			PinnedBy: "TestImportBatchRefusesEveryMemberTheWireExcludes",
+		},
+		{
+			ID: "W-ImportBatchRequest.SyncIssuePrefix", Kind: KindRefuse,
+			Type: tyImportBatch, Field: "SyncIssuePrefix",
+			What:     "an import batch asking to reconcile the workspace's issue_prefix refuses",
+			Why:      "the server owns its workspace's issue_prefix, so the wire publishes no member through which an import could rewrite a config key (bd-wire.md D5). Dropping it would leave a caller believing its configured prefix is now the stored one",
+			SpecRow:  "bd-wire.md D5; D8 refuse-not-drop",
+			PinnedBy: "TestImportBatchRefusesEveryMemberTheWireExcludes",
+		},
+		{
+			ID: "W-ImportBatchRequest.SkipPrefixValidation", Kind: KindRefuse,
+			Type: tyImportBatch, Field: "SkipPrefixValidation",
+			What:     "an import batch that leaves SkipPrefixValidation FALSE — asking for the prefix rule — refuses; true is the only mode the operation has and is carried by its absence",
+			Why:      "issues:import always admits interchange ids under foreign prefixes, which is what an explicit `bd import` has always done, and publishes no member to ask otherwise. A request asking for the prefix rule would otherwise be answered with writes the rule would have refused, which is the one shape refuse-not-drop forbids: an answer wider than the request",
+			SpecRow:  "bd-wire.md D2; D8 refuse-not-drop",
+			PinnedBy: "TestImportBatchRefusesEveryMemberTheWireExcludes",
+		},
+		{
+			ID: "L-import-explicit-id", Kind: KindRefuse,
+			What: "an import row with no explicit id refuses, attributed to its row (*issueops.ImportRowError), where a local leg mints one; a landed batch therefore hands back no minted id and no normalization on the caller's rows",
+			Why: "over HTTP an import is chunked and every chunk may be retried; an id-less row would mint a fresh id on every retry, so a resumed import would duplicate it (bd-wire.md D3). The server refuses the shape and this client refuses it first, before anything is dialed. " +
+				"With every id explicit there is nothing for the batch to hand back: the rows are the caller's own, as sent. Recovery: give every row its id (an exported snapshot always carries them)",
+			SpecRow:  "bd-wire.md D3",
+			PinnedBy: "TestImportRefusesAnIDLessRowBeforeTheDial",
+		},
+		{
+			ID: "L-import-chunked", Kind: KindDegrade,
+			What: "`bd import` over HTTP commits chunk by chunk (at most 100 rows and 1 MiB per request), not as one transaction; a failure part way leaves the chunks already sent committed",
+			Why: "every request is one transaction on the server, and a request is bounded on every server at the hosted edge's limits, so a file larger than one request cannot be one transaction. This is the classic local import's own chunked contract (bounded transactions, committed rows durable), not the proxied one-transaction one. " +
+				"The command exits nonzero, says how many rows are committed, and says to re-run: every chunk is an upsert under the stale guard and carries an Idempotency-Key, so a re-run converges. The answer is never narrower or wider than asked, only not atomic across chunks",
+			SpecRow:  "bd-wire.md D3",
+			PinnedBy: "TestImportHTTPSendPlanReportsTheCommittedPrefix",
+		},
+		{
+			ID: "L-import-no-unchanged-fast-path", Kind: KindDegrade,
+			What:     "a re-run of `bd import` over HTTP reports a row that ties the stored one as imported (counted in `created`: it is rewritten), where a local re-run reports it unchanged",
+			Why:      "the local unchanged-row proof reads each row's dependency records, labels and comments (proveUnchangedImportRows); the http classification lookup offers GetIssuesByIDs only, so a tying row is rewritten to the same values rather than proved unchanged — the documented safe behavior. The stored graph is the same; only the created/unchanged split of a re-run differs. A first run classifies exactly as the local route does, and so does a dry run: a dry run of a re-run reports a tying row UNCHANGED (its classification compares columns only, on both routes), and the real run that follows then counts that row in created. So over HTTP a re-run's dry-run and real-run counts differ for tying rows, where locally both say unchanged",
+			SpecRow:  "bd-wire.md D4",
+			PinnedBy: "TestHTTPImportLookupHidesTheRelationLoaders",
+		},
+		{
+			ID: "L-import-prefix-never-synced", Kind: KindDegrade,
+			What:     "`bd import` over HTTP never seeds or syncs the server's issue_prefix from config.yaml, where a local import does",
+			Why:      "the server owns its workspace's issue_prefix: config.yaml in one clone is not a way to rewrite a shared workspace's config, and the wire publishes no member to do it (W-ImportBatchRequest.SyncIssuePrefix). Rows under any prefix are still imported, as an explicit local `bd import` admits them",
+			SpecRow:  "bd-wire.md D5",
+			PinnedBy: "TestImportBatchRefusesEveryMemberTheWireExcludes",
+		},
+		{
 			// The COMMENT population, from client wave ga-f352s, and it is the
 			// one divergence on that role: the request maps member for member,
 			// so nothing refuses on shape and there is no W- row.
@@ -1133,7 +1192,7 @@ func commandRows() []Row {
 	}
 	return []Row{
 		row("F-ready-explain", "ready", "--explain", "`bd ready --explain` refuses",
-			"it dispatches onto raw GetBlockedIssues/GetIssuesByIDs/GetDependencyCounts/DetectCycles, three of which are on the unsupported allowlist"),
+			"it dispatches onto raw GetBlockedIssues/GetIssuesByIDs/GetDependencyCounts/DetectCycles, two of which (GetDependencyCounts, DetectCycles) are on the unsupported allowlist"),
 		row("F-ready-mol", "ready", "--mol", "`bd ready --mol` refuses",
 			"its molecule subgraph load reaches findHierarchicalChildren, an IDPrefix SearchIssues shape the parent-walk bridge cannot express (E-IssueFilter.noShape). GetDependencyRecords and GetDependentsWithMetadata, which the same load also calls, stopped being the blocker once they flipped onto the wire"),
 		row("F-ready-gated", "ready", "--gated", "`bd ready --gated` refuses",

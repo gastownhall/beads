@@ -109,3 +109,5 @@ func (s *Store) BlockedLister() (issueops.BlockedLister, error) { return role(s,
 func (s *Store) MoleculeStepper() (issueops.MoleculeStepper, error) {
 	return role(s, uow.NewMoleculeStepper)
 }
+
+func (s *Store) Importer() (issueops.Importer, error) { return role(s, uow.NewImporter) }

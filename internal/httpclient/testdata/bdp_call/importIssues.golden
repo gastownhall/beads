@@ -1,0 +1,38 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: importIssues
+POST /sys/packages/asbuilt/importIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "issues",
+      "value": [
+        {
+          "issue": {
+            "id": "bd-1",
+            "title": "golden",
+            "status": "open",
+            "priority": 2,
+            "issue_type": "task",
+            "created_at": "0001-01-01T00:00:00Z",
+            "updated_at": "0001-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source",
+      "value": "golden.jsonl"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

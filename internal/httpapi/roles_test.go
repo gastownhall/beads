@@ -1099,6 +1099,9 @@ func rolesConfig(cfg Config) Config {
 	if cfg.BatchApplier == nil {
 		cfg.BatchApplier = &roleBatchApplier{}
 	}
+	if cfg.Importer == nil {
+		cfg.Importer = &roleImporter{}
+	}
 	if cfg.Memories == nil {
 		cfg.Memories = &roleMemories{}
 	}
@@ -1194,6 +1197,40 @@ func (a *roleBatchApplier) requests() []issueops.ApplyBatchRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]issueops.ApplyBatchRequest(nil), a.calls...)
+}
+
+// roleImporter is the store-shaped source's interchange upsert, the same shape
+// as the other role fakes: it records every request and answers result or err.
+// Ported from bd-enterprise (internal/httpapi/roles_test.go@b5794e35),
+// contributed by gascity under the MIT license.
+type roleImporter struct {
+	result issueops.ImportBatchResult
+	err    error
+	// land, when set, runs on the request before the result is returned — a
+	// case's stand-in for the normalization a landed batch hands back.
+	land func(*issueops.ImportBatchRequest)
+
+	mu    sync.Mutex
+	calls []issueops.ImportBatchRequest
+}
+
+func (m *roleImporter) ImportBatch(_ context.Context, req issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, req)
+	m.mu.Unlock()
+	if m.err != nil {
+		return issueops.ImportBatchResult{}, m.err
+	}
+	if m.land != nil {
+		m.land(&req)
+	}
+	return m.result, nil
+}
+
+func (m *roleImporter) requests() []issueops.ImportBatchRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]issueops.ImportBatchRequest(nil), m.calls...)
 }
 
 type roleSweeper struct {
@@ -1448,6 +1485,21 @@ func TestListenRequiresExactlyOneDatabaseSource(t *testing.T) {
 		{
 			name:    "a provider and a batch applier",
 			cfg:     Config{Provider: &fakeProvider{}, BatchApplier: &roleBatchApplier{}},
+			wantErr: "exactly one database source",
+		},
+		{
+			name:    "no importer",
+			cfg:     rolesConfigWithout(func(c *Config) { c.Importer = nil }),
+			wantErr: "no database source",
+		},
+		{
+			name:    "an importer alone",
+			cfg:     Config{Importer: &roleImporter{}},
+			wantErr: "no database source",
+		},
+		{
+			name:    "a provider and an importer",
+			cfg:     Config{Provider: &fakeProvider{}, Importer: &roleImporter{}},
 			wantErr: "exactly one database source",
 		},
 		{

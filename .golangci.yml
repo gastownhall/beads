@@ -501,8 +501,10 @@ linters:
       # Bulk movement of issues in, out and across prefixes. export_source is
       # export's storage seam (classic store vs proxied unit of work): it does
       # not build a filter, it carries the one export.go builds through to
-      # whichever stack is live.
-      - path: '^cmd/bd/(export|export_auto|export_source|import|migrate|migrate_issues|migrate_personal|rename|rename_prefix)\.go$'
+      # whichever stack is live. import_http names the filter only to satisfy
+      # the classic --dedup seam's signature (importTitlesSnapshot); it builds
+      # none.
+      - path: '^cmd/bd/(export|export_auto|export_source|import|import_http|migrate|migrate_issues|migrate_personal|rename|rename_prefix)\.go$'
         text: 'do not write a filter here'
         linters:
           - forbidigo

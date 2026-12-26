@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -347,7 +349,9 @@ func importIssuesChunked(ctx context.Context, store storage.DoltStorage, issues 
 			issue.Dependencies = fullDeps[i]
 		}
 	}()
-	deferred := partitionChunkedImportDeps(ordered)
+	// The fixed-size cut, through the planner the HTTP import shares
+	// (import_chunks.go): a monotone chunkOf is all the placement rule needs.
+	deferred := partitionImportDepsBy(ordered, fixedImportChunkOf(importChunkSize))
 
 	// Record phase-1 stale rejections locally (as well as forwarding them to
 	// the caller): the dependency pass must skip those rows.
@@ -387,41 +391,6 @@ func (p *importChunkPacer) beforeTx() {
 type deferredImportEdges struct {
 	issue *types.Issue
 	deps  []*types.Dependency
-}
-
-// partitionChunkedImportDeps splits each ordered row's dependencies into edges
-// wired inline with the row (target outside the batch, or first written in the
-// same or an earlier chunk) and edges deferred to the dependency pass. It
-// narrows each issue's dependency slice to the inline subset in place and
-// returns the deferred edges. orderImportIssuesForChunking guarantees every
-// readiness edge owned by a non-cycle row points at the same or an earlier
-// chunk, so only non-readiness edges (related, discovered-from) into a later
-// chunk and the readiness edges of force-emitted cycle members (their own cyclic
-// edges, plus any acyclic blocker they were emitted ahead of) are ever deferred
-// here.
-func partitionChunkedImportDeps(ordered []*types.Issue) []deferredImportEdges {
-	firstChunkOf := make(map[string]int, len(ordered))
-	for pos, issue := range ordered {
-		if issue.ID == "" {
-			continue // ID assigned by the engine at insert; nothing can reference it yet
-		}
-		if _, ok := firstChunkOf[issue.ID]; !ok {
-			firstChunkOf[issue.ID] = pos / importChunkSize
-		}
-	}
-	var deferred []deferredImportEdges
-	for pos, issue := range ordered {
-		if len(issue.Dependencies) == 0 {
-			continue
-		}
-		inline, later := splitDepsByChunk(issue.Dependencies, pos/importChunkSize, firstChunkOf)
-		if len(later) == 0 {
-			continue
-		}
-		issue.Dependencies = inline
-		deferred = append(deferred, deferredImportEdges{issue: issue, deps: later})
-	}
-	return deferred
 }
 
 // splitDepsByChunk partitions one row's dependencies (the row lands in rowChunk)
@@ -1287,7 +1256,7 @@ func importRowChangeSummary(local, incoming *types.Issue) string {
 	if !intPtrEqual(local.EstimatedMinutes, incoming.EstimatedMinutes) {
 		parts = append(parts, "estimate")
 	}
-	if string(local.Metadata) != string(incoming.Metadata) {
+	if !importMetadataEqual(local.Metadata, incoming.Metadata) {
 		parts = append(parts, "metadata")
 	}
 	return strings.Join(parts, ", ")
@@ -1540,4 +1509,42 @@ func importFromLocalJSONLWithOpts(ctx context.Context, store storage.DoltStorage
 	}
 
 	return result, nil
+}
+
+// importMetadataEqual compares two metadata documents as JSON VALUES, not as
+// bytes. The stored rendering is the backend's (Dolt and Postgres re-render a
+// JSON column, e.g. {"a": 1}), and over HTTPS it is the server's json.Marshal
+// rendering (compacted, HTML-escaped: {"a":1,"b":"\u003cx\u003e"}), while the
+// incoming row carries whatever its exporter wrote. A byte comparison made the
+// same document read as a change on one route and not on another, so an http
+// import's classification and --dry-run counts could disagree with a local
+// import of the same file (bts-xpw.3.9.8). Numbers compare by their literal
+// (json.Number), so no precision is lost; two empty documents are equal, and
+// anything that is not valid JSON on either side falls back to the bytes.
+func importMetadataEqual(a, b json.RawMessage) bool {
+	if string(a) == string(b) {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	av, okA := decodeImportMetadata(a)
+	bv, okB := decodeImportMetadata(b)
+	if !okA || !okB {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+func decodeImportMetadata(raw json.RawMessage) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	if dec.More() {
+		return nil, false
+	}
+	return v, true
 }

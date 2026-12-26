@@ -23,16 +23,6 @@ const conformancePackage = "github.com/steveyegge/beads/backend/conformance"
 // no build, so what it names is not wiring.
 var neverSatisfiedTags = map[string]bool{"ignore": true, "never": true}
 
-// importerOneAccessorWaiverReason records why the Importer contract runs on one
-// leg. publicops.Importer has exactly one accessor anywhere — uow.ImporterSource
-// — and it is the only capability source in internal/storage/uow with no
-// storage.DoltStorage counterpart: on both store legs `bd import` still runs the
-// raw CreateIssuesWithFullOptions seam. Wiring the other two is a new interface
-// method plus a new body at each backend, not a test change. The waiver stops
-// the moment either leg grows the accessor.
-const importerOneAccessorWaiverReason = "Importer has one accessor (uow.ImporterSource); " +
-	"the store legs run bd import through the raw seam and implement no Importer role"
-
 // asOfReadNoHTTPWireWaiverReason covers the five R7.1 as-of read contracts
 // (backend/conformance/versioned_read_contract.go). Unlike the
 // participation-generation cases, which run on this leg because their subject
@@ -78,12 +68,12 @@ const idRetentionNoUpsertDoorWaiverReason = "IDRetentionFixture.UpsertCreate is 
 	"shared create body's and runs on every store leg"
 
 // idRetentionNoImportDoorWaiverReason is why the two retired-id cases that
-// drive IDRetentionFixture.Importer stop short of the http leg: the wire
-// publishes no import operation, so the client hands out no Importer and this
+// drive IDRetentionFixture.Importer stop short of the http leg: bd serve
+// publishes importIssues, but the client hands out no Importer yet, so this
 // leg has no import door to skip a retired row. Both cases run on every store
 // leg, through the seam `bd import` writes through there.
 const idRetentionNoImportDoorWaiverReason = "IDRetentionFixture.Importer is the Importer role, and the http client " +
-	"hands out none: the wire publishes no import operation. Both import cases run on every store leg"
+	"hands out none yet, although bd serve publishes importIssues. Both import cases run on every store leg"
 
 // idRetentionNoRenameDoorWaiverReason is why the rename-onto-a-retired-id case
 // stops short of the uow and http legs: it drives the storage-level identity
@@ -100,18 +90,10 @@ const idRetentionNoRenameDoorWaiverReason = "IDRetentionFixture.Rename is storag
 // brings its waivers the same way; see unwiredContractEntrypoints.
 func init() {
 	registerContractLegWaivers("dolt", map[string]string{
-		"RunImporterRejectsAStaleRowAndNamesIt":           importerOneAccessorWaiverReason,
-		"RunImporterReportsTheAbsentTargetItDroppedOnce":  importerOneAccessorWaiverReason,
-		"RunImporterWiresTheCrossPlaneEdgeBetweenItsRows": importerOneAccessorWaiverReason,
-		"RunImporterReportsTheCycleEdgeItDropped":         importerOneAccessorWaiverReason,
-		"RunBootstrapperRecordsExactlyOneHistoryEntry":    bootstrapSplitWaiverReason,
+		"RunBootstrapperRecordsExactlyOneHistoryEntry": bootstrapSplitWaiverReason,
 	})
 	registerContractLegWaivers("embeddeddolt", map[string]string{
-		"RunImporterRejectsAStaleRowAndNamesIt":           importerOneAccessorWaiverReason,
-		"RunImporterReportsTheAbsentTargetItDroppedOnce":  importerOneAccessorWaiverReason,
-		"RunImporterWiresTheCrossPlaneEdgeBetweenItsRows": importerOneAccessorWaiverReason,
-		"RunImporterReportsTheCycleEdgeItDropped":         importerOneAccessorWaiverReason,
-		"RunBootstrapperRecordsExactlyOneHistoryEntry":    bootstrapSplitWaiverReason,
+		"RunBootstrapperRecordsExactlyOneHistoryEntry": bootstrapSplitWaiverReason,
 	})
 	registerContractLegWaivers("uow", map[string]string{
 		"RunBootstrapperRecordsNoHistoryEntryOfItsOwn":                   bootstrapSplitWaiverReason,
@@ -146,11 +128,6 @@ func init() {
 		"RunBootstrapperRefusesAnIdentifiedSubstrate":                    bootstrapperPermanentlyUnservableWaiverReason,
 		"RunBootstrapperRefusesAnInvalidRequestWithoutWriting":           bootstrapperPermanentlyUnservableWaiverReason,
 		"RunBootstrapperStoresThePrefixWithoutItsTrailingHyphen":         bootstrapperPermanentlyUnservableWaiverReason,
-
-		"RunImporterRejectsAStaleRowAndNamesIt":           importerOneAccessorWaiverReason,
-		"RunImporterReportsTheAbsentTargetItDroppedOnce":  importerOneAccessorWaiverReason,
-		"RunImporterWiresTheCrossPlaneEdgeBetweenItsRows": importerOneAccessorWaiverReason,
-		"RunImporterReportsTheCycleEdgeItDropped":         importerOneAccessorWaiverReason,
 
 		"RunACarriedAddressKeepsResolvingAcrossLaterBumps":             retentionEpochNoRoleWaiverReason,
 		"RunADestructiveOperationEnumeratesAffectedAddressesFirst":     retentionEpochNoRoleWaiverReason,
