@@ -890,11 +890,10 @@ commands:
   - command: bd duplicate
     cases:
       - id: duplicate
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [duplicate, e2e-tdup, '--of', e2e-tdupof, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tdup, '--json'], [show, e2e-tdupof, '--json']]
   - command: bd duplicates
     cases:
       - id: duplicates
@@ -2079,11 +2078,10 @@ commands:
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
@@ -2170,11 +2168,10 @@ commands:
   - command: bd unclaim
     cases:
       - id: unclaim
-        class: refuses
+        class: works
         native_fix: [B9]
         args: [unclaim, e2e-tunclaim, '--json']
-        exit: 1
-        words: 'operation "UnclaimIssue" not supported by the http backend'
+        verify: [[show, e2e-tunclaim, '--json']]
   - command: bd undefer
     cases:
       - id: undefer
