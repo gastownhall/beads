@@ -86,17 +86,19 @@ method defines, or `password` (tolerated for older bd, see the table); anything
 else (`scopes =`, a misspelt `client_secret_file`) is
 a hard error naming the file, the section and the key. A section without
 `method` keeps today's behaviour, where only `password` is read and other keys
-are ignored. Validation errors never echo a value.
+are ignored. Validation errors never echo a value. Key names are
+case-sensitive and must be lower case; a key with an upper-case letter is
+refused, and so is a key set twice.
 
 | Key | Required | Rule |
 |---|---|---|
 | `method` | yes | `client_credentials`. |
 | `password` | no | Ignored; read by older bd; `bd auth status` warns. Tolerated so one credentials file can serve a mix of bd versions (R1). |
-| `token_endpoint` | one of `token_endpoint` and `issuer` | An absolute `https` URL, or `http` only when the host is loopback. No userinfo, no fragment. A query in the configured URL is kept verbatim; bd adds none. |
-| `issuer` | one of `token_endpoint` and `issuer` | Optional in the first release. An absolute `https` URL with no userinfo, query or fragment; `http` only when the issuer's own host is loopback. See [Issuer discovery](#issuer-discovery). |
+| `token_endpoint` | exactly one of `token_endpoint` and `issuer` | An absolute `https` URL, or `http` only when the host is loopback. No userinfo, no fragment. A query in the configured URL is kept verbatim; bd adds none. |
+| `issuer` | exactly one of `token_endpoint` and `issuer` | Not supported by bd 1.5, which refuses it with "issuer discovery is not supported by this bd; set token_endpoint instead". When discovery ships: an absolute `https` URL with no userinfo, query or fragment; `http` only when the issuer's own host is loopback. See [Issuer discovery](#issuer-discovery). |
 | `client_id` | yes | Opaque, non-empty, no control characters. For an API key, this is the key's public identifier where the server issues one. Shown by `bd auth status`; not a secret. |
-| `client_secret_file` | one of `client_secret_file` and `client_secret_env` | An absolute path. See [The client secret](#the-client-secret). |
-| `client_secret_env` | one of `client_secret_file` and `client_secret_env` | The *name* of an environment variable. See [The client secret](#the-client-secret). |
+| `client_secret_file` | exactly one of `client_secret_file` and `client_secret_env` | An absolute path. See [The client secret](#the-client-secret). |
+| `client_secret_env` | exactly one of `client_secret_file` and `client_secret_env` | The *name* of an environment variable. See [The client secret](#the-client-secret). |
 | `client_secret` | never | An inline secret is refused, with a pointer to the two forms above. The credentials file holds configuration, not secrets. |
 | `scope` | no | Space-separated scopes, sent verbatim. Many servers require it. |
 | `audience` | no | Sent as the `audience` form parameter. Not part of RFC 6749, but defined by RFC 8693 and accepted by many authorization servers for this grant. |
@@ -244,8 +246,8 @@ line or `String()` output.
 
 ## Caching
 
-A token is minted at most once per lifetime per configuration, across
-processes by default.
+A token is minted about once per lifetime per configuration, across
+processes by default (a lock timeout or a 401 can add a mint).
 
 ### The cache key
 
@@ -254,8 +256,11 @@ processes by default.
 - **The secret HMAC** is HMAC-SHA256 over the secret, keyed with a random
   32-byte key bd generates once per private dir and keeps in
   `<private dir>/auth/cc/hmac.key` (`0600`, same checks as the entries). bd
-  creates it with `O_CREAT|O_EXCL`; a process that loses the creation race
-  reads the winner's key instead of writing its own. Its
+  publishes it whole: it writes the key to an `O_EXCL` temporary file and
+  hard-links it into place (plain `O_CREAT|O_EXCL` only where hard links are
+  unsupported), so `hmac.key` never exists short, and a process that loses
+  the race reads the winner's key instead of writing its own. With
+  `token_cache = process` the key is per process and nothing is written. Its
   purpose is **rotation detection**: a new secret gives a new key, so a token
   minted with the old secret is never reused with the new one. It is not a
   protection for a low-entropy secret: anyone who can read the cache directory
@@ -282,7 +287,10 @@ first. There are no background goroutines and no timers.
 - **Location:** `<private dir>/auth/cc/<sha256 of the cache key>.json`. The
   private dir is the directory of the credentials file in use, so it follows
   an absolute `BEADS_CREDENTIALS_FILE`, and works for processes run by a
-  service manager with a different `HOME`.
+  service manager with a different `HOME`. A relative
+  `BEADS_CREDENTIALS_FILE` turns the disk cache off (process cache only, one
+  warning). When bd creates `auth/` it writes `auth/.gitignore` containing
+  `*`, so a private dir kept in a dotfiles repository never commits tokens.
 - **Entry:** `access_token`, `issued_at`, `expires_in` (the lifetime as
   received, or the 60 s default), `expires_at`, `issuer`, `token_endpoint`,
   `client_id`, `scope`, `audience`, `resource` and `secret_hmac`. bd uses an
@@ -313,8 +321,8 @@ first. There are no background goroutines and no timers.
   3. otherwise mints, writes the entry,
   4. and releases the lock.
 
-  The wait for the lock is bounded at one full mint attempt, 35 s (the 30 s
-  request timeout plus the 5 s `Retry-After` allowance), so a holder that is
+  The wait for the lock is bounded at one full mint, 65 s (two 30 s attempts
+  and the 5 s `Retry-After` allowance between them), so a holder that is
   still minting normally finishes first. A holder that crashed does not hold
   anything up: the operating system releases its advisory lock when the
   process dies. On timeout, which only a hung holder causes, bd mints without
@@ -353,9 +361,11 @@ first. There are no background goroutines and no timers.
 
 ## Host scoping
 
-- The access token is attached only to requests to the section's origin,
-  matched as the credentials file already matches (IDNA, lowercase, default
-  ports).
+- The section is looked up literally, by the host as the workspace URL
+  spells it with the port spelled out (the default port filled in), as the
+  credentials file has always been. The access token is then attached only
+  to requests to the section's origin, compared lowercase and IDNA with
+  default ports.
 - The client secret is sent only to the token endpoint, which may be on
   another host, as is normal for OAuth.
 - The token endpoint comes only from the user's credentials file, or from the
@@ -366,16 +376,18 @@ first. There are no background goroutines and no timers.
 - Token-endpoint requests are `https`, or plain `http` only to a loopback
   host, with no opt-out. For the beads server itself, bd refuses to send the
   access token over plain `http://` to a non-loopback host unless the user
-  has explicitly accepted that risk (`bd connect --allow-plaintext`, or
-  `BEADS_HTTP_ALLOW_INSECURE=1` from the user's own environment; a project
-  `.beads/.env` cannot set it).
+  has explicitly accepted that risk with `BEADS_HTTP_ALLOW_INSECURE`
+  (`=<host[:port]>` for one server, or `=1`) in their own environment. A
+  project `.beads/.env` cannot set it, an `allow_plaintext` in the
+  workspace's `http_target.json` grants nothing, and `bd connect
+  --allow-plaintext` covers only connect's own handshake.
 
 ## `bd auth` verbs for this method
 
 | Verb | Behaviour |
 |---|---|
 | `bd auth status [<url>] [--check] [--json]` | Shows that the section uses `client_credentials`, the token endpoint (and issuer, if configured), the client id, the secret source (the file path or the variable name, never the value), the cache mode (and, if the disk cache was refused, why), and the expiry of a cached token if there is one. Warns about an ignored `password`. `--check` mints if needed and makes one authenticated request, then reports accepted or refused with the server's parsed challenge. Never prints a token or a secret. |
-| `bd auth token [<url>] [--json]` | Prints a valid access token for the origin on stdout, minting if needed, and the resolved origin on stderr. Without `<url>` it uses the workspace's server, which a project file can influence, so that form works only when stdout is a terminal. |
+| `bd auth token [<url>] [--json]` | Prints a valid access token for the origin on stdout, minting if needed, and the resolved origin on stderr. A terminal stdout is refused unless `--force` is given (a token on screen ends up in scrollback). Without `<url>` it uses the workspace's server, which a project file can influence, so that form prints only to a terminal, and therefore only with `--force`. |
 | `bd auth login [<url>]` | Non-interactive. Mints once to prove the configuration works and prints the expiry. With no matching section, prints a section to add. |
 | `bd auth logout [<url>]` | Drops the in-process token and deletes every disk-cache entry for the section: every entry whose issuer, token endpoint, client id, scope, audience and resource match, whatever its secret HMAC, so entries minted with a secret that has since been rotated go too. It does not touch the secret, and does not call the token endpoint (there is nothing to revoke for this grant). |
 
