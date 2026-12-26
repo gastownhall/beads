@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Settings in `.beads/http_target.json` can no longer weaken the http
+  backend's transport security.** The sidecar lives in the workspace, and a
+  repository can ship one. Behavior changes:
+  - `"allow_plaintext"` in the sidecar is ignored, and `bd connect` no longer
+    writes it. `bd connect --allow-plaintext` covers connect's own handshake
+    only; later commands send a credential to a non-loopback `http://` server
+    only when `BEADS_HTTP_ALLOW_INSECURE` is set in the shell environment.
+    It now also takes a server scope (`host[:port]`) besides `1`. A workspace
+    connected with `--allow-plaintext` before this change needs that variable
+    set (or `https://`) to keep working.
+    `BEADS_HTTP_ALLOW_INSECURE=0` or `false` grants nothing. A refusal for a
+    sidecar that still says `allow_plaintext` says it is no longer honored.
+  - `0.0.0.0` and `[::]` are no longer treated as loopback by the plaintext
+    credential guard, the plaintext warning or `bd connect`'s refusal, whose
+    message points at `127.0.0.1` or `[::1]` instead. Loopback is
+    `localhost`, `127.0.0.0/8` and `::1` (IPv4-mapped forms included; an
+    address with a trailing dot is a name, not loopback), and the http
+    backend never routes a loopback request through `HTTP_PROXY`.
+  - bd trusts a `ca_file` in the sidecar only when it is written in clean
+    form and the file the dial opens lies outside the workspace and every git
+    checkout enclosing it (submodule superprojects and a linked worktree's
+    main checkout included) and not under `/proc` or `/dev`, besides the
+    existing ownership and permission checks. The workspace still loads; the
+    command that dials refuses and names the fixes: `bd connect <url>
+    --ca-file <file>`, `BEADS_HTTP_CA_FILE` (which now takes over from a
+    refused sidecar `ca_file`), or `bd connect --clear`. `bd connect
+    --ca-file` applies the same check.
+  - Embedders: `Target.AllowInsecureCredential` set in code still grants
+    plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
+    `OpenWith` reads its target from the sidecar and so cannot carry it.
+
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
   an `https://` proxy's HTTP/2 connection could be pooled under the target's
@@ -234,6 +265,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confined. The `Info:` line bd prints at such a start said the `dolt` was
   too old, which it never is by then; it now says bd could not confirm the
   version and that `secure_file_priv` is not set.
+
+- **From 1.4.1: every Dolt server bd manages is confined to a private
+  `secure_file_priv` directory.** Proxied, server-mode and shared servers
+  run with `secure_file_priv` set to `~/.beads/secure-file-priv/<id>/files`,
+  a private directory bd creates and checks at every start, so SQL
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reach only
+  that directory. This replaces the `dolt-server-files` directory described
+  above. A proxied server gets the setting through a private launch copy of
+  its config (`proxy-child.launch-config.yaml` in the proxied root); bd does
+  not edit the config file. A running server keeps its old setting until it
+  restarts, so after upgrading, stop each Dolt server an older bd started,
+  once: `bd dolt stop` (the next command starts a proxied server again; in
+  server and shared-server mode, then run `bd dolt start`). Until then bd
+  warns once per command about a managed server that runs without the
+  setting, and `bd doctor --server` reports it in server and shared-server
+  mode. A managed server whose `dolt version` bd cannot read is now launched
+  from its generated config as well, leaving out only the config's
+  `archive_level`; it
+  used to be launched with command-line flags. What the setting does not
+  cover, and what bd refuses or warns about, is in
+  [Server config file](docs/architecture/dolt.md) and in the 1.4.1-rc.2
+  **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+
+- **From 1.4.1: new proxied-server workspaces get a Dolt root password;
+  existing ones opt in.** On a proxied-server workspace with a server root of
+  its own that bd creates (`bd init --proxied-server`, or the first start on
+  a server root no server has run on yet), bd creates a random password,
+  keeps it in `root_password` in the server root (`.beads/dolt/` by default,
+  mode `0600`) and sets it on the server's root account. bd presents it only
+  to its own server (literal `127.0.0.1`, and never with an auth method that
+  sends the password itself); embedders that open a workspace through the
+  `beads` package get this with no change. An existing workspace keeps its
+  passwordless root, so older bd keeps working on it; bd prints a one-time
+  notice for it. Opt it in with `bd dolt secure-root` once every bd that uses
+  it, and the bd Gas City runs it with (Gas City 1.5.2 or later), is 1.4.1
+  or later. After that every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+  earlier) fails there with `Error 1045 (28000): Access denied for user
+  'root'`; bd 1.3.x and earlier, which cannot use a 1.4.x proxy, first fail
+  while one runs (bd 1.3.x with `timeout waiting for proxy`). A workspace
+  that has the password keeps it, and bd never takes it off by itself, except
+  that `bd migrate from-proxied-server-to-server` and
+  `bd migrate from-proxied-server-to-shared-server` remove it before they
+  switch. `.beads/.gitignore` and `bd doctor` cover the file. The way back is
+  **Going back to an older bd** in the 1.4.1-rc.3 **Security** section of the
+  [1.4.1 CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md).
+  Server mode, shared-server mode and a proxied workspace whose root is the
+  shared server's data directory keep a passwordless root. The new command
+  changes bd's help tree.
+
+- **From 1.4.1: a project `.beads/.env` may no longer set
+  `BEADS_SHARED_SERVER_DIR`, `BEADS_PROXIED_SERVER_ROOT_PATH` or
+  `BEADS_DOLT_DATA_DIR`, nor `BEADS_DOLT_SECURE_FILE_PRIV`** (`keep` there
+  makes a proxied server keep its config's own `secure_file_priv`). bd
+  ignores them there with a warning; set them in your shell. A relative
+  `BEADS_SHARED_SERVER_DIR` is ignored too.
 
 ### Added
 
@@ -1755,6 +1842,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets the pattern from the next `bd connect` to the same server, or by
   adding `*.gate.lock*` to the project `.gitignore` by hand.
 
+- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
+  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
+  it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
+  level is lower than required` on older CPUs, or in VMs whose CPU type hides
+  v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
+  Ubuntu 26.04, whose amd64v3 toolchain marks the binary as needing x86-64-v3
+  and compiles the cgo C code (SQLite, zstd) for it. The job is now pinned to
+  `ubuntu-24.04`, the image 1.3.4 was built on, and a new goreleaser post hook,
+  `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
+  built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
+  has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
+  release binaries are unchanged.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
@@ -1772,6 +1872,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one id still ends with the summary, `--json` still emits its failure report
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
+
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace.** All three failed there with "not supported by the http
+  backend". `bd unclaim` now releases through the server's `issues.release`,
+  so the server decides who holds the issue: a non-holder is refused with the
+  same "is held by ...; coordinate with the holder" sentence as a local
+  workspace (`--force` still releases), `--if-assignee` refuses a mismatch
+  with the local "assignee mismatch" wording (an issue nobody holds is
+  refused as "not assigned"), and `--reason` records its comment through the
+  server's `issues.addComment`. `bd duplicate` and `bd supersede` send the
+  edge and the close as one `issues:batchApply`, so a refused close (a
+  template source) leaves neither the edge nor the close behind. The close
+  is forced, as the local route's close is unguarded: a claimed, blocked or
+  pinned source closes, whoever runs the command. Against a server that does
+  not advertise `issues.release` or `issues.batchApply` the command refuses
+  before sending any write, naming the missing token; against one without
+  `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
+  the reason was not recorded. (#8796)
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
