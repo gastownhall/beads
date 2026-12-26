@@ -76,7 +76,7 @@ func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption
 // a proxied preview does not create or migrate the database before the
 // command's own RunE runs.
 func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AssertWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
+	return openCLIProxiedServerUOWProvider(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AssertWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderAdopting skips that assertion. Two callers
@@ -105,7 +105,7 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 // that exists to stop a workspace writing into another project's database. Add
 // a third entry here, with its reason, or use newProxiedServerUOWProvider.
 func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
+	return openCLIProxiedServerUOWProvider(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderInitializing is `bd init --proxied-server`'s
@@ -118,7 +118,7 @@ func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, database
 // a new caller here is a new way to mint an empty database under a
 // workspace's proxied-server metadata — name its reason.
 func newProxiedServerUOWProviderInitializing(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, opts))
+	return openCLIProxiedServerUOWProvider(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, opts))
 }
 
 // cliProxiedOptions is the CLI's proxiedopen.Options: the posture its caller
@@ -131,6 +131,16 @@ func cliProxiedOptions(databaseOverride string, identity proxiedopen.IdentityPos
 		ProviderOptions:  opts,
 		Advisory:         cliAdvisory(quietFlag),
 	}
+}
+
+// openCLIProxiedServerUOWProvider is the open behind the three constructors
+// above: proxiedopen.Open, which the Go SDK shares, then the CLI's legacy
+// proxieddb root guard, which a successful managed-local open arms
+// (armLegacyProxiedRootGuardAfterProxiedOpen, GH#5104).
+func openCLIProxiedServerUOWProvider(ctx context.Context, beadsDir string, o proxiedopen.Options) (uow.UnitOfWorkProvider, error) {
+	provider, err := proxiedopen.Open(ctx, beadsDir, o)
+	armLegacyProxiedRootGuardAfterProxiedOpen(ctx, beadsDir, o, err)
+	return provider, err
 }
 
 // identity and fresh-store postures, under the names this package's tests use.
