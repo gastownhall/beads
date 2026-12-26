@@ -30,6 +30,7 @@ go_test(
         "keyset_test.go",
         "labels_test.go",
         "reclaim_test.go",
+        "search_hints_test.go",
         "sqlbuild_test.go",
     ],
     data = [

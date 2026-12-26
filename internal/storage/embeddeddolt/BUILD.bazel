@@ -268,6 +268,7 @@ go_test(
         "row_version_contract_test.go",
         "schema_test.go",
         "search_counts_equivalence_test.go",
+        "search_join_plan_test.go",
         "search_missing_table_test.go",
         "state_hasher_contract_test.go",
         "stats_reporter_contract_test.go",

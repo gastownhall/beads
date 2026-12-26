@@ -273,14 +273,10 @@ func queryReadyWispIssueIDPage(ctx context.Context, tx DBTX, filter types.IssueF
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	selectSQL := "SELECT "
-	if plan.Distinct {
-		selectSQL = "SELECT DISTINCT "
-	}
 	args = append(args, orderBy.Args...)
 	//nolint:gosec // G201: SQL fragments are fixed table/column names and parameterized filters; limit/offset are ints.
 	query := fmt.Sprintf(`%sid FROM %s %s %s LIMIT %d OFFSET %d`,
-		selectSQL, plan.FromSQL, whereSQL, orderBy.SQL, limit, offset)
+		plan.SelectKeyword(false), plan.FromSQL, whereSQL, orderBy.SQL, limit, offset)
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
