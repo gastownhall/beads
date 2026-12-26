@@ -9,6 +9,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
+	publicops "github.com/steveyegge/beads/issueops"
 )
 
 func NewLabelSQLRepository(runner Runner) domain.LabelSQLRepository {
@@ -101,6 +102,15 @@ func (r *labelSQLRepositoryImpl) Insert(ctx context.Context, issueID, label, act
 // hand-rolled add-then-remove fan-out used to.
 func (r *labelSQLRepositoryImpl) RenameLabel(ctx context.Context, oldLabel, newLabel, actor string) (renamed, merged int, ids []string, err error) {
 	return issueops.RenameLabelInTx(ctx, r.runner, oldLabel, newLabel, actor)
+}
+
+// PropagateLabel runs issueops.PropagateLabelInTx on this repository's
+// runner — the same body the two store backends wrap, so the three legs
+// cannot disagree about which children a parent has or which of them get
+// written.
+func (r *labelSQLRepositoryImpl) PropagateLabel(ctx context.Context, req publicops.PropagateLabelRequest) (publicops.PropagateLabelResult, int, error) {
+	result, _, added, err := issueops.PropagateLabelInTx(ctx, r.runner, req)
+	return result, added, err
 }
 
 // TouchCoordination rewrites issueID's label coordination cell in opts' tier

@@ -106,6 +106,14 @@ func writeOps() []writeOp {
 			})
 			return err
 		}},
+		{OpRenameLabel, func(ctx context.Context, c *Client) error {
+			_, err := c.RenameLabel(ctx, apigen.RenameLabelRequest{Actor: "w", OldLabel: "a", NewLabel: "b"})
+			return err
+		}},
+		{OpPropagateLabel, func(ctx context.Context, c *Client) error {
+			_, err := c.PropagateLabel(ctx, apigen.PropagateLabelRequest{Actor: "w", ParentId: "bd-1", Label: "a"})
+			return err
+		}},
 		{OpSweepIssues, func(ctx context.Context, c *Client) error {
 			_, err := c.SweepIssues(ctx, apigen.SweepRequest{Tier: apigen.Ephemeral})
 			return err

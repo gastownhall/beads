@@ -65,6 +65,8 @@ var v0WireAnswers = map[string]string{
 	"compareAndSetMetadata":   `{"swapped":true,"current":{"n":1}}`,
 	"addDependencies":         `{"added":[]}`,
 	"removeDependency":        `{"removed":true}`,
+	"renameLabel":             `{"renamed":2,"merged":1,"ids":["bd-1","bd-2"]}`,
+	"propagateLabel":          `{"parent_id":"bd-1","label":"area:x","children":[{"id":"bd-1.1","added":true}]}`,
 	"sweepIssues":             `{"dry_run":true,"swept":0,"dependencies":0,"labels":0,"events":0,"skipped":{"pinned":0,"referenced":0,"not_closed":0,"unknown_closed_at":0,"closed_at_or_after_cutoff":0,"unreadable":0}}`,
 	"deleteIssues":            `{"dry_run":true,"deleted":0,"dependencies":0,"labels":0,"events":0,"references_updated":0}`,
 	"batchCreateIssues":       `{"items":[` + v0WireIssue + `]}`,
@@ -350,6 +352,17 @@ func v0WireRows() []v0WireRow {
 		{name: "removeDependency", call: func(c v0WireCall) error {
 			d := v0WireMust(c.store.DependencyEditor())
 			_, err := d.RemoveDependency(c.ctx, issueops.RemoveDependencyRequest{Actor: v0WireActor, IssueID: "bd-1", DependsOnID: "bd-2"})
+			return err
+		}},
+
+		// The workspace-wide label writes: one request each, no composition.
+		{name: "renameLabel", call: func(c v0WireCall) error {
+			_, _, _, err := c.store.RenameLabel(c.ctx, " area:old ", "area:new", v0WireActor)
+			return err
+		}},
+		{name: "propagateLabel", call: func(c v0WireCall) error {
+			e := v0WireMust(c.store.LabelEditor())
+			_, err := e.PropagateLabel(c.ctx, issueops.PropagateLabelRequest{ParentID: "bd-1", Label: "area:x", Actor: v0WireActor})
 			return err
 		}},
 

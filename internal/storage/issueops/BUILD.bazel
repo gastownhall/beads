@@ -75,6 +75,7 @@ go_library(
         "journal_prune.go",
         "journal_shape.go",
         "label_coordination.go",
+        "label_editor.go",
         "labels.go",
         "lease.go",
         "lease_reclaimer.go",

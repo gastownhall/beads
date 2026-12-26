@@ -53,6 +53,8 @@ const (
 	OpListDependencyCycles    = "listDependencyCycles"
 	OpAddDependencies         = "addDependencies"
 	OpRemoveDependency        = "removeDependency"
+	OpRenameLabel             = "renameLabel"
+	OpPropagateLabel          = "propagateLabel"
 	OpListMemories            = "listMemories"
 	OpRememberMemory          = "rememberMemory"
 	OpGetMemory               = "getMemory"
@@ -93,6 +95,8 @@ const (
 	PathDependenciesCycles   = "/v0/beads/dependencies/cycles"
 	PathDependenciesAdd      = "/v0/beads/dependencies:add"
 	PathDependenciesRemove   = "/v0/beads/dependencies:remove"
+	PathLabelsRename         = "/v0/beads/labels:rename"
+	PathLabelsPropagate      = "/v0/beads/labels:propagate"
 	PathMemories             = "/v0/beads/memories"
 )
 

@@ -1147,6 +1147,33 @@ var routeTable = []route{
 		handler:     (*Server).handleRemoveDependency,
 	},
 	{
+		op:     OpRenameLabel,
+		method: http.MethodPost,
+		// A literal collection-level custom method on the labels collection,
+		// spelled the way issues:batchApply's is. There is no other route under
+		// /v0/beads/labels, so nothing here can collide.
+		//
+		// Like issues:batchApply this row carries NO maxDeadline: the handler
+		// ALWAYS takes the one-wide large-write slot (Server.acquireLargeApply)
+		// and runs under the slot's own detached, extended budget, because the
+		// work is the workspace's carriers and the request does not bound it.
+		pattern:     "/v0/beads/labels:rename",
+		capability:  "labels.rename",
+		implemented: true,
+		handler:     (*Server).handleRenameLabel,
+	},
+	{
+		op:     OpPropagateLabel,
+		method: http.MethodPost,
+		// The rename's sibling, literal for the same reason and in the
+		// large-write slot for the same reason: the work is every child of the
+		// parent, which the request does not bound.
+		pattern:     "/v0/beads/labels:propagate",
+		capability:  "labels.propagate",
+		implemented: true,
+		handler:     (*Server).handlePropagateLabel,
+	},
+	{
 		op:          OpListMemories,
 		method:      http.MethodGet,
 		pattern:     "/v0/beads/memories",

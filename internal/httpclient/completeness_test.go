@@ -135,7 +135,6 @@ var legitimatelyUnsupported = map[string]string{
 	"RemoveDependency":            "write: raw edge remove (role: DependencyEditor)",
 	"RemoveDependencyWithOptions": "write: raw edge remove (role: DependencyEditor)",
 	"RemoveLabel":                 "write: raw incremental label remove (role: Lifecycle, via IssuePatch.Labels.Remove); AddLabel's reason exactly, on the other half of the same published pair",
-	"RenameLabel":                 "write: no wire operation renames a label across every carrier; v0 publishes no bulk label-rename route, and IssuePatch.Labels is a per-issue add/remove pair with no rename-and-report-merges shape",
 	"ReopenIssue":                 "write: raw reopen (role: Lifecycle)",
 	"UpdateIssue":                 "write: raw update (role: Lifecycle)",
 	"UpdateIssueChecked":          "write: raw checked update (role: Lifecycle)",
@@ -423,6 +422,8 @@ var wireBackedAccessors = []string{
 	"Memories", "IssueLifecycle", "DependencyEditor", "BatchCloser",
 	"MetadataCAS", "BatchApplier", "Counter", "GraphCounter",
 	"Releaser", "Commenter", "IssueRelations", "BatchGetter",
+	// labels:rename and labels:propagate, one request each (label_editor.go).
+	"LabelEditor",
 }
 
 // refusingAccessors is the complement: the ones with no wire operation at all.
@@ -478,7 +479,7 @@ var pendingWireBackedAccessors = []string{}
 // This is the capability-matrix flip rule applied to the store: a refuse→served
 // flip lands in the same PR as the method that serves it.
 func TestAccessorMatrixMatchesDesign(t *testing.T) {
-	if got, want := len(wireBackedAccessors)+len(refusingAccessors), 29; got != want {
+	if got, want := len(wireBackedAccessors)+len(refusingAccessors), 30; got != want {
 		t.Fatalf("the matrix covers %d accessors, want %d", got, want)
 	}
 	for _, name := range wireBackedAccessors {

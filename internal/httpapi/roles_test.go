@@ -1099,6 +1099,9 @@ func rolesConfig(cfg Config) Config {
 	if cfg.BatchApplier == nil {
 		cfg.BatchApplier = &roleBatchApplier{}
 	}
+	if cfg.LabelEditor == nil {
+		cfg.LabelEditor = &roleLabelEditor{}
+	}
 	if cfg.Memories == nil {
 		cfg.Memories = &roleMemories{}
 	}

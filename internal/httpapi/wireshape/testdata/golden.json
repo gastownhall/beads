@@ -4539,6 +4539,55 @@
       "required": false
     },
     {
+      "schema": "PropagateLabelRequest",
+      "member": "actor",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "PropagateLabelRequest",
+      "member": "label",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "PropagateLabelRequest",
+      "member": "parent_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "PropagateLabelResponse",
+      "member": "children",
+      "type": "array",
+      "required": true,
+      "item_type": "object"
+    },
+    {
+      "schema": "PropagateLabelResponse",
+      "member": "label",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "PropagateLabelResponse",
+      "member": "parent_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "PropagatedChild",
+      "member": "added",
+      "type": "boolean",
+      "required": true
+    },
+    {
+      "schema": "PropagatedChild",
+      "member": "id",
+      "type": "string",
+      "required": true
+    },
+    {
       "schema": "QueryPage",
       "member": "has_more",
       "type": "boolean",
@@ -4775,6 +4824,43 @@
       "schema": "RemovedSetting",
       "member": "key",
       "type": "string",
+      "required": true
+    },
+    {
+      "schema": "RenameLabelRequest",
+      "member": "actor",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "RenameLabelRequest",
+      "member": "new_label",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "RenameLabelRequest",
+      "member": "old_label",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "RenameLabelResponse",
+      "member": "ids",
+      "type": "array",
+      "required": true,
+      "item_type": "string"
+    },
+    {
+      "schema": "RenameLabelResponse",
+      "member": "merged",
+      "type": "integer",
+      "required": true
+    },
+    {
+      "schema": "RenameLabelResponse",
+      "member": "renamed",
+      "type": "integer",
       "required": true
     },
     {
@@ -7322,6 +7408,9 @@
     "Memory": "response",
     "MetadataValue": "request",
     "Problem": "response",
+    "PropagateLabelRequest": "request",
+    "PropagateLabelResponse": "response",
+    "PropagatedChild": "response",
     "QueryPage": "response",
     "ReadyCount": "response",
     "ReadyPage": "response",
@@ -7342,6 +7431,9 @@
     "RemoveDependencyRequest": "request",
     "RemoveDependencyResponse": "response",
     "RemovedSetting": "response",
+    "RenameLabelRequest": "request",
+    "RenameLabelResponse": "response",
+    "RenameLabelResponse.ids[]": "response",
     "ReopenIssueRequest": "request",
     "ReopenIssueResponse": "response",
     "SetSettingRequest": "request",

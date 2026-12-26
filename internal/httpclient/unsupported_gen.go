@@ -592,11 +592,6 @@ func (unsupportedDoltStorage) RemoveRemote(_ context.Context, _ string) (err err
 	return
 }
 
-func (unsupportedDoltStorage) RenameLabel(_ context.Context, _ string, _ string, _ string) (_ int, _ int, _ []string, err error) {
-	err = errUnsupported("RenameLabel")
-	return
-}
-
 func (unsupportedDoltStorage) ReopenIssue(_ context.Context, _ string, _ string, _ string) (err error) {
 	err = errUnsupported("ReopenIssue")
 	return
@@ -717,4 +712,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (139 of 206 methods generated; 67 left to this package's hand-written set).

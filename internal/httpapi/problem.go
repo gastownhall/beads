@@ -379,6 +379,12 @@ const (
 	// tells a wisp from an unclaimed issue without parsing `detail` (a wisp's
 	// `issue_status` can be in_progress).
 	ReasonEphemeral Reason = "ephemeral"
+	// ReasonSameLabel refines ReasonInvalidValue on POST
+	// /v0/beads/labels:rename: old_label and new_label are equal after trimming.
+	ReasonSameLabel Reason = "same_label"
+	// ReasonReservedLabel refines ReasonInvalidValue on both label writes: a
+	// label carries the `provides:` prefix, which only `bd ship` writes.
+	ReasonReservedLabel Reason = "reserved_label"
 )
 
 // staticDetail is the set of codes whose `detail` is FIXED, whatever the
@@ -646,6 +652,13 @@ const (
 	// close-policy conflict, the claim's assignee fence and both of the graph's
 	// conflicts, because it performs all three families of write.
 	OpApplyBatch = "applyBatch"
+	// OpRenameLabel and OpPropagateLabel are the two WORKSPACE-WIDE label
+	// writes, behind issueops.LabelEditor. Each is one transaction over every
+	// carrier (rename) or every child (propagate), always in the one-wide
+	// large-write slot. Their operationIds read like their paths, as a new
+	// operation's should.
+	OpRenameLabel    = "renameLabel"
+	OpPropagateLabel = "propagateLabel"
 	// OpRememberMemory stores one memory, behind memoryops.Memories. It is the
 	// first operation on this surface that reaches a role outside issueops: the
 	// memory plane is user data riding in the config table, not settings, and
@@ -1167,6 +1180,11 @@ var operationCodes = map[string][]Code{
 		CodeBusy, CodeDBUnavailable, CodeInternal,
 	},
 	OpRemoveDependency: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	// No not_found and no 409 on the rename: no carriers is a 200 with zeros,
+	// and neither operation has a precondition. Propagate's 404 is its parent,
+	// the one id either request names.
+	OpRenameLabel:    {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	OpPropagateLabel: {CodeInvalidArgument, CodeUnauthenticated, CodeNotFound, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The two conflict codes are this operation's alone, and both say the same
 	// kind of thing: the request is fine as a request and the GRAPH refuses it,
 	// which the caller cannot know without reading state it does not have. That

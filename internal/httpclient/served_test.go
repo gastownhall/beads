@@ -246,6 +246,9 @@ func serveRoles(store storage.DoltStorage) (httpapi.Config, error) {
 	if cfg.BatchApplier, err = store.BatchApplier(); err != nil {
 		return cfg, err
 	}
+	if cfg.LabelEditor, err = store.LabelEditor(); err != nil {
+		return cfg, err
+	}
 	if cfg.Memories, err = store.Memories(); err != nil {
 		return cfg, err
 	}

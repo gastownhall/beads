@@ -71,6 +71,11 @@ type WriteWire interface {
 	AddDependencies(ctx context.Context, body apigen.AddDependenciesRequest) (*apigen.AddDependenciesResponse, error)
 	RemoveDependency(ctx context.Context, body apigen.RemoveDependencyRequest) (*apigen.RemoveDependencyResponse, error)
 
+	// The two workspace-wide label writes. Each is ONE server transaction, so
+	// each is one request: no client-side split and no composed fallback.
+	RenameLabel(ctx context.Context, body apigen.RenameLabelRequest) (*apigen.RenameLabelResponse, error)
+	PropagateLabel(ctx context.Context, body apigen.PropagateLabelRequest) (*apigen.PropagateLabelResponse, error)
+
 	// The three collection-level custom methods. They name no resource in the
 	// path — a sweep describes a set, a delete and a batch create carry their
 	// ids and their items in the body — so unlike the four above they take no

@@ -121,9 +121,10 @@ func TestAgainstAFirstSliceServerEveryPostBaselineOperationRefusesWithCaseTwoDat
 	// yet dial, which is exactly the shape the refusal matrix is about. The
 	// molecule advance (S16) makes thirty-eight, and the lease refresh
 	// (issues.heartbeat) thirty-nine, and the blocked listing (blocked.list)
-	// forty.
-	if len(refused) != 40 {
-		t.Fatalf("the post-baseline set has %d operations a first-slice server never served, want 40", len(refused))
+	// forty. The workspace-wide label writes (labels.rename, labels.propagate)
+	// make forty-two.
+	if len(refused) != 42 {
+		t.Fatalf("the post-baseline set has %d operations a first-slice server never served, want 42", len(refused))
 	}
 
 	// The compat op forces the handshake yet preflights clean: issues.claim is on

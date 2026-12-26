@@ -375,6 +375,12 @@ type Config struct {
 	// source — so a single hundred-item request served unpeeled would run a
 	// hundred of the workspace's subprocesses inside one HTTP call.
 	BatchApplier issueops.BatchApplier
+	// LabelEditor is the workspace-wide label write behind
+	// POST /v0/beads/labels:rename and POST /v0/beads/labels:propagate.
+	// Required on the same terms as every other role. A store's own accessor
+	// returns an editor that fires the label hooks once per carrier or child,
+	// which is why the hook-firing refusal below covers it too.
+	LabelEditor issueops.LabelEditor
 	// Memories is the workspace's persistent memory plane, and the one field
 	// here that is not an issueops role: memories are user data riding in the
 	// config table under their own merge class, not settings, so they have
@@ -489,6 +495,7 @@ type Server struct {
 	issueDependencies issueops.DependencyEditor
 	issueMetadataCAS  issueops.MetadataCAS
 	issueBatchApplier issueops.BatchApplier
+	issueLabelEditor  issueops.LabelEditor
 	workspaceMemories memoryops.Memories
 	eventsJournal     storage.EventsJournalCursor
 
@@ -704,6 +711,7 @@ func Listen(cfg Config) (*Server, error) {
 		issueDependencies: cfg.DependencyEditor,
 		issueMetadataCAS:  cfg.MetadataCAS,
 		issueBatchApplier: cfg.BatchApplier,
+		issueLabelEditor:  cfg.LabelEditor,
 		workspaceMemories: cfg.Memories,
 		eventsJournal:     cfg.EventsJournal,
 
@@ -813,12 +821,12 @@ func Listen(cfg Config) (*Server, error) {
 // "all or nothing" would turn an honest condition into a special case inside
 // three functions. It is checked once, on its own, below.
 func sourceRoles(cfg Config) []any {
-	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.Memories, cfg.MetadataCAS}
+	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.LabelEditor, cfg.Memories, cfg.MetadataCAS}
 }
 
 // roleSourceNames spells sourceRoles for the refusal message, in the same
 // order, so a caller reading the error learns the whole set it must pass.
-const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, Memories and MetadataCAS"
+const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, LabelEditor, Memories and MetadataCAS"
 
 func anyRoleSet(cfg Config) bool {
 	return slices.ContainsFunc(sourceRoles(cfg), func(r any) bool { return r != nil })
@@ -1406,6 +1414,18 @@ func (s *Server) batchCreator(r *http.Request) (issueops.BatchCreator, error) {
 		return nil, err
 	}
 	return checkedBatchCreator{inner: creator}, nil
+}
+
+// labelEditor returns the workspace-wide label write role for one request,
+// on the same terms as every role above and held by INTERFACE so
+// uow.LabelEditorSource is load-bearing rather than decorative. It goes out
+// UNWRAPPED: both of its results are values.
+func (s *Server) labelEditor(r *http.Request) (issueops.LabelEditor, error) {
+	if s.provider == nil {
+		return s.issueLabelEditor, nil
+	}
+	var src uow.LabelEditorSource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
+	return src.LabelEditor()
 }
 
 // dependencyEditor returns the guarded dependency-graph write surface for one

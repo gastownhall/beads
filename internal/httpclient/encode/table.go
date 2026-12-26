@@ -58,6 +58,8 @@ const (
 	OpDeleteIssues      Op = "deleteIssues"
 	OpBatchCreateIssues Op = "batchCreateIssues"
 	OpApplyBatch        Op = "applyBatch"
+	OpRenameLabel       Op = "renameLabel"
+	OpPropagateLabel    Op = "propagateLabel"
 
 	// countDependencyEdges carries no encoder table either, for a different
 	// reason: its request is ANCHORED rather than a predicate — four members,

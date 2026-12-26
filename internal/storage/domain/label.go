@@ -3,6 +3,8 @@ package domain
 import (
 	"context"
 	"fmt"
+
+	publicops "github.com/steveyegge/beads/issueops"
 )
 
 type LabelOpts struct {
@@ -21,6 +23,11 @@ type LabelSQLRepository interface {
 	// otherwise pick, since a rename by definition is not scoped to one id's
 	// plane. See domain.LabelUseCase.RenameLabel for the return contract.
 	RenameLabel(ctx context.Context, oldLabel, newLabel, actor string) (renamed, merged int, ids []string, err error)
+	// PropagateLabel adds a VALIDATED request's label to every child of its
+	// parent that lacks it, reading the children on this repository's
+	// transaction (issueops.PropagateLabelInTx). added counts the children it
+	// labeled. See publicops.LabelEditor.PropagateLabel.
+	PropagateLabel(ctx context.Context, req publicops.PropagateLabelRequest) (result publicops.PropagateLabelResult, added int, err error)
 	// TouchCoordination rewrites the clone-local cell that makes two
 	// overlapping edits of issueID's label set conflict at commit (GH#5657,
 	// issueops.TouchLabelCoordinationInTx), in opts' label tier, on this
@@ -52,6 +59,13 @@ type LabelUseCase interface {
 	// together. oldLabel and newLabel equal after trimming is refused with
 	// issueops.ErrRenameLabelSameName.
 	RenameLabel(ctx context.Context, oldLabel, newLabel, actor string) (renamed, merged int, ids []string, err error)
+
+	// PropagateLabel is the unit-of-work body of
+	// publicops.LabelEditor.PropagateLabel for a VALIDATED request: the
+	// parent must exist (ErrNotFound), the children are read on this unit of
+	// work's transaction, and only children lacking the label are written.
+	// added counts the children it labeled.
+	PropagateLabel(ctx context.Context, req publicops.PropagateLabelRequest) (result publicops.PropagateLabelResult, added int, err error)
 
 	AddWispLabel(ctx context.Context, wispID, label, actor string) error
 	RemoveWispLabel(ctx context.Context, wispID, label, actor string) error
@@ -110,6 +124,17 @@ func (u *labelUseCaseImpl) RenameLabel(ctx context.Context, oldLabel, newLabel, 
 		return 0, 0, nil, fmt.Errorf("rename label %s -> %s: %w", oldLabel, newLabel, err)
 	}
 	return renamed, merged, ids, nil
+}
+
+// PropagateLabel delegates to the repository, which runs the shared body.
+func (u *labelUseCaseImpl) PropagateLabel(ctx context.Context, req publicops.PropagateLabelRequest) (publicops.PropagateLabelResult, int, error) {
+	if req.ParentID == "" {
+		return publicops.PropagateLabelResult{}, 0, fmt.Errorf("propagate label: parent id must not be empty")
+	}
+	if req.Label == "" {
+		return publicops.PropagateLabelResult{}, 0, fmt.Errorf("propagate label: label must not be empty")
+	}
+	return u.labelRepo.PropagateLabel(ctx, req)
 }
 
 func (u *labelUseCaseImpl) RemoveLabel(ctx context.Context, issueID, label, actor string) error {

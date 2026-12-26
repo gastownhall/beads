@@ -135,6 +135,10 @@ func TestBDPCallAnswersAsV0Does(t *testing.T) {
 		lifecycle := &roleLifecycle{createResult: issueops.CreateResult{Issue: createdIssue("bd-1")}}
 		return rolesConfig(Config{Lifecycle: lifecycle, Protocol: ServeProtocolBoth})
 	}
+	labels := func() Config {
+		editor := &roleLabelEditor{renameResult: issueops.RenameLabelResult{Renamed: 2, Merged: 1, IDs: []string{"bd-1", "bd-2"}}}
+		return rolesConfig(Config{LabelEditor: editor, Protocol: ServeProtocolBoth})
+	}
 	for _, tc := range []struct {
 		cfg          func() Config
 		name         string
@@ -162,6 +166,16 @@ func TestBDPCallAnswersAsV0Does(t *testing.T) {
 			cfg: reader, name: "a project stamp for another workspace", method: "GET", path: "/v0/beads/issues/bd-1",
 			headers: map[string]string{ProjectIDHeader: "not-this-project"},
 			op:      OpGetIssue, args: [][2]string{{"id", `"bd-1"`}},
+		},
+		{
+			cfg: labels, name: "renameLabel", method: "POST", path: "/v0/beads/labels:rename",
+			body: `{"actor":"alice","new_label":"b","old_label":"a"}`,
+			op:   OpRenameLabel, args: [][2]string{{"actor", `"alice"`}, {"new_label", `"b"`}, {"old_label", `"a"`}},
+		},
+		{
+			cfg: labels, name: "renameLabel of a reserved label", method: "POST", path: "/v0/beads/labels:rename",
+			body: `{"actor":"alice","new_label":"provides:x","old_label":"a"}`,
+			op:   OpRenameLabel, args: [][2]string{{"actor", `"alice"`}, {"new_label", `"provides:x"`}, {"old_label", `"a"`}},
 		},
 		{
 			cfg: plain, name: "a v0 500", method: "GET", path: "/v0/beads/issues/bd-1",
@@ -336,6 +350,8 @@ func TestBDPCallTargetIsTheV0RequestBDSends(t *testing.T) {
 		{OpClaimIssue, [][2]string{{"id", `".."`}, {"actor", `"alice"`}}, "POST", "/v0/beads/issues/%2E%2E:claim", `{"actor":"alice"}`},
 		{OpClaimIssue, [][2]string{{"id", `"a:b/c"`}}, "POST", "/v0/beads/issues/a%3Ab%2Fc:claim", `{}`},
 		{OpCreateIssue, [][2]string{{"actor", `"alice"`}, {"title", `"one"`}}, "POST", "/v0/beads/issues", `{"actor":"alice","title":"one"}`},
+		{OpRenameLabel, [][2]string{{"actor", `"alice"`}, {"old_label", `"a"`}, {"new_label", `"b"`}}, "POST", "/v0/beads/labels:rename", `{"actor":"alice","old_label":"a","new_label":"b"}`},
+		{OpPropagateLabel, [][2]string{{"actor", `"alice"`}, {"parent_id", `"bd-1"`}, {"label", `"x"`}}, "POST", "/v0/beads/labels:propagate", `{"actor":"alice","parent_id":"bd-1","label":"x"}`},
 	} {
 		method, target, body, err := BDPCallTarget(tc.op, []byte(bdpCallBody(t, tc.args)))
 		if err != nil || method != tc.method || target != tc.target || string(body) != tc.body {
