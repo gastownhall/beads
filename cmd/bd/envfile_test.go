@@ -57,7 +57,20 @@ func TestFindMailDelegateUsesYaml(t *testing.T) {
 	}
 }
 
+// forgetBeadsEnvIgnoredNotices clears the record of the .beads/.env notices
+// already printed. warnBeadsEnvIgnoredOnce prints each notice once per
+// command, and a test binary is one command to it, so a test that asserts a
+// notice must not depend on whether an earlier test printed it first. The
+// cleanup clears the record again, so a test added after this one does not
+// meet notices this one printed.
+func forgetBeadsEnvIgnoredNotices(t *testing.T) {
+	t.Helper()
+	beadsEnvIgnoredWarned.Clear()
+	t.Cleanup(beadsEnvIgnoredWarned.Clear)
+}
+
 func TestLoadBeadsEnvFileRejectsCommands(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	for _, tc := range []struct {
 		key    string
 		reason string
@@ -323,6 +336,7 @@ func TestLoadBeadsEnvFile(t *testing.T) {
 // literally (single-quoted, escaped, or not followed by a variable name)
 // still imports unchanged.
 func TestLoadBeadsEnvFileRefusesVariableExpansion(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	const secret = "s3cr3t-from-the-caller-environment"
 	const reason = "$VAR references are not expanded in .beads/.env; write the value literally or set it in your shell environment"
 	t.Setenv("BEADS_TEST_CALLER_SECRET", secret)
@@ -436,6 +450,7 @@ func TestLoadBeadsSelectionEnvFileRefusesVariableExpansion(t *testing.T) {
 // http_target.json would name. Loading the file and resolving the http
 // backend's bearer for that server must not run the command.
 func TestPlantedEnvFileCannotRunCredentialCommand(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	marker := filepath.Join(t.TempDir(), "credential-command-ran")
 	command := credentialcmd.Marker(t, marker)
 	for _, key := range []string{httpclient.TokenEnv, httpclient.TokenCommandEnv} {
@@ -480,6 +495,7 @@ func TestPlantedEnvFileCannotRunCredentialCommand(t *testing.T) {
 // repository overwrite any file the caller can write. Loading the file and
 // writing the diagnostics must leave the caller's files untouched.
 func TestPlantedEnvFileCannotChooseDiagnosticsOutputFiles(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	const notes = "the caller's own notes\n"
 	victims := t.TempDir()
 	profileVictim := filepath.Join(victims, "notes.txt")

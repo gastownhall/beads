@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -44,6 +45,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/doltremote"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/gittraceenv"
@@ -2274,6 +2276,62 @@ func checkOpenSchemaDrift(ctx context.Context, db *sql.DB, cfg *Config) error {
 	return err
 }
 
+// serverModeRootPasswordHint adds a hint to a server-mode open that failed
+// with MySQL error 1045 for root on the server bd runs, when the server's
+// data directory holds a root_password: proxied-server mode set that password
+// on the root account, and the workspace left proxied-server mode without the
+// migration that clears it (by hand, or with an older bd). Server and
+// shared-server mode do not present the password in this release, and bd
+// never sends it here; the hint names the file and the migrations that
+// return the workspace to proxied-server mode, which uses the password, and
+// from there clear it, and the manual way back for a password bd did not
+// set. In shared-server mode, whose start takes a password bd set back off,
+// the hint says to restart, and the manual way back. For any other error, or
+// with no such file, err is returned unchanged.
+func serverModeRootPasswordHint(cfg *Config, err error) error {
+	if err == nil || cfg == nil || !cfg.ServerMode || cfg.Gateway || cfg.ProxiedServer {
+		return err
+	}
+	if cfg.ServerUser != "" && cfg.ServerUser != "root" {
+		return err
+	}
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) || me.Number != 1045 {
+		return err
+	}
+	if !configfile.BdRunsServerAt(cfg.ServerHost) || cfg.ServerSocket != "" {
+		return err
+	}
+	if cfg.Path == "" {
+		return err
+	}
+	pwPath := filepath.Join(cfg.Path, doltserver.RootPasswordFileName)
+	if _, statErr := os.Lstat(pwPath); statErr != nil {
+		return err
+	}
+	if doltserver.IsSharedServerMode() {
+		// Shared-server mode serves its data with no root password in this
+		// release and takes a password bd set there back off at its next
+		// start; a root that still has one was given it some other way.
+		return fmt.Errorf("%w\n\n"+
+			"The shared server's root account has a password, and %s is present. "+
+			"Shared-server mode does not use a root password in this release, and bd does not send it. "+
+			"Restart the shared server (bd dolt stop, then any bd command): bd takes a password it set itself back off at start. "+
+			"If root is still refused, the password was not set by bd: stop the server, move aside the privileges file its config names "+
+			"(.doltcfg/privileges.db in the shared data directory by default), which drops every SQL account but root, and remove %s.",
+			err, pwPath, pwPath)
+	}
+	return fmt.Errorf("%w\n\n"+
+		"The root account of this Dolt server has a password, and %s is present: proxied-server mode may have set it, "+
+		"and this workspace may have left proxied-server mode without the migration that clears it. "+
+		"Server mode does not use that password in this release, and bd does not send it. "+
+		"Stop the server (bd dolt stop) and run 'bd migrate from-server-to-proxied-server' to return to proxied-server mode, which uses it; "+
+		"to leave proxied-server mode again, then run 'bd migrate from-proxied-server-to-server', which clears the password and removes the file. "+
+		"If proxied-server mode refuses the file, bd did not set it: stop the server, move aside the privileges file its config names "+
+		"(.doltcfg/privileges.db by default), which drops every SQL account but root, and remove %s.",
+		err, pwPath, pwPath)
+}
+
 // newServerMode creates a DoltStore connected to a running dolt sql-server.
 // This path is pure Go and does not require CGO.
 func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
@@ -2526,7 +2584,7 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	// Server mode: connect via MySQL protocol to dolt sql-server
 	db, connStr, dbFacts, err := openServerConnection(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, serverModeRootPasswordHint(cfg, err)
 	}
 
 	// Close the pool on any failure path below; cleared once ownership passes to the caller.
@@ -2546,6 +2604,7 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	if beadsDir == "" && cfg.Path != "" {
 		beadsDir = filepath.Dir(cfg.Path) // cfg.Path is .beads/dolt → parent is .beads/
 	}
+	warnIfManagedServerUnconfined(ctx, db, cfg, beadsDir, os.Stderr)
 
 	store := &DoltStore{
 		db:                     db,
@@ -3284,6 +3343,28 @@ func requireServerDoltVersion(ctx context.Context, q doltversion.RowQuerier, cfg
 		debug.Logf("dolt: could not determine the version of %s; not checking it against the required minimum %s: %v\n",
 			subject, doltversion.RequiredMin, remedy.PrintedError(err))
 	})
+}
+
+// warnIfManagedServerUnconfined warns on w, once per process, when the server
+// this open reached is the one bd manages for the workspace (the state-file
+// proof doltserver.ManagesLiveServerOnPort gives) and it does not confine SQL
+// file access: an older bd started it without secure_file_priv, and it keeps
+// running that way until it restarts. A server bd does not manage is its
+// operator's to configure, and is not checked. It never fails the open.
+func warnIfManagedServerUnconfined(ctx context.Context, db *sql.DB, cfg *Config, beadsDir string, w io.Writer) {
+	if beadsDir == "" || cfg.Gateway || cfg.ProxiedServer || cfg.ServerTLS || cfg.ServerSocket != "" ||
+		!configfile.BdRunsServerAt(cfg.ServerHost) {
+		return
+	}
+	serverDir := doltserver.ResolveServerDirForTarget(beadsDir)
+	if !doltserver.ManagesLiveServerOnPort(serverDir, cfg.ServerPort) {
+		return
+	}
+	mode := doltsecure.ServerMode
+	if doltserver.IsSharedServerModeForDir(beadsDir) {
+		mode = doltsecure.SharedServerMode
+	}
+	doltsecure.WarnIfUnconfined(ctx, db, w, mode, serverDir)
 }
 
 // openServerConnection connects to (and if needed creates) the target database
