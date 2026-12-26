@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd create --graph` refuses a metadata key the CLI cannot use.** A plan
+  node could store a top-level `metadata` key, or a `metadata_refs`
+  destination, that `--set-metadata`, `--unset-metadata` and the metadata
+  filters reject, such as `bad:key`, leaving a key none of them could reach.
+  Such a plan now fails validation, with or without `--dry-run`, before
+  anything is created, and the error names the node, the field and the key.
+  Keys must match `^[a-zA-Z_][a-zA-Z0-9_./]*$`, so a plan that uses a hyphen
+  in a top-level key is now refused too. Keys nested inside a value are not
+  checked, and `bd import` and already stored metadata are unaffected (#8945).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

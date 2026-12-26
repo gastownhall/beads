@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -651,6 +653,9 @@ func validateGraphApplyNodeFields(node GraphApplyNode, customTypes, customStatus
 			return fmt.Errorf("node %q: %w", node.Key, err)
 		}
 	}
+	if err := validateGraphApplyMetadataKeys(node); err != nil {
+		return err
+	}
 	// Friendlier status message than the issue-model validator's below.
 	if node.Status != "" && !types.Status(node.Status).IsValidWithCustom(customStatuses) {
 		return fmt.Errorf("node %q: invalid status %q (valid: %s; configure custom statuses via 'bd config set status.custom')", node.Key, node.Status, workapi.ValidStatusList(customStatuses))
@@ -673,6 +678,25 @@ func validateGraphApplyNodeFields(node GraphApplyNode, customTypes, customStatus
 	}
 	if err := issue.ValidateWithCustom(customStatuses, customTypes); err != nil {
 		return fmt.Errorf("node %q: %w", node.Key, err)
+	}
+	return nil
+}
+
+// validateGraphApplyMetadataKeys holds the top-level keys a node would store,
+// its metadata keys and metadata_refs destinations, to
+// storage.ValidateMetadataKey: a stored key outside that grammar cannot be
+// filtered on, set or removed from the CLI (GH#8945). Keys are checked in
+// sorted order so a node with several bad ones reports the same one every time.
+func validateGraphApplyMetadataKeys(node GraphApplyNode) error {
+	for _, key := range slices.Sorted(maps.Keys(node.Metadata)) {
+		if err := storage.ValidateMetadataKey(key); err != nil {
+			return fmt.Errorf("node %q: metadata: %w", node.Key, err)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(node.MetadataRefs)) {
+		if err := storage.ValidateMetadataKey(key); err != nil {
+			return fmt.Errorf("node %q: metadata_refs: %w", node.Key, err)
+		}
 	}
 	return nil
 }
