@@ -20,9 +20,9 @@ type LabelSearchPlan struct {
 	Filter   types.IssueFilter
 
 	mainTable string
-	// labelAliases are the label joins in FROM order when the search should be
-	// driven from the first of them; empty leaves the join order to the planner.
-	labelAliases []string
+	// drivingLabel is the alias of the label join the search should be driven
+	// from; empty leaves the join order to the planner.
+	drivingLabel string
 }
 
 // SelectKeyword returns the SELECT keyword of a search over FromSQL, with its
@@ -31,25 +31,20 @@ type LabelSearchPlan struct {
 // main table. joinLeases says whether the caller appends LeaseJoin(main table)
 // to FromSQL.
 //
-// The label joins are driven from the first label's own index and look the
-// issues up by primary key. JOIN_ORDER has to name every table in the FROM
-// clause. LOOKUP_JOIN is added only for a lone label join: LabelsAny otherwise
-// plans as a hash join over a full scan, while beside a second label join a
-// LOOKUP_JOIN naming just one of the pairs makes Dolt drop the order as well.
+// A lone label join is driven from the label's own index and looks the issues
+// up by primary key. JOIN_ORDER has to name every table in the FROM clause, and
+// without LOOKUP_JOIN a LabelsAny search plans as a hash join over a full scan.
 // On MySQL, JOIN_ORDER is honored and the unknown LOOKUP_JOIN hint is ignored
 // with a warning.
 func (p LabelSearchPlan) SelectKeyword(joinLeases bool) string {
 	hint := ""
 	switch {
-	case len(p.labelAliases) > 0:
-		order := append([]string{p.labelAliases[0], p.mainTable}, p.labelAliases[1:]...)
+	case p.drivingLabel != "":
+		order := p.drivingLabel + ", " + p.mainTable
 		if joinLeases {
-			order = append(order, "leases")
+			order += ", leases"
 		}
-		hint = "JOIN_ORDER(" + strings.Join(order, ", ") + ")"
-		if len(p.labelAliases) == 1 {
-			hint += fmt.Sprintf(" LOOKUP_JOIN(%s, %s)", p.labelAliases[0], p.mainTable)
-		}
+		hint = fmt.Sprintf("JOIN_ORDER(%s) LOOKUP_JOIN(%s, %s)", order, p.drivingLabel, p.mainTable)
 	case joinLeases && !p.Distinct:
 		hint = leaseLookupHint(p.mainTable)
 	}
@@ -129,8 +124,12 @@ func BuildLabelDrivenSearch(filter types.IssueFilter, tables FilterTables) Label
 		where = append(where, fmt.Sprintf("%s.label IN (%s)", alias, strings.Join(placeholders, ", ")))
 	}
 
-	if narrowsByIssueIndex(filterForClauses) {
-		aliases = nil
+	// With more than one label join the order stays with the planner: a fixed
+	// order would have to pick the entry label without knowing which is rarest,
+	// and a planner that has table statistics already enters by the rarest.
+	drivingLabel := ""
+	if len(aliases) == 1 && !narrowsByIssueIndex(filterForClauses) {
+		drivingLabel = aliases[0]
 	}
 
 	return LabelSearchPlan{
@@ -140,7 +139,7 @@ func BuildLabelDrivenSearch(filter types.IssueFilter, tables FilterTables) Label
 		Distinct:     true,
 		Filter:       filterForClauses,
 		mainTable:    tables.Main,
-		labelAliases: aliases,
+		drivingLabel: drivingLabel,
 	}
 }
 
