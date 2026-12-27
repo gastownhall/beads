@@ -321,7 +321,7 @@ jobs:
             staging="beads_${version}_darwin_${arch}"
             mkdir -p "$staging"
             cp "bd-darwin-${arch}" "$staging/bd"
-            cp LICENSE README.md CHANGELOG.md "$staging/"
+            cp LICENSE THIRD_PARTY_LICENSES README.md CHANGELOG.md "$staging/"
             tar -czf "${staging}.tar.gz" -C "$staging" .
             shasum -a 256 "${staging}.tar.gz" >> darwin-checksums.txt
           done

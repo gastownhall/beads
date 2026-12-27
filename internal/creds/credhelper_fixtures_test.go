@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -52,9 +53,9 @@ var (
 var (
 	credhelperEnvelopeNames = []string{"apiVersion", "kind"}
 	credhelperKindNames     = map[string][]string{
-		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "client"},
-		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
-		"Status":            {"subject", "expirationTimestamp"},
+		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "onboarding", "client"},
+		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject", "provider", "resource", "onboarding"},
+		"Status":            {"subject", "expirationTimestamp", "provider", "resource", "onboarding"},
 		"CredentialError":   {"error", "error_description", "supported"},
 	}
 	credhelperChallengeNames = []string{"scheme", "realm", "error", "scope", "resource_metadata"}
@@ -111,35 +112,52 @@ type credhelperClient struct {
 }
 
 type credhelperRequest struct {
-	APIVersion         string               `json:"apiVersion"`
-	Kind               string               `json:"kind"`
-	Action             string               `json:"action"`
-	Resource           string               `json:"resource"`
-	Origin             string               `json:"origin"`
-	Interactive        *bool                `json:"interactive"`
-	Refresh            *bool                `json:"refresh"`
-	RefusedTokenSHA256 string               `json:"refused_token_sha256,omitempty"`
-	Challenge          *credhelperChallenge `json:"challenge,omitempty"`
-	Config             map[string]string    `json:"config,omitempty"`
-	Client             *credhelperClient    `json:"client"`
+	APIVersion         string                `json:"apiVersion"`
+	Kind               string                `json:"kind"`
+	Action             string                `json:"action"`
+	Resource           string                `json:"resource"`
+	Origin             string                `json:"origin"`
+	Interactive        *bool                 `json:"interactive"`
+	Refresh            *bool                 `json:"refresh"`
+	RefusedTokenSHA256 string                `json:"refused_token_sha256,omitempty"`
+	Challenge          *credhelperChallenge  `json:"challenge,omitempty"`
+	Config             map[string]string     `json:"config,omitempty"`
+	Onboarding         *credhelperOnboarding `json:"onboarding,omitempty"`
+	Client             *credhelperClient     `json:"client"`
 }
 
+// credhelperOnboarding mirrors the new-endpoint login extension: bd's own
+// account handle, never a config key.
+type credhelperOnboarding struct {
+	Account string `json:"account"`
+}
+
+type credhelperProvider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 type credhelperCredential struct {
-	APIVersion          string `json:"apiVersion"`
-	Kind                string `json:"kind"`
-	AccessToken         string `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
-	TokenType           string `json:"token_type,omitempty"`
-	ExpirationTimestamp string `json:"expirationTimestamp,omitempty"`
-	ExpiresIn           *int64 `json:"expires_in,omitempty"`
-	Scope               string `json:"scope,omitempty"`
-	Subject             string `json:"subject,omitempty"`
+	Resource            string                `json:"resource,omitempty"`
+	Onboarding          *credhelperOnboarding `json:"onboarding,omitempty"`
+	Provider            *credhelperProvider   `json:"provider,omitempty"`
+	APIVersion          string                `json:"apiVersion"`
+	Kind                string                `json:"kind"`
+	AccessToken         string                `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
+	TokenType           string                `json:"token_type,omitempty"`
+	ExpirationTimestamp string                `json:"expirationTimestamp,omitempty"`
+	ExpiresIn           *int64                `json:"expires_in,omitempty"`
+	Scope               string                `json:"scope,omitempty"`
+	Subject             string                `json:"subject,omitempty"`
 }
 
 type credhelperStatus struct {
-	APIVersion          string `json:"apiVersion"`
-	Kind                string `json:"kind"`
-	Subject             string `json:"subject,omitempty"`
-	ExpirationTimestamp string `json:"expirationTimestamp,omitempty"`
+	Resource            string                `json:"resource,omitempty"`
+	Onboarding          *credhelperOnboarding `json:"onboarding,omitempty"`
+	Provider            *credhelperProvider   `json:"provider,omitempty"`
+	APIVersion          string                `json:"apiVersion"`
+	Kind                string                `json:"kind"`
+	Subject             string                `json:"subject,omitempty"`
+	ExpirationTimestamp string                `json:"expirationTimestamp,omitempty"`
 }
 
 type credhelperError struct {
@@ -337,11 +355,26 @@ func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
 		}
 		return credhelperFixture{kind: h.Kind}, nil
 	case "CredentialError":
+		for _, name := range top {
+			if strings.EqualFold(name, "access_token") {
+				return credhelperFixture{}, errors.New("a CredentialError never carries a token")
+			}
+		}
+		// Presence, not value: a null supported or error_description is
+		// still the member.
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &members); err != nil {
+			return credhelperFixture{}, err
+		}
+		if raw, ok := members["error_description"]; ok && !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) {
+			return credhelperFixture{}, errors.New("error_description must be a string")
+		}
 		var e credhelperError
 		if err := json.Unmarshal(trimmed, &e); err != nil {
 			return credhelperFixture{}, err
 		}
-		return credhelperFixture{kind: h.Kind, errorCode: e.Error}, validateCredhelperError(e)
+		_, supported := members["supported"]
+		return credhelperFixture{kind: h.Kind, errorCode: e.Error}, validateCredhelperError(e, supported)
 	default:
 		return credhelperFixture{}, fmt.Errorf("unknown kind %q", h.Kind)
 	}
@@ -382,6 +415,9 @@ func validateCredhelperRequest(r credhelperRequest) error {
 	if err := validateCredhelperResource(r.Resource, r.Origin); err != nil {
 		return err
 	}
+	if r.Onboarding != nil && !credhelperOnboardingAccountRE.MatchString(r.Onboarding.Account) {
+		return errors.New(`onboarding account must be "bd-" and 64 lowercase hex digits`)
+	}
 	if r.Challenge != nil {
 		if !*r.Refresh {
 			return errors.New("challenge is only sent with refresh")
@@ -390,6 +426,10 @@ func validateCredhelperRequest(r credhelperRequest) error {
 	}
 	return nil
 }
+
+// credhelperOnboardingAccountRE is the account bd derives for new-endpoint
+// login: "bd-" and the SHA-256 of the configuration id, NUL and the resource.
+var credhelperOnboardingAccountRE = regexp.MustCompile(`^bd-[0-9a-f]{64}$`)
 
 func validateCredhelperOrigin(origin string) error {
 	if origin == "" {
@@ -508,7 +548,9 @@ func parseCredhelperTimestamp(s string) (time.Time, error) {
 	return t, nil
 }
 
-func validateCredhelperError(e credhelperError) error {
+// validateCredhelperError applies the CredentialError rules; supported says
+// whether the member is present at all, null included.
+func validateCredhelperError(e credhelperError, supported bool) error {
 	if e.Error == "" {
 		return errors.New("missing error")
 	}
@@ -524,7 +566,10 @@ func validateCredhelperError(e credhelperError) error {
 				return errors.New("supported entry is not a beads.credential version")
 			}
 		}
-	} else if e.Supported != nil {
+		if !slices.Contains(e.Supported, e.APIVersion) {
+			return errors.New("supported does not list the reply's own apiVersion")
+		}
+	} else if supported {
 		return errors.New("supported is only sent with unsupported_version")
 	}
 	return nil
@@ -568,6 +613,74 @@ func kindFilePrefix(kind string) string {
 	return "?"
 }
 
+// Authored examples are stricter than production, which ignores unusable
+// display metadata and only requires the acknowledgement (the resource and
+// the onboarding account echoed exactly) for new-login helpers. It reports
+// whether raw carries provider metadata with a resource echo, and whether it
+// carries a whole onboarding acknowledgement.
+func checkSuccessFixture(raw []byte) (complete, acknowledges bool, err error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, false, err
+	}
+	if err := checkCredhelperCase(credhelperObjectKeys(raw), []string{"provider", "resource", "onboarding"}); err != nil {
+		return false, false, err
+	}
+	if value, ok := fields["resource"]; ok {
+		var resource string
+		if err := json.Unmarshal(value, &resource); err != nil {
+			return false, false, err
+		}
+		u, err := url.Parse(resource)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || strings.ContainsAny(resource, "?#") {
+			return false, false, errors.New("invalid resource echo")
+		}
+	}
+	if value, ok := fields["onboarding"]; ok {
+		var onboarding credhelperOnboarding
+		if err := decodeStrict(value, &onboarding); err != nil {
+			return false, false, err
+		}
+		if err := checkCredhelperCase(credhelperObjectKeys(value), []string{"account"}); err != nil {
+			return false, false, err
+		}
+		if !credhelperOnboardingAccountRE.MatchString(onboarding.Account) {
+			return false, false, errors.New(`onboarding account must be "bd-" and 64 lowercase hex digits`)
+		}
+		if fields["resource"] == nil {
+			return false, false, errors.New("an onboarding acknowledgement also echoes resource")
+		}
+		acknowledges = true
+	}
+	value, ok := fields["provider"]
+	if !ok {
+		return false, acknowledges, nil
+	}
+	var provider credhelperProvider
+	if err := decodeStrict(value, &provider); err != nil {
+		return false, false, err
+	}
+	if err := checkCredhelperCase(credhelperObjectKeys(value), []string{"id", "name"}); err != nil {
+		return false, false, err
+	}
+	if !credhelperProviderID.MatchString(provider.ID) || strings.TrimSpace(provider.Name) == "" || strings.IndexFunc(provider.Name, unicode.IsControl) >= 0 {
+		return false, false, errors.New("invalid provider metadata")
+	}
+	return fields["resource"] != nil, acknowledges, nil
+}
+
+var credhelperProviderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func TestCredhelperSuccessFixtureMetadata(t *testing.T) {
+	account := "bd-" + strings.Repeat("0", 64)
+	for _, bad := range []string{`{"provider":null}`, `{"provider":{"name":"Label"}}`, `{"provider":{"id":"abc"}}`, `{"provider":{"id":"bad id","name":"Label"}}`, `{"provider":{"id":"abc","name":"  "}}`, `{"provider":{"ID":"abc","name":"Label"}}`, `{"provider":{"id":"abc","name":"Label","extra":1}}`, `{"resource":null}`, `{"resource":"relative"}`,
+		`{"onboarding":null,"resource":"https://h/"}`, `{"onboarding":{"account":"bd-short"},"resource":"https://h/"}`, `{"onboarding":{"Account":"` + account + `"},"resource":"https://h/"}`, `{"onboarding":{"account":"` + account + `"}}`, `{"Onboarding":{"account":"` + account + `"},"resource":"https://h/"}`} {
+		if _, _, err := checkSuccessFixture([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestCredhelperValidFixturesConform(t *testing.T) {
 	seen := map[string]bool{}
 	for name, raw := range readCredhelperFixtures(t, "valid") {
@@ -594,6 +707,18 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 			if err := decodeStrict(bytes.TrimSpace(raw), target); err != nil {
 				t.Fatalf("valid fixture has a member the spec does not define: %v", err)
 			}
+			if f.kind == "Credential" || f.kind == "Status" {
+				complete, acknowledges, err := checkSuccessFixture(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if complete {
+					seen[f.kind+"/provider+resource"] = true
+				}
+				if acknowledges {
+					seen[f.kind+"/onboarding"] = true
+				}
+			}
 			seen[f.kind] = true
 			if f.action != "" {
 				seen[f.kind+"/"+f.action] = true
@@ -605,7 +730,8 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 	}
 	want := []string{
 		"CredentialRequest/get", "CredentialRequest/login", "CredentialRequest/logout",
-		"Credential", "Status", "CredentialError",
+		"Credential", "Status", "CredentialError", "Credential/provider+resource", "Status/provider+resource",
+		"Credential/onboarding", "Status/onboarding",
 	}
 	for code := range credhelperErrorCodes {
 		want = append(want, "CredentialError/"+code)
@@ -628,6 +754,9 @@ var credhelperInvalid = map[string]string{
 	"credential-duplicate-member.json":              "duplicate member name",
 	"credential-case-variant-field.json":            "differs only in case",
 	"credential-case-variant-access-token.json":     "differs only in case",
+	"credential-case-variant-resource.json":         "differs only in case",
+	"credential-case-variant-provider.json":         "differs only in case",
+	"status-case-variant-onboarding.json":           "differs only in case",
 	"credential-legacy-token-field.json":            `reserved member name "token"`,
 	"credential-token-case-variant.json":            `reserved member name "Token"`,
 	"credential-username-field.json":                `reserved member name "username"`,
@@ -661,6 +790,11 @@ var credhelperInvalid = map[string]string{
 	"error-unsupported-version-no-supported.json":   "without supported",
 	"error-supported-on-other-code.json":            "only sent with unsupported_version",
 	"error-other-apiversion.json":                   "apiVersion",
+	"error-with-access-token.json":                  "a CredentialError never carries a token",
+	"error-unsupported-version-lacks-own.json":      "does not list the reply's own apiVersion",
+	"error-supported-null-on-other-code.json":       "only sent with unsupported_version",
+	"error-description-not-string.json":             "error_description must be a string",
+	"error-description-null.json":                   "error_description must be a string",
 	"request-missing-action.json":                   "missing action",
 	"request-unknown-action.json":                   "unknown action",
 	"request-interactive-get.json":                  "interactive",
@@ -685,6 +819,7 @@ var credhelperInvalid = map[string]string{
 	"request-config-non-string.json":                "cannot unmarshal",
 	"request-missing-client.json":                   "client",
 	"request-missing-resource.json":                 "missing resource",
+	"request-onboarding-bad-account.json":           "onboarding account must be",
 }
 
 func TestCredhelperInvalidFixturesRefused(t *testing.T) {

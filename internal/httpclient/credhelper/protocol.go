@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -95,8 +96,8 @@ var (
 var (
 	envelopeNames = []string{"apiVersion", "kind"}
 	kindNames     = map[string][]string{
-		kindCredential: {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
-		kindStatus:     {"subject", "expirationTimestamp"},
+		kindCredential: {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject", "provider", "resource", "onboarding"},
+		kindStatus:     {"subject", "expirationTimestamp", "provider", "resource", "onboarding"},
 		kindError:      {"error", "error_description", "supported"},
 	}
 	reservedNames = []string{"token", "username"}
@@ -167,7 +168,19 @@ type request struct {
 	RefusedTokenSHA256 string            `json:"refused_token_sha256,omitempty"`
 	Challenge          *Challenge        `json:"challenge,omitempty"`
 	Config             map[string]string `json:"config,omitempty"`
-	Client             client            `json:"client"`
+	// Onboarding is the new-endpoint login extension: present only when bd
+	// asks a trusted helper to onboard an endpoint, never in config (which is
+	// the user's). The helper acknowledges it by echoing resource exactly.
+	Onboarding *Onboarding `json:"onboarding,omitempty"`
+	Client     client      `json:"client"`
+}
+
+// Onboarding is what bd tells a helper onboarding a new endpoint: the account
+// handle bd derived for this configuration and resource. Every success reply
+// to such a request acknowledges it by echoing the request's resource and
+// this account (acknowledged).
+type Onboarding struct {
+	Account string `json:"account"`
 }
 
 type client struct {
@@ -193,7 +206,10 @@ func encodeRequest(r request, where string) ([]byte, error) {
 
 // response is a helper's answer after it passed the reader rules.
 type response struct {
-	kind string
+	resource   string
+	onboarding string // the account a reply echoes in its onboarding member
+	provider   ProviderInfo
+	kind       string
 	// Credential
 	token   string
 	expiry  time.Time // zero: none given
@@ -206,17 +222,20 @@ type response struct {
 }
 
 type wireResponse struct {
-	APIVersion          string   `json:"apiVersion"`
-	Kind                string   `json:"kind"`
-	AccessToken         string   `json:"access_token"` //nolint:gosec // G117: protocol field name, not a secret
-	TokenType           string   `json:"token_type"`
-	ExpirationTimestamp string   `json:"expirationTimestamp"`
-	ExpiresIn           *int64   `json:"expires_in"`
-	Scope               string   `json:"scope"`
-	Subject             string   `json:"subject"`
-	Error               string   `json:"error"`
-	ErrorDescription    string   `json:"error_description"`
-	Supported           []string `json:"supported"`
+	Resource            json.RawMessage `json:"resource"`
+	Onboarding          json.RawMessage `json:"onboarding"`
+	Provider            json.RawMessage `json:"provider"`
+	APIVersion          string          `json:"apiVersion"`
+	Kind                string          `json:"kind"`
+	AccessToken         string          `json:"access_token"` //nolint:gosec // G117: protocol field name, not a secret
+	TokenType           string          `json:"token_type"`
+	ExpirationTimestamp string          `json:"expirationTimestamp"`
+	ExpiresIn           *int64          `json:"expires_in"`
+	Scope               string          `json:"scope"`
+	Subject             string          `json:"subject"`
+	Error               string          `json:"error"`
+	ErrorDescription    *string         `json:"error_description"`
+	Supported           []string        `json:"supported"`
 }
 
 // errProtocol marks a response that breaks the reader rules.
@@ -284,7 +303,9 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 	}
 	switch w.Kind {
 	case kindCredential:
-		return parseCredential(w, now)
+		r, err := parseCredential(w, now)
+		r.resource, r.onboarding = replyResource(w.Resource), replyOnboarding(w.Onboarding)
+		return r, err
 	case kindStatus:
 		for _, name := range top {
 			if strings.EqualFold(name, "access_token") {
@@ -295,8 +316,13 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 		if err != nil {
 			return response{}, err
 		}
-		return response{kind: kindStatus, subject: Sanitize(w.Subject), expiry: exp}, nil
+		return response{kind: kindStatus, resource: replyResource(w.Resource), onboarding: replyOnboarding(w.Onboarding), provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
 	default: // kindError
+		for _, name := range top {
+			if strings.EqualFold(name, "access_token") {
+				return response{}, protoErr("a CredentialError never carries a token")
+			}
+		}
 		if w.Error == "" {
 			return response{}, protoErr("a CredentialError without error")
 		}
@@ -304,18 +330,24 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 			return response{}, protoErr("unknown error code")
 		}
 		if unsupportedVersion {
-			if len(w.Supported) == 0 {
-				return response{}, protoErr("unsupported_version without supported")
+			if !slices.Contains(w.Supported, w.APIVersion) {
+				return response{}, protoErr("unsupported_version without supported response version")
 			}
 			for _, v := range w.Supported {
 				if !apiVersionRE().MatchString(v) {
 					return response{}, protoErr("a supported entry is not a beads.credential version")
 				}
 			}
-		} else if w.Supported != nil {
+		} else if slices.Contains(top, "supported") {
 			return response{}, protoErr("supported is only sent with unsupported_version")
 		}
-		return response{kind: kindError, code: w.Error, description: Sanitize(w.ErrorDescription), supported: w.Supported}, nil
+		var description string
+		if w.ErrorDescription != nil {
+			description = Sanitize(*w.ErrorDescription)
+		} else if slices.Contains(top, "error_description") {
+			return response{}, protoErr("error_description must be a string")
+		}
+		return response{kind: kindError, code: w.Error, description: description, supported: w.Supported}, nil
 	}
 }
 
@@ -341,7 +373,7 @@ func parseCredential(w wireResponse, now time.Time) (response, error) {
 	if exp.IsZero() && w.ExpiresIn != nil {
 		exp = now.Add(time.Duration(*w.ExpiresIn) * time.Second)
 	}
-	return response{kind: kindCredential, token: w.AccessToken, expiry: exp, subject: Sanitize(w.Subject), scope: Sanitize(w.Scope)}, nil
+	return response{kind: kindCredential, provider: parseProvider(w.Provider, w.AccessToken), token: w.AccessToken, expiry: exp, subject: safeSubject(w.Subject, w.AccessToken), scope: Sanitize(w.Scope)}, nil
 }
 
 func parseTimestamp(s string) (time.Time, error) {
@@ -475,4 +507,80 @@ func Sanitize(s string) string {
 
 func isControlOrFormat(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// ProviderInfo is unverified display text. It is never a cache or account key.
+type ProviderInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+var providerID = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+})
+
+func (p ProviderInfo) Safe() ProviderInfo {
+	p.Name = strings.TrimSpace(Sanitize(p.Name))
+	if !providerID().MatchString(p.ID) || p.Name == "" {
+		return ProviderInfo{}
+	}
+	return p
+}
+
+func containsCredential(value, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	clean := Sanitize(secret)
+	return strings.Contains(value, secret) || clean != "" && strings.Contains(Sanitize(value), clean)
+}
+
+func safeSubject(subject, secret string) string {
+	if containsCredential(subject, secret) {
+		return ""
+	}
+	return Sanitize(subject)
+}
+
+func parseProvider(raw json.RawMessage, secret string) ProviderInfo {
+	var p ProviderInfo
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil {
+		return ProviderInfo{}
+	}
+	if containsCredential(p.Name, secret) || containsCredential(p.ID, secret) {
+		return ProviderInfo{}
+	}
+	return p.Safe()
+}
+
+// replyResource is a success reply's top-level resource string, or "".
+// Ordinary helpers may omit it; only the onboarding extension reads it. A
+// case variant of the name is refused with the reply (checkCase).
+func replyResource(raw json.RawMessage) string {
+	var resource string
+	if json.Unmarshal(raw, &resource) != nil {
+		return ""
+	}
+	return resource
+}
+
+// replyOnboarding is the account a success reply echoes in its top-level
+// onboarding object, or "": the extension's acknowledgement, which a helper
+// that does not know the extension never sends. The account member must be
+// spelled exactly.
+func replyOnboarding(raw json.RawMessage) string {
+	var members map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil {
+		return ""
+	}
+	for name := range members {
+		if name != "account" && strings.EqualFold(name, "account") {
+			return ""
+		}
+	}
+	var account string
+	if json.Unmarshal(members["account"], &account) != nil {
+		return ""
+	}
+	return account
 }

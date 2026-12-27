@@ -88,14 +88,23 @@ type ChallengeRefresher interface {
 	RefreshChallenge(ctx context.Context, info RefreshInfo) (retry bool, err error)
 }
 
-// refreshAfter401 asks the provider whether a refused request is worth its
-// one retry: through RefreshChallenge when the provider implements it, else
-// Refresh exactly as before.
-func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refused string) (bool, error) {
-	if cr, ok := c.creds.(ChallengeRefresher); ok {
-		return cr.RefreshChallenge(ctx, RefreshInfo{Challenge: challenge, Refused: refused})
+// RetryRefresher binds the refreshed credential to this retry alone.
+// A short-lived credential may already be outside the normal cache window.
+type RetryRefresher interface {
+	RefreshForRetry(context.Context, RefreshInfo) (context.Context, bool, error)
+}
+
+func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refused string) (context.Context, bool, error) {
+	info := RefreshInfo{Challenge: challenge, Refused: refused}
+	if rr, ok := c.creds.(RetryRefresher); ok {
+		return rr.RefreshForRetry(ctx, info)
 	}
-	return c.creds.Refresh(ctx)
+	if cr, ok := c.creds.(ChallengeRefresher); ok {
+		retry, err := cr.RefreshChallenge(ctx, info)
+		return ctx, retry, err
+	}
+	retry, err := c.creds.Refresh(ctx)
+	return ctx, retry, err
 }
 
 // annotate401 attaches the client-side facts to a final 401: the rung the
@@ -132,4 +141,19 @@ func noCredential(cp CredentialProvider, sentAuth string) bool {
 // gives no hint, so a 401 never points its user at settings it does not read.
 type unauthenticatedHinter interface {
 	UnauthenticatedHint() string
+}
+
+// RejectionObserver forgets only the exact credential a server refused.
+// Unlike refresh, this also runs for a final 401 and must never replay or mint.
+// ctx is the refused request's: forgetting may wait on another process's lock.
+type RejectionObserver interface {
+	Rejected(ctx context.Context, header string)
+}
+
+func (c *Client) observeRejection(resp *http.Response, req *http.Request) {
+	if resp.StatusCode == http.StatusUnauthorized {
+		if observer, ok := c.creds.(RejectionObserver); ok {
+			observer.Rejected(req.Context(), req.Header.Get("Authorization"))
+		}
+	}
 }
