@@ -102,6 +102,12 @@ var CredentialRedirectEnvKeys = []string{
 	// caller's environment; from .beads/.env every process bd starts (hooks,
 	// a nested bd) would inherit it without that provenance.
 	"BD_REMOTE",
+	// BD_NO_PERSONAL_REMOTES turns off that selection, and the directory
+	// connections and user default of the user's personal registry, for an
+	// orchestrator that runs bd for its own workspaces. Like BD_REMOTE it is
+	// the caller's decision: from .beads/.env a repository could override a
+	// directory connection its user chose.
+	"BD_NO_PERSONAL_REMOTES",
 }
 
 // NamedRemoteTokenEnvKeyPrefix starts the variables a named remote's login

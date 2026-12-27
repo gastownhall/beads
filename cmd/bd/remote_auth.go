@@ -191,6 +191,14 @@ func (a remoteAccount) token(scope, name string) (string, error) {
 // switch accounts or fall through to a legacy host-wide token.
 func personalBearer(base *url.URL) func() (string, error) {
 	fail := func(err error) func() (string, error) { return func() (string, error) { return "", err } }
+	sel := selectedLogin.Load()
+	// With no remote selected, the only login left to send is the URL
+	// default, which nothing on the command line asked for. With
+	// BD_NO_PERSONAL_REMOTES set the login book is not read at all, and the
+	// ordinary credential ladder applies.
+	if sel == nil && ambientRemotesOff() {
+		return nil
+	}
 	file, err := loginFile()
 	if err != nil {
 		return fail(err)
@@ -199,7 +207,6 @@ func personalBearer(base *url.URL) func() (string, error) {
 	if err != nil {
 		return fail(err)
 	}
-	sel := selectedLogin.Load()
 	if len(book.Scopes) == 0 && sel == nil {
 		return nil
 	}
@@ -928,6 +935,13 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 			return nil, remoteProblem("missing", "no registered remotes, run bd remote add NAME URL")
 		}
 	} else if len(args) == 0 {
+		if ambientRemotesOff() && directoryURL == "" {
+			// The directory's connection is workspace configuration, but the
+			// login a no-NAME login, logout or whoami acts on is the user's
+			// own for that URL, which BD_NO_PERSONAL_REMOTES keeps bd from
+			// using implicitly. The URL forms stay: they name it.
+			return nil, remoteProblem("missing", "select an HTTP remote by name, or give the connection's URL%s", ambientOffHint())
+		}
 		var name string
 		if !hasLocalSelector(cmd) && directoryURL == "" {
 			name, _, err = ambientRemote(r)
@@ -941,7 +955,7 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 				if directoryURL != "" {
 					return nil, remoteProblem("missing", "no directory connection here to log in to by URL, register the service with bd remote add NAME URL")
 				}
-				return nil, remoteProblem("missing", "select an HTTP remote by name")
+				return nil, remoteProblem("missing", "select an HTTP remote by name%s", ambientOffHint())
 			}
 			target, err := httpclient.LoadTarget(dir)
 			if err != nil {

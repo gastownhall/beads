@@ -162,7 +162,7 @@ func remoteStatus(cmd *cobra.Command, args []string) error {
 			return remoteExit(err)
 		}
 		if name == "" || hasLocalSelector(cmd) {
-			return remoteExit(remoteProblem("missing", "select a named remote"))
+			return remoteExit(remoteProblem("missing", "select a named remote%s", ambientOffHint()))
 		}
 		args = []string{name}
 	}

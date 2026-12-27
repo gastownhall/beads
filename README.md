@@ -207,6 +207,27 @@ connection or the workspace found from the current directory; then the user
 fallback. A project `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*`
 variable.
 
+`BD_NO_PERSONAL_REMOTES` set to `1`, `true` or `yes` (in any case; empty
+means unset) turns off every implicit use of your personal registry and
+login book:
+- bd ignores `BD_REMOTE`, `bd connect NAME` directory connections and the
+  user default, so outside a workspace it fails as it would with no personal
+  remotes. Only `-R NAME` or a qualified `//NAME/ID` selects a named remote.
+- bd stops sending the login `bd remote login` saved for a `bd connect URL`
+  directory, so requests use the ordinary credential ladder.
+- `bd remote login`, `logout` and `whoami` with no NAME refuse instead of
+  acting on that login; give a NAME, or the connection's URL
+  (`bd remote whoami URL`).
+
+Only the caller's environment sets it; a project `.beads/.env` cannot. An
+orchestrator that runs bd for its own workspaces sets it, so a user's
+personal registry and logins cannot redirect its agents' bd or speak for
+them. Explicit commands still use the personal registry and login book: a
+`bd remote login URL` run under it saves the login every directory
+connected to that URL then uses. For full isolation, give the agents their
+own `HOME` and `XDG_CONFIG_HOME`. `bd remote list` still shows the defaults,
+with a note that they select nothing.
+
 Where a named login is kept:
 
 - `--provider bearer`, `--with-token` and `--token-file` save the bearer in

@@ -129,6 +129,10 @@ func testMainInner(m *testing.M) int {
 	for _, name := range sessionEnvVars {
 		_ = os.Unsetenv(name)
 	}
+	// An orchestrator's session can set BD_NO_PERSONAL_REMOTES for every bd it
+	// starts; the remote-selection tests here would then all see ambient
+	// selection off. A test that wants it sets it.
+	_ = os.Unsetenv(noPersonalRemotesEnv)
 	origWD, _ := os.Getwd()
 	// Computed once and reused below for the pin, the ceiling-var boundary,
 	// and the guard's own watch setup, so all three agree on exactly which

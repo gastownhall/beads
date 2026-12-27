@@ -294,6 +294,10 @@ func reportNames(r *config.PersonalRemotes, names []string, list bool) error {
 		display, state := savedDisplay(entry)
 		rows = append(rows, remoteView{remoteDisplay: display, LoginState: state, Name: name, URI: entry.URL, Scope: entry.Scope, Protocol: protocol, ProtocolPreference: preference, Project: entry.Project, Provider: provider, Default: name == r.Default, DirectoryDefault: name == directoryName})
 	}
+	// The defaults below are the registry's; none selects a remote now.
+	if ambientRemotesOff() && slices.ContainsFunc(rows, func(row remoteView) bool { return row.Default || row.DirectoryDefault }) {
+		fmt.Fprintln(os.Stderr, ambientRemotesOffNote)
+	}
 	if jsonOutput {
 		if list {
 			return outputJSON(rows)
@@ -781,6 +785,9 @@ func namedConnection(cmd *cobra.Command, args []string, beadsDir string, clear b
 		if _, err := remoteEndpoint(entry); err != nil {
 			return true, err
 		}
+		if ambientRemotesOff() {
+			fmt.Fprintln(os.Stderr, ambientRemotesOffNote)
+		}
 		if jsonOutput {
 			return true, outputJSON(map[string]any{"connected": true, "name": current, "directory": owner, "inherited": !bound, "url": entry.URL})
 		}
@@ -848,6 +855,40 @@ func (info remoteContext) print() error {
 
 var selectedRemoteContext *remoteContext
 
+// noPersonalRemotesEnv turns off every implicit use of the personal registry
+// and login book: ambient named-remote selection (BD_REMOTE, directory
+// connections from bd connect NAME, and the user default, which outside a
+// workspace would stand in for one), and the URL default login
+// (personalBearer). -R NAME and qualified //NAME/ID operands still select a
+// remote. An orchestrator that runs bd for its own workspaces sets it, so a
+// user's personal registry and logins cannot redirect its agents' bd. An
+// empty value means unset.
+const noPersonalRemotesEnv = "BD_NO_PERSONAL_REMOTES"
+
+// ambientRemotesOff reports whether noPersonalRemotesEnv is 1, true or yes
+// (any case) in the caller's own environment; a project .beads/.env cannot
+// set it (creds.AllowedProjectEnvKey).
+func ambientRemotesOff() bool {
+	switch strings.ToLower(strings.TrimSpace(config.PrivateGetenv(noPersonalRemotesEnv))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// ambientOffHint is what a refusal to guess a remote adds while
+// ambientRemotesOff: the reason none was found.
+func ambientOffHint() string {
+	if !ambientRemotesOff() {
+		return ""
+	}
+	return " (" + noPersonalRemotesEnv + " is set: bd selects none from BD_REMOTE, a directory connection or the user default)"
+}
+
+// ambientRemotesOffNote is what commands that report a default or current
+// remote add while ambientRemotesOff.
+const ambientRemotesOffNote = "Note: " + noPersonalRemotesEnv + " is set, so bd selects no remote from BD_REMOTE, a directory connection or the user default; select one with -R NAME"
+
 // ambientRemote returns an empty name for ordinary workspace discovery.
 // Never inherit a parent directory choice across a nested workspace or repository.
 //
@@ -856,8 +897,12 @@ var selectedRemoteContext *remoteContext
 // BEADS_DIR for every bd it starts) passes the rest of its user's
 // environment through, and an exported BD_REMOTE must never send that
 // workspace's reads and writes to another service. -R still wins over both.
+//
+// BD_NO_PERSONAL_REMOTES turns ambient selection off altogether
+// (ambientRemotesOff): none of BD_REMOTE, a directory connection or the
+// user default selects a remote then.
 func ambientRemote(r *config.PersonalRemotes) (string, string, error) {
-	if os.Getenv("BEADS_DIR") != "" || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
+	if os.Getenv("BEADS_DIR") != "" || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" || ambientRemotesOff() {
 		return "", "", nil
 	}
 	if name := config.PrivateGetenv("BD_REMOTE"); name != "" {

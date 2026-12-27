@@ -239,6 +239,8 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		// REMOTE is admitted.
 		{key: "BD_REMOTE", reason: targetReason},
 		{key: " bd_remote ", reason: targetReason},
+		{key: "BD_NO_PERSONAL_REMOTES", reason: targetReason},
+		{key: "bd_no_personal_remotes", reason: targetReason},
 		{key: "BD_TOKEN_BUDGET", reason: credentialReason},
 		{key: "bd_token_work", reason: credentialReason},
 		{key: "BEADS_TOKEN_BUDGET", ok: true},

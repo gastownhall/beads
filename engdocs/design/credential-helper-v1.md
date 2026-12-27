@@ -73,8 +73,11 @@ Rules that follow from that placement:
 
 `bd remote add NAME URL` registers a service URL under a personal name in
 the user's own `config.yaml`; `-R NAME`, `BD_REMOTE` or `bd connect NAME`
-selects it. A named remote's login can use a helper from one of three local
-sources, each naming a provider ID:
+selects it. With `BD_NO_PERSONAL_REMOTES` set in the caller's environment,
+only `-R NAME` (or a qualified `//NAME/ID`) does, bd sends no saved login a
+command did not select, and `bd remote login`, `logout` and `whoami` need a
+NAME or a URL. A named remote's login can use a helper from
+one of three local sources, each naming a provider ID:
 
 - a `[remote "ID"]` section of the credentials file. Its `endpoint` key names
   the service URL it serves; its other keys are a method's, as in a

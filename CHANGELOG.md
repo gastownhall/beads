@@ -432,6 +432,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   notices are in THIRD_PARTY_LICENSES, which every release archive now
   ships, the macOS archives included.
 
+- **`BD_NO_PERSONAL_REMOTES` turns off ambient remote selection.** Set to
+  `1`, `true` or `yes` in the caller's environment (empty means unset), it
+  makes bd ignore `BD_REMOTE`, `bd connect NAME` directory connections and
+  the user default, so only `-R NAME` or a qualified `//NAME/ID` selects a
+  named remote, and outside a workspace bd fails as it did before named
+  remotes. bd also stops sending the login `bd remote login` saved for a
+  `bd connect URL` directory; requests use the ordinary credential ladder.
+  `bd remote login`, `logout` and `whoami` with no NAME refuse instead of
+  acting on that login; the forms that name a remote or the URL still work.
+  A project `.beads/.env` cannot set it. An orchestrator that runs bd for its
+  own workspaces sets it, so a user's personal registry and logins cannot
+  redirect its agents' bd or speak for them.
+
 - **`bd disconnect` disconnects the current directory** from a named remote
   (`bd connect NAME`) or a service URL (`bd connect URL`), as `bd connect
   --clear` does. The registration and its login stay. Disconnect before
