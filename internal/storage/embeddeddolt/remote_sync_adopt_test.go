@@ -4,6 +4,7 @@ package embeddeddolt_test
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,10 +23,14 @@ import (
 // saw the migration it was run to adopt, and the refusal's own remedy
 // (`bd migrate schema`) would have migrated this clone independently.
 //
-// The pull's open now fetches that ref before the gate routes, finds the
-// remote already migrated, and fast-forwards. Consent is withheld throughout,
-// as for an operator who has not consented on this clone: the adoption needs
-// none, because nothing is migrated here.
+// The pull's adopting open (OpenForRemoteSyncAdopt) now fetches that ref
+// before the gate routes, finds the remote already migrated, and
+// fast-forwards. Consent is withheld throughout, as for an operator who has
+// not consented on this clone: the adoption needs none, because nothing is
+// migrated here. The non-adopting remote-sync open (OpenForRemoteSync, for a
+// dolt.local-only pull or a pull of another remote) fetches nothing, and
+// neither does the adopting open for an origin that is a federation peer with
+// stored credentials.
 func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
@@ -127,10 +132,65 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		t.Fatalf("the refused ordinary open migrated the clone to v%d", v)
 	}
 
-	// `bd dolt pull`'s open adopts the migration.
+	cachedRef := func() (ref string) {
+		withRawConn(t, cloneData, database, func(conn *sql.Conn) {
+			err := conn.QueryRowContext(ctx,
+				"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/main'").Scan(&ref)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("read cached remote ref: %v", err)
+			}
+		})
+		return ref
+	}
+	staleRef := cachedRef()
+	if staleRef == remoteHead {
+		t.Fatalf("fixture: the clone's cached ref already shows the migration")
+	}
+
+	// A remote-sync open that may not adopt — a dolt.local-only pull, or a
+	// pull of another remote (OpenForRemoteSync) — neither fetches nor
+	// adopts: it refuses as it did before gastownhall/beads#8974.
+	if s, err := embeddeddolt.OpenForRemoteSync(ctx, cloneBeads, database, "main"); err == nil {
+		closeEmbeddedDoltStore(t, s)
+		t.Fatal("a non-adopting remote-sync open of a level-looking clone must refuse")
+	} else if !schema.IsMigrateConsentError(err) {
+		t.Fatalf("non-adopting remote-sync open: want the migration-consent refusal, got %v", err)
+	}
+	if v, _, _, _ := cloneState(); v != latest-1 {
+		t.Fatalf("the non-adopting remote-sync open moved the clone to v%d", v)
+	}
+	if got := cachedRef(); got != staleRef {
+		t.Fatalf("the non-adopting remote-sync open fetched (cached ref %q -> %q)", staleRef, got)
+	}
+
+	// An origin that is also a federation peer with stored credentials is
+	// not fetched by the adopting open: the pull authenticates it with the
+	// stored pair, which this half-open store cannot resolve, and fetching
+	// with the environment's pair instead would send it to a remote whose
+	// peer row stores its own. The open falls back to its last fetch. (The
+	// peer row is left uncommitted, so the fast-forward could not run here
+	// either way; what shows the guard is that nothing was fetched.)
+	withRawConn(t, cloneData, database, func(conn *sql.Conn) {
+		mustExecOn(t, ctx, conn,
+			"INSERT INTO federation_peers (name, remote_url, username) VALUES ('origin', ?, 'peer-user')", remoteURL)
+	})
+	if s, err := embeddeddolt.OpenForRemoteSyncAdopt(ctx, cloneBeads, database, "main"); err == nil {
+		closeEmbeddedDoltStore(t, s)
+		t.Fatal("the adopting open fetched a peer-backed origin with the environment's credentials and adopted it")
+	} else if !schema.IsMigrateConsentError(err) {
+		t.Fatalf("adopting open of a peer-backed origin: want the last fetch's verdict (consent refusal), got %v", err)
+	}
+	if got := cachedRef(); got != staleRef {
+		t.Fatalf("the adopting open fetched a peer-backed origin (cached ref %q -> %q)", staleRef, got)
+	}
+	withRawConn(t, cloneData, database, func(conn *sql.Conn) {
+		mustExecOn(t, ctx, conn, "DELETE FROM federation_peers WHERE name = 'origin'")
+	})
+
+	// `bd dolt pull`'s adopting open adopts the migration.
 	var store *embeddeddolt.EmbeddedDoltStore
 	stderr := captureStderr(t, func() {
-		store, err = embeddeddolt.OpenForRemoteSync(ctx, cloneBeads, database, "main")
+		store, err = embeddeddolt.OpenForRemoteSyncAdopt(ctx, cloneBeads, database, "main")
 	})
 	if err != nil {
 		t.Fatalf("the pull's open must adopt a migrated remote it can fast-forward to, got %v\nstderr:\n%s", err, stderr)

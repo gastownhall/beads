@@ -246,7 +246,38 @@ func TestExplicitPullAdoptsAMigratedRemote(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed fetch is reported and routing reads the cached ref", func(t *testing.T) {
+	t.Run("a clone with uncommitted changes is not fast-forwarded", func(t *testing.T) {
+		resetConsent(t)
+		t.Setenv(SmartGateEnv, "1")
+		t.Setenv(AllowRemoteMigrateEnv, "0")
+		db, mock, _ := sqlmock.New()
+		defer db.Close()
+		expectSmartFiringGate(mock, floor)
+		expectRefreshFetch(mock, smartGateDefaultRemote)
+		expectSmartRemoteRead(mock, local, migrated)
+
+		// A strict ancestor of the remote, but with a dirty working set: the
+		// fast-forward would have to carry or discard those changes, so it is
+		// not loss-free and the pull's open must not run it.
+		fa := &fakeAdopter{ancestorResult: true, cleanResult: false, withFastForward: true}
+		refreshes := 0
+		err, _ := gate(t, mock, db, pullAdopter(fa, &refreshes, nil))
+		var gateErr *RemoteMigrateGateError
+		if !errors.As(err, &gateErr) || gateErr.Decision != gateDecisionAdopt {
+			t.Fatalf("want the plain adopt stop for a dirty working set, got %v", err)
+		}
+		if fa.ffCalls != 0 {
+			t.Errorf("FastForward calls = %d, want 0 for a dirty working set", fa.ffCalls)
+		}
+		if fa.cleanCalls == 0 {
+			t.Error("WorkingSetClean was never consulted; the dirty state was not what refused")
+		}
+		if gateErr.AdoptsByPull() {
+			t.Error("AdoptsByPull = true for a dirty clone; the pull would not adopt it")
+		}
+	})
+
+	t.Run("a failed fetch rides on the refusal, not on stderr", func(t *testing.T) {
 		resetConsent(t)
 		t.Setenv(SmartGateEnv, "1")
 		t.Setenv(AllowRemoteMigrateEnv, "0")
@@ -259,13 +290,44 @@ func TestExplicitPullAdoptsAMigratedRemote(t *testing.T) {
 		fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, withAheadBehind: true}
 		refreshes := 0
 		err, stderr := gate(t, mock, db, pullAdopter(fa, &refreshes, errors.New("remote unreachable")))
-		if !IsRemoteMigrateGateError(err) {
+		var gateErr *RemoteMigrateGateError
+		if !errors.As(err, &gateErr) {
 			t.Fatalf("want the cached-ref verdict (a refusal), got %v", err)
 		}
-		for _, want := range []string{"could not fetch origin", "remote unreachable", "last fetch"} {
-			if !strings.Contains(stderr, want) {
-				t.Errorf("stderr missing %q:\n%s", want, stderr)
+		// Nothing on stderr: `bd dolt pull --json` prints the refusal as a
+		// JSON block on stderr, and a stray line ahead of it would make that
+		// stream unparseable.
+		if stderr != "" {
+			t.Errorf("the gate wrote to stderr on a failed fetch:\n%s", stderr)
+		}
+		if !strings.Contains(gateErr.RefreshError, "could not fetch origin") || !strings.Contains(gateErr.RefreshError, "remote unreachable") {
+			t.Errorf("RefreshError = %q, want the remote and the cause", gateErr.RefreshError)
+		}
+		msg := gateErr.UserMessage()
+		for _, want := range []string{"could not fetch origin", "remote unreachable", "last successful fetch", "cannot adopt until it can"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("UserMessage is missing %q:\n%s", want, msg)
 			}
+		}
+	})
+
+	t.Run("an open that does not refresh carries no fetch failure", func(t *testing.T) {
+		resetConsent(t)
+		t.Setenv(SmartGateEnv, "1")
+		t.Setenv(AllowRemoteMigrateEnv, "0")
+		db, mock, _ := sqlmock.New()
+		defer db.Close()
+		expectSmartFiringGate(mock, floor)
+		expectSmartRemoteRead(mock, local, local)
+
+		fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, withAheadBehind: true}
+		err, _ := gate(t, mock, db, fa.adopter())
+		var gateErr *RemoteMigrateGateError
+		if !errors.As(err, &gateErr) {
+			t.Fatalf("want a refusal, got %v", err)
+		}
+		if gateErr.RefreshError != "" || strings.Contains(gateErr.UserMessage(), "could not fetch") {
+			t.Errorf("a refusal from an open without Refresh reports a fetch failure: %q", gateErr.RefreshError)
 		}
 	})
 }

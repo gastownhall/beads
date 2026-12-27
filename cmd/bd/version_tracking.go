@@ -429,7 +429,7 @@ func noticeSharedMigrateRefusal(err error) {
 		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
 		// never replaces an existing database (gastownhall/beads#8974).
 		if !proxied && gateErr.AdoptsByPull() {
-			remedy = "Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with 'bd dolt pull' rather than migrating here."
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", pull)
 		} else {
 			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
 		}
@@ -469,7 +469,7 @@ func noticeSharedMigrateRefusal(err error) {
 			if !proxied && gateErr.AdoptsByPull() {
 				// gastownhall/beads#8974: the pull is how an existing clone
 				// adopts; see schema.RemoteMigrateGateError.AdoptsByPull.
-				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with 'bd dolt pull' once the migrator has pushed, instead of migrating.", forced)
+				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with '%s' once the migrator has pushed, instead of migrating.", forced, pull)
 			}
 		}
 	}

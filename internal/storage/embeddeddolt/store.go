@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
@@ -173,6 +174,16 @@ const (
 	// own precondition, not granted a general exemption. Used by
 	// OpenForRemoteSync.
 	openRemoteSync
+	// openRemoteSyncAdopt is openRemoteSync for the one pull that may also
+	// adopt a remote another clone already migrated
+	// (gastownhall/beads#8974): `bd dolt pull` of the default remote with
+	// remote sync enabled. It tolerates exactly what openRemoteSync
+	// tolerates, and in addition fetches the default remote's branch before
+	// the migrate gate routes, so a clone whose last fetch predates the
+	// migrator's push takes the gate's loss-free fast-forward instead of
+	// stopping. A dolt.local-only pull, or a pull of another remote, opens
+	// with openRemoteSync and fetches nothing. Used by OpenForRemoteSyncAdopt.
+	openRemoteSyncAdopt
 )
 
 // lenientGateWarning renders the complete stderr warning for an open that is
@@ -206,7 +217,7 @@ const (
 func lenientGateWarning(intent openIntent, gateErr *schema.RemoteMigrateGateError) string {
 	body := lenientGateWarningBody(gateErr)
 	switch intent {
-	case openRemoteSync:
+	case openRemoteSync, openRemoteSyncAdopt:
 		// This is the refusal's own prescribed remedy running. It gets
 		// the short confirmation rather than the full data-behind body:
 		// toleratesGateRefusal admits only the data-behind stop here, so
@@ -280,7 +291,7 @@ func (s *EmbeddedDoltStore) toleratesGateRefusal(gateErr *schema.RemoteMigrateGa
 	switch s.intent {
 	case openReadOnlyCommand, openWorkingSetReconcile:
 		return true
-	case openRemoteSync:
+	case openRemoteSync, openRemoteSyncAdopt:
 		return gateErr.IsDataBehind()
 	default: // openStrict
 		return false
@@ -318,6 +329,28 @@ func (s *EmbeddedDoltStore) toleratesMigrationRefusal() bool {
 // strict for the reason toleratesMigrationRefusal gives.
 func (s *EmbeddedDoltStore) toleratesConsentRefusal() bool {
 	return s.intent == openWorkingSetReconcile
+}
+
+// remoteHasStoredPeerCredentials reports whether remote is also a federation
+// peer whose row stores a username or a password (gastownhall/beads#8974).
+// withPeerAuth authenticates such a remote with the stored pair and never
+// with the environment's, so the pull's pre-gate fetch, which can only use
+// the environment's, must not run for it. It reads the row on db, the
+// connection initSchema already holds: the store's own connections are not
+// available until the open completes. A database without the table has no
+// peers.
+func remoteHasStoredPeerCredentials(ctx context.Context, db schema.DBConn, remote string) (bool, error) {
+	var username sql.NullString
+	var password []byte
+	err := db.QueryRowContext(ctx,
+		"SELECT username, password_encrypted FROM federation_peers WHERE name = ?", remote).Scan(&username, &password)
+	switch {
+	case errors.Is(err, sql.ErrNoRows), dberrors.IsTableNotExist(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read federation peer %s: %w", remote, err)
+	}
+	return username.String != "" || len(password) > 0, nil
 }
 
 // errClosed is returned when a method is called after Close.
@@ -788,16 +821,32 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 	// the migrator's push looked level with the remote, so the router took
 	// it for a first-mover and the migration-consent refusal then failed the
 	// open — the pull never ran, and never saw the migration it was run to
-	// adopt. With the ref fresh, the fast-forward below adopts it. It
-	// authenticates from the environment only (DOLT_REMOTE_USER and
-	// DOLT_REMOTE_PASSWORD), as the pull does for a remote with no stored
-	// federation credentials: resolving those needs a store connection this
-	// half-open store cannot take. If it fails, routing reads the cached
-	// ref, as before. ExplicitPull is set for symmetry with server mode; an
-	// embedded store is not shared, so the fast-forward ran here already.
-	if s.intent == openRemoteSync {
+	// adopt. With the ref fresh, the fast-forward below adopts it. Only the
+	// openRemoteSyncAdopt intent arms this: a dolt.local-only pull, or a
+	// pull of another remote, must not fetch the default remote here.
+	//
+	// It authenticates the way the pull does for a remote with no stored
+	// federation credentials (withPeerAuth's fallback): DOLT_REMOTE_USER and
+	// DOLT_REMOTE_PASSWORD from the environment. A remote that does have a
+	// federation peer row with credentials is not fetched here at all
+	// (remoteHasStoredPeerCredentials): resolving the stored pair needs a
+	// store connection this half-open store cannot take, and fetching with
+	// the ambient pair instead would send the environment's credentials to
+	// a remote whose peer row stores its own, which withPeerAuth refuses to
+	// do. If the fetch is skipped or fails, routing reads the cached ref, as
+	// before, and the refusal says why. ExplicitPull is set for symmetry
+	// with server mode; an embedded store is not shared, so the fast-forward
+	// ran here already.
+	if s.intent == openRemoteSyncAdopt {
 		adopt.ExplicitPull = true
 		adopt.Refresh = func(ctx context.Context, db schema.DBConn, remote string) error {
+			stored, err := remoteHasStoredPeerCredentials(ctx, db, remote)
+			if err != nil {
+				return err
+			}
+			if stored {
+				return fmt.Errorf("%s is a federation peer with stored credentials, which this fetch cannot use", remote)
+			}
 			federationEnvMutex.Lock()
 			defer federationEnvMutex.Unlock()
 			if s.branch == "" {

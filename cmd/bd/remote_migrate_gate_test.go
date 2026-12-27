@@ -311,7 +311,9 @@ func TestHandleRemoteMigrateGateJSON_SharedNoRemoteGlobal(t *testing.T) {
 // stop's twin of the test above (gastownhall/beads#8975). Its
 // designated-migrator option carries the forced two-word verb, which is
 // target-scoped like the consent verb, so under --global the runnable command
-// must aim at the global database; the adopt option's pull is not rewritten.
+// must aim at the global database. So must the adopt option's pull
+// (gastownhall/beads#8974): --global points the pull's open at the global
+// database, and the bare pull would move the project's.
 func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
 	origGlobal := globalFlag
 	globalFlag = true
@@ -356,8 +358,45 @@ func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
 	if cmds := got["migrate"]; len(cmds) != 2 || cmds[0] != schema.SharedConsentCommandForcedGlobal || cmds[1] != "bd dolt push" {
 		t.Errorf("migrate commands = %v, want [%q \"bd dolt push\"]", cmds, schema.SharedConsentCommandForcedGlobal)
 	}
-	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != "bd dolt pull" {
-		t.Errorf("adopt commands = %v, want [\"bd dolt pull\"] (not retargeted)", cmds)
+	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != globalPullCommand {
+		t.Errorf("adopt commands = %v, want [%q]", cmds, globalPullCommand)
+	}
+}
+
+// TestHandleRemoteMigrateGateJSON_RefreshError covers a `bd dolt pull` whose
+// own open could not fetch the remote (gastownhall/beads#8974): the refusal
+// reflects the last successful fetch, and the --json block says so in a field
+// rather than in a line printed ahead of it, so stderr stays one JSON document.
+func TestHandleRemoteMigrateGateJSON_RefreshError(t *testing.T) {
+	pinJSONOutput(t, true)
+	gate := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+		RefreshError: "could not fetch origin: dial tcp: i/o timeout",
+	}
+	stdioMutex.Lock()
+	_, stderr := captureStdio(t, func() { handleRemoteMigrateGateJSON(gate) })
+	stdioMutex.Unlock()
+	var parsed struct {
+		Gate map[string]interface{} `json:"remote_migrate_gate"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &parsed); err != nil {
+		t.Fatalf("stderr is not one JSON document: %v\n%s", err, stderr)
+	}
+	if got, _ := parsed.Gate["refresh_error"].(string); got != gate.RefreshError {
+		t.Errorf("refresh_error = %q, want %q", got, gate.RefreshError)
+	}
+
+	gate.RefreshError = ""
+	stdioMutex.Lock()
+	_, stderr = captureStdio(t, func() { handleRemoteMigrateGateJSON(gate) })
+	stdioMutex.Unlock()
+	parsed.Gate = nil
+	if err := json.Unmarshal([]byte(stderr), &parsed); err != nil {
+		t.Fatalf("stderr is not one JSON document: %v\n%s", err, stderr)
+	}
+	if _, ok := parsed.Gate["refresh_error"]; ok {
+		t.Error("refresh_error is present on a refusal whose open did not fail to fetch")
 	}
 }
 

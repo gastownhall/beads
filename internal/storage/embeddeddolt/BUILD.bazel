@@ -79,6 +79,7 @@ go_library(
         "//internal/memoryapi",
         "//internal/remedy",
         "//internal/storage",
+        "//internal/storage/dberrors",
         "//internal/storage/domain",
         "//internal/storage/issueops",
         "//internal/storage/memoryops",

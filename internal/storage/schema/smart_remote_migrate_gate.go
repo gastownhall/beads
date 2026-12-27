@@ -213,8 +213,9 @@ type FastForwardAdopter struct {
 	// store, the migration-consent refusal elsewhere) before the pull can
 	// see the migration it was run to adopt. It runs only once the gate
 	// would otherwise fire, so a pull with nothing pending fetches once, as
-	// before. A failed refresh is reported and changes nothing: routing
-	// then reads the cached ref, exactly as every other open does.
+	// before. A failed refresh changes nothing: routing then reads the
+	// cached ref, exactly as every other open does, and a refusal carries
+	// the failure (RemoteMigrateGateError.RefreshError).
 	Refresh func(ctx context.Context, db DBConn, remote string) error
 
 	// ExplicitPull marks an adopter built for `bd dolt pull`'s own open
@@ -237,20 +238,25 @@ func explicitPull(adopt *FastForwardAdopter) bool {
 }
 
 // refreshCachedRemoteRef runs the adopter's Refresh, if one is wired, for the
-// remote the smart router is about to read (gastownhall/beads#8974). A failure
-// is reported on stderr and otherwise ignored: the router then decides from
-// the cached ref, which is what it does on every open without a Refresh.
-func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) {
+// remote the smart router is about to read (gastownhall/beads#8974), and
+// returns what went wrong, or "" when nothing did (including when no Refresh
+// is wired). A failure changes nothing else: the router then decides from the
+// cached ref, which is what it does on every open without a Refresh. The
+// failure is not printed here: the gate carries it on its refusal
+// (RemoteMigrateGateError.RefreshError), so the text block notes it and the
+// --json block reports it as a field, instead of a stray line on stderr
+// ahead of the JSON.
+func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) string {
 	if adopt == nil || adopt.Refresh == nil {
-		return
+		return ""
 	}
 	if remoteName == "" {
 		remoteName = smartGateDefaultRemote
 	}
 	if err := adopt.Refresh(ctx, db, remoteName); err != nil {
-		fmt.Fprintf(os.Stderr, "Note: could not fetch %s before checking its schema (%v); deciding from the last fetch instead.\n",
-			remoteName, err)
+		return fmt.Sprintf("could not fetch %s: %v", remoteName, err)
 	}
+	return ""
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case

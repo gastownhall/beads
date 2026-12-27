@@ -2037,8 +2037,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   promotes the schema for every client of the server, and the pull says so.
   The remote-migrate stops and the upgrade notice name `bd dolt pull` as the
   adopt route instead of `bd bootstrap`, which never replaces an existing
-  database. A clone with commits of its own is still refused, and so is a
-  pull of a remote that no clone has migrated.
+  database (`bd dolt pull --global` when the command targeted the global
+  database). A clone with unpushed commits or uncommitted changes is still
+  refused, and so is a pull of a remote that no clone has migrated; neither
+  moves the clone. Only a pull of the default remote with remote sync enabled
+  fetches before the gate: under `dolt.local-only`, or for
+  `bd dolt pull <other-remote>`, the open fetches nothing, as before. The
+  fetch takes the pull's own route and credentials; an embedded `origin` that
+  is a federation peer with stored credentials is not fetched by it. When the
+  remote cannot be reached, the pull now waits for the connection timeout
+  (about 30 seconds) before it refuses, and the refusal says the fetch failed
+  (`refresh_error` under `--json`). On a bd-owned server, any open that
+  fast-forwards to a migrated remote now rebuilds its connection pool, as a
+  migrating open does.
 
 - **Migrate remedies name `bd migrate schema --force`, the forced verb every
   topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**

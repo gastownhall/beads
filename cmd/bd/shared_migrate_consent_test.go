@@ -226,6 +226,21 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		}
 	})
 
+	t.Run("global flag aims the adopting pull at the global database", func(t *testing.T) {
+		orig := globalFlag
+		globalFlag = true
+		defer func() { globalFlag = orig }()
+		for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+			"blunt":    {CurrentVersion: 65, LatestVersion: 66, Pending: 1},
+			"adopt-ff": {CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt-ff", PullFastForwards: true},
+		} {
+			out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(refusal) })
+			if want := "'" + globalPullCommand + "'"; !strings.Contains(out, want) {
+				t.Errorf("%s notice under --global must name %s:\n%s", name, want, out)
+			}
+		}
+	})
+
 	t.Run("global flag names the forced global verb on the blunt stop", func(t *testing.T) {
 		orig := globalFlag
 		globalFlag = true
@@ -411,6 +426,30 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 	if !strings.Contains(blunt.String(), schema.SharedConsentCommandForcedGlobal) {
 		t.Errorf("the blunt remote-backed hint must name %q:\n%s",
 			schema.SharedConsentCommandForcedGlobal, blunt.String())
+	}
+
+	// A remedy that includes a pull — the data-behind stop, and the adopt
+	// routes (gastownhall/beads#8974) — needs the pull aimed at the global
+	// database too: --global points the pull's open there.
+	for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+		"data-behind": {CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: "data-behind", Shared: true},
+		"blunt":       {CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: "shared-store", Shared: true},
+		"adopt-ff":    {CurrentVersion: 66, LatestVersion: 67, Pending: 1, Decision: "adopt-ff", PullFastForwards: true, Shared: true},
+	} {
+		var hint bytes.Buffer
+		printGlobalDatabaseConsentHint(&hint, refusal)
+		if !strings.Contains(hint.String(), globalPullCommand) {
+			t.Errorf("%s: the --global hint must name %q:\n%s", name, globalPullCommand, hint.String())
+		}
+	}
+	// The plain adopt still names bd bootstrap, which --global does not
+	// rewrite, so its hint keeps to the migrate step.
+	var plain bytes.Buffer
+	printGlobalDatabaseConsentHint(&plain, &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1, Decision: "adopt", Shared: true,
+	})
+	if strings.Contains(plain.String(), "dolt pull") {
+		t.Errorf("the plain adopt's --global hint names a pull:\n%s", plain.String())
 	}
 }
 

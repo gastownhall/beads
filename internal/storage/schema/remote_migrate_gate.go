@@ -156,6 +156,16 @@ type RemoteMigrateGateError struct {
 	// must land exactly at latest (attemptFastForward), so there the pull
 	// would stop on this same refusal. Set only with Decision "adopt-ff".
 	PullFastForwards bool
+
+	// RefreshError records that `bd dolt pull`'s own open tried to fetch the
+	// remote before the smart gate routed (FastForwardAdopter.Refresh) and
+	// could not (gastownhall/beads#8974): an unreachable remote, missing
+	// credentials. The refusal then reflects the last successful fetch,
+	// which may predate another clone's migration, and the pull cannot adopt
+	// until that fetch works, so the guidance says so (Notes, and the adopt
+	// bullet) instead of only sending the operator back to the pull. Empty on
+	// every open that does not refresh.
+	RefreshError string
 }
 
 const (
@@ -258,11 +268,11 @@ func (e *RemoteMigrateGateError) AdoptsByPull() bool {
 	if e == nil || e.Proxied {
 		return false
 	}
-	switch e.Decision {
-	case gateDecisionAdoptFastForward:
+	switch {
+	case e.Decision == gateDecisionAdoptFastForward:
 		return e.PullFastForwards
-	case "":
-		return !e.IsDataBehind() && e.FallbackReason != fallbackReasonOptedOut
+	case e.IsBluntStop():
+		return e.FallbackReason != fallbackReasonOptedOut
 	default:
 		return false
 	}
@@ -317,6 +327,13 @@ func (e *RemoteMigrateGateError) UserMessage() string {
 // body does not drop these diagnostics with it (bd-1z1pc).
 func (e *RemoteMigrateGateError) Notes() string {
 	msg := e.fallbackReasonNote()
+	if e.RefreshError != "" {
+		msg += "\n" +
+			"  Note: this command " + e.RefreshError + ", so this stop reflects\n" +
+			"  the last successful fetch. Adopting a migration another clone pushed\n" +
+			"  needs that fetch to work: fix the remote's reachability or credentials,\n" +
+			"  then run `bd dolt pull` again.\n"
+	}
 	if e.UnrecognizedEnv != "" {
 		msg += "\n" +
 			"  Note: " + AllowRemoteMigrateEnv + "=" + e.UnrecognizedEnv + " is set but was not recognized —\n" +
@@ -649,13 +666,19 @@ func (e *RemoteMigrateGateError) userBody() string {
 // either, so that stop keeps the re-clone.
 func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 	if e.AdoptsByPull() {
-		return "" +
+		bullet := "" +
 			"    • Another machine has already migrated and pushed: adopt its database\n" +
 			"      instead of migrating here, by pulling it:\n" +
 			"        bd dolt pull\n" +
 			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
 			"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
 			"      otherwise it stops without merging and says why.\n"
+		if e.RefreshError != "" {
+			bullet += "" +
+				"      This pull could not fetch the remote just now (see the note below),\n" +
+				"      and it cannot adopt until it can.\n"
+		}
+		return bullet
 	}
 	return "" +
 		"    • Another machine has already migrated: adopt its database instead of\n" +
@@ -1188,10 +1211,13 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 	// the guidance names the pull the operator will actually get (a merge, not
 	// a fast-forward). Meaningless unless fallbackReason is data-behind.
 	dataDiverged := false
+	// refreshErr is why the pull's own open could not refresh the cached ref
+	// (gastownhall/beads#8974); every refusal below carries it.
+	refreshErr := ""
 	if SmartGateEnabled() {
 		// `bd dolt pull`'s own open refreshes the ref it is about to read
 		// (gastownhall/beads#8974); every other open reads it as cached.
-		refreshCachedRemoteRef(ctx, db, remoteName, adopt)
+		refreshErr = refreshCachedRemoteRef(ctx, db, remoteName, adopt)
 		decision, skew, ref, atLatest := routeSmartGate(ctx, db, current, latest, remoteName, adopt)
 		switch decision {
 		case smartAutoMigrate:
@@ -1211,6 +1237,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				LatestVersion:   latest,
 				Pending:         len(pending),
 				UnrecognizedEnv: unrecognizedEnv,
+				RefreshError:    refreshErr,
 				Shared:          shared,
 				Decision:        gateDecisionAdopt,
 			}
@@ -1254,6 +1281,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 					LatestVersion:   latest,
 					Pending:         len(pending),
 					UnrecognizedEnv: unrecognizedEnv,
+					RefreshError:    refreshErr,
 					Shared:          shared,
 					Decision:        gateDecisionAdopt,
 				}
@@ -1272,6 +1300,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				LatestVersion:    latest,
 				Pending:          len(pending),
 				UnrecognizedEnv:  unrecognizedEnv,
+				RefreshError:     refreshErr,
 				Shared:           shared,
 				Decision:         gateDecisionAdoptFastForward,
 				PullFastForwards: atLatest,
@@ -1282,6 +1311,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				LatestVersion:   latest,
 				Pending:         len(pending),
 				UnrecognizedEnv: unrecognizedEnv,
+				RefreshError:    refreshErr,
 				Shared:          shared,
 				Decision:        gateDecisionForkSkew,
 				SkewVersions:    skew,
@@ -1336,6 +1366,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 		LatestVersion:            latest,
 		Pending:                  len(pending),
 		UnrecognizedEnv:          unrecognizedEnv,
+		RefreshError:             refreshErr,
 		FallbackReason:           fallbackReason,
 		Shared:                   shared,
 		UnrecognizedSmartGateEnv: unrecognizedSmartGateEnv,

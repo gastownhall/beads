@@ -25,6 +25,11 @@ const (
 	dataBehindDocsURL = "https://github.com/gastownhall/beads/blob/main/docs/getting-started/upgrading.md#clone-behind-the-remote"
 )
 
+// globalPullCommand is `bd dolt pull` aimed at the global database, the form
+// a refusal raised under --global prescribes (the --global flag spelled after
+// the command, as in schema.SharedConsentCommandGlobal).
+const globalPullCommand = schema.DataBehindRemedyCommand + " --global"
+
 // humanDecisionRequired reports whether this refusal is one an agent must stop
 // and hand to a human, rather than act on.
 //
@@ -103,9 +108,9 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		// the WRONG database and leave the refusal in place. Mirror the
 		// human/text path (printGlobalDatabaseConsentHint,
 		// noticeSharedMigrateRefusal) and name the --global verb when this
-		// invocation targeted the global database. The adopt and fork-skew
-		// arms are not retargeted: they coordinate through bd bootstrap,
-		// which --global does not rewrite.
+		// invocation targeted the global database. `bd bootstrap`, which the
+		// plain adopt and fork-skew arms still name, is not retargeted:
+		// --global does not rewrite it. `bd dolt pull` is (see below).
 		sharedConsent := schema.SharedConsentCommand
 		if globalFlag {
 			sharedConsent = schema.SharedConsentCommandGlobal
@@ -133,23 +138,31 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		opts := make([]map[string]interface{}, 0, len(e.Options()))
 		for _, o := range e.Options() {
 			commands := o.Commands
-			if retargetShared {
+			if globalFlag {
 				// The runnable command deliberately lives inside the option, not
 				// in the top-level hint, so an agent that extracts it
 				// programmatically must get the --global verb too — fixing only
 				// "expected" would still hand it the wrong-target command.
 				retargeted := make([]string, len(commands))
 				for i, c := range commands {
-					switch c {
-					case schema.SharedConsentCommand:
+					switch {
+					case retargetShared && c == schema.SharedConsentCommand:
 						retargeted[i] = schema.SharedConsentCommandGlobal
-					case schema.SharedConsentCommandForced:
+					case retargetShared && c == schema.SharedConsentCommandForced:
 						// The data-behind arm's consent step is the FORCED verb (that
 						// stop is remote-backed by construction, where the bare verb's
 						// consent is never read), so it needs its own global form —
 						// matching only the bare verb would leave this option pointing
 						// at the project database.
 						retargeted[i] = schema.SharedConsentCommandForcedGlobal
+					case c == schema.DataBehindRemedyCommand:
+						// `bd dolt pull` is target-scoped too: --global is a root
+						// flag that points the pull's open at beads_global, and
+						// without it the pull moves the project database and
+						// leaves this refusal in place. That holds for the
+						// data-behind pull and, since gastownhall/beads#8974,
+						// for the pull that adopts.
+						retargeted[i] = globalPullCommand
 					default:
 						retargeted[i] = c
 					}
@@ -244,6 +257,13 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 				// shared-no-remote's retarget above.
 				gate["docs"] = dataBehindDocsURL
 			}
+		}
+		// gastownhall/beads#8974: the pull's own open could not fetch the
+		// remote, so this refusal reflects the last successful fetch. A
+		// field, not a line ahead of this block: stderr must stay one JSON
+		// document.
+		if e.RefreshError != "" {
+			gate["refresh_error"] = e.RefreshError
 		}
 		m["remote_migrate_gate"] = gate
 	}
