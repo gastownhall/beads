@@ -465,6 +465,19 @@ type Config struct {
 	// (openRemoteSync) and server mode alike.
 	RemoteSyncOpen bool
 
+	// RemoteSyncAdopt marks the one remote-sync open that may also adopt a
+	// remote another clone already migrated (gastownhall/beads#8974): before
+	// the migrate gate routes, the open fetches the default remote's branch
+	// (the fetch half of the pull, fetchTransport), and on a shared store the
+	// gate may then run its loss-free fast-forward to that remote
+	// (schema.FastForwardAdopter.ExplicitPull). cmd/bd sets it only for
+	// `bd dolt pull` of the default remote with remote sync enabled: never
+	// under dolt.local-only, whose pull must not touch the remote at all, and
+	// never for a pull of another remote, since consent to take that
+	// remote's history says nothing about this one. Honored only together
+	// with RemoteSyncOpen, in embedded (openRemoteSyncAdopt) and server mode.
+	RemoteSyncAdopt bool
+
 	// Server connection options
 	ServerSocket   string // Unix domain socket path (overrides Host/Port when set)
 	ServerHost     string // Server host (default: 127.0.0.1)
@@ -3905,6 +3918,12 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 	// has actually advanced; any execution failure (dirty working set raced
 	// in, non-fast-forward, concurrent writer) falls back to the plain
 	// destructive adopt directive instead of forcing the write.
+	//
+	// fastForwarded records that the gate moved HEAD to the remote's
+	// migrated history. That changes the schema under any connection pooled
+	// before this open, exactly as a migration does, so it asks for the same
+	// pool rebuild below even when nothing is left for MigrateUp.
+	fastForwarded := false
 	adopt := &schema.FastForwardAdopter{
 		IsStrictAncestor: func(ctx context.Context, db schema.DBConn, ref string) (bool, error) {
 			return versioncontrolops.LocalIsStrictAncestorOf(ctx, db, ref)
@@ -3920,7 +3939,11 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 			return versioncontrolops.WorkingSetClean(ctx, db)
 		},
 		FastForward: func(ctx context.Context, db schema.DBConn, ref string) error {
-			return versioncontrolops.FastForwardAdopt(ctx, db, ref)
+			if err := versioncontrolops.FastForwardAdopt(ctx, db, ref); err != nil {
+				return err
+			}
+			fastForwarded = true
+			return nil
 		},
 		// s.initSchema is only ever invoked from the writable-open path (the
 		// caller guards it on !cfg.ReadOnly), so this is always false in
@@ -3928,6 +3951,32 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		// invariant (ReadOnly means "cannot write here") does not silently
 		// depend on that external guard alone.
 		ReadOnly: s.readOnly,
+	}
+	// gastownhall/beads#8974: `bd dolt pull`'s own open adopts a remote
+	// another clone already migrated. Without this it read the cached
+	// remote-tracking ref its pull had not refreshed yet, so a clone whose
+	// last fetch predated the migrator's push looked level with the remote
+	// and the open refused, before the pull that would have adopted the
+	// migration could run; and with that ref fetched by hand, a shared
+	// store still refused the fast-forward the pull asks for. Refresh fetches
+	// that ref first, along the pull's own route (fetchTransport), and
+	// ExplicitPull lets the shared gate execute the fast-forward on this one
+	// command. Both live on the adopter, and only an open marked
+	// RemoteSyncAdopt (a pull of the default remote with remote sync
+	// enabled) arms them, so no other open, and no dolt.local-only pull,
+	// changes. The fetch runs once per open even though the gate is retried
+	// below, and a retry sees the first attempt's outcome.
+	if s.cfg != nil && s.cfg.RemoteSyncOpen && s.cfg.RemoteSyncAdopt {
+		adopt.ExplicitPull = true
+		var refreshed bool
+		var refreshErr error
+		adopt.Refresh = func(ctx context.Context, _ schema.DBConn, remote string) error {
+			if !refreshed {
+				refreshed = true
+				refreshErr = s.fetchTransport(ctx, remote)
+			}
+			return refreshErr
+		}
 	}
 	// #5920: on a database served to OTHER workspaces' bd clients, migrating
 	// promotes the schema for all of them at once, so this open must not do it
@@ -3942,6 +3991,16 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		return schema.CheckSharedStoreMigrateGate(ctx, db, s.remote, s.hasPersistedCLIRemote, adopt)
 	}
 	applied, err := initSchemaOnDBWithRetryAndGateBootstrapHeal(ctx, migDB, gate, bootstrapHeal, s.serverEndpoint)
+	// gastownhall/beads#8974: a pull whose pre-gate fetch failed can pass the
+	// gate on its last fetch (the first-mover arm of a bd-owned server) and
+	// be refused by the migration-consent check instead of adopting. This
+	// refusal is all the operator sees, so it says the fetch failed.
+	adopt.AnnotateConsentRefusal(err)
+	if fastForwarded && applied == 0 {
+		// The caller rebuilds the pool only for a migrating open; a
+		// fast-forward to migrated history is one (see fastForwarded).
+		applied = 1
+	}
 	return applied, err
 }
 
@@ -6164,6 +6223,50 @@ func (s *DoltStore) pullTransportReporting(ctx context.Context, remote string) (
 		return nil
 	})
 	return report, err
+}
+
+// fetchTransport fetches remote's s.branch into the tracking ref
+// <remote>/<s.branch> along the route pullTransportReporting takes for the
+// same remote — the git-protocol, credential and cloud-auth CLI routes, then
+// the SQL route, with --user for Hosted Dolt — and merges nothing. It is the
+// fetch half of the pull, run by `bd dolt pull`'s own open before the migrate
+// gate routes (gastownhall/beads#8974). A refresh that reached the remote any
+// other way could fail where the pull would succeed, leaving the gate to
+// decide from a stale ref, or present credentials the pull would not.
+// Errors are redacted, as the pull's are: DOLT_FETCH's errors quote the
+// stored remote URL, credentials included.
+func (s *DoltStore) fetchTransport(ctx context.Context, remote string) error {
+	creds := s.credentialsForRemote(remote)
+	for _, route := range []func() (bool, error){
+		func() (bool, error) { return s.prepareCLIRouteForGitProtocol(ctx, remote) },
+		func() (bool, error) { return s.prepareCLIRouteForCredentials(ctx, remote, creds) },
+		func() (bool, error) { return s.prepareCLIRouteForCloudAuth(ctx, remote) },
+	} {
+		useCLI, err := route()
+		if err != nil {
+			return err
+		}
+		if useCLI {
+			return s.doltCLIFetchBranch(ctx, "dolt fetch", remote, creds)
+		}
+	}
+	user := ""
+	var envCreds *remoteCredentials
+	if s.remoteUser != "" && remote == s.remote {
+		user, envCreds = s.remoteUser, creds
+	}
+	db, err := s.openLongTimeoutConn()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return withRemoteOperationEnv(envCreds, s.isS3Remote(ctx, remote), func() error {
+		query, args := sqlFetchCall(user, remote, s.branch)
+		if err := schema.DrainCall(ctx, db, query, args...); err != nil {
+			return fmt.Errorf("fetch from %s/%s: %w", remote, s.branch, doltremote.RedactError(err))
+		}
+		return nil
+	})
 }
 
 // openLongTimeoutConn opens a dedicated single-connection *sql.DB to this store's

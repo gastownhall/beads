@@ -2021,6 +2021,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd dolt pull` adopts a remote that another clone already migrated
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
+  installed the new bd before pulling the designated migrator's push could not
+  adopt the migration without the old binary. The pull's own store open ran
+  the remote-migrate gate against the clone's last fetch, which still showed
+  the remote at the clone's schema, so the open refused before the pull could
+  fetch: with the shared-store stop in server mode, with the
+  migration-consent refusal in embedded mode. After a manual fetch, a shared
+  server still would not fast-forward, and the stop's remedy, `bd bootstrap`,
+  failed there with `Error 1007 ... database exists`. The pull's open now
+  fetches first. When the remote is at this bd's schema and the clone has no
+  unpushed commits or uncommitted changes, it fast-forwards the clone to the
+  migrated database and migrates nothing itself. On a shared server that
+  promotes the schema for every client of the server, and the pull says so.
+  The remote-migrate stops and the upgrade notice name `bd dolt pull` as the
+  adopt route instead of `bd bootstrap`, which never replaces an existing
+  database (`bd dolt pull --global` when the command targeted the global
+  database). A clone with unpushed commits or uncommitted changes is still
+  refused, and so is a pull of a remote that no clone has migrated; neither
+  moves the clone. Only a pull of the default remote with remote sync enabled
+  fetches before the gate: under `dolt.local-only`, or for
+  `bd dolt pull <other-remote>`, the open fetches nothing, as before; under
+  `dolt.local-only` the stops that adopt by pulling name
+  `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which syncs that one pull and
+  leaves the setting as it is. The fetch takes the pull's own route and
+  credentials; an embedded `origin` that is a federation peer with stored
+  credentials is not fetched by it. When the remote cannot be reached, the
+  pull now waits for the connection timeout (about 30 seconds) before it
+  refuses. When the fetch fails or is skipped, the refusal says so, whether it
+  is a remote-migrate stop or the migration-consent refusal (`refresh_error`
+  under `--json`). On a bd-owned server, any open that fast-forwards to a
+  migrated remote now rebuilds its connection pool, as a migrating open does.
+
 - **Migrate remedies name `bd migrate schema --force`, the forced verb every
   topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
   The remote-migrate refusal's designated-migrator step, its `--json` option,

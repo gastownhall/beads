@@ -412,8 +412,16 @@ func noticeSharedMigrateRefusal(err error) {
 		consent = forced
 	}
 	pull := schema.DataBehindRemedyCommand
+	// The adopting pull: under dolt.local-only a plain pull fetches nothing,
+	// so the adopt routes name the pull that syncs anyway
+	// (gastownhall/beads#8974; see schema.LocalOnlyPullCommand).
+	adoptPull := pull
+	if gateErr.RemoteSyncDisabled {
+		adoptPull = schema.LocalOnlyPullCommand
+	}
 	if globalFlag {
 		pull += " --global"
+		adoptPull += " --global"
 	}
 	var remedy string
 	switch gateErr.Decision {
@@ -425,8 +433,15 @@ func noticeSharedMigrateRefusal(err error) {
 		}
 	case "adopt", "adopt-ff":
 		// The remote is already migrated: migrating here would fork it, and
-		// the verb consent deliberately does not unlock this arm.
-		remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+		// the verb consent deliberately does not unlock this arm. Where
+		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
+		// never replaces an existing database (gastownhall/beads#8974).
+		if !proxied && gateErr.AdoptsByPull() {
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", adoptPull) +
+				remoteSyncOffClause(gateErr)
+		} else {
+			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+		}
 	case "fork-skew":
 		remedy = "This database and its remote already applied different content for the same migration (#4259) — run 'bd doctor' and follow its migration-content-skew guidance; do not migrate."
 	default:
@@ -460,11 +475,27 @@ func noticeSharedMigrateRefusal(err error) {
 			// `bd migrate schema --force` is the one forced form every
 			// topology accepts (gastownhall/beads#8975).
 			remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database instead of migrating.", forced)
+			if !proxied && gateErr.AdoptsByPull() {
+				// gastownhall/beads#8974: the pull is how an existing clone
+				// adopts; see schema.RemoteMigrateGateError.AdoptsByPull.
+				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with '%s' once the migrator has pushed, instead of migrating.", forced, adoptPull) +
+					remoteSyncOffClause(gateErr)
+			}
 		}
 	}
 	fmt.Fprintf(os.Stderr,
 		"bd upgraded to %s: %d schema migration(s) pending on this database — not auto-applying (#5920).\n%s\n",
 		displayVersion(Version), gateErr.Pending, remedy)
+}
+
+// remoteSyncOffClause is the sentence the notice's adopt-by-pull remedies end
+// with under dolt.local-only (gastownhall/beads#8974): it says why the pull
+// they name carries the BD_DOLT_LOCAL_ONLY=false prefix.
+func remoteSyncOffClause(gateErr *schema.RemoteMigrateGateError) string {
+	if !gateErr.RemoteSyncDisabled {
+		return ""
+	}
+	return " Remote sync is off for this project (dolt.local-only=true), so a plain pull fetches nothing; the prefix syncs that one pull and leaves the setting as it is."
 }
 
 // recordedWorkspaceVersion reads the marker through the role's accessor on a
