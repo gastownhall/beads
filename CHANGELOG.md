@@ -1885,6 +1885,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
+  when the command prints a new token.** 1.4.2 made a 401 drop the command's
+  cached token and run the command again (#8905), but every request in a
+  burst dropped whatever token was cached by the time it refreshed, so the
+  command ran once per refused request. The wire client now hands the
+  provider the exact token the server refused, and the cache entry is dropped
+  only while it still holds that token; resolves that miss together share one
+  run of the command, also across clients in one process. Every request in
+  the burst retries once with the new token. A command that prints the
+  refused token again is not retried, and one that fails stops the refused
+  token from being sent again; in either case each further 401 of the burst
+  runs the command again, as in 1.4.2. With the default credential ladder,
+  the final 401 also says which settings to check.
 - **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
   re-runs the command when a token nears expiry or is refused.** When the
   server refused a token the command's cache still considered valid (revoked,
