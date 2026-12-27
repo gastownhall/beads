@@ -1329,6 +1329,7 @@ go_test(
         "remote_provider_test.go",
         "remote_secret_dbus_test.go",
         "remote_secret_fakebus_test.go",
+        "remote_secret_os_test.go",
         "remote_secret_realstack_test.go",
         "remote_secret_test.go",
         "remote_sync_open_test.go",
