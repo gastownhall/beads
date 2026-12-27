@@ -61,6 +61,9 @@ shared across all clones of this repository.`,
 		if usesProxiedServer() {
 			return HandleErrorRespectJSON("repo add is not supported in proxied-server mode")
 		}
+		if workspaceIsConnected() {
+			return HandleErrorRespectJSON("repo add is not supported on a connected workspace (bd connect): multi-repo hydration needs a local database")
+		}
 		evt := metrics.NewCommandEvent("repo-add")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -142,6 +145,9 @@ that came from the removed repository.`,
 		if usesProxiedServer() {
 			return HandleErrorRespectJSON("repo remove is not supported in proxied-server mode")
 		}
+		if workspaceIsConnected() {
+			return HandleErrorRespectJSON("repo remove is not supported on a connected workspace (bd connect): multi-repo hydration needs a local database")
+		}
 		evt := metrics.NewCommandEvent("repo-remove")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -222,6 +228,9 @@ repositories configured for hydration.`,
 		if usesProxiedServer() {
 			return HandleErrorRespectJSON("repo list is not supported in proxied-server mode")
 		}
+		if workspaceIsConnected() {
+			return HandleErrorRespectJSON("repo list is not supported on a connected workspace (bd connect): multi-repo hydration needs a local database")
+		}
 		evt := metrics.NewCommandEvent("repo-list")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -283,6 +292,9 @@ Also triggers Dolt push/pull if a remote is configured.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if usesProxiedServer() {
 			return HandleErrorRespectJSON("repo sync is not supported in proxied-server mode")
+		}
+		if workspaceIsConnected() {
+			return HandleErrorRespectJSON("repo sync is not supported on a connected workspace (bd connect): multi-repo hydration needs a local database")
 		}
 		evt := metrics.NewCommandEvent("repo-sync")
 		defer func() {
