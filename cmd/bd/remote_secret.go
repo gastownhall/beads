@@ -23,8 +23,10 @@ import (
 // book. Headless Linux without a D-Bus Secret Service, CI, containers, SSH
 // sessions, a locked or non-interactive macOS keychain and a Windows session
 // without the Credential Manager all land in the file store. No keychain call
-// can hang bd or wait on a prompt: each one has keychainTimeout to answer, and
-// one that does not is treated as unavailable.
+// can hang bd or wait on a prompt: each one has keychainTimeout to answer, one
+// that does not is treated as unavailable, and after the first keychain
+// failure of a process bd does not ask the keychain again until the next
+// command.
 
 // errSecretNotFound reports that a store holds no secret for a key.
 var errSecretNotFound = errors.New("no saved secret")
@@ -76,8 +78,8 @@ var keychainTimeout = 3 * time.Second
 // that does not answer in time returns errKeychainTimeout and is left to
 // finish on its own: go-keyring offers no cancellation, so a macOS security
 // process waiting on a prompt may outlive the command, and a Set that
-// completes late leaves a copy in the keychain, which Get reads first and
-// Delete removes.
+// completes late leaves a copy in the keychain, which a later command's Get
+// reads first and its Delete removes.
 type boundedStore struct {
 	inner secretStore
 }
@@ -194,16 +196,41 @@ func (f fileStore) Delete(service, account string) error {
 
 // layeredStore puts a secret in the keychain when it answers, and in the file
 // store when it does not; it reads the keychain first, then the file store, and
-// deletes from both.
+// deletes from both. It remembers the first keychain failure of the process
+// (a call that did not answer, or any error but a missing secret or a value
+// too large for the keychain) and does not ask the keychain again: a keychain
+// that hangs costs one keychainTimeout per command, not one per request, and
+// leaves at most one call running. Keychain calls are serialized, so
+// concurrent requests wait for the first one instead of each starting their
+// own.
 type layeredStore struct {
 	keychain secretStore
 	file     fileStore
-	warned   sync.Once
 	stderr   io.Writer
+
+	mu     sync.Mutex // serializes keychain calls and guards failed
+	failed error      // the first keychain failure of the process
+	warned sync.Once
+}
+
+// ask makes one keychain call, unless the keychain already failed in this
+// process, and remembers a failure.
+func (l *layeredStore) ask(call func() error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failed != nil {
+		return l.failed
+	}
+	err := call()
+	if err != nil && !errors.Is(err, errSecretNotFound) && !errors.Is(err, keyring.ErrSetDataTooBig) {
+		l.failed = err
+	}
+	return err
 }
 
 // noteFallback says once per process that the file store is in use, naming
-// the directory, never a secret.
+// the directory, never a secret. Only saving and removing a login say it: a
+// read that finds the login in the file store is the store working.
 func (l *layeredStore) noteFallback(kerr error) {
 	l.warned.Do(func() {
 		dir, err := l.file.dir()
@@ -219,16 +246,17 @@ func (l *layeredStore) noteFallback(kerr error) {
 }
 
 func (l *layeredStore) Get(service, account string) (string, error) {
-	v, kerr := l.keychain.Get(service, account)
+	var v string
+	kerr := l.ask(func() (err error) {
+		v, err = l.keychain.Get(service, account)
+		return err
+	})
 	if kerr == nil {
 		return v, nil
 	}
 	v, ferr := l.file.Get(service, account)
 	switch {
 	case ferr == nil:
-		if !errors.Is(kerr, errSecretNotFound) {
-			l.noteFallback(kerr)
-		}
 		return v, nil
 	case !errors.Is(ferr, errSecretNotFound):
 		return "", ferr
@@ -240,7 +268,7 @@ func (l *layeredStore) Get(service, account string) (string, error) {
 }
 
 func (l *layeredStore) Set(service, account, secret string) error {
-	kerr := l.keychain.Set(service, account, secret)
+	kerr := l.ask(func() error { return l.keychain.Set(service, account, secret) })
 	if kerr == nil {
 		// A copy an earlier fallback left in the file store would be a stale
 		// secret on disk; the keychain now holds the login.
@@ -258,10 +286,10 @@ func (l *layeredStore) Set(service, account, secret string) error {
 
 // Delete removes the secret from both stores. It fails only when it cannot
 // tell that the secret is gone: the file store failed, or the keychain did not
-// answer and the file store held no copy (the login may have been saved in the
-// keychain from a session that had one).
+// answer (now, or earlier in this process) and the file store held no copy
+// (the login may have been saved in the keychain from a session that had one).
 func (l *layeredStore) Delete(service, account string) error {
-	kerr := l.keychain.Delete(service, account)
+	kerr := l.ask(func() error { return l.keychain.Delete(service, account) })
 	ferr := l.file.Delete(service, account)
 	if ferr != nil && !errors.Is(ferr, errSecretNotFound) {
 		return ferr

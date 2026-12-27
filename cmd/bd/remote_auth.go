@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/spf13/cobra"
@@ -219,7 +220,10 @@ func personalBearer(base *url.URL) func() (string, error) {
 	}
 	if logins != nil {
 		if account, ok := logins.Accounts[name]; ok {
-			return func() (string, error) { return account.token(scope, name) }
+			// One read per provider, not per request: a keychain that does
+			// not answer then costs one keychainTimeout per connection (and
+			// remoteSecrets asks it at most once per process).
+			return sync.OnceValues(func() (string, error) { return account.token(scope, name) })
 		}
 	}
 	return fail(fmt.Errorf("no login for account at this endpoint, run bd remote login again"))

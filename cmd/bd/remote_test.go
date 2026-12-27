@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -382,7 +383,10 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	if err := runBearerAction(&cobra.Command{Use: "logout"}, report.Name, report); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read(); err == nil {
+	// read belongs to a provider built before the logout, which keeps the
+	// token it read (one read per provider); the keyring entry is gone, and
+	// a provider built now finds no login.
+	if _, err := keyring.Get(keyringService(scope), prior); !errors.Is(err, keyring.ErrNotFound) {
 		t.Fatal("keyring entry survived logout")
 	}
 	after := personalBearer(target.BaseURL)

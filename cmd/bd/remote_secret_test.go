@@ -3,15 +3,20 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/steveyegge/beads/internal/httpclient"
 )
 
 // hangingStore never answers: a keychain waiting on an unlock prompt in a
@@ -268,5 +273,157 @@ func TestKeychainStoreThroughGoKeyring(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "private-canary") {
 		t.Fatalf("the note echoes the keychain's own error: %q", stderr.String())
+	}
+}
+
+// gateStore is a keychain whose calls never answer until release is closed,
+// counting how often it was asked.
+type gateStore struct {
+	release chan struct{}
+	asked   atomic.Int32
+}
+
+func (g *gateStore) Get(string, string) (string, error) {
+	g.asked.Add(1)
+	<-g.release
+	return "", errSecretNotFound
+}
+
+func (g *gateStore) Set(string, string, string) error {
+	g.asked.Add(1)
+	<-g.release
+	return nil
+}
+
+func (g *gateStore) Delete(string, string) error {
+	g.asked.Add(1)
+	<-g.release
+	return nil
+}
+
+// blockedInGate counts goroutines still waiting in a gateStore call.
+func blockedInGate() int {
+	buf := make([]byte, 1<<22)
+	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "(*gateStore).")
+}
+
+// countingStore counts the reads that reach the store behind it.
+type countingStore struct {
+	secretStore
+	gets atomic.Int32
+}
+
+func (c *countingStore) Get(service, account string) (string, error) {
+	c.gets.Add(1)
+	return c.secretStore.Get(service, account)
+}
+
+// TestHungKeychainCostsOneTimeoutPerProcess: with a keychain that never
+// answers, many reads of a login kept in the file store, directly or through
+// the HTTP bearer provider, cost at most one keychainTimeout and leave at most
+// one keychain call blocked: the store remembers the keychain's first failure,
+// and a provider reads its bearer once. Reads print no note.
+func TestHungKeychainCostsOneTimeoutPerProcess(t *testing.T) {
+	prev := keychainTimeout
+	keychainTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { keychainTimeout = prev })
+	before := blockedInGate()
+
+	gate := &gateStore{release: make(chan struct{})}
+	t.Cleanup(func() { close(gate.release) })
+	l, _, stderr := testLayered(t, gate)
+	if err := l.file.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 8; i++ {
+		if v, err := l.Get("svc", "acct"); err != nil || v != secretCanary {
+			t.Fatalf("Get #%d = %q, %v", i+1, v, err)
+		}
+	}
+	if d := time.Since(start); d >= 2*keychainTimeout {
+		t.Fatalf("8 reads took %s; a keychain that does not answer must cost at most one %s", d, keychainTimeout)
+	}
+	if n := gate.asked.Load(); n != 1 {
+		t.Fatalf("the keychain was asked %d times, want once", n)
+	}
+	if grown := blockedInGate() - before; grown > 1 {
+		t.Fatalf("%d keychain calls are left blocked, want at most 1", grown)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("a read printed %q; only saving or removing a login notes the file store", stderr.String())
+	}
+	// Delete keeps failing closed on the remembered failure: with no copy in
+	// the file store it cannot tell the login is gone.
+	if err := l.Delete("svc", "other"); err == nil || !strings.Contains(err.Error(), "did not answer in time") {
+		t.Fatalf("Delete after a remembered keychain failure, no file copy = %v", err)
+	}
+	if n := gate.asked.Load(); n != 1 {
+		t.Fatalf("Delete asked the keychain again (%d calls)", n)
+	}
+
+	// The same through httpclient's bearer provider, with a URL-default
+	// login whose bearer is in the file store.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	prior := selectedLogin.Swap(nil)
+	t.Cleanup(func() { selectedLogin.Store(prior) })
+	providerGate := &gateStore{release: make(chan struct{})}
+	t.Cleanup(func() { close(providerGate.release) })
+	layered, _, providerStderr := testLayered(t, providerGate)
+	counted := &countingStore{secretStore: layered}
+	prevSecrets := remoteSecrets
+	remoteSecrets = counted
+	t.Cleanup(func() { remoteSecrets = prevSecrets })
+	base, err := url.Parse("https://example.org/team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := httpclient.LoginScope(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := loginFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	book := loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: {Default: "acct", Accounts: map[string]remoteAccount{"acct": {}}}}}
+	if err := book.save(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := layered.file.Set(keyringService(scope), "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	for p := 0; p < 2; p++ {
+		provider := httpclient.NewBearerProvider(base)
+		for i := 0; i < 4; i++ {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.org/team/issues", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := provider.Authorize(t.Context(), req); err != nil || req.Header.Get("Authorization") != "Bearer "+secretCanary {
+				t.Fatalf("Authorize = %v (header set: %t)", err, req.Header.Get("Authorization") != "")
+			}
+		}
+	}
+	if d := time.Since(start); d >= 2*keychainTimeout {
+		t.Fatalf("8 requests on 2 connections took %s; want at most one %s", d, keychainTimeout)
+	}
+	if n := counted.gets.Load(); n != 2 {
+		t.Fatalf("the bearer was read %d times for 2 connections, want once per connection", n)
+	}
+	if n := providerGate.asked.Load(); n != 1 {
+		t.Fatalf("the keychain was asked %d times by 2 connections, want once", n)
+	}
+	if grown := blockedInGate() - before; grown > 2 {
+		t.Fatalf("%d keychain calls are left blocked, want one per store", grown)
+	}
+	if providerStderr.Len() != 0 {
+		t.Fatalf("requests printed %q", providerStderr.String())
 	}
 }
