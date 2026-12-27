@@ -1378,6 +1378,10 @@ func TestEnsureDependenciesIDColumnDropsExistingPrimaryKeyBeforeAddingID(t *test
 			}
 			mock.ExpectExec("^" + regexp.QuoteMeta(tc.wantSQL) + "$").
 				WillReturnResult(sqlmock.NewResult(0, 0))
+			// The engine holds no statistics, so the swap is followed by no
+			// ANALYZE TABLE (TestRefreshStatisticsAfterRekey has the rest).
+			mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM dolt_statistics$`).
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
 
 			if err := ensureDependenciesIDColumn(context.Background(), db); err != nil {
 				t.Fatalf("ensureDependenciesIDColumn: %v", err)

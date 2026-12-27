@@ -6976,6 +6976,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the keys' `ON DELETE CASCADE` does when the issue is deleted, and logs how
   many it deleted. Before, the repair kept such edges. (#8931)
 
+- **A migrate that re-keys `dependencies` on a Dolt sql-server no longer
+  stops at migration 0059.** When the repair before migration 0053 replaces
+  the table's primary key (#4690, #8931), a server that had collected
+  statistics for the old key keeps them for some seconds
+  ([dolthub/dolt#13098](https://github.com/dolthub/dolt/issues/13098)) and
+  plans a filter on a column of the old key against the new one. Migration
+  0059 filters `dependencies` on `type`, so the migrate stopped with
+  `Error 1105 ... the expression 'dependencies.type' could not be found from
+  the index 'PRIMARY'` after 0059 had cleared every `is_blocked` flag, and
+  nothing read as blocked until the working set was committed and the migrate
+  run again. The repair now runs `ANALYZE TABLE dependencies` after the swap
+  when the server holds statistics for the database. Embedded mode collects
+  none and is unchanged.
+
 - **Strict readonly no longer records last-touched state**
   ([#5785](https://github.com/gastownhall/beads/issues/5785)). Under strict
   readonly (`--readonly`, or `readonly` in config), `bd show` wrote the issue
