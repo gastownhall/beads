@@ -92,15 +92,14 @@ physical_path() {
     printf '%s/%s\n' "$dir" "$(basename "$1")"
 }
 
-# use_throwaway_keychain gives the round trip a keychain of its own: a CI
-# runner's login keychain can be locked with no one there to unlock it, and
-# then security(1) waits on its unlock dialog until bd's keychain timeout.
+# use_throwaway_keychain gives the round trip a keychain of its own, so CI
+# never reads or writes a runner's login keychain, whatever state that is in.
 # The new keychain has a random password that is never printed, never locks
 # by itself, is unlocked, and becomes the user's default keychain and the
-# whole of the user's keychain search list. The round trip makes three
-# lookups that find nothing (a read before the save, a read after the
-# removal, and a second removal), and with the login keychain still in the
-# list a lookup could fall through to it and wait on its unlock dialog.
+# whole of the user's keychain search list: the round trip's saves go to it,
+# and its lookups, those that find nothing included, search it alone. The
+# round trip runs with the caller's HOME, under which security(1) finds this
+# configuration (TestRealKeychainRoundTrip).
 #
 # go-keyring v0.2.9 runs security(1) without naming a keychain. Set feeds
 # `add-generic-password -U -s SERVICE -a ACCOUNT -w DATA` to `security -i`,

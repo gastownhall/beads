@@ -24,13 +24,12 @@ const (
 
 // TestOSKeychainScriptUsesAThrowawayMacOSKeychain: on macOS,
 // scripts/ci/test-os-keychain.sh runs TestRealKeychainRoundTrip in a keychain
-// of its own. A CI runner's login keychain can be locked with no one to
-// unlock it, and security(1) then waits on its dialog. The script must:
+// of its own, so CI never reads or writes a runner's login keychain. The
+// script must:
 //   - create the keychain under RUNNER_TEMP with a password it never prints,
 //     set it never to lock, and unlock it;
 //   - make it the user's default keychain and the whole of the user's search
-//     list, so no lookup that finds nothing falls through to the login
-//     keychain;
+//     list, so the round trip reaches no other keychain;
 //   - on exit, whether the round trip passed or failed, restore the search
 //     list and the default (when there was one), and delete the keychain.
 //
