@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/git"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,6 +111,57 @@ func TestSharedHooksInstallKeepsThirdPartyHooksWithExternalStorage(t *testing.T)
 	installHooksInModeForTest(t, "shared")
 
 	require.Equal(t, content, readFileForWorktreeTest(t, filepath.Join(repo, ".beads-hooks", "commit-msg")))
+}
+
+// TestSelectedInitHooksPreservationUsesCapturedStorage covers bd init, which
+// installs into the storage it captured even when BEADS_DIR names another one.
+// Hooks in that other storage were in effect for the selected project, so they
+// are preserved. Hooks already in the captured storage are not copied again.
+func TestSelectedInitHooksPreservationUsesCapturedStorage(t *testing.T) {
+	const content = "#!/bin/sh\necho user-only-hook-sentinel\n"
+	for _, current := range []string{"ambient_storage", "captured_storage"} {
+		t.Run(current, func(t *testing.T) {
+			selected, decoy, storage, common := newInitHooksFixture(t)
+			ambient := filepath.Join(decoy, ".beads")
+			writeFileForWorktreeTest(t, filepath.Join(ambient, "metadata.json"), []byte("{}\n"))
+			beads.ResetCaches()
+			t.Cleanup(beads.ResetCaches)
+
+			destination := filepath.Join(storage, "hooks")
+			source, configured := filepath.Join(ambient, "hooks"), filepath.Join(ambient, "hooks")
+			if current == "captured_storage" {
+				alias := filepath.Join(t.TempDir(), "storage-alias")
+				if err := os.Symlink(storage, alias); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				source, configured = destination, filepath.Join(alias, "hooks")
+			}
+			// pre-commit gains the bd section; post-rewrite stays wholly user-owned.
+			for _, hook := range []string{"pre-commit", "post-rewrite"} {
+				writeFileForWorktreeTest(t, filepath.Join(source, hook), []byte(content))
+				require.NoError(t, os.Chmod(filepath.Join(source, hook), 0o755))
+			}
+			initExcludeGit(t, selected, "config", "--local", "core.hooksPath", configured)
+			require.True(t, utils.PathsEqual(filepath.Join(ambient, "hooks"), doctor.BeadsManagedStorageHooksDir()),
+				"the ambient storage must differ from the captured storage")
+
+			fs, _, err := withInitHooks(nil, selected, storage)
+			require.NoError(t, err)
+			require.NoError(t, fs.InstallGitHooks(t.Context(), domain.HooksInstallParams{HookNames: managedHookNames, BeadsHooks: true}))
+
+			got := initExcludeGit(t, selected, "config", "--file", filepath.Join(common, "config"), "--get", "core.hooksPath")
+			require.True(t, utils.PathsEqual(destination, got), "core.hooksPath = %q, want %q", got, destination)
+			require.Equal(t, content, readFileForWorktreeTest(t, filepath.Join(destination, "post-rewrite")))
+			preCommit := readFileForWorktreeTest(t, filepath.Join(destination, "pre-commit"))
+			require.Contains(t, preCommit, "echo user-only-hook-sentinel")
+			require.Equal(t, 1, strings.Count(preCommit, hookSectionBeginPrefix))
+			if current == "ambient_storage" {
+				for _, hook := range []string{"pre-commit", "post-rewrite"} {
+					require.Equal(t, content, readFileForWorktreeTest(t, filepath.Join(source, hook)))
+				}
+			}
+		})
+	}
 }
 
 // TestBeadsHooksInstallReportsConfiguredPath pins the other half of GH#7023: the

@@ -1340,7 +1340,15 @@ func installHooksAt(hookNames []string, force, shared, chain, beadsHooks bool, s
 		if selected == nil {
 			preservePreexistingHooks(hooksDir)
 		} else {
-			preservePreexistingHooksAt(hooksDir, selected.paths.HooksDir, func() string { return selected.paths.MainRepoRoot })
+			// Init installs into the storage it captured, which ambient BEADS_DIR
+			// need not name. Only standalone --shared gets here without one.
+			var storageHooks string
+			if selected.beadsDir != "" {
+				storageHooks = filepath.Join(selected.beadsDir, "hooks")
+			} else {
+				storageHooks = doctor.BeadsManagedStorageHooksDir()
+			}
+			preservePreexistingHooksAt(hooksDir, selected.paths.HooksDir, func() string { return selected.paths.MainRepoRoot }, storageHooks)
 		}
 	}
 
@@ -1451,10 +1459,12 @@ func preservePreexistingHooks(targetDir string) {
 			repoRoot = git.GetRepoRoot()
 		}
 		return repoRoot
-	})
+	}, doctor.BeadsManagedStorageHooksDir())
 }
 
-func preservePreexistingHooksAt(targetDir, currentDir string, mainRoot func() string) {
+// preservePreexistingHooksAt copies from currentDir into targetDir. storageHooks
+// is the hooks directory of the storage this install selected, or "".
+func preservePreexistingHooksAt(targetDir, currentDir string, mainRoot func() string, storageHooks string) {
 	// Resolve to absolute paths for reliable comparison.
 	absTarget, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -1472,7 +1482,7 @@ func preservePreexistingHooksAt(targetDir, currentDir string, mainRoot func() st
 
 	// The selected storage's hooks/ is beads-managed wherever it is: BEADS_DIR
 	// and .beads/redirect can place it outside the repository (GH#7023).
-	if storageHooks := doctor.BeadsManagedStorageHooksDir(); storageHooks != "" && utils.PathsEqual(absCurrent, storageHooks) {
+	if storageHooks != "" && utils.PathsEqual(absCurrent, storageHooks) {
 		return
 	}
 
