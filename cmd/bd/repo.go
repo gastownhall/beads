@@ -197,7 +197,11 @@ that came from the removed repository.`,
 		// repo sync then imports them under that entry, where it would
 		// otherwise skip a file that has not changed. When nothing was
 		// deleted the twin already holds the issues, and its cached time is
-		// kept, so that sync does not import over them a second time.
+		// kept, so that sync does not import over them a second time. When
+		// each twin owns some of the issues the clear still happens, because
+		// only the source file says whether a deleted issue is still in it:
+		// the import that follows then replaces a local edit to an issue the
+		// twin owns, as the next change of the source file would.
 		if deletedCount > 0 {
 			for _, twin := range repoTwinEntries(repos.Additional, repoPath) {
 				if err := store.ClearRepoMtime(ctx, twin); err != nil {
