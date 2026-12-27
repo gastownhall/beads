@@ -393,26 +393,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named destinations. The first use pins the verified protocol, the project
   ID and the BDP scope. `bd remote login NAME` verifies a credential against
   the service before saving the login: a bearer typed at a prompt, read from
-  standard input (`--with-token`) or a private file (`--token-file`), or
-  named as a `BD_TOKEN_*` variable bd reads when it uses the login
-  (`--token-env`); or an external provider chosen with `--provider ID` (a
-  credential helper from the personal `authn.json` catalog, or a
-  credentials-file `[remote "ID"]` or `[host:port]` section). A saved bearer
-  goes to the OS keychain (macOS Keychain, the Secret Service over D-Bus,
-  the Windows Credential Manager) when it answers within 3 seconds, and
-  otherwise, or when the token is too large for it, to an owner-only file
-  under `secrets/` beside your user `config.yaml` (`~/.config/bd/secrets`,
-  or `$XDG_CONFIG_HOME/bd/secrets`; `%USERPROFILE%\.config\bd\secrets` on
-  Windows, kept private by the profile's ACL), with a one-line note; after a
-  keychain call fails bd does not ask the keychain again for the rest of the
-  command. `bd remote logout`, `whoami`, `status [--check]` and `providers`
-  complete the set. A login to a directory's `bd connect URL` connection
-  prints the URL and what TLS trusts there first, and token input for it
-  must name that URL. A project `.beads/.env` cannot set `BD_REMOTE` or a
-  `BD_TOKEN_*` variable. On Windows, `bd remote` ignores the provider
-  catalog and the credentials file's provider sections. New dependencies:
-  `github.com/zalando/go-keyring` v0.2.9, with `danieljoos/wincred` and
-  `godbus/dbus/v5` v5.2.4 (THIRD_PARTY_LICENSES).
+  standard input (`--with-token`) or a private file (`--token-file`, which
+  Windows refuses), or named as a `BD_TOKEN_*` variable bd reads when it
+  uses the login (`--token-env`); or an external provider chosen with
+  `--provider ID` (a credential helper from the personal `authn.json`
+  catalog, or a credentials-file `[remote "ID"]` or `[host:port]` section).
+  A saved bearer goes to the OS keychain (macOS Keychain, the Secret Service
+  over D-Bus, the Windows Credential Manager) when a read back within 3
+  seconds confirms the save, and otherwise, or when the token is too large
+  for it, to an owner-only file under `secrets/` beside your user
+  `config.yaml` (`~/.config/bd/secrets`, or `$XDG_CONFIG_HOME/bd/secrets`;
+  on Windows `%USERPROFILE%\.config\bd\secrets`, or `%APPDATA%\bd\secrets`
+  when your `config.yaml` is there, kept private by the profile's ACL), with
+  a one-line note. The file store is unencrypted at rest. The login book
+  records which store holds each login, and a login in the file store is
+  read without asking the keychain. The Free\D release, built without cgo,
+  has no keychain and always uses the file store. After a keychain call
+  fails bd does not ask the keychain again for the rest of the command; a
+  locked desktop keychain can show its unlock dialog, and bd waits up to 3
+  seconds for it. `bd remote logout`, `whoami`, `status [--check]` and
+  `providers` complete the set: `bd remote logout URL` and `whoami URL`
+  reach the login saved for a URL from any directory, and `bd remote remove
+  NAME` also removes the login only that name used. A login to a
+  directory's `bd connect URL` connection prints the URL and what TLS trusts
+  there first, and token input for it must name that URL. A project
+  `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*` variable. On
+  Windows, `bd remote` ignores the provider catalog and the credentials
+  file's provider sections. New dependencies: `github.com/zalando/go-keyring`
+  v0.2.9; `github.com/danieljoos/wincred` v1.2.3, on Windows only; and
+  `github.com/godbus/dbus/v5` v5.2.4, for the Secret Service on Linux (it
+  was in the module graph at v5.0.4 but never compiled, and v5.2.4 is a
+  deliberate step above the v5.2.2 go-keyring requires). Their license
+  notices are in THIRD_PARTY_LICENSES, which every release archive now
+  ships, the macOS archives included.
+
+- **`bd disconnect` disconnects the current directory** from a named remote
+  (`bd connect NAME`) or a service URL (`bd connect URL`), as `bd connect
+  --clear` does. The registration and its login stay. Disconnect before
+  switching a directory between a name and a URL.
+
+- **`bd call` and `bd bdp call` take `--named-arguments`**, for a BDP
+  service that requires named Call arguments: the arguments go as one named
+  JSON object, and the Call is never retried. Without the flag the array
+  encoding is unchanged.
+
+- **Qualified writes: `bd update //NAME/ID`, `bd close //NAME/ID` and
+  `bd delete //NAME/ID` act on an issue of a named remote.** A qualified
+  write names one destination. A qualified `bd delete` takes positional IDs
+  only (no `--from-file`) and previews unless given `--force`. Qualified
+  operands cannot be combined with `-C`, `--db`, `--database`, `--global`,
+  `--scope` or a literal `--id`.
+
+- **`bd connect --json` and `bd context --json` report
+  `protocol_preference`**: the protocol choice the connection was made with
+  (`auto`, `bdp` or `v0`), beside the verified `protocol`.
 
 - **`client_credentials` tokens are shared across bd processes.** A token
   minted for a `method = client_credentials` section is cached in
@@ -1305,6 +1339,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--claim-next`).
 
 ### Changed
+
+- **`bd connect` tries BDP only when v0 is missing, not when it fails.**
+  With `--protocol auto` (now a value you can give; it is still the
+  default), bd tries v0 first and tries BDP discovery only when v0 answers
+  404, 405, 406 or 415. It used to try BDP discovery after any error from
+  v0, authentication failures and server errors included. A forced
+  `--protocol v0` that gets a 404 suggests `--protocol bdp` without probing
+  the service again.
+
+- **A project `.beads/.env` no longer sets any `BD_TOKEN_*` variable**, such
+  as a `BD_TOKEN_BUDGET` of your own tooling. A named remote's `--token-env`
+  login reads its bearer from such a variable, and every process bd starts
+  would inherit one imported from a repository. bd ignores them there with
+  a warning; set them in your shell.
 
 - **A credentials-file section with a `method` key is no longer read as "no
   credential" by an http workspace.** bd now reads the whole `[host:port]`
