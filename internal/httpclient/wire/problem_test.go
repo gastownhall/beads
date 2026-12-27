@@ -899,7 +899,7 @@ func TestIdempotencyExpiredReconstructsTheTypedRefusal(t *testing.T) {
 // cannot honor bd's integer expected_version, and it refuses the request before
 // writing anything. The code is the cell's own; this client's table does not
 // know it, so the status decides.
-const cellUnsupportedClose = `{"type":"about:blank","title":"Not Implemented","status":501,"code":"unsupported",` +
+const cellUnsupportedClose = `{"title":"Not Implemented","status":501,"code":"unsupported",` +
 	`"detail":"operation \"Close(ExpectedVersion)\" is not supported by the bdp backend","request_id":"r501"}`
 
 func guardedClose(t *testing.T) Request {

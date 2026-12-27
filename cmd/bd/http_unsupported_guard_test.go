@@ -71,7 +71,7 @@ func newGuardRefusingGateway(t *testing.T, upstream *url.URL) *guardRefusingGate
 			g.mu.Unlock()
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotImplemented)
-			_, _ = fmt.Fprintf(w, `{"type":"about:blank","title":"Not Implemented","status":501,"code":"unsupported",`+
+			_, _ = fmt.Fprintf(w, `{"title":"Not Implemented","status":501,"code":"unsupported",`+
 				`"detail":"operation \"%s(ExpectedVersion)\" is not supported by the bdp backend","request_id":"cell_unsupportedtest"}`,
 				cellGuardedOp(r))
 			return
