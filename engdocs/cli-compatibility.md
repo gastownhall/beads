@@ -89,6 +89,7 @@ backend's bearer token `BEADS_HTTP_TOKEN` and plaintext grant
 (any key starting `BEADS_CREDENTIAL_`), any `BEADS_*` or `BD_*` key ending in
 `_SECRET` (except the documented `BD_LINEAR_OAUTH_CLIENT_SECRET`; a cloned
 repository must not supply a secret a credentials-file section might name),
+a named remote's selection `BD_REMOTE` and bearer variables `BD_TOKEN_*`,
 the token file `bd serve` accepts bearers from
 (`BEADS_SERVE_TOKEN_FILE`), and the files bd writes to: the heap profile and
 MemStats summary (`BEADS_MEM_PROFILE`, `BEADS_MEM_STATS`) and the proxied Dolt

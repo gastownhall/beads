@@ -202,7 +202,8 @@ Selection order: `-R NAME` first; then a workspace the environment names
 (`BEADS_DIR`, `BEADS_DB` or `BD_DB`), so an exported `BD_REMOTE` never
 redirects a tool that runs bd for one workspace; then `BD_REMOTE`; then a
 `bd connect NAME` directory connection or the workspace found from the
-current directory; then the user fallback.
+current directory; then the user fallback. A project `.beads/.env` cannot
+set `BD_REMOTE` or a `BD_TOKEN_*` variable.
 
 Where a named login is kept:
 
