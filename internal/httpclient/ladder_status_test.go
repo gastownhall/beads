@@ -330,7 +330,7 @@ func (m *recordingMethod) Describe(SectionRequest) MethodStatus {
 	return MethodStatus{Err: m.describeErr}
 }
 
-func (m *recordingMethod) InvalidateIf(_ SectionRequest, refused string) {
+func (m *recordingMethod) InvalidateIf(_ context.Context, _ SectionRequest, refused string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.invalidated = append(m.invalidated, refused)
