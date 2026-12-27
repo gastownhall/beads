@@ -71,3 +71,21 @@ func TestCredentialHelperBinding(t *testing.T) {
 		t.Fatal("missing helper")
 	}
 }
+
+// TestNewLoginAccountsKeepTheirOwnHandle: two new-login provider IDs that
+// share a helper (and have no config.account) get separate handles at one
+// endpoint, because the onboarding account bd derives for each ID and the
+// resource is part of the identity; the same ID keeps a stable handle.
+func TestNewLoginAccountsKeepTheirOwnHandle(t *testing.T) {
+	const resource = "https://example.org/team"
+	newLogin := func(id string) providerSpec {
+		return providerSpec{ID: id, Helper: "/opt/company/bin/bd-credential-onboard", NewLogin: true, Config: map[string]string{"state": "/private/onboard"}, OnboardingAccount: "bd-" + id}
+	}
+	first, second := newLogin("first").account(resource), newLogin("second").account(resource)
+	if first.Handle == second.Handle {
+		t.Fatal("two new-login IDs sharing a helper share one handle")
+	}
+	if again := newLogin("first").account(resource); again.Handle != first.Handle {
+		t.Fatal("a new-login ID's handle is not stable")
+	}
+}

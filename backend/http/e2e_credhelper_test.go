@@ -471,9 +471,10 @@ func TestE2E_CredentialHelperNewLogin(t *testing.T) {
 	}))
 	defer srv.Close()
 	count := func() int { mu.Lock(); defer mu.Unlock(); return len(seen) }
-	account := func(mount string) string {
-		return fmt.Sprintf("bd-%x", sha256.Sum256([]byte("studio\x00"+srv.URL+mount)))
+	derived := func(id, mount string) string {
+		return fmt.Sprintf("bd-%x", sha256.Sum256([]byte(id+"\x00"+srv.URL+mount)))
 	}
+	account := func(mount string) string { return derived("studio", mount) }
 	config := map[string]string{"dir": dir, "mode": "onboard", "alpha": account("/a"), "beta": account("/b")}
 	studio := map[string]any{"id": "studio", "helper": exe, "newLogin": true, "config": config}
 	office := map[string]any{"id": "office", "helper": exe, "resources": []string{srv.URL + "/a"}, "config": map[string]string{"mode": "get-only", "token": "canary-writer", "account": "office"}}
@@ -481,9 +482,10 @@ func TestE2E_CredentialHelperNewLogin(t *testing.T) {
 	if err := os.MkdirAll(catalog, 0700); err != nil {
 		t.Fatal(err)
 	}
+	entries := []any{studio, office}
 	save := func() {
 		t.Helper()
-		b, e := json.Marshal([]any{studio, office})
+		b, e := json.Marshal(entries)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -553,6 +555,24 @@ func TestE2E_CredentialHelperNewLogin(t *testing.T) {
 	if helperCalls(t, dir) != before+1 {
 		t.Fatal("bound account was mutated")
 	}
+	// A second new-login ID with the same helper at the same mount is a
+	// separate account: its own login and binding, and logging out the
+	// first leaves it signed in.
+	twinDir := t.TempDir()
+	twin := map[string]any{"id": "twin", "helper": exe, "newLogin": true, "config": map[string]string{"dir": twinDir, "mode": "onboard", "alpha": derived("twin", "/a"), "beta": derived("twin", "/b")}}
+	entries = append(entries, twin)
+	save()
+	check(true, "a2", "add", "a2", srv.URL+"/a", "--protocol", "v0")
+	check(true, "twin", "login", "a2", "--provider", "twin", "--json")
+	if helperCalls(t, twinDir) != 2 {
+		t.Fatal("a second new-login ID at the same mount did not get its own login")
+	}
+	mu.Lock()
+	ok := seen[len(seen)-1] == "Bearer canary-"+derived("twin", "/a")
+	mu.Unlock()
+	if !ok {
+		t.Fatal("wrong derived account for the second new-login ID")
+	}
 	mu.Lock()
 	reject = true
 	mu.Unlock()
@@ -569,8 +589,13 @@ func TestE2E_CredentialHelperNewLogin(t *testing.T) {
 	reject = false
 	mu.Unlock()
 	fault("")
+	twinCalls := helperCalls(t, twinDir)
 	check(true, "a", "logout", "a", "--json")
+	if helperCalls(t, twinDir) != twinCalls {
+		t.Fatal("logging out one new-login ID ran the other's helper")
+	}
 	check(false, "", "status", "a", "--check")
+	check(true, "accepted", "status", "a2", "--check")
 	check(true, "accepted", "status", "b", "--check")
 	config["changed"] = "yes"
 	save()

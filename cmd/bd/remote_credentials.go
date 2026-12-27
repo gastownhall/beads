@@ -134,7 +134,15 @@ func (p providerSpec) identity() string {
 	if err != nil {
 		path = p.Helper
 	}
-	return path + "\x00" + p.Config["account"]
+	id := path + "\x00" + p.Config["account"]
+	if p.NewLogin {
+		// A new-login account is the one bd derives for the provider ID and
+		// the resource (OnboardingAccount), which is not in config. Without
+		// it, two new-login IDs sharing a helper at one endpoint would share
+		// one handle: one session, one account lock and one logout.
+		id += "\x00onboarding\x00" + p.OnboardingAccount
+	}
+	return id
 }
 
 func remoteStatus(cmd *cobra.Command, args []string) error {
