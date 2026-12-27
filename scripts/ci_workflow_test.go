@@ -6696,16 +6696,13 @@ func TestDoltImagePullWorkflowsUseRetryHelper(t *testing.T) {
 	}
 }
 
-// The full macOS suite (main.yml's Test (macOS)) runs only after a merge, so
-// a PR that breaks ./scripts on macOS's /bin/bash 3.2 merged green and turned
-// main red (#7818: mapfile and empty "${arr[@]}" under set -u). The PR's
-// macOS leg runs the whole ./scripts package so the required CI gate sees
-// that break before the merge.
 // TestPRPreflightPlatformsRunsTheOSKeychainTests: bd's named-remote login
 // stores run natively on both preflight legs, macOS and Windows, whose
 // keychains no Linux lane reaches. The step is required on every leg, shares
 // the restored build cache, and runs the script that owns the test list and
-// opts in to the round trip through the runner's own keychain.
+// opts in to the round trip through the OS keychain. What the script does
+// with macOS's keychains around that round trip is pinned by running it
+// against a stub security(1) (TestOSKeychainScriptUsesAThrowawayMacOSKeychain).
 func TestPRPreflightPlatformsRunsTheOSKeychainTests(t *testing.T) {
 	const (
 		jobName  = "pr-preflight-platforms"
@@ -6749,6 +6746,11 @@ func TestMacOSReleaseArchivesShipThirdPartyLicenses(t *testing.T) {
 	}
 }
 
+// The full macOS suite (main.yml's Test (macOS)) runs only after a merge, so
+// a PR that breaks ./scripts on macOS's /bin/bash 3.2 merged green and turned
+// main red (#7818: mapfile and empty "${arr[@]}" under set -u). The PR's
+// macOS leg runs the whole ./scripts package so the required CI gate sees
+// that break before the merge.
 func TestPRWorkflowRunsScriptsPackageOnMacOS(t *testing.T) {
 	const (
 		jobName  = "pr-preflight-platforms"
