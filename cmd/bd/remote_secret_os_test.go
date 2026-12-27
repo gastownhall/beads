@@ -38,14 +38,15 @@ var realKeychainLimit = map[string]int{"darwin": 2955, "windows": 2560}
 // errSecretNotFound. The largest token the keychain takes is kept there; one
 // byte more is refused as too large, and bd keeps it in its file store with
 // a note that says so. Every entry is removed at the end. It runs only when
-// BD_TEST_REAL_KEYCHAIN=1, and alone in its process (go test -run
-// '^TestRealKeychainRoundTrip$'): a test that installs go-keyring's mock
-// leaves it in place for the rest of the process.
+// BD_TEST_REAL_KEYCHAIN=1.
 func TestRealKeychainRoundTrip(t *testing.T) {
 	if os.Getenv(realKeychainEnv) != "1" {
 		// The skip census classifies a skip that starts "set VAR=" as env-gated.
 		t.Skipf("set %s=1 to run it: it saves and removes test entries in your OS keychain (on macOS, your default keychain)", realKeychainEnv)
 	}
+	// go-keyring's mock is process-wide; an earlier test in this process may
+	// have installed it.
+	keyring.MockRestore()
 	if runtime.GOOS == "darwin" {
 		// security(1) finds the user's keychain search list and default
 		// keychain under HOME (~/Library/Preferences/com.apple.security.plist),

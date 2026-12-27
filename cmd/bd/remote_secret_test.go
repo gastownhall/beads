@@ -256,6 +256,8 @@ func TestKeychainStoreThroughGoKeyring(t *testing.T) {
 	// session bus is configured (keychainReachable); the mock needs none.
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-bd-test-bus")
 	keyring.MockInit()
+	// The mock is process-wide: put the platform's own keychain back after.
+	t.Cleanup(keyring.MockRestore)
 	k := keychainStore{}
 	if err := k.Set("svc", "acct", secretCanary); err != nil {
 		t.Fatal(err)
@@ -270,7 +272,6 @@ func TestKeychainStoreThroughGoKeyring(t *testing.T) {
 		t.Fatalf("Get of a deleted entry = %v", err)
 	}
 	keyring.MockInitWithError(errors.New("private-canary keychain failure"))
-	t.Cleanup(keyring.MockInit)
 	l, _, stderr := testLayered(t, keychainStore{})
 	if err := l.Set("svc", "acct", secretCanary); err != nil {
 		t.Fatalf("Set with a failing keychain: %v", err)
