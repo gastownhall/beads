@@ -267,11 +267,25 @@ func TestProxiedServerImport(t *testing.T) {
 			}
 			return report
 		}
+		// The records are decoded here and not by the journal tests' helper,
+		// because that helper's file builds on unix alone and this one builds
+		// wherever cgo does.
 		journalLines := func() []string {
 			t.Helper()
 			var lines []string
-			for _, r := range decodeEventRecords(t, run("events", "export")) {
-				lines = append(lines, r.Op+" "+r.IssueID)
+			for _, line := range strings.Split(run("events", "export"), "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.HasPrefix(line, "{") {
+					continue
+				}
+				var rec struct {
+					Op      string `json:"op"`
+					IssueID string `json:"issue_id"`
+				}
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("decode journal record %q: %v", line, err)
+				}
+				lines = append(lines, rec.Op+" "+rec.IssueID)
 			}
 			return lines
 		}
