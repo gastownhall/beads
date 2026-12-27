@@ -123,6 +123,11 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 	}
 	switch st.Active {
 	case RungEnvToken, RungEnvCommand:
+		if st.Err != nil {
+			// A broken env rung is not "nothing to do": every command fails
+			// closed on it, so say what is wrong, as bd auth status does.
+			return rep, st.Err
+		}
 		rep.Outcome = OutcomeNothingToDo
 		rep.Shadowed = file != nil && file.Shadowed
 		what := "a static token"
@@ -171,12 +176,36 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 		rep.Reason = fmt.Sprintf("method %s in %s has nothing to %s", methodLabel(plan.method), req.Where, verb)
 		return rep, nil
 	}
+	// A helper answering unsupported_action has no login or logout step (the
+	// actions are optional in beads.credential/v1): nothing to do, not a
+	// failure. The reason says the helper does not support the action, as
+	// the protocol page does, and names the helper.
+	unsupported := func(err error) bool {
+		var he *credhelper.Error
+		if !errors.As(err, &he) || he.Code != credhelper.CodeUnsupportedAction {
+			return false
+		}
+		rep.SessionResult.Helper = credhelper.Sanitize(he.Helper)
+		return true
+	}
+	notSupported := func() (AuthSessionReport, error) {
+		rep.Outcome = OutcomeNothingToDo
+		action := "logout"
+		if login {
+			action = "login"
+		}
+		rep.Reason = fmt.Sprintf("helper %s does not support %s", rep.SessionResult.Helper, action)
+		return rep, nil
+	}
 	if login {
 		m, ok := plan.impl.(SectionLogin)
 		if !ok {
 			return nothing()
 		}
 		res, err := m.Login(ctx, req)
+		if unsupported(err) {
+			return notSupported()
+		}
 		if err != nil {
 			return rep, err
 		}
@@ -186,6 +215,9 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 	switch m := plan.impl.(type) {
 	case SectionSessionLogout:
 		res, err := m.SessionLogout(ctx, req)
+		if unsupported(err) {
+			return notSupported()
+		}
 		if err != nil {
 			return rep, err
 		}

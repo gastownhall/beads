@@ -26,13 +26,15 @@ const authSessionSchemaVersion = 1
 
 const authSessionExitHelp = `Exit status:
   0  done
-  1  the server could not be resolved, the credentials file has no section
-     for it (the error shows one to add), the section is broken or names a
-     method this bd does not support, the method failed, or (logout) bd's
-     token cache could not be fully cleared
+  1  the server could not be resolved, the environment variable in use does
+     not parse (bd refuses every request until it is fixed), the
+     credentials file has no section for it (the error shows one to add),
+     the section is broken or names a method this bd does not support, the
+     method failed, or (logout) bd's token cache could not be fully cleared
   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
-     to or out of (the output says how it is configured)`
+     to or out of (the output says how it is configured), or the helper
+     does not support the action`
 
 const authSessionJSONHelp = `--json prints one object with a stable schema (schema_version 1): action,
 url, origin, target_source, target_file, rung, variable, file, section,

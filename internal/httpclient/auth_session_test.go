@@ -340,3 +340,38 @@ func TestAuthLoginClientCredentialsMintFollowsTheContext(t *testing.T) {
 		t.Fatalf("login with a stalled endpoint: %v after %v", err, time.Since(start))
 	}
 }
+
+// TestAuthLoginLogoutHelperWithoutTheActions: a helper that answers
+// unsupported_action has no login or logout step (both actions are optional
+// in beads.credential/v1): nothing to do, as for a method without the verb,
+// not a failure.
+func TestAuthLoginLogoutHelperWithoutTheActions(t *testing.T) {
+	helperSection(t, "helper.mode = get-only\n")
+	base := mustParseURL(t, "https://api.example.com")
+	for name, verb := range map[string]func(context.Context, *url.URL) (AuthSessionReport, error){"login": AuthLogin, "logout": AuthLogout} {
+		rep, err := verb(context.Background(), base)
+		noSessionCanary(t, name, rep, err)
+		if err != nil || rep.Outcome != OutcomeNothingToDo || !strings.Contains(rep.Reason, "does not support "+name) || rep.SessionResult.Helper == "" {
+			t.Errorf("%s: %+v %v", name, rep, err)
+		}
+	}
+}
+
+// TestAuthLoginLogoutBrokenEnvRung: an env rung every command fails closed on
+// (a bare, unscoped BEADS_HTTP_TOKEN) is reported as the error it is, as bd
+// auth status reports it, never as nothing to do.
+func TestAuthLoginLogoutBrokenEnvRung(t *testing.T) {
+	dir := helperSection(t, "helper.mode = login\n")
+	t.Setenv(TokenEnv, statusCanary)
+	base := mustParseURL(t, "https://api.example.com")
+	for name, verb := range map[string]func(context.Context, *url.URL) (AuthSessionReport, error){"login": AuthLogin, "logout": AuthLogout} {
+		rep, err := verb(context.Background(), base)
+		noSessionCanary(t, name, rep, err)
+		if err == nil || rep.Outcome == OutcomeNothingToDo {
+			t.Errorf("%s: a broken env rung reported %+v, %v; want its error", name, rep, err)
+		}
+	}
+	if n := len(helperCalls(t, dir)); n != 0 {
+		t.Errorf("the helper ran %d times under a broken env rung", n)
+	}
+}

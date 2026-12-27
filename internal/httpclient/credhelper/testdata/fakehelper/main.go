@@ -19,6 +19,8 @@
 //	          apiVersion is in speaks (comma separated), else as counter
 //	          login: answer a Status for login/logout (reading one line
 //	          from stdin first when stdin_line is set)
+//	          get-only: answer unsupported_action to login and logout, as a
+//	          helper that implements only get does; get as counter
 //	sleep_ms  how long mode sleep (and delay before any answer) waits
 //	grandchild when "1", start a grandchild that holds stdout and sleeps,
 //	          writing its pid to dir/grandchild.pid
@@ -136,6 +138,11 @@ func main() {
 		if !ok {
 			b, _ := json.Marshal(map[string]any{"apiVersion": speaks[0], "kind": "CredentialError", "error": "unsupported_version", "supported": speaks})
 			_, _ = os.Stdout.Write(b)
+			os.Exit(1)
+		}
+	case "get-only":
+		if req.Action == "login" || req.Action == "logout" {
+			answerError("unsupported_action", "this helper implements only get")
 			os.Exit(1)
 		}
 	case "login":
