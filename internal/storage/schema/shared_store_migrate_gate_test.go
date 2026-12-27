@@ -36,6 +36,7 @@ func resetConsent(t *testing.T) {
 	t.Cleanup(func() {
 		SetForceAllowRemoteMigrate(false)
 		SetSharedMigrateConsent(false)
+		SetRemoteSyncDisabled(false)
 	})
 }
 

@@ -428,6 +428,41 @@ func isRemoteSyncCommand(cmd *cobra.Command) bool {
 	return parent != nil && parent.Name() == "dolt"
 }
 
+// remoteSyncAdopts reports whether this `bd dolt pull` may adopt a remote
+// another clone already migrated (gastownhall/beads#8974): its store open then
+// fetches the default remote before the migrate gate routes and, when the
+// clone can fast-forward to it losslessly, adopts it (dolt.Config.
+// RemoteSyncAdopt). Only a pull that will actually sync that remote qualifies:
+//
+//   - not under dolt.local-only: the pull's RunE then prints "Remote sync is
+//     disabled" and pulls nothing, so its open must not have contacted the
+//     remote, or fast-forwarded (and on a shared server promoted the schema
+//     for every client) first;
+//   - not a pull of another remote: the gate compares this clone against the
+//     default remote (doltDefaultRemote), and consent to take another
+//     remote's history says nothing about that one's.
+//
+// Every other command, and such a pull, opens as before: RemoteSyncOpen alone
+// lets `bd dolt pull` through the data-behind stop and nothing else.
+func remoteSyncAdopts(cmd *cobra.Command, args []string) bool {
+	if !isRemoteSyncCommand(cmd) || isDoltLocalOnly() {
+		return false
+	}
+	// cobra validated the remote argument before the pre-run
+	// (validateRemoteArg), so this cannot fail here.
+	remote, err := remoteFromArgs(cmd, args)
+	if err != nil {
+		return false
+	}
+	return remote == "" || remote == doltDefaultRemote
+}
+
+// doltDefaultRemote is the remote `bd dolt pull` pulls when it names none,
+// and the one the migrate gate compares a clone against: dolt.New's default
+// for Config.Remote (which the CLI never overrides) and embeddeddolt's
+// defaultRemote.
+const doltDefaultRemote = "origin"
+
 // isForcedMigrate reports whether cmd is `bd migrate` or `bd migrate schema`
 // invoked with --force: the operator confirming they are the single designated
 // migrator, so the remote-migrate gate (#4259) must not block this run's store
@@ -474,6 +509,24 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// the shared-no-remote stop there names the forced one, as its block does.
 	if e != nil && e.Proxied && e.Decision == "shared-no-remote" {
 		consent = schema.SharedConsentCommandForcedGlobal
+	}
+	// A refusal whose remedy includes a pull (the data-behind stop, and the
+	// adopt routes since gastownhall/beads#8974) needs that pull aimed at the
+	// same database: --global is a root flag, so the pull's open moves
+	// whichever database it selects, and the bare one moves the project's.
+	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
+		pull := globalPullCommand
+		if e.AdoptsByPull() && e.RemoteSyncDisabled {
+			// The adopting pull under dolt.local-only (gastownhall/beads#8974).
+			pull = globalLocalOnlyPullCommand
+		}
+		fmt.Fprintf(w,
+			"\n  This command targeted the global database (--global), so run the\n"+
+				"  pull and any migrate step with the same flag:\n"+
+				"        %s\n"+
+				"        %s\n",
+			pull, consent)
+		return
 	}
 	fmt.Fprintf(w,
 		"\n  This command targeted the global database (--global), so run the\n"+
@@ -2139,6 +2192,11 @@ var rootCmd = &cobra.Command{
 		// set-or-clear discipline as the gate override above.
 		schema.SetLocalMigrateConsent(isMigrateConsentCommand(cmd))
 
+		// Under dolt.local-only `bd dolt pull` fetches nothing, so a gate
+		// refusal that adopts by pulling must say to turn remote sync back
+		// on first (gastownhall/beads#8974). Same set-or-clear discipline.
+		schema.SetRemoteSyncDisabled(isDoltLocalOnly())
+
 		// Auto-migrate database on version bump (bd-jgxi).
 		// Runs for ALL non-preview commands (including read-only ones) because
 		// the migration opens its own store connection, writes the version
@@ -2175,6 +2233,7 @@ var rootCmd = &cobra.Command{
 			BeadsDir:         beadsDir,
 			LenientOpen:      isWorkingSetReconcileCommand(cmd),
 			RemoteSyncOpen:   isRemoteSyncCommand(cmd),
+			RemoteSyncAdopt:  remoteSyncAdopts(cmd, args),
 			// Bulk loads outlive the pool's 10s fast-fail on every server
 			// pause (wy-sbgucn); explicit env/config settings still win.
 			PoolReadTimeoutFallback: bulkLoadPoolReadTimeout(cmd),

@@ -26,12 +26,24 @@ separate embedded database while leaving the served database unchanged.
 Only a managed local proxy with no unpushed work and a confirmed
 fast-forward can use the [manual adoption procedure](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
 
+**bd 1.5 or later**, on a clone with no unpushed commits and no uncommitted
+changes: run `bd dolt pull`. It fetches the remote and fast-forwards this
+clone to the migrated database, in embedded and server mode, and migrates
+nothing here. On a shared server that promotes the schema for every client of
+the server, so upgrade them first. If the pull stops with a refusal instead,
+first rule out what another pull fixes: a failed fetch (the refusal says so),
+remote sync turned off by `dolt.local-only` (pull with
+`BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which leaves the setting as it is),
+or a remote that a different bd release migrated (install that release). A
+clone with work of its own needs the steps below.
+
 If both clones migrated independently, a pull can fail with
 `cannot merge because table dependencies has different primary keys in its common ancestor`.
 Stop syncing and follow [fork recovery](/recovery/init-safety#pk-fork-refused).
 
-For an **unmigrated embedded database** with all local work already pushed,
-pull with the matching old binary and immediately switch to 1.4.1. If a
+Before 1.5, for an **unmigrated embedded database** with all local work
+already pushed, pull with the matching old binary and immediately switch to
+the new release. If a
 pull with an older release fails, [check for an uncommitted merge](/recovery/sync-failures#pull-fails-on-a-clone-still-on-the-old-release).
 
 If you're unsure which binary matches, preserve the original workspace
