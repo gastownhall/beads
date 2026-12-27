@@ -44,6 +44,15 @@ var errNoSessionBus = errors.New("no D-Bus session bus")
 // its D-Bus library, on data or an event from the session bus.
 var errKeychainFailed = errors.New("the OS keychain call failed")
 
+// errKeychainNotSaved and errKeychainNotRemoved report a keychain Set or
+// Delete that returned success while a read back says otherwise: go-keyring
+// v0.2.9 treats a dismissed prompt as success (KWallet answers a cancel with
+// Completed(true)).
+var (
+	errKeychainNotSaved   = errors.New("the OS keychain did not keep the login")
+	errKeychainNotRemoved = errors.New("the OS keychain did not remove the login")
+)
+
 // secretStore holds named logins' bearers at rest, keyed by (service,
 // account). Implementations never put a secret in an error.
 type secretStore interface {
@@ -227,7 +236,8 @@ func (f fileStore) Delete(service, account string) error {
 
 // layeredStore puts a secret in the keychain when it answers, and in the file
 // store when it does not; it reads the keychain first, then the file store, and
-// deletes from both. It remembers the first keychain failure of the process
+// deletes from both. A keychain save or removal counts only once a read back
+// confirms it. It remembers the first keychain failure of the process
 // (a call that did not answer, or any error but a missing secret or a value
 // too large for the keychain) and does not ask the keychain again: a keychain
 // that hangs costs one keychainTimeout per command, not one per request, and
@@ -304,7 +314,15 @@ func (l *layeredStore) Get(service, account string) (string, error) {
 }
 
 func (l *layeredStore) Set(service, account, secret string) error {
-	kerr := l.ask(func() error { return l.keychain.Set(service, account, secret) })
+	kerr := l.ask(func() error {
+		if err := l.keychain.Set(service, account, secret); err != nil {
+			return err
+		}
+		if got, err := l.keychain.Get(service, account); err != nil || got != secret {
+			return errKeychainNotSaved
+		}
+		return nil
+	})
 	if kerr == nil {
 		// A copy an earlier fallback left in the file store would be a stale
 		// secret on disk; the keychain now holds the login.
@@ -322,10 +340,19 @@ func (l *layeredStore) Set(service, account, secret string) error {
 
 // Delete removes the secret from both stores. It fails only when it cannot
 // tell that the secret is gone: the file store failed, or the keychain did not
-// answer (now, or earlier in this process) and the file store held no copy
-// (the login may have been saved in the keychain from a session that had one).
+// answer or confirm the removal (now, or earlier in this process) and the file
+// store held no copy (the login may have been saved in the keychain from a
+// session that had one).
 func (l *layeredStore) Delete(service, account string) error {
-	kerr := l.ask(func() error { return l.keychain.Delete(service, account) })
+	kerr := l.ask(func() error {
+		if err := l.keychain.Delete(service, account); err != nil {
+			return err // errSecretNotFound: there was nothing to remove
+		}
+		if _, err := l.keychain.Get(service, account); !errors.Is(err, errSecretNotFound) {
+			return errKeychainNotRemoved
+		}
+		return nil
+	})
 	ferr := l.file.Delete(service, account)
 	if ferr != nil && !errors.Is(ferr, errSecretNotFound) {
 		return ferr
@@ -336,6 +363,9 @@ func (l *layeredStore) Delete(service, account string) error {
 	if ferr == nil {
 		l.noteFallback(kerr, true)
 		return nil
+	}
+	if errors.Is(kerr, errKeychainNotRemoved) {
+		return fmt.Errorf("%s; run bd remote logout again, and accept the keychain's prompt if one appears", keychainProblem(kerr))
 	}
 	return fmt.Errorf("%s; run bd remote logout where it is available to remove the saved login", keychainProblem(kerr))
 }
@@ -353,6 +383,8 @@ func keychainProblem(err error) string {
 		return "the OS keychain is unavailable (no D-Bus session bus)"
 	case errors.Is(err, errKeychainFailed):
 		return "the OS keychain failed"
+	case errors.Is(err, errKeychainNotSaved), errors.Is(err, errKeychainNotRemoved):
+		return err.Error()
 	case errors.Is(err, keyring.ErrUnsupportedPlatform):
 		return "the OS keychain is not supported here"
 	default:

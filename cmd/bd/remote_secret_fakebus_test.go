@@ -13,6 +13,9 @@ package main
 //	                 while it is up, so go-keyring reads a nil signal
 //	prompt-hang      Unlock asks for a prompt that never completes (a locked
 //	                 keyring whose unlock dialog nobody answers)
+//	dismiss          every prompt completes as dismissed, with the result
+//	                 ["/"], as KWallet answers a cancel; searches find an
+//	                 item, whose own unlock then fails
 
 import (
 	"bufio"
@@ -136,6 +139,17 @@ func (b *fakeSecretService) messages(c net.Conn, r *bufio.Reader) {
 		}
 		send(m)
 	}
+	completed := func(path dbus.ObjectPath) {
+		body := []any{true, dbus.MakeVariant([]dbus.ObjectPath{"/"})}
+		send(&dbus.Message{Type: dbus.TypeSignal, Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:        dbus.MakeVariant(path),
+			dbus.FieldInterface:   dbus.MakeVariant("org.freedesktop.Secret.Prompt"),
+			dbus.FieldMember:      dbus.MakeVariant("Completed"),
+			dbus.FieldSender:      dbus.MakeVariant(":1.1"),
+			dbus.FieldDestination: dbus.MakeVariant(":1.42"),
+			dbus.FieldSignature:   dbus.MakeVariant(dbus.SignatureOf(body...)),
+		}, Body: body})
+	}
 	for {
 		msg, err := dbus.DecodeMessage(r)
 		if err != nil {
@@ -176,14 +190,31 @@ func (b *fakeSecretService) messages(c net.Conn, r *bufio.Reader) {
 			reply(msg, dbus.MakeVariant(""), dbus.ObjectPath("/org/freedesktop/secrets/session/s1"))
 		case "Unlock":
 			reply(msg, []dbus.ObjectPath{}, dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1"))
+		case "CreateItem":
+			reply(msg, dbus.ObjectPath("/"), dbus.ObjectPath("/org/freedesktop/secrets/prompt/c1"))
+		case "SearchItems":
+			if b.mode == "dismiss" {
+				reply(msg, []dbus.ObjectPath{"/org/freedesktop/secrets/collection/login/1"})
+			} else {
+				reply(msg, []dbus.ObjectPath{})
+			}
+		case "Delete":
+			reply(msg, dbus.ObjectPath("/org/freedesktop/secrets/prompt/d1"))
 		case "Prompt":
 			b.prompts.Add(1)
-			reply(msg) // the Completed signal never follows
-			if b.mode == "prompt-close" {
+			reply(msg)
+			switch b.mode {
+			case "prompt-close":
 				time.Sleep(200 * time.Millisecond)
 				_ = c.Close() // the bus goes away while the prompt is up
 				return
-			}
+			case "dismiss":
+				if v, ok := msg.Headers[dbus.FieldPath]; ok {
+					if path, ok := v.Value().(dbus.ObjectPath); ok {
+						completed(path)
+					}
+				}
+			} // otherwise the Completed signal never follows
 		default:
 			reply(msg)
 		}
@@ -191,6 +222,28 @@ func (b *fakeSecretService) messages(c net.Conn, r *bufio.Reader) {
 }
 
 const fakeSecretServiceEnv = "BD_TEST_FAKE_SECRET_SERVICE"
+
+// TestKeychainDismissedPromptsAreNotSuccess: go-keyring v0.2.9 reports a
+// dismissed prompt as success. A save whose prompt is dismissed goes to the
+// file store, and a removal whose prompt is dismissed is refused rather than
+// reported done, against the real go-keyring and godbus stack.
+func TestKeychainDismissedPromptsAreNotSuccess(t *testing.T) {
+	if scenario := os.Getenv(fakeSecretServiceEnv); scenario != "" {
+		fakeSecretServiceChild(t, scenario)
+		return
+	}
+	for _, scenario := range []string{"dismiss-save", "dismiss-delete"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKeychainDismissedPromptsAreNotSuccess$", "-test.v") //nolint:gosec // re-runs this test binary
+			c.Env = append(os.Environ(), fakeSecretServiceEnv+"="+scenario)
+			out, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", scenario, err, out)
+			}
+			assertNoCanary(t, "the child's output", string(out))
+		})
+	}
+}
 
 // TestKeychainLibraryPanicsFallBackToTheFileStore: go-keyring v0.2.9 panics
 // on a Collections property of the wrong type, and on a session bus that
@@ -220,8 +273,13 @@ func TestKeychainLibraryPanicsFallBackToTheFileStore(t *testing.T) {
 func fakeSecretServiceChild(t *testing.T, scenario string) {
 	keychainTimeout = 500 * time.Millisecond
 	mode, wantNote := scenario, "the OS keychain failed"
-	if scenario == "prompt-hang-then-close" {
+	switch scenario {
+	case "prompt-hang-then-close":
 		mode, wantNote = "prompt-hang", "the OS keychain did not answer in time"
+	case "dismiss-save":
+		mode, wantNote = "dismiss", "the OS keychain did not keep the login"
+	case "dismiss-delete":
+		mode = "dismiss"
 	}
 	bus := startFakeSecretService(t, mode)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", bus.addr)
@@ -232,11 +290,26 @@ func fakeSecretServiceChild(t *testing.T, scenario string) {
 		file:     fileStore{dir: func() (string, error) { return dir, nil }},
 		stderr:   &stderr,
 	}
+	if scenario == "dismiss-delete" {
+		// A login saved in the keychain from another session, whose removal
+		// prompt the user dismisses: the logout must not report it removed.
+		err := l.Delete("svc", "acct")
+		if err == nil || !strings.Contains(err.Error(), "the OS keychain did not remove the login") {
+			t.Fatalf("Delete with a dismissed prompt = %v, want the refusal", err)
+		}
+		if bus.prompts.Load() == 0 {
+			t.Fatal("the removal never reached a prompt")
+		}
+		return
+	}
 	if err := l.Set("svc", "acct", secretCanary); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if bus.calls.Load() == 0 || (mode != "bad-collections" && bus.prompts.Load() == 0) {
 		t.Fatalf("the keychain call never reached the fake Secret Service (%d calls, %d prompts)", bus.calls.Load(), bus.prompts.Load())
+	}
+	if v, err := l.file.Get("svc", "acct"); err != nil || v != secretCanary {
+		t.Fatalf("the login is not in the file store: %v", err)
 	}
 	if scenario == "prompt-hang-then-close" {
 		// The call bd stopped waiting for is still parked on the prompt.

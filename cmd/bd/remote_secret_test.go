@@ -470,3 +470,40 @@ func TestTokenTooLargeForTheKeychain(t *testing.T) {
 		t.Fatalf("after a too-large token the keychain no longer takes logins: %q, %v", v, err)
 	}
 }
+
+// dismissingStore is a keychain whose prompts the user dismisses, as
+// go-keyring v0.2.9 reports them: Set and Delete return success while nothing
+// is stored or removed.
+type dismissingStore struct{ *mapStore }
+
+func (dismissingStore) Set(string, string, string) error { return nil }
+func (dismissingStore) Delete(string, string) error      { return nil }
+
+// TestLayeredStoreConfirmsKeychainChanges: a keychain save counts only when a
+// read returns the value, so a dismissed save goes to the file store; a
+// keychain removal counts only when a read finds nothing, so a dismissed
+// removal of a login the keychain holds is refused, not reported done.
+func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
+	keychain := dismissingStore{mapStore: newMapStore()}
+	l, _, stderr := testLayered(t, keychain)
+	if err := l.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatalf("Set with a dismissed keychain save: %v", err)
+	}
+	if v, err := l.file.Get("svc", "acct"); err != nil || v != secretCanary {
+		t.Fatalf("the login was not kept in the file store: %v", err)
+	}
+	if note := stderr.String(); !strings.Contains(note, "the OS keychain did not keep the login") {
+		t.Fatalf("note = %q", note)
+	}
+	assertNoCanary(t, "the note", stderr.String())
+
+	other, _, _ := testLayered(t, keychain)
+	if err := keychain.mapStore.Set("svc", "kept", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	err := other.Delete("svc", "kept")
+	if err == nil || !strings.Contains(err.Error(), "the OS keychain did not remove the login") {
+		t.Fatalf("Delete with a dismissed keychain removal = %v, want the refusal", err)
+	}
+	assertNoCanary(t, "the refusal", err.Error())
+}
