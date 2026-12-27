@@ -1,0 +1,272 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zalando/go-keyring"
+)
+
+// hangingStore never answers: a keychain waiting on an unlock prompt in a
+// session with no one to answer it.
+type hangingStore struct{ release chan struct{} }
+
+func (h hangingStore) Get(string, string) (string, error) { <-h.release; return "", errSecretNotFound }
+func (h hangingStore) Set(string, string, string) error   { <-h.release; return nil }
+func (h hangingStore) Delete(string, string) error        { <-h.release; return nil }
+
+// failingStore is a keychain that refuses every call, as a session with no
+// D-Bus Secret Service or no Credential Manager does.
+type failingStore struct{ err error }
+
+func (f failingStore) Get(string, string) (string, error) { return "", f.err }
+func (f failingStore) Set(string, string, string) error   { return f.err }
+func (f failingStore) Delete(string, string) error        { return f.err }
+
+// mapStore is a working keychain.
+type mapStore struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func newMapStore() *mapStore { return &mapStore{m: map[string]string{}} }
+
+func (s *mapStore) Get(service, account string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[service+"/"+account]
+	if !ok {
+		return "", errSecretNotFound
+	}
+	return v, nil
+}
+
+func (s *mapStore) Set(service, account, secret string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[service+"/"+account] = secret
+	return nil
+}
+
+func (s *mapStore) Delete(service, account string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.m[service+"/"+account]; !ok {
+		return errSecretNotFound
+	}
+	delete(s.m, service+"/"+account)
+	return nil
+}
+
+func shortKeychainTimeout(t *testing.T) {
+	t.Helper()
+	prev := keychainTimeout
+	keychainTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { keychainTimeout = prev })
+}
+
+func testLayered(t *testing.T, keychain secretStore) (*layeredStore, string, *bytes.Buffer) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "bd", "secrets")
+	var stderr bytes.Buffer
+	return &layeredStore{
+		keychain: boundedStore{inner: keychain},
+		file:     fileStore{dir: func() (string, error) { return dir, nil }},
+		stderr:   &stderr,
+	}, dir, &stderr
+}
+
+const secretCanary = "canary-secret-7d1f"
+
+func assertNoCanary(t *testing.T, what string, s string) {
+	t.Helper()
+	if strings.Contains(s, secretCanary) {
+		t.Fatalf("%s carries the secret: %q", what, s)
+	}
+}
+
+// TestBoundedStoreAnswersWhenTheKeychainHangs: a keychain call that never
+// answers returns errKeychainTimeout within keychainTimeout; it never hangs bd.
+func TestBoundedStoreAnswersWhenTheKeychainHangs(t *testing.T) {
+	shortKeychainTimeout(t)
+	h := hangingStore{release: make(chan struct{})}
+	t.Cleanup(func() { close(h.release) })
+	b := boundedStore{inner: h}
+	for name, call := range map[string]func() error{
+		"get":    func() error { _, err := b.Get("svc", "acct"); return err },
+		"set":    func() error { return b.Set("svc", "acct", secretCanary) },
+		"delete": func() error { return b.Delete("svc", "acct") },
+	} {
+		start := time.Now()
+		err := call()
+		if !errors.Is(err, errKeychainTimeout) {
+			t.Fatalf("%s = %v, want errKeychainTimeout", name, err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("%s took %s; the bound is %s", name, d, keychainTimeout)
+		}
+	}
+}
+
+// TestLayeredStoreFallsBackToTheFileStore: with no keychain (refusing or not
+// answering), a login is saved in, read from and removed from owner-only
+// files, without a hang, and a note names the directory once.
+func TestLayeredStoreFallsBackToTheFileStore(t *testing.T) {
+	shortKeychainTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	for name, keychain := range map[string]secretStore{
+		"unsupported platform": failingStore{err: keyring.ErrUnsupportedPlatform},
+		"no secret service":    failingStore{err: errors.New("org.freedesktop.DBus.Error.ServiceUnknown")},
+		"hung keychain":        hangingStore{release: release},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, dir, stderr := testLayered(t, keychain)
+			start := time.Now()
+			if err := l.Set("svc", "acct", secretCanary); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			got, err := l.Get("svc", "acct")
+			if err != nil || got != secretCanary {
+				t.Fatalf("Get = %q, %v", got, err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("fallback took %s", d)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("file store holds %d entries (%v), want 1", len(entries), err)
+			}
+			if n := entries[0].Name(); strings.Contains(n, "svc") || strings.Contains(n, "acct") || len(n) != 64 {
+				t.Fatalf("file name %q reveals the key or is not a SHA-256", n)
+			}
+			if runtime.GOOS != "windows" {
+				info, _ := os.Stat(filepath.Join(dir, entries[0].Name()))
+				if perm := info.Mode().Perm(); perm != 0o600 {
+					t.Fatalf("file mode %v, want 0600", perm)
+				}
+				dinfo, _ := os.Stat(dir)
+				if perm := dinfo.Mode().Perm(); perm != 0o700 {
+					t.Fatalf("directory mode %v, want 0700", perm)
+				}
+			}
+			if strings.Count(stderr.String(), "Note:") != 1 || !strings.Contains(stderr.String(), dir) {
+				t.Fatalf("want one note naming %s, got %q", dir, stderr.String())
+			}
+			assertNoCanary(t, "the note", stderr.String())
+			if err := l.Delete("svc", "acct"); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			if _, err := l.Get("svc", "acct"); !errors.Is(err, errSecretNotFound) && !strings.Contains(err.Error(), "holds no saved login") {
+				t.Fatalf("Get after Delete = %v", err)
+			}
+		})
+	}
+}
+
+// TestLayeredStorePrefersTheKeychain: a working keychain holds the login, the
+// file store stays empty, and a copy an earlier fallback left on disk is
+// removed when the keychain takes the login.
+func TestLayeredStorePrefersTheKeychain(t *testing.T) {
+	keychain := newMapStore()
+	l, dir, stderr := testLayered(t, keychain)
+	if err := l.file.Set("svc", "acct", "stale-"+secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if v, _ := keychain.Get("svc", "acct"); v != secretCanary {
+		t.Fatal("the keychain does not hold the login")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("the file store still holds %d entries", len(entries))
+	}
+	if got, err := l.Get("svc", "acct"); err != nil || got != secretCanary {
+		t.Fatalf("Get = %q, %v", got, err)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("a working keychain printed %q", stderr.String())
+	}
+}
+
+// TestLayeredDeleteFailsClosed: a logout that cannot reach the keychain, with
+// no copy in the file store, refuses rather than reporting a removal it could
+// not make; one whose copy was in the file store succeeds.
+func TestLayeredDeleteFailsClosed(t *testing.T) {
+	l, _, _ := testLayered(t, failingStore{err: errors.New("no keychain")})
+	err := l.Delete("svc", "acct")
+	if err == nil || !strings.Contains(err.Error(), "run bd remote logout where it is available") {
+		t.Fatalf("Delete with an unreachable keychain and no file copy = %v", err)
+	}
+	if err := l.file.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Delete("svc", "acct"); err != nil {
+		t.Fatalf("Delete with the file copy = %v", err)
+	}
+}
+
+// TestFileStoreRefusesAFileOthersCanRead: a saved login readable by group or
+// other is not trusted.
+func TestFileStoreRefusesAFileOthersCanRead(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("mode bits are checked on linux and darwin only")
+	}
+	dir := filepath.Join(t.TempDir(), "secrets")
+	f := fileStore{dir: func() (string, error) { return dir, nil }}
+	if err := f.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := f.path("svc", "acct")
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.Get("svc", "acct")
+	if err == nil {
+		t.Fatal("a group- and world-readable saved login was read")
+	}
+	assertNoCanary(t, "the refusal", err.Error())
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Set("svc", "other", secretCanary); err == nil {
+		t.Fatal("a login was written into a directory others can read")
+	}
+}
+
+// TestKeychainStoreThroughGoKeyring: the go-keyring adapter round-trips with
+// its mock, maps a missing entry to errSecretNotFound, and a keychain the
+// mock makes fail sends the layered store to the file store.
+func TestKeychainStoreThroughGoKeyring(t *testing.T) {
+	keyring.MockInit()
+	k := keychainStore{}
+	if err := k.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := k.Get("svc", "acct"); err != nil || v != secretCanary {
+		t.Fatalf("Get = %q, %v", v, err)
+	}
+	if err := k.Delete("svc", "acct"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Get("svc", "acct"); !errors.Is(err, errSecretNotFound) {
+		t.Fatalf("Get of a deleted entry = %v", err)
+	}
+	keyring.MockInitWithError(errors.New("private-canary keychain failure"))
+	t.Cleanup(keyring.MockInit)
+	l, _, stderr := testLayered(t, keychainStore{})
+	if err := l.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatalf("Set with a failing keychain: %v", err)
+	}
+	if strings.Contains(stderr.String(), "private-canary") {
+		t.Fatalf("the note echoes the keychain's own error: %q", stderr.String())
+	}
+}

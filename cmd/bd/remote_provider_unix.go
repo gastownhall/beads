@@ -32,3 +32,9 @@ func trustedLoginExecutable(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && (stat.Uid == 0 || providerOwner(info))
 }
+
+// privateDirOK reports whether info is a directory the user owns that grants
+// nothing to group or other, so no one else can swap files bd keeps there.
+func privateDirOK(info os.FileInfo) bool {
+	return info.IsDir() && providerOwner(info) && info.Mode().Perm()&0o077 == 0
+}

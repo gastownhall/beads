@@ -1,0 +1,307 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zalando/go-keyring"
+
+	"github.com/steveyegge/beads/internal/atomicfile"
+)
+
+// A named login's bearer (bd remote login --provider bearer, --with-token,
+// --token-file) is kept at rest in the OS keychain when one answers, and
+// otherwise in bd's private file store: owner-only files beside the login
+// book. Headless Linux without a D-Bus Secret Service, CI, containers, SSH
+// sessions, a locked or non-interactive macOS keychain and a Windows session
+// without the Credential Manager all land in the file store. No keychain call
+// can hang bd or wait on a prompt: each one has keychainTimeout to answer, and
+// one that does not is treated as unavailable.
+
+// errSecretNotFound reports that a store holds no secret for a key.
+var errSecretNotFound = errors.New("no saved secret")
+
+// errKeychainTimeout reports a keychain call that did not answer within
+// keychainTimeout, as a locked keychain waiting on a prompt would not.
+var errKeychainTimeout = errors.New("the OS keychain did not answer in time")
+
+// secretStore holds named logins' bearers at rest, keyed by (service,
+// account). Implementations never put a secret in an error.
+type secretStore interface {
+	Get(service, account string) (string, error)
+	Set(service, account, secret string) error
+	Delete(service, account string) error
+}
+
+// keychainStore is the OS keychain through go-keyring: the macOS Keychain
+// (through /usr/bin/security), the freedesktop Secret Service over D-Bus, and
+// the Windows Credential Manager. None of them needs cgo.
+type keychainStore struct{}
+
+func (keychainStore) Get(service, account string) (string, error) {
+	v, err := keyring.Get(service, account)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return "", errSecretNotFound
+	}
+	return v, err
+}
+
+func (keychainStore) Set(service, account, secret string) error {
+	return keyring.Set(service, account, secret)
+}
+
+func (keychainStore) Delete(service, account string) error {
+	err := keyring.Delete(service, account)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return errSecretNotFound
+	}
+	return err
+}
+
+// keychainTimeout bounds each keychain call. A healthy keychain answers in
+// well under a second; one that has not answered by then is waiting on
+// something bd cannot provide, such as an unlock prompt in a session with no
+// one to answer it. A variable so tests can shorten it.
+var keychainTimeout = 3 * time.Second
+
+// boundedStore runs each call of inner with keychainTimeout to answer. A call
+// that does not answer in time returns errKeychainTimeout and is left to
+// finish on its own: go-keyring offers no cancellation, so a macOS security
+// process waiting on a prompt may outlive the command, and a Set that
+// completes late leaves a copy in the keychain, which Get reads first and
+// Delete removes.
+type boundedStore struct {
+	inner secretStore
+}
+
+type secretResult struct {
+	value string
+	err   error
+}
+
+func (b boundedStore) call(fn func() (string, error)) (string, error) {
+	done := make(chan secretResult, 1)
+	go func() {
+		v, err := fn()
+		done <- secretResult{v, err}
+	}()
+	timer := time.NewTimer(keychainTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-timer.C:
+		return "", errKeychainTimeout
+	}
+}
+
+func (b boundedStore) Get(service, account string) (string, error) {
+	return b.call(func() (string, error) { return b.inner.Get(service, account) })
+}
+
+func (b boundedStore) Set(service, account, secret string) error {
+	_, err := b.call(func() (string, error) { return "", b.inner.Set(service, account, secret) })
+	return err
+}
+
+func (b boundedStore) Delete(service, account string) error {
+	_, err := b.call(func() (string, error) { return "", b.inner.Delete(service, account) })
+	return err
+}
+
+// fileStore keeps secrets in owner-only files under the directory dir
+// returns, one file per (service, account), named by the SHA-256 of the pair
+// so neither appears in a file name. A file is read only if it is a regular
+// file the user owns with no group or other permission (openPersonalFile),
+// and written atomically with mode 0600 into a directory that is the user's
+// own with mode 0700.
+type fileStore struct {
+	dir func() (string, error)
+}
+
+func (f fileStore) path(service, account string) (string, error) {
+	dir, err := f.dir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(service + "\x00" + account))
+	return filepath.Join(dir, hex.EncodeToString(sum[:])), nil
+}
+
+func (f fileStore) Get(service, account string) (string, error) {
+	p, err := f.path(service, account)
+	if err != nil {
+		return "", err
+	}
+	fh, err := openPersonalFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errSecretNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("the saved login in %s is not a private file of yours", filepath.Dir(p))
+	}
+	defer func() { _ = fh.Close() }()
+	b, err := io.ReadAll(io.LimitReader(fh, 65537))
+	if err != nil {
+		return "", fmt.Errorf("reading the saved login in %s: %w", filepath.Dir(p), err)
+	}
+	if len(b) > 65536 {
+		return "", fmt.Errorf("the saved login in %s is too large", filepath.Dir(p))
+	}
+	return strings.TrimSuffix(string(b), "\n"), nil
+}
+
+func (f fileStore) Set(service, account, secret string) error {
+	p, err := f.path(service, account)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("checking %s: %w", dir, err)
+	}
+	if !privateDirOK(info) {
+		return fmt.Errorf("%s must be a directory of yours that no one else can read or write", dir)
+	}
+	return atomicfile.WriteFile(p, []byte(secret+"\n"), 0o600)
+}
+
+func (f fileStore) Delete(service, account string) error {
+	p, err := f.path(service, account)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errSecretNotFound
+		}
+		return fmt.Errorf("removing the saved login in %s: %w", filepath.Dir(p), err)
+	}
+	return nil
+}
+
+// layeredStore puts a secret in the keychain when it answers, and in the file
+// store when it does not; it reads the keychain first, then the file store, and
+// deletes from both.
+type layeredStore struct {
+	keychain secretStore
+	file     fileStore
+	warned   sync.Once
+	stderr   io.Writer
+}
+
+// noteFallback says once per process that the file store is in use, naming
+// the directory, never a secret.
+func (l *layeredStore) noteFallback(kerr error) {
+	l.warned.Do(func() {
+		dir, err := l.file.dir()
+		if err != nil {
+			dir = "bd's private file store"
+		}
+		w := l.stderr
+		if w == nil {
+			w = os.Stderr
+		}
+		_, _ = fmt.Fprintf(w, "Note: the OS keychain %s; bd keeps named logins in owner-only files under %s instead.\n", keychainProblem(kerr), dir)
+	})
+}
+
+func (l *layeredStore) Get(service, account string) (string, error) {
+	v, kerr := l.keychain.Get(service, account)
+	if kerr == nil {
+		return v, nil
+	}
+	v, ferr := l.file.Get(service, account)
+	switch {
+	case ferr == nil:
+		if !errors.Is(kerr, errSecretNotFound) {
+			l.noteFallback(kerr)
+		}
+		return v, nil
+	case !errors.Is(ferr, errSecretNotFound):
+		return "", ferr
+	case errors.Is(kerr, errSecretNotFound):
+		return "", errSecretNotFound
+	default:
+		return "", fmt.Errorf("the OS keychain %s, and bd's private file store holds no saved login", keychainProblem(kerr))
+	}
+}
+
+func (l *layeredStore) Set(service, account, secret string) error {
+	kerr := l.keychain.Set(service, account, secret)
+	if kerr == nil {
+		// A copy an earlier fallback left in the file store would be a stale
+		// secret on disk; the keychain now holds the login.
+		if err := l.file.Delete(service, account); err != nil && !errors.Is(err, errSecretNotFound) {
+			return err
+		}
+		return nil
+	}
+	if ferr := l.file.Set(service, account, secret); ferr != nil {
+		return fmt.Errorf("the OS keychain %s, and bd's private file store failed: %w", keychainProblem(kerr), ferr)
+	}
+	l.noteFallback(kerr)
+	return nil
+}
+
+// Delete removes the secret from both stores. It fails only when it cannot
+// tell that the secret is gone: the file store failed, or the keychain did not
+// answer and the file store held no copy (the login may have been saved in the
+// keychain from a session that had one).
+func (l *layeredStore) Delete(service, account string) error {
+	kerr := l.keychain.Delete(service, account)
+	ferr := l.file.Delete(service, account)
+	if ferr != nil && !errors.Is(ferr, errSecretNotFound) {
+		return ferr
+	}
+	if kerr == nil || errors.Is(kerr, errSecretNotFound) {
+		return nil
+	}
+	if ferr == nil {
+		l.noteFallback(kerr)
+		return nil
+	}
+	return fmt.Errorf("the OS keychain %s; run bd remote logout where it is available to remove the saved login", keychainProblem(kerr))
+}
+
+// keychainProblem names why the keychain was not used, without echoing the
+// keychain's own error text (D-Bus and security(1) errors are not bd's to
+// show).
+func keychainProblem(err error) string {
+	switch {
+	case errors.Is(err, errKeychainTimeout):
+		return "did not answer in time"
+	case errors.Is(err, keyring.ErrUnsupportedPlatform):
+		return "is not supported here"
+	default:
+		return "is unavailable"
+	}
+}
+
+// remoteSecretDir is the file store's directory, beside the login book.
+func remoteSecretDir() (string, error) {
+	file, err := loginFile()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(file), "secrets"), nil
+}
+
+// remoteSecrets is where named logins' bearers are kept. A variable so tests
+// can substitute stores.
+var remoteSecrets secretStore = &layeredStore{
+	keychain: boundedStore{inner: keychainStore{}},
+	file:     fileStore{dir: remoteSecretDir},
+}

@@ -392,8 +392,14 @@ func TestNamedRemoteKeyring(t *testing.T) {
 	if _, err := after(); err == nil {
 		t.Fatal("logged out credential available")
 	}
+	// A keychain that fails falls back to the private file store, so a
+	// rollback needs both to fail: the keychain refuses, and the file
+	// store's directory cannot be resolved.
 	keyring.MockInitWithError(fmt.Errorf("private-canary"))
-	testTokenFileRollback(t, cmd, tokenPath, file, latest.Remotes["one"], "sample-token", "OS keyring")
+	prevSecrets := remoteSecrets
+	remoteSecrets = &layeredStore{keychain: boundedStore{inner: keychainStore{}}, file: fileStore{dir: func() (string, error) { return "", fmt.Errorf("no file store in this test") }}}
+	t.Cleanup(func() { remoteSecrets = prevSecrets })
+	testTokenFileRollback(t, cmd, tokenPath, file, latest.Remotes["one"], "sample-token", "cannot save the bearer")
 	testRegistryConflict(t, latest)
 }
 

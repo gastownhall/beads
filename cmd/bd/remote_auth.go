@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 
 	"github.com/spf13/cobra"
-	"github.com/zalando/go-keyring"
 	"golang.org/x/term"
 
 	"github.com/steveyegge/beads/internal/atomicfile"
@@ -162,9 +161,12 @@ func (a remoteAccount) token(scope, name string) (string, error) {
 		}
 	} else {
 		var err error
-		token, err = keyring.Get(keyringService(scope), name)
+		token, err = remoteSecrets.Get(keyringService(scope), name)
+		if errors.Is(err, errSecretNotFound) {
+			return "", fmt.Errorf("no saved login for this account, run bd remote login again")
+		}
 		if err != nil {
-			return "", fmt.Errorf("cannot read the saved login, unlock the OS keyring or run bd remote login again")
+			return "", fmt.Errorf("cannot read the saved login (%v), run bd remote login again", err)
 		}
 	}
 	if err := checkBearer(token); err != nil {
@@ -578,13 +580,13 @@ func (c stagedLogin) publish(row *remoteLogins, saveBook, saveRegistry func() er
 	}
 	if c.source.Env == "" && c.source.Provider == "" {
 		service := keyringService(c.scope)
-		if err := keyring.Set(service, c.account, c.token); err != nil {
-			return fmt.Errorf("cannot save bearer to OS keyring, unlock it or use --token-env BD_TOKEN_NAME")
+		if err := remoteSecrets.Set(service, c.account, c.token); err != nil {
+			return fmt.Errorf("cannot save the bearer: %v; or use --token-env BD_TOKEN_NAME", err)
 		}
 		defer func() {
 			if err != nil {
-				if cleanup := keyring.Delete(service, c.account); cleanup != nil && !errors.Is(cleanup, keyring.ErrNotFound) {
-					err = fmt.Errorf("%w (could not clean up staged keyring entry)", err)
+				if cleanup := remoteSecrets.Delete(service, c.account); cleanup != nil && !errors.Is(cleanup, errSecretNotFound) {
+					err = fmt.Errorf("%w (could not clean up the staged saved login)", err)
 				}
 			}
 		}()
@@ -647,13 +649,13 @@ func (row *remoteLogins) forget(scope, account string, saveBook func() error, re
 			return err
 		}
 	} else if source.Env == "" {
-		if err := keyring.Delete(keyringService(scope), account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		if err := remoteSecrets.Delete(keyringService(scope), account); err != nil && !errors.Is(err, errSecretNotFound) {
 			row.Accounts[account] = source
 			maps.Copy(row.Accounts, shared)
 			if rollback := saveBook(); rollback != nil {
-				return fmt.Errorf("cannot remove keyring entry or restore its login record")
+				return fmt.Errorf("cannot remove the saved login or restore its login record")
 			}
-			return fmt.Errorf("cannot remove login from OS keyring")
+			return fmt.Errorf("cannot remove the saved login: %v", err)
 		}
 	}
 	return nil
@@ -762,8 +764,8 @@ func addRemoteAuthCommands(root *cobra.Command) {
 		}
 		if op.name == "login" {
 			c.Flags().String("provider", "bearer", "Authentication provider (see bd remote providers)")
-			c.Flags().Bool("with-token", false, "Read a token from stdin and save in the OS keyring")
-			c.Flags().String("token-file", "", "Read a private token file and save in the OS keyring")
+			c.Flags().Bool("with-token", false, "Read a token from stdin and save it in the OS keychain (or, without one, bd's private file store)")
+			c.Flags().String("token-file", "", "Read a private token file and save it in the OS keychain (or, without one, bd's private file store)")
 			c.Flags().String("token-env", "", "Read a BD_TOKEN_ variable on every request")
 			c.Flags().Bool("browser", false, "Reserved, configure browser login in the helper")
 			c.Flags().Bool("device", false, "Reserved, configure device login in the helper")

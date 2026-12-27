@@ -198,6 +198,32 @@ inheritance. Run `bd connect` to see which directory owns an inherited
 connection. Disconnect it from that directory. The user fallback applies
 outside workspaces.
 
+Selection order: `-R NAME` first; then a workspace the environment names
+(`BEADS_DIR`, `BEADS_DB` or `BD_DB`), so an exported `BD_REMOTE` never
+redirects a tool that runs bd for one workspace; then `BD_REMOTE`; then a
+`bd connect NAME` directory connection or the workspace found from the
+current directory; then the user fallback.
+
+Where a named login is kept:
+
+- `--provider bearer`, `--with-token` and `--token-file` save the bearer in
+  the OS keychain (macOS Keychain, the freedesktop Secret Service over D-Bus,
+  or the Windows Credential Manager), under service `bd.http.<sha256 of the
+  service URL>` and an opaque account handle. `--token-file` forgets the path
+  after the import.
+- When no keychain answers (headless Linux without a Secret Service, CI,
+  containers, SSH sessions, a locked or non-interactive macOS keychain, a
+  Windows session without the Credential Manager), bd keeps the bearer in an
+  owner-only file (`0600`, in a `0700` directory) under `secrets/` beside the
+  login book in bd's user config directory, and says so once. Each keychain
+  call has 3 seconds to answer, so bd never hangs or waits on a prompt.
+- `--token-env NAME` stores nothing: bd reads the variable on each request.
+- A helper (`--provider ID`) keeps its own credentials; bd stores none.
+- `bd remote logout` removes the saved bearer from the keychain and the file
+  store. If the keychain cannot be reached and the file store holds no copy,
+  it refuses rather than report a removal it could not make.
+- No bearer is ever written to a log, an error message or the login book.
+
 ```sh
 bd remote add work https://example.org/issues --protocol v0
 bd remote add docs https://example.org/docs --protocol bdp
