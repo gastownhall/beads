@@ -57,10 +57,10 @@ Exempt:
   cloned into existence records the consent explicitly
   (`schema.SetLocalMigrateConsent(true)` in `cmd/bd/init.go` and
   `cmd/bd/bootstrap.go`). The remote-migrate gate still applies to them.
-- **Databases already at the binary's latest version.** They never consult the
-  gate.
-- **The clone-local (ignored) series on its own.** It only maintains per-clone
-  bookkeeping tables. While the main series is pending and unconsented,
+- **Databases already at the binary's latest version.** They need no
+  consent.
+- **The clone-local (ignored) series on its own.** It only maintains clone-local
+  (never committed) tables. While the main series is pending and unconsented,
   `MigrateUp` refuses before any write, ignored steps included.
 
 One continuation commits tracked tables without fresh consent: the
@@ -73,7 +73,7 @@ migration.
 
 ### Consent surfaces
 
-Consent is exactly one of:
+Consent is any of:
 
 - `bd migrate schema`, the verb that names the migration. The root command
   records it before the store opens; `--dry-run` and `--inspect` withhold it.
@@ -124,19 +124,24 @@ replace them.
 - The shared-store gate
   ([#5920](https://github.com/gastownhall/beads/issues/5920), landed in
   [#6048](https://github.com/gastownhall/beads/pull/6048)) refuses a
-  version-bump migration of a server database that has no remote unless the
+  version-bump migration of a shared server database that has no remote unless the
   operator ran `bd migrate schema`, passed `--force` or set
   `BD_ALLOW_REMOTE_MIGRATE=1`.
 - Proxied-server workspaces refuse bare `bd migrate schema` and accept
   `bd migrate schema --force`
   ([#8387](https://github.com/gastownhall/beads/pull/8387)).
+- The two gates can disagree in one case
+  ([#8837](https://github.com/gastownhall/beads/issues/8837)). On an embedded
+  clone level with its remote, the smart gate decides the migration is a safe
+  first-mover and prints that it is auto-applying it, and then this gate
+  refuses it for lack of consent. Nothing is applied; the first line is wrong.
 
 ### Downgrade side: the schema-skew guard
 
 The schema-skew guard (commit `7da4f7817d1`, 2026-05-24) is the counterpart
 in the other direction. A binary refuses a database whose schema version is
 ahead of the one it knows, with
-`schema version mismatch: database is at vN, binary knows up to vM`
+`schema version mismatch: database is at vN, binary knows up to vM (K migration(s) ahead)`
 (`internal/storage/schema/schema.go`, `SchemaSkewError`). The override is
 `BD_IGNORE_SCHEMA_SKEW=1`, or `--ignore-schema-skew`, which sets it.
 
@@ -146,7 +151,7 @@ a database that moved past it unless the operator overrides the guard.
 
 ## Consequences
 
-- **Upgrading the binary changes nothing on disk.** Until the operator
+- **Upgrading the binary changes nothing in the database.** Until the operator
   consents, the new binary refuses the old database. In embedded mode that
   includes read commands, so an upgrade with a pending migration is not
   finished until someone runs the consent command.
