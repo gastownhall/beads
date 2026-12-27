@@ -70,6 +70,7 @@ Sync & Data:
   vc                Version control operations
 
 Setup & Configuration:
+  auth              Inspect and manage the credential bd sends to an HTTP server
   bootstrap         Non-destructive database setup for fresh clones and recovery
   config            Manage configuration settings
   connect           Attach this workspace to a remote bd serve over HTTP

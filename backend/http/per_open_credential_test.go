@@ -313,9 +313,10 @@ func (r *plaintextRemote) seen() []string {
 // the guard returns before it reads the variable, so a door reverted to the
 // env-consulting DialWith passed them all.
 //
-// Each door's control differs from its refused leg only in
+// Each in-code door's control differs from its refused leg only in
 // Target.AllowInsecureCredential, and must send the explicit token exactly
-// once. The ambient control shows the same environment does grant the
+// once. OpenWith reads its Target from the workspace's http_target.json,
+// which cannot carry that grant, so its "granted" leg is refused too. The ambient control shows the same environment does grant the
 // built-in ladder plaintext, so the refusals are the door's doing and not a
 // variable nobody reads.
 func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
@@ -334,6 +335,8 @@ func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
 
 	doors := []struct {
 		name string
+		// fromSidecar: the door reads its Target back from the sidecar.
+		fromSidecar bool
 		// call drives one request through the door with a fresh explicit
 		// credential and returns that request's error. plaintextRemote
 		// answers the issue read not_found, which GetIssue reports as
@@ -341,7 +344,7 @@ func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
 		// store doors count it as success.
 		call func(t *testing.T, target bdhttp.Target, client *http.Client) error
 	}{
-		{"OpenWith", func(t *testing.T, target bdhttp.Target, client *http.Client) error {
+		{"OpenWith", true, func(t *testing.T, target bdhttp.Target, client *http.Client) error {
 			beadsDir := filepath.Join(t.TempDir(), ".beads")
 			if err := os.MkdirAll(beadsDir, 0o700); err != nil {
 				t.Fatalf("create workspace: %v", err)
@@ -362,7 +365,7 @@ func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
 			}
 			return err
 		}},
-		{"Open", func(t *testing.T, target bdhttp.Target, client *http.Client) error {
+		{"Open", false, func(t *testing.T, target bdhttp.Target, client *http.Client) error {
 			store, err := bdhttp.Open(ctx, target, bdhttp.Options{
 				HTTPClient: client, Credential: &recordingProvider{token: "explicit-token"},
 			})
@@ -375,7 +378,7 @@ func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
 			}
 			return err
 		}},
-		{"Handshake", func(t *testing.T, target bdhttp.Target, client *http.Client) error {
+		{"Handshake", false, func(t *testing.T, target bdhttp.Target, client *http.Client) error {
 			_, err := bdhttp.Handshake(ctx, target, bdhttp.Options{
 				HTTPClient: client, Credential: &recordingProvider{token: "explicit-token"},
 			})
@@ -397,6 +400,13 @@ func TestExplicitCredentialIgnoresTheEnvPlaintextGrant(t *testing.T) {
 			}
 
 			granted := &plaintextRemote{}
+			if door.fromSidecar {
+				err := door.call(t, bdhttp.Target{BaseURL: remote, AllowInsecureCredential: true}, &http.Client{Transport: granted})
+				if err == nil || len(granted.seen()) != 0 {
+					t.Fatalf("a plaintext grant round-tripped through http_target.json: err=%v, sent %q", err, granted.seen())
+				}
+				return
+			}
 			if err := door.call(t, bdhttp.Target{BaseURL: remote, AllowInsecureCredential: true}, &http.Client{Transport: granted}); err != nil {
 				t.Fatalf("with Target.AllowInsecureCredential: %v", err)
 			}

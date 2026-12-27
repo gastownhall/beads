@@ -570,13 +570,13 @@ var proxyPermittedPaths = []string{
 
 	// workspace lifecycle and configuration
 	"bootstrap", "config apply", "config drift", "config get", "config list", "config set",
-	"bdp", "bdp call", "bdp create", "bdp delete", "bdp get", "bdp list", "bdp pull", "bdp put", "bdp revisions", "bdp update", "call", "config set-many", "config show", "config unset", "config validate", "connect", "context",
+	"bdp", "bdp call", "bdp create", "bdp delete", "bdp get", "bdp list", "bdp pull", "bdp put", "bdp revisions", "bdp update", "call", "config set-many", "config show", "config unset", "config validate", "connect", "context", "auth", "auth login", "auth logout", "auth status", "auth token",
 	"init", "init-safety", "onboard", "preflight", "pull", "asbuilt", "quickstart", "reflect", "schema", "stdlib", "setup", "where",
 	"version", "worktree create", "worktree info", "worktree list", "worktree remove",
 
 	// storage, history and migration paths that are already routed or store-free
 	"compact", "events export", "events prune", "events tail",
-	"dolt clean-databases", "dolt drop-database", "dolt killall", "dolt set", "dolt show", "dolt status",
+	"dolt clean-databases", "dolt drop-database", "dolt killall", "dolt secure-root", "dolt set", "dolt show", "dolt status",
 	"dolt start", "dolt stop", "dolt test",
 	"migrate from-proxied-server-to-server", "migrate from-proxied-server-to-shared-server",
 	"migrate from-server-to-proxied-server", "migrate from-shared-server-to-proxied-server",

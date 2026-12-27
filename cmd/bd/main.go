@@ -33,6 +33,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/initprocs"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/migration"
@@ -524,6 +525,12 @@ func renderTypedOpenError(err error) bool {
 	if renderSchemaEncodingDrift(err) {
 		return true
 	}
+	// GH#8819: embedded Dolt cannot load its global configuration from HOME
+	// or DOLT_ROOT_PATH. The store is healthy, so name the root and its
+	// remedy, not the generic "failed to open database ... bd init" advice.
+	if renderDoltRootError(err) {
+		return true
+	}
 	return false
 }
 
@@ -627,6 +634,19 @@ func readBeadsEnvFile(envFile string) (values map[string]string, expanded []stri
 	return values, expanded, nil
 }
 
+// beadsEnvIgnoredWarned holds the .beads/.env keys this command has
+// already said it ignores: the file is read more than once per command.
+var beadsEnvIgnoredWarned sync.Map
+
+// warnBeadsEnvIgnoredOnce tells the user, once per command, that key from
+// .beads/.env is ignored and why.
+func warnBeadsEnvIgnoredOnce(key, reason string) {
+	if _, seen := beadsEnvIgnoredWarned.LoadOrStore(key+"\x00"+reason, struct{}{}); seen {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+}
+
 // loadBeadsEnvFile loads .beads/.env into process environment for per-project
 // Dolt credentials (GH#2520). Imports are non-overriding —
 // existing shell env vars always take precedence.
@@ -668,11 +688,11 @@ func loadBeadsEnvFile(beadsDir string) {
 	for _, key := range keys {
 		value, literal := env[key]
 		if ok, reason := creds.AllowedProjectEnvKey(key); !ok {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+			warnBeadsEnvIgnoredOnce(key, reason)
 			continue
 		}
 		if !literal {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, expandedBeadsEnvValueReason)
+			warnBeadsEnvIgnoredOnce(key, expandedBeadsEnvValueReason)
 			continue
 		}
 		upper := strings.ToUpper(strings.TrimSpace(key))
@@ -1414,6 +1434,9 @@ var rootCmd = &cobra.Command{
 		// backfilled. A bare assignment leaves those commands reading a nil
 		// per-command context and losing Ctrl-C entirely.
 		setRootContext(setupGracefulShutdown())
+
+		// A credential helper's request names the bd that sent it.
+		credhelper.ClientVersion = Version
 
 		// Initialize OTel. Telemetry is opt-in — initTelemetry is a noop
 		// unless BD_OTEL_ENABLED=true or a legacy BD_OTEL_* selector is set.
@@ -2924,10 +2947,17 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
+			// A credential helper's process group dies with bd, first, so
+			// a slow batch flush cannot keep it running (spec Limits).
+			credhelper.KillAll()
 			flushBatchCommitOnShutdown()
 			cancel()
-			// On second signal, force exit
+			// On second signal, force exit: kill a login helper still in
+			// its grace and restore the terminal it may have left with
+			// echo off, since os.Exit skips the deferred restore.
 			<-sigCh
+			credhelper.KillAll()
+			credhelper.RestoreTerminals()
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)

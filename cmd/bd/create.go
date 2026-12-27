@@ -602,7 +602,7 @@ var createCmd = &cobra.Command{
 			Dependencies:            createDependencyRequests(depSpecs),
 			WaitsFor:                waitsForRequest(waitsForSpec),
 			ForceIDPrefix:           forceCreate,
-			IDPrefix:                createIDPrefixOverride(),
+			IDPrefix:                createIDPrefixOverrideFor(store),
 			DefaultPriority:         priorityDefault,
 		})
 		if err != nil {
@@ -883,6 +883,19 @@ func createIDPrefixOverride() string {
 		return ""
 	}
 	return overlayYAMLPrefix("")
+}
+
+// createIDPrefixOverrideFor is createIDPrefixOverride for the store a create
+// goes to. A connected workspace's server owns its project's prefix, and the
+// config.yaml issue-prefix there only mirrors it (`bd connect` records it, and
+// refuses one that disagrees), so it overrides nothing: sending it would make
+// every unforced `bd create --id` refuse, since the v0 wire carries no
+// id_prefix (W-CreateRequest.IDPrefix).
+func createIDPrefixOverrideFor(s storage.DoltStorage) string {
+	if storeIsRemoteBackend(s) {
+		return ""
+	}
+	return createIDPrefixOverride()
 }
 
 func selectCreateIDPrefix(global bool, yamlPrefix, storePrefix string) string {

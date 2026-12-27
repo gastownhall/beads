@@ -323,7 +323,8 @@ type Request struct {
 // usable answer: the safe methods, or a read carried on POST that says so
 // (Idempotent). It is the one predicate both retries consult: the wire's
 // retry of a stalled or reset attempt on another connection, and the store's
-// bounded retry of a 503.
+// bounded retry of a 503. A v0 request that is not replayable is sent again
+// only after the hosted gateway said it never sent it on (Do, NotForwarded).
 func (r Request) Replayable() bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -344,7 +345,37 @@ func (r Request) Replayable() bool {
 // separation is deliberate: the refusal taxonomy has to refuse a post-baseline
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
+//
+// On the v0 wire, a request that is not Replayable (a write) is sent again,
+// apart from the one resend after a refreshed credential (a 401, inside
+// doOnce), in one case only: after the hosted gateway's refusal of a request it
+// never sent on (ProblemError.NotForwarded). Nothing reached the server, so the
+// resend is the write's first delivery; RetryNotForwarded bounds it. Doing it
+// here covers the v0 writes the operation methods send (their
+// preflight-then-Do dispatch) and the ones the store's dispatch sends.
+//
+// Over BDP the not_forwarded refusal is not resent. A BDP answer's status is
+// the problem body's, lifted from a failure or fault outcome of a call the
+// service ran as well as from a bare problem, so the HTTP-level guarantee
+// behind NotForwarded does not hold there; and a resend would mint a second
+// idempotency key (doBDP), where the design resends a call only with the key
+// it first carried. BDP's own writes and `bd call` go through roundTrip
+// directly, and do not reach this resend either.
+//
+// A Replayable request is sent once per Do. Where a caller retries one, it
+// wraps RetryRead around Do (the store's dispatch, the handshake), so a loop
+// here would multiply that one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if r.Replayable() || c.protocol == ProtocolBDP {
+		return c.doOnce(ctx, r, out)
+	}
+	return RetryNotForwarded(ctx, func() error { return c.doOnce(ctx, r, out) })
+}
+
+// doOnce is one Do of r: a single exchange, apart from the transport-level
+// resends inside it (a replayable request whose attempt stalled or was reset,
+// and the one 401 retry after a credential refresh).
+func (c *Client) doOnce(ctx context.Context, r Request, out any) error {
 	if c.protocol == ProtocolBDP {
 		return c.doBDP(ctx, r, out)
 	}
@@ -397,12 +428,12 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	// file on a ~1s gate, so a client rolled mid-flight 401s once and succeeds
 	// on the retry; a second 401 is a credential this server does not accept.
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			// Fail closed: a credential source that errored is not a license to
 			// send the stale one again, and it is certainly not a license to
 			// send none.
-			return fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", r.Op, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, body); err != nil {
@@ -417,7 +448,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 		// D7). The source is a client-side fact the provider knows, not something
 		// the server said, so it is attached here rather than parsed from the body.
 		if res.status == http.StatusUnauthorized {
-			prob.CredentialSource = credentialSource(c.creds)
+			c.annotate401(prob, res.sentAuth)
 		}
 		return prob
 	}
@@ -494,6 +525,12 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
+	// sentAuth is the Authorization value the attempt carried, so a 401 can
+	// tell the provider exactly which credential was refused
+	// (RefreshInfo.Refused). It is kept on a 2xx too, because a BDP reply can
+	// carry a 401 failure outcome on an HTTP 200. It is never rendered, and the
+	// read memo stores answers without it.
+	sentAuth string
 }
 
 // roundTrip issues r, retrying an idempotent request once on another
@@ -683,7 +720,7 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	if int64(len(raw)) > c.maxBytes {
 		return nil, &ResponseTooLargeError{Op: r.Op, ServerURL: c.base.Redacted(), Limit: c.maxBytes}
 	}
-	return &response{status: resp.StatusCode, header: resp.Header, body: raw}, nil
+	return &response{status: resp.StatusCode, header: resp.Header, body: raw, sentAuth: req.Header.Get("Authorization")}, nil
 }
 
 // stampRequest applies the headers every request on this surface shares: the
@@ -725,7 +762,7 @@ func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
-			return fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)
+			return &CredentialError{Err: fmt.Errorf("%s: authorizing the request to bd serve at %s: %w", op, c.base.Redacted(), err)}
 		}
 	}
 	return nil

@@ -24,6 +24,9 @@ func TestParseCredential(t *testing.T) {
 		{"bare token (JWT-shaped)", "eyJhbGciOiJSUzI1NiJ9.eyJvIjoib18xIn0.sig\n", "eyJhbGciOiJSUzI1NiJ9.eyJvIjoib18xIn0.sig", "", false, false},
 		{"execcredential token+exp", `{"token":"abc","expirationTimestamp":"2099-01-02T15:04:05Z"}`, "abc", "", true, false},
 		{"OAuth access_token+expires_in", `{"access_token":"xyz","expires_in":90,"token_type":"Bearer"}`, "xyz", "", true, false},
+		{"expires_in too large for a Duration", `{"access_token":"xyz","expires_in":9223372036854775807}`, "xyz", "", false, false},
+		{"expires_in just past the Duration limit", `{"access_token":"xyz","expires_in":9223372037}`, "xyz", "", false, false},
+		{"expires_in at the Duration limit", `{"access_token":"xyz","expires_in":9223372036}`, "xyz", "", true, false},
 		{"vault dynamic user+pass pair", `{"username":"v-app-beads-xyz","password":"s3cr3t","expires_in":3600}`, "", "", true, true}, // token/access_token absent -> error
 		{"pair via access_token+username", `{"access_token":"pw","username":"dynuser","expires_in":900}`, "pw", "dynuser", true, false},
 		{"json without token", `{"foo":"bar"}`, "", "", false, true},
@@ -66,7 +69,21 @@ func resetCache(t *testing.T) {
 	credCache = map[string]cachedCred{}
 	credCacheMu.Unlock()
 	orig := credRunner
-	t.Cleanup(func() { credRunner = orig })
+	t.Cleanup(func() {
+		// A run still in flight would read credRunner after it is restored:
+		// wait for every run to leave the in-flight table first.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			credCacheMu.Lock()
+			n := len(credInflight)
+			credCacheMu.Unlock()
+			if n == 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		credRunner = orig
+	})
 }
 
 // resolveCredentialToken caches by command until near expiry, then re-runs the helper.
@@ -204,6 +221,13 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "beads_http_token", reason: credentialReason},
 		{key: "BEADS_HTTP_ALLOW_INSECURE", reason: targetReason},
 		{key: "BEADS_SERVE_TOKEN_FILE", reason: targetReason},
+		// The helper protocol's request transport, and any variable a
+		// credentials-file client_secret_env could name.
+		{key: "BEADS_CREDENTIAL_REQUEST", reason: credentialReason},
+		{key: "beads_credential_anything", reason: credentialReason},
+		{key: "BEADS_CLOUD_SECRET", reason: credentialReason},
+		{key: "BD_CI_CLIENT_SECRET", reason: credentialReason},
+		{key: " bd_example_secret ", reason: credentialReason},
 		{key: "BEADS_DOLT_PASSWORD", ok: true},
 		{key: "DOLT_REMOTE_PASSWORD", ok: true},
 		{key: "GT_ROOT", ok: true},
@@ -211,6 +235,18 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_HTTP_RESPONSE_HEADER_TIMEOUT", ok: true},
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
 		{key: "BD_TOKEN_BUDGET", ok: true},
+		{key: "BEADS_DOLT_SECURE_FILE_PRIV", reason: "security opt-outs must come from your shell environment"},
+		{key: "BEADS_SHARED_SERVER_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", reason: "server data directories must come from your shell environment"},
+		{key: "beads_dolt_data_dir", reason: "server data directories must come from your shell environment"},
+		{key: "beads_dolt_secure_file_priv", reason: "security opt-outs must come from your shell environment"},
+		{key: "BEADS_SECRETS_DIR", ok: true},
+		// An existing documented key, admitted by owner decision; a
+		// client_secret_env may still never name it (it is .env-admissible).
+		{key: "BD_LINEAR_OAUTH_CLIENT_SECRET", ok: true},
+		{key: "bd_linear_oauth_client_secret", ok: true},
+		{key: "BEADS_LINEAR_OAUTH_CLIENT_SECRET", reason: credentialReason},
+		{key: "BEADS_CREDENTIALSX", ok: true},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			ok, reason := AllowedProjectEnvKey(tc.key)
@@ -226,8 +262,8 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 // profile and MemStats destinations bd writes on exit, and the log the proxied
 // Dolt server appends to. A committed value would choose a file on the
 // caller's machine for bd to overwrite. The profiling switch that names no
-// path, and the directories bd keeps state of its own naming in, stay
-// admitted.
+// path stays admitted; the server data directories are refused for their own
+// reason.
 func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 	const outputReason = "output file settings must come from your shell environment"
 	for _, tc := range []struct {
@@ -241,9 +277,9 @@ func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 		{key: "BEADS_MEM_STATS", reason: outputReason},
 		{key: "BEADS_PROXIED_SERVER_LOG", reason: outputReason},
 		{key: "BEADS_MEM_PROFILE_NOGC", ok: true},
-		{key: "BEADS_DOLT_DATA_DIR", ok: true},
-		{key: "BEADS_SHARED_SERVER_DIR", ok: true},
-		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", ok: true},
+		{key: "BEADS_DOLT_DATA_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_SHARED_SERVER_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", reason: "server data directories must come from your shell environment"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			ok, reason := AllowedProjectEnvKey(tc.key)
@@ -251,5 +287,195 @@ func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 				t.Errorf("AllowedProjectEnvKey(%q) = (%v, %q), want (%v, %q)", tc.key, ok, reason, tc.ok, tc.reason)
 			}
 		})
+	}
+}
+
+// Invalidate drops a cached result only while it still holds the refused token,
+// so the next Resolve re-runs the helper; a cache entry another caller already
+// replaced is kept.
+func TestCommandSourceInvalidateEvictsOnlyTheRefusedToken(t *testing.T) {
+	resetCache(t)
+
+	var calls int
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		calls++
+		return []byte(fmt.Sprintf(`{"token":"tok-%d","expires_in":3600}`, calls)), nil
+	}
+	src := CommandSource{Command: "helper --invalidate", Kind: KindIdentity}
+	resolve := func() string {
+		t.Helper()
+		cred, ok, err := src.Resolve(context.Background())
+		if err != nil || !ok {
+			t.Fatalf("Resolve: ok=%v err=%v", ok, err)
+		}
+		return cred.Value
+	}
+
+	if got := resolve(); got != "tok-1" {
+		t.Fatalf("first resolve = %q, want tok-1", got)
+	}
+	src.InvalidateIf("some-other-token")
+	if got := resolve(); got != "tok-1" || calls != 1 {
+		t.Fatalf("after invalidating a token not cached: got %q calls=%d, want the cached tok-1 and no helper run", got, calls)
+	}
+	src.InvalidateIf("tok-1")
+	if got := resolve(); got != "tok-2" || calls != 2 {
+		t.Fatalf("after invalidating the cached token: got %q calls=%d, want a fresh helper run", got, calls)
+	}
+}
+
+func TestCredentialNeedsRefresh(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name   string
+		expiry time.Time
+		want   bool
+	}{
+		{"static credential", time.Time{}, false},
+		{"well before expiry", now.Add(ExpirySkew + time.Minute), false},
+		{"inside the skew", now.Add(ExpirySkew / 2), true},
+		{"already expired", now.Add(-time.Second), true},
+	}
+	for _, c := range cases {
+		if got := (Credential{Expiry: c.expiry}).NeedsRefresh(now); got != c.want {
+			t.Errorf("%s: NeedsRefresh = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A helper that reports no expiry is cached for the default window, but the
+// expiry handed back stays zero: the default is the cache's, not a lifetime the
+// helper reported, so a holder must not schedule a refresh from it.
+func TestResolveCredentialTokenReportsOnlyTheHelpersExpiry(t *testing.T) {
+	resetCache(t)
+
+	var calls int
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		calls++
+		return []byte(fmt.Sprintf("bare-%d", calls)), nil
+	}
+	for i := 0; i < 2; i++ {
+		tok, _, exp, err := resolveCredentialToken(context.Background(), "helper --bare")
+		if err != nil {
+			t.Fatalf("resolve %d: %v", i, err)
+		}
+		if tok != "bare-1" || !exp.IsZero() {
+			t.Fatalf("resolve %d = %q, expiry %v; want the cached bare-1 with no expiry", i, tok, exp)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("helper ran %d times, want 1 (cached for the default window)", calls)
+	}
+
+	reported := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"token":"t","expirationTimestamp":%q}`, reported.Format(time.RFC3339))), nil
+	}
+	for i := 0; i < 2; i++ {
+		_, _, exp, err := resolveCredentialToken(context.Background(), "helper --exp")
+		if err != nil {
+			t.Fatalf("resolve with expiry %d: %v", i, err)
+		}
+		if !exp.Equal(reported) {
+			t.Fatalf("resolve with expiry %d: expiry %v, want the reported %v", i, exp, reported)
+		}
+	}
+}
+
+// TestParseCredentialEnvelopeReadsTheTokenType: the envelope parser reports a
+// JSON token_type verbatim, and the legacy parseCredential (the Dolt path)
+// ignores it, so a DPoP-typed envelope still parses there exactly as before.
+func TestParseCredentialEnvelopeReadsTheTokenType(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"absent", `{"token":"canary-a"}`, ""},
+		{"bearer", `{"access_token":"canary-a","token_type":"bearer"}`, "bearer"},
+		{"Bearer", `{"access_token":"canary-a","token_type":"Bearer"}`, "Bearer"},
+		{"N_A", `{"access_token":"canary-a","token_type":"N_A"}`, "N_A"},
+		{"DPoP", `{"access_token":"canary-a","token_type":"DPoP"}`, "DPoP"},
+		{"bare token", "canary-a", ""},
+		// A non-string token_type is not a type at all: it is ignored, and
+		// neither the Dolt nor the HTTP path loses the token over it.
+		{"number", `{"access_token":"canary-a","token_type":7}`, ""},
+		{"bool", `{"access_token":"canary-a","token_type":true}`, ""},
+		{"object", `{"access_token":"canary-a","token_type":{"x":"DPoP"}}`, ""},
+		{"array", `{"access_token":"canary-a","token_type":["DPoP"]}`, ""},
+		{"null", `{"access_token":"canary-a","token_type":null}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := parseCredentialEnvelope([]byte(tc.in))
+			if err != nil {
+				t.Fatalf("parseCredentialEnvelope: %v", err)
+			}
+			if env.token != "canary-a" || env.tokenType != tc.want {
+				t.Errorf("envelope = token %q type %q, want canary-a / %q", env.token, env.tokenType, tc.want)
+			}
+			tok, _, _, err := parseCredential([]byte(tc.in))
+			if err != nil || tok != "canary-a" {
+				t.Errorf("parseCredential = %q, %v; the legacy parser must be unchanged", tok, err)
+			}
+		})
+	}
+}
+
+// TestCommandSourceCarriesTheTokenTypeThroughTheCache: Resolve fills
+// Credential.TokenType, on the run and on a cache hit alike.
+func TestCommandSourceCarriesTheTokenTypeThroughTheCache(t *testing.T) {
+	resetCache(t)
+	var calls int
+	credRunner = func(context.Context, string) ([]byte, error) {
+		calls++
+		return []byte(`{"access_token":"canary-dpop","token_type":"DPoP","expires_in":3600}`), nil
+	}
+	src := CommandSource{Command: "helper --dpop", Kind: KindIdentity}
+	for i := range 2 {
+		cred, ok, err := src.Resolve(context.Background())
+		if err != nil || !ok || cred.TokenType != "DPoP" {
+			t.Fatalf("resolve %d = type %q ok=%v err=%v, want DPoP", i, cred.TokenType, ok, err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("helper ran %d times, want 1 (the second resolve is a cache hit)", calls)
+	}
+}
+
+// TestAWaiterSeesTheTokenType: a resolve that joined another's run gets the
+// run's token type, not only its token.
+func TestAWaiterSeesTheTokenType(t *testing.T) {
+	resetCache(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	credRunner = func(context.Context, string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return []byte(`{"access_token":"canary-wt","token_type":"DPoP","expires_in":3600}`), nil
+	}
+	const cmd = "helper --waiter-type"
+	type result struct {
+		cred Credential
+		err  error
+	}
+	first := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
+		first <- result{c, err}
+	}()
+	<-started
+	waiter := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
+		waiter <- result{c, err}
+	}()
+	waitForWaiters(t, cmd, 1)
+	close(release)
+	for name, ch := range map[string]chan result{"first": first, "waiter": waiter} {
+		r := <-ch
+		if r.err != nil || r.cred.Value != "canary-wt" || r.cred.TokenType != "DPoP" {
+			t.Errorf("%s = %q type %q, %v; want the token with type DPoP", name, r.cred.Value, r.cred.TokenType, r.err)
+		}
 	}
 }

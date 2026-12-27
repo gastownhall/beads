@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // TestCheckCAFilePermissionsRefusesSymlinkIntoWorldWritableDir is finding 3:
@@ -115,7 +117,7 @@ func TestCheckCAFilePermissionsResolvesRelativeLinkAgainstPhysicalDir(t *testing
 	if got != want {
 		t.Errorf("checkCAFilePermissions resolved %s to %s, want %s", path, got, want)
 	}
-	data, err := readCAFile(path, "ca_file")
+	data, err := readCAFile(path, resolvedCA{label: "ca_file"})
 	if err != nil {
 		t.Fatalf("readCAFile(%s): %v", path, err)
 	}
@@ -157,7 +159,7 @@ func TestReadCAFileRefusesLinkTargetWithInteriorDotDot(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "evil", "sub"), filepath.Join(x, "d")); err != nil {
 		t.Fatalf("symlink x/d: %v", err)
 	}
-	if _, err := readCAFile(filepath.Join(evil, "y"), "ca_file"); err == nil {
+	if _, err := readCAFile(filepath.Join(evil, "y"), resolvedCA{label: "ca_file"}); err == nil {
 		t.Fatal("readCAFile accepted a file in a world-writable directory named directly, so the cases below prove nothing")
 	}
 
@@ -172,7 +174,7 @@ func TestReadCAFileRefusesLinkTargetWithInteriorDotDot(t *testing.T) {
 				t.Fatalf("symlink %s: %v", tc.link, err)
 			}
 			path := filepath.Join(x, tc.path)
-			data, err := readCAFile(path, "ca_file")
+			data, err := readCAFile(path, resolvedCA{label: "ca_file"})
 			if err == nil {
 				t.Fatalf("readCAFile(%s) through %q read %q, want a refusal", path, tc.target, data)
 			}
@@ -637,5 +639,35 @@ func TestIsUserPrivateGroupRefusesOtherPrimaryMember(t *testing.T) {
 
 	if isUserPrivateGroup(uid, gid) {
 		t.Fatal("accepted a primary group shared by another account")
+	}
+}
+
+// TestCAFileRefusesNonRegularFile: a FIFO named as a CA file is refused
+// before it is opened (opening one blocks until a writer appears), on the env
+// rung and as a sidecar ca_file alike.
+func TestCAFileRefusesNonRegularFile(t *testing.T) {
+	clearCAEnvironment(t)
+	dir := secureTempDir(t)
+	fifo := filepath.Join(dir, "ca.pem")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := TransportForFile(fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("TransportForFile(fifo) = %v, want the not-a-regular-file refusal", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("TransportForFile blocked opening a FIFO")
+	}
+	beadsDir := filepath.Join(secureTempDir(t), ".beads")
+	writeSidecarJSON(t, beadsDir, "https://beads.example", fifo)
+	if msg := sidecarCARefused(t, beadsDir); !strings.Contains(msg, "not a regular file") {
+		t.Errorf("a FIFO sidecar ca_file = %q, want the not-a-regular-file refusal", msg)
 	}
 }

@@ -137,6 +137,7 @@ files:
         {"key": "trestore", "id": "e2e-trestore", "title": "FD target restore", "type": "task"},
         {"key": "tdefer", "id": "e2e-tdefer", "title": "FD target defer", "type": "task"},
         {"key": "tundefer", "id": "e2e-tundefer", "title": "FD target undefer", "type": "task", "defer_until": "2099-01-01T00:00:00Z"},
+        {"key": "tundefernot", "id": "e2e-tundefernot", "title": "FD target undefer not deferred", "type": "task"},
         {"key": "tdeprm", "id": "e2e-tdeprm", "title": "FD target deprm", "type": "task", "deps": [{"target": "bravo"}]},
         {"key": "theartbeat", "id": "e2e-theartbeat", "title": "FD target heartbeat", "type": "task", "assignee": "worker"},
         {"key": "tunclaim", "id": "e2e-tunclaim", "title": "FD target unclaim", "type": "task", "assignee": "worker"},
@@ -284,6 +285,18 @@ commands:
         env: [BD_AUDIT_ENABLED=1]
         args: [audit, record, '--kind', tool_call, '--tool-name', fd-front-door, '--exit-code', '0']
         compare: exit
+  - command: bd auth login
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs the login step of the credentials-file method for the workspace''s server (a helper''s login action in the foreground, or one client_credentials mint at the token endpoint) and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth logout
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs a helper''s logout action, or deletes bd''s own client_credentials cache entries for the section, and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth status
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): reads the workspace''s http_target.json, the env credential rungs and the credentials file, and sends nothing; --check sends the workspace''s handshake once (GET /v0/beads/context over v0; over bdp the getContext call, or BDP discovery when the service offers no v0 operations), retried at most once after a 401. cmd/bd/auth_test.go pins it against httptest servers'
+  - command: bd auth token
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): prints the bearer the credential ladder resolves for the workspace''s server; refuses a terminal without --force, and without a <url> refuses a non-terminal. cmd/bd/auth_test.go pins its rules'
   - command: bd backup init
     cases:
       - id: backup-init
@@ -705,11 +718,10 @@ commands:
   - command: bd defer
     cases:
       - id: defer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd defer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
-        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--reason', 'waiting on the API', '--json']
+        verify: [[show, e2e-tdefer, '--json']]
   - command: bd delete
     cases:
       - id: delete
@@ -851,6 +863,9 @@ commands:
         exit: 1
         words: 'operation "ListRemotes" not supported by the http backend'
         skip_embedded: true
+  - command: bd dolt secure-root
+    class: local-only
+    reason: sets the root password of the local proxied-server Dolt server (privileges file and root_password); never opens the issue store; never run by the matrix
   - command: bd dolt set
     cases:
       - id: dolt-set
@@ -890,11 +905,10 @@ commands:
   - command: bd duplicate
     cases:
       - id: duplicate
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [duplicate, e2e-tdup, '--of', e2e-tdupof, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tdup, '--json'], [show, e2e-tdupof, '--json']]
   - command: bd duplicates
     cases:
       - id: duplicates
@@ -907,12 +921,12 @@ commands:
   - command: bd edit
     cases:
       - id: edit
-        class: refuses
-        note: 'no native-fix row covers bd edit; the edited text is left in a temp file, outside .beads'
+        class: works
+        note: 'no native-fix row covers bd edit; it writes the edited field through the server''s updateIssue, as bd update does'
         env: ['EDITOR=sh {file:editor.sh}']
         args: [edit, e2e-tedit, '--title']
-        exit: 1
-        words: 'updating issue: operation "UpdateIssue" not supported by the http backend'
+        compare: text
+        verify: [[show, e2e-tedit, '--json']]
   - command: bd epic close-eligible
     cases:
       - id: epic-close-eligible
@@ -1658,11 +1672,10 @@ commands:
   - command: bd note
     cases:
       - id: note
-        class: refuses
+        class: works
         native_fix: [B3]
         args: [note, e2e-tnote, a note, '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tnote, '--json']]
   - command: bd notion connect
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Notion database and its network API, which no test lane has, so its behavior over bd connect is unexercised'
@@ -1710,11 +1723,10 @@ commands:
   - command: bd priority
     cases:
       - id: priority
-        class: refuses
+        class: works
         native_fix: [B1]
         args: [priority, e2e-tprio, '0', '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tprio, '--json']]
   - command: bd promote
     cases:
       - id: promote
@@ -1896,10 +1908,10 @@ commands:
     cases:
       - id: repo-add
         class: refuses
-        note: 'bd connect writes no config.yaml, where repos.additional lives; whether multi-repo sync applies over connect is unruled'
+        note: 'multi-repo hydration needs a local database; bd connect now records issue-prefix in config.yaml (gascity#10101 bd3), so the repo commands refuse a connected workspace by name rather than by the missing file'
         args: [repo, add, '.', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo add is not supported on a connected workspace
   - command: bd repo list
     cases:
       - id: repo-list
@@ -1907,7 +1919,7 @@ commands:
         note: see repo-add
         args: [repo, list, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo list is not supported on a connected workspace
   - command: bd repo remove
     cases:
       - id: repo-remove
@@ -1915,7 +1927,7 @@ commands:
         note: 'see repo-add; bd repo remove reads repos.additional before it deletes any issue'
         args: [repo, remove, '{file:other-repo}', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo remove is not supported on a connected workspace
         embedded_exit: 1
   - command: bd repo sync
     cases:
@@ -1924,7 +1936,7 @@ commands:
         note: see repo-add
         args: [repo, sync, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo sync is not supported on a connected workspace
   - command: bd restore
     cases:
       - id: restore
@@ -2079,11 +2091,10 @@ commands:
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
@@ -2170,19 +2181,24 @@ commands:
   - command: bd unclaim
     cases:
       - id: unclaim
-        class: refuses
+        class: works
         native_fix: [B9]
         args: [unclaim, e2e-tunclaim, '--json']
-        exit: 1
-        words: 'operation "UnclaimIssue" not supported by the http backend'
+        verify: [[show, e2e-tunclaim, '--json']]
   - command: bd undefer
     cases:
       - id: undefer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd undefer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
         args: [undefer, e2e-tundefer, '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        verify: [[show, e2e-tundefer, '--json']]
+      - id: undefer-not-deferred
+        class: refuses
+        native_fix: [C1]
+        args: [undefer, e2e-tundefernot, '--json']
+        exit: 1
+        words: 'e2e-tundefernot is not deferred \(status: open\)'
+        embedded_exit: 1
   - command: bd update
     cases:
       - id: update
