@@ -24,8 +24,7 @@ func TestAuthnLoginBookPolicy(t *testing.T) {
 
 func TestCredentialHelperBinding(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolateUserConfigDirs(t, home)
 	dir := filepath.Join(home, ".config", "bd")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -103,8 +102,7 @@ func TestProvidersUnavailableWithoutOwnerChecks(t *testing.T) {
 	ownerChecked = false
 	t.Cleanup(func() { ownerChecked = prev })
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolateUserConfigDirs(t, home)
 	credentials := filepath.Join(home, "credentials")
 	t.Setenv("BEADS_CREDENTIALS_FILE", credentials)
 	const scope = "https://example.org:443/team"
@@ -158,8 +156,7 @@ func TestNamedRemoteEndpointGrantsNoPlaintext(t *testing.T) {
 		t.Fatalf("loopback http = %+v, %v", target, err)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolateUserConfigDirs(t, home)
 	dir := filepath.Join(home, ".config", "bd")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -215,8 +212,7 @@ func TestMachineGrantsKeepTheirOwnHandle(t *testing.T) {
 // changed meanwhile.
 func TestSavePinAfterAConcurrentRegistryChange(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolateUserConfigDirs(t, home)
 	r, err := config.LoadPersonalRemotes()
 	if err != nil {
 		t.Fatal(err)

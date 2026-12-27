@@ -369,8 +369,7 @@ func TestHungKeychainCostsOneTimeoutPerProcess(t *testing.T) {
 	// The same through httpclient's bearer provider, with a URL-default
 	// login whose bearer is in the file store.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolateUserConfigDirs(t, home)
 	prior := selectedLogin.Swap(nil)
 	t.Cleanup(func() { selectedLogin.Store(prior) })
 	providerGate := &gateStore{release: make(chan struct{})}
