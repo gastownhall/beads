@@ -1876,23 +1876,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A `bd connect` workspace sends a write again when a hosted gateway turned
-  it away before sending it on.** Beads Cloud's gateway answers 503 when the
-  project's in-flight slots are full, and it refuses the request before it
-  reaches the project's service. The CLI never resends a write after a 503,
-  so each such refusal failed the command, and claims, creates, updates and
-  closes were lost whenever a busy project filled its slots: two cities on
-  one project, or one client polling hard. The gateway marks this refusal
-  with `code` `unavailable` and `reason` `not_forwarded`, with a
-  `Retry-After`. A write that gets it is now sent again, unchanged, within
-  the read retry's bounds: at most 3 attempts, the gateway's `Retry-After`
-  (or a backoff from 200ms when it names none), up to 1s of jitter, and no
-  more than 10s of waits before jitter. Every other refusal of a write is
-  still reported and never resent: the gateway's 503 without that marker,
-  `bd serve`'s own 503s, a 429, and the gateway's 502 `outcome_unknown`, a
-  write that may have been applied. Against a gateway that does not send the
-  marker, and over BDP, writes behave as before.
-
 - **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
   re-runs the command when a token nears expiry or is refused.** When the
   server refused a token the command's cache still considered valid (revoked,
@@ -6597,6 +6580,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claims. The sidecar stays best-effort and partial (`bd create` and
   `bd comment` still append nothing); `bd audit --help` points replay
   consumers at the events journal (`bd events tail`).
+
+- **A `bd connect` workspace sends a write again when a hosted gateway turned
+  it away before sending it on.** Beads Cloud's gateway answers 503 when the
+  project's in-flight slots are full, and it refuses the request before it
+  reaches the project's service. The CLI never resends a write after a 503,
+  so each such refusal failed the command, and claims, creates, updates and
+  closes were lost whenever a busy project filled its slots: two cities on
+  one project, or one client polling hard. The gateway marks this refusal
+  with `code` `unavailable` and `reason` `not_forwarded`, with a
+  `Retry-After`. A write that gets it is now sent again, unchanged, within
+  the read retry's bounds: at most 3 attempts, the gateway's `Retry-After`
+  (or a backoff from 200ms when it names none), up to 1s of jitter, and no
+  more than 10s of waits before jitter. Every other refusal of a write is
+  still reported and never resent: the gateway's 503 without that marker,
+  `bd serve`'s own 503s, a 429, and the gateway's 502 `outcome_unknown`, a
+  write that may have been applied. Against a gateway that does not send the
+  marker, and over BDP, writes behave as before.
 
 ### Added
 
