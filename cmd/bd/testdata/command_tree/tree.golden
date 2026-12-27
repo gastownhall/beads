@@ -7225,7 +7225,7 @@ bd remote list
   runnable: true
 
 bd remote login
-  use: "login [NAME...]"
+  use: "login [NAME... | URL]"
   short: "Verify and save a login for a remote service"
   hidden: false
   runnable: true

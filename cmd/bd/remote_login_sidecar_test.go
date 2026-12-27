@@ -17,13 +17,14 @@ import (
 	"testing"
 )
 
-// TestRemoteLoginRefusesASidecarCAInsideTheWorkspace: bd remote login with no
-// NAME logs in to the directory's connection, whose http_target.json a
-// repository can ship. A ca_file there that reaches the workspace or its
-// repository, in every spelling of #8854's table, is refused before the
-// token is read: the service sees no request, so no Authorization. The
-// user's own CA outside the workspace works, and BEADS_HTTP_CA_FILE takes
-// over from a refused ca_file, as on every other command's dial.
+// TestRemoteLoginRefusesASidecarCAInsideTheWorkspace: bd remote login without
+// a NAME logs in to the directory's connection (named here by its URL, as
+// token input must), whose http_target.json a repository can ship. A ca_file
+// there that reaches the workspace or its repository, in every spelling of
+// #8854's table, is refused before the token is read: the service sees no
+// request, so no Authorization. The user's own CA outside the workspace
+// works, and BEADS_HTTP_CA_FILE takes over from a refused ca_file, as on
+// every other command's dial.
 func TestRemoteLoginRefusesASidecarCAInsideTheWorkspace(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the table includes /proc and /dev spellings")
@@ -107,7 +108,7 @@ func TestRemoteLoginRefusesASidecarCAInsideTheWorkspace(t *testing.T) {
 		t.Helper()
 		requests.Store(0)
 		authorized.Store(0)
-		c := exec.CommandContext(t.Context(), bin, "remote", "login", "--token-env", "BD_TOKEN_SIDECAR")
+		c := exec.CommandContext(t.Context(), bin, "remote", "login", base, "--token-env", "BD_TOKEN_SIDECAR")
 		c.Dir = workspace
 		c.Env = append(append(os.Environ(), env...), extra...)
 		out, err := c.CombinedOutput()

@@ -405,6 +405,9 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 		// re-login gets a new handle, never an update to a shared secret.
 		candidate = stagedLogin{scope: scope, account: rand.Text()}
 		if report.provider == nil {
+			if report.destination != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), report.destination)
+			}
 			candidate.source.Env, _ = cmd.Flags().GetString("token-env")
 			if cmd.Flags().Changed("token-file") {
 				path, _ := cmd.Flags().GetString("token-file")
@@ -677,6 +680,8 @@ type bearerReport struct {
 	Failure      *remoteFailure
 	target       *httpclient.Target
 	entry        config.NamedRemote
+	// destination is what a directory login prints before it reads a token.
+	destination string
 }
 
 // Only project public operation fields. Account handles, secret sources and
@@ -760,6 +765,9 @@ func addRemoteAuthCommands(root *cobra.Command) {
 	} {
 		c := &cobra.Command{Use: op.name + " [NAME...]", Short: op.short, SilenceUsage: true, SilenceErrors: true,
 			Annotations: map[string]string{skipStoreAnnotation: "1"}, RunE: runBearerCommands}
+		if op.name == "login" {
+			c.Use = "login [NAME... | URL]"
+		}
 		if op.name == "providers" {
 			c.Use = "providers [NAME]"
 			c.Args = remoteArgs(0, 1)
@@ -796,6 +804,13 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 	all, _ := cmd.Flags().GetBool("all")
 	if all && len(args) != 0 {
 		return nil, remoteProblem("invalid", "use remote names or --all, not both")
+	}
+	// A login may name this directory's connection by its URL instead of a
+	// registered name (a name never contains "://"): that is how token input
+	// confirms where the token goes.
+	directoryURL := ""
+	if cmd.Name() == "login" && len(args) == 1 && strings.Contains(args[0], "://") {
+		directoryURL, args = args[0], nil
 	}
 	if cmd.Name() == "login" {
 		if cmd.Flags().Changed("token-file") {
@@ -835,7 +850,7 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 		}
 	} else if len(args) == 0 {
 		var name string
-		if !hasLocalSelector(cmd) {
+		if !hasLocalSelector(cmd) && directoryURL == "" {
 			name, _, err = ambientRemote(r)
 			if err != nil {
 				return nil, err
@@ -844,6 +859,9 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 		if name == "" {
 			dir := beads.FindBeadsDir()
 			if dir == "" || cmd.Root().PersistentFlags().Changed("db") || cmd.Root().PersistentFlags().Changed("database") || cmd.Root().PersistentFlags().Changed("global") || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
+				if directoryURL != "" {
+					return nil, remoteProblem("missing", "no directory connection here to log in to by URL, register the service with bd remote add NAME URL")
+				}
 				return nil, remoteProblem("missing", "select an HTTP remote by name")
 			}
 			target, err := httpclient.LoadTarget(dir)
@@ -855,7 +873,8 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 				// A repository can ship the connection's http_target.json:
 				// a trust root the dial would refuse stops the login before
 				// any token is read, with the dial's own reason (#8854).
-				if _, _, err := httpclient.TrustRoot(target); err != nil {
+				caPath, caSetting, err := httpclient.TrustRoot(target)
+				if err != nil {
 					return nil, remoteProblem("untrusted", "%v", err)
 				}
 				_, linked, err := eligibleProviders("")
@@ -867,6 +886,17 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 					return nil, remoteProblem("unsupported", "external login requires a named remote, for this directory use --provider %s", linked)
 				}
 				report.Provider = linked
+				// Nobody reads a prompt for token input, so it must name the
+				// destination itself: the connection's own URL, or a name.
+				input := cmd.Flags().Changed("with-token") || cmd.Flags().Changed("token-env") || cmd.Flags().Changed("token-file")
+				if directoryURL != "" {
+					if err := sameConnection(directoryURL, target); err != nil {
+						return nil, err
+					}
+				} else if input {
+					return nil, remoteProblem("invalid", "token input for this directory's connection must name its URL: bd remote login %s with the same token option, or log in to a registered name", target.String())
+				}
+				report.destination = loginDestination(target, dir, caPath, caSetting)
 			}
 			return []bearerReport{report}, nil
 		}
@@ -913,6 +943,37 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 		rows = append(rows, report)
 	}
 	return rows, nil
+}
+
+// sameConnection accepts raw, a URL given to bd remote login, only when it
+// names target's own login scope (scheme, host, port and mount). It never
+// repeats raw, which may carry a credential.
+func sameConnection(raw string, target httpclient.Target) error {
+	if u, err := url.Parse(raw); err == nil && u.User == nil {
+		if scope, err := httpclient.LoginScope(u); err == nil {
+			if want, err := httpclient.LoginScope(target.BaseURL); err == nil && scope == want {
+				return nil
+			}
+		}
+	}
+	return remoteProblem("conflict", "the URL is not this directory's connection (%s), bd remote login takes a registered name or that URL", target.String())
+}
+
+// loginDestination is the line a directory login prints before it reads a
+// token: where the token goes and what TLS trusts there, since a repository
+// can ship the connection's http_target.json.
+func loginDestination(target httpclient.Target, dir, caPath, caSetting string) string {
+	where := fmt.Sprintf("Logging in to %s, this directory's connection (%s)", target.String(), httpclient.TargetPath(dir))
+	switch {
+	case target.BaseURL.Scheme == "http":
+		return where + ", over plain http to loopback."
+	case caPath == "":
+		return where + "; TLS trusts the system roots."
+	case caSetting == httpclient.CAFileEnv:
+		return fmt.Sprintf("%s; TLS trusts only %s (%s).", where, caPath, httpclient.CAFileEnv)
+	default:
+		return fmt.Sprintf("%s; TLS trusts only %s (its ca_file).", where, caPath)
+	}
 }
 
 // Preserve completed effects. Once canceled, never prompt or issue a

@@ -262,6 +262,12 @@ bd remote default --clear
 `bd disconnect` (or `bd connect --clear`) before switching between a name
 and a URL. Disconnecting leaves the registration and login intact.
 
+`bd remote login` without a NAME logs in to that `bd connect URL`
+connection. Its `.beads/http_target.json` can come with a repository, so
+login first prints the URL and what TLS trusts there, and token input
+(`--with-token`, `--token-env`, `--token-file`) must name the connection's
+URL: `bd remote login https://example.org/issues --with-token`.
+
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
 This sends one object and never retries the Call. The default array

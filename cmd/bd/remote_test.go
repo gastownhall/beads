@@ -256,11 +256,15 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	}
 	check(true, "linked-bearer", "remote", "providers", "--json")
 	check(false, "use --provider linked-bearer", "remote", "login", "--provider", "bearer", "--with-token", "--json")
-	check(true, "linked-bearer", "remote", "login", "--provider", "linked-bearer", "--token-env", "BD_TOKEN_HOME", "--json")
+	check(true, "linked-bearer", "remote", "login", classic.URL, "--provider", "linked-bearer", "--token-env", "BD_TOKEN_HOME", "--json")
 	if err := os.Remove(catalog); err != nil {
 		t.Fatal(err)
 	}
-	check(true, "Logged in to", "remote", "login", "--token-env", "BD_TOKEN_HOME")
+	// Token input for the directory's connection, which a repository can
+	// ship, must name the connection's URL; a login prints where it goes.
+	check(false, "must name its URL", "remote", "login", "--token-env", "BD_TOKEN_HOME")
+	check(false, "not this directory's connection", "remote", "login", srv.URL+"/team", "--token-env", "BD_TOKEN_HOME")
+	check(true, "Logging in to "+classic.URL+", this directory's connection", "remote", "login", classic.URL, "--token-env", "BD_TOKEN_HOME")
 	env = env[:len(env)-1]
 	check(true, "another", "remote", "add", "another", classic.URL, "--protocol", "v0")
 	for _, n := range []string{"alias", "another"} {
