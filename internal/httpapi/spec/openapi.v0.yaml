@@ -171,11 +171,15 @@ info:
     directory and the database name.
 
 
-    The refusal is `401` / `code: unauthenticated`, with `WWW-Authenticate:
-    Bearer`. Its `detail` is a fixed string and NEVER echoes the presented
-    credential — a missing header, a wrong scheme and an unrecognized token are
-    one code deliberately, because distinguishing them would tell an
-    unauthenticated caller which guess was closer.
+    The refusal is `401` / `code: unauthenticated`, with an RFC 6750 §3
+    challenge: `WWW-Authenticate: Bearer realm="beads"` when the request
+    carries no Bearer credential, plus `error="invalid_request"` for a
+    malformed one (a `Bearer` scheme with no token) or `error="invalid_token"`
+    for one the server does not accept. Its `detail` is a fixed string and
+    NEVER echoes the presented credential — a missing header, a wrong scheme
+    and an unrecognized token are one code deliberately. The challenge's error
+    code depends only on the shape of what was sent, which the caller already
+    knows, never on how close a token came.
 
 
     The `404` for a path this document does not define needs no credential:
@@ -7675,7 +7679,13 @@ components:
       x-bd-codes: [unauthenticated]
       headers:
         WWW-Authenticate:
-          description: The challenge, always `Bearer`.
+          description: >-
+            The RFC 6750 §3 challenge, always with `realm="beads"`:
+            `Bearer realm="beads"` for a request with no Bearer credential,
+            with `error="invalid_request"` added for a malformed one and
+            `error="invalid_token"` for one the server does not accept. A
+            server with further authenticators sends one field line per
+            challenge.
           schema:
             type: string
       content:

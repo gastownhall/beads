@@ -88,9 +88,9 @@ func (c *Client) readPage(ctx context.Context, op, path string, query url.Values
 		return nil, err
 	}
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
-			return nil, fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", op, bdpServer, c.base.Redacted(), err)
+			return nil, &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", op, bdpServer, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, nil); err != nil {

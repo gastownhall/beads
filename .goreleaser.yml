@@ -34,6 +34,9 @@ builds:
     hooks:
       post:
         - ./scripts/verify-cgo.sh "{{ .Path }}"
+        # #8779: fail unless the binary runs on a baseline x86-64 CPU (Go
+        # GOAMD64, the ELF ISA note glibc enforces, and the cgo C code).
+        - ./scripts/verify-amd64-isa.sh "{{ .Path }}"
 
   - id: bd-linux-arm64
     main: ./cmd/bd
