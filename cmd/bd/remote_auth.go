@@ -37,6 +37,8 @@ type remoteAccount struct {
 	Handle   string        `json:"handle,omitempty"`
 	Pin      string        `json:"provider_digest,omitempty"`
 	Env      string        `json:"token_env,omitempty"`
+	// Store is where a saved bearer is kept: inKeychain or inFileStore.
+	Store string `json:"store,omitempty"`
 }
 type remoteLogins struct {
 	Default  string                   `json:"default,omitempty"`
@@ -162,7 +164,7 @@ func (a remoteAccount) token(scope, name string) (string, error) {
 		}
 	} else {
 		var err error
-		token, err = remoteSecrets.Get(keyringService(scope), name)
+		token, err = remoteSecrets.Load(a.Store, keyringService(scope), name)
 		if errors.Is(err, errSecretNotFound) {
 			return "", fmt.Errorf("no saved login for this account, run bd remote login again")
 		}
@@ -587,9 +589,13 @@ func (c stagedLogin) publish(row *remoteLogins, saveBook, saveRegistry func() er
 	}
 	if c.source.Env == "" && c.source.Provider == "" {
 		service := keyringService(c.scope)
-		if err := remoteSecrets.Set(service, c.account, c.token); err != nil {
-			return fmt.Errorf("cannot save the bearer: %v; or use --token-env BD_TOKEN_NAME", err)
+		// saveErr, not err: the deferred cleanup below must see the named
+		// result, which a shadowing err would hide from it.
+		where, saveErr := remoteSecrets.Save(service, c.account, c.token)
+		if saveErr != nil {
+			return fmt.Errorf("cannot save the bearer: %v; or use --token-env BD_TOKEN_NAME", saveErr)
 		}
+		c.source.Store = where
 		defer func() {
 			if err != nil {
 				if cleanup := remoteSecrets.Delete(service, c.account); cleanup != nil && !errors.Is(cleanup, errSecretNotFound) {

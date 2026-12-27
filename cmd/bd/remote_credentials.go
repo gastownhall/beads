@@ -272,9 +272,15 @@ func inspectSelection(entry config.NamedRemote, check bool, result map[string]an
 		result["provider"] = "bearer"
 		result["method"] = "bearer"
 		if !jsonOutput {
-			result["source"] = "OS keychain or private file store"
-			if account.Env != "" {
+			switch {
+			case account.Env != "":
 				result["source"] = "environment variable"
+			case account.Store == inKeychain:
+				result["source"] = "OS keychain"
+			case account.Store == inFileStore:
+				result["source"] = "private file store"
+			default:
+				result["source"] = "OS keychain or private file store"
 			}
 		}
 		if check {

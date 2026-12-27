@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -310,15 +311,15 @@ func blockedInGate() int {
 	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "(*gateStore).")
 }
 
-// countingStore counts the reads that reach the store behind it.
+// countingStore counts the reads that reach the vault behind it.
 type countingStore struct {
-	secretStore
+	bearerVault
 	gets atomic.Int32
 }
 
-func (c *countingStore) Get(service, account string) (string, error) {
+func (c *countingStore) Load(where, service, account string) (string, error) {
 	c.gets.Add(1)
-	return c.secretStore.Get(service, account)
+	return c.bearerVault.Load(where, service, account)
 }
 
 // TestHungKeychainCostsOneTimeoutPerProcess: with a keychain that never
@@ -375,7 +376,7 @@ func TestHungKeychainCostsOneTimeoutPerProcess(t *testing.T) {
 	providerGate := &gateStore{release: make(chan struct{})}
 	t.Cleanup(func() { close(providerGate.release) })
 	layered, _, providerStderr := testLayered(t, providerGate)
-	counted := &countingStore{secretStore: layered}
+	counted := &countingStore{bearerVault: layered}
 	prevSecrets := remoteSecrets
 	remoteSecrets = counted
 	t.Cleanup(func() { remoteSecrets = prevSecrets })
@@ -506,4 +507,59 @@ func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
 		t.Fatalf("Delete with a dismissed keychain removal = %v, want the refusal", err)
 	}
 	assertNoCanary(t, "the refusal", err.Error())
+}
+
+// TestFileStoreLoginsNeverAskTheKeychain: publish records where the bearer
+// was kept, and a later command reads a login kept in the file store without
+// asking the keychain, so a keychain that would wait on an unlock dialog
+// costs it nothing; a login kept in the keychain still reads it.
+func TestFileStoreLoginsNeverAskTheKeychain(t *testing.T) {
+	const scope = "https://example.org:443/team"
+	dir := filepath.Join(t.TempDir(), "secrets")
+	files := fileStore{dir: func() (string, error) { return dir, nil }}
+	prevSecrets := remoteSecrets
+	t.Cleanup(func() { remoteSecrets = prevSecrets })
+
+	// A login while the keychain is locked and its dialog unanswered.
+	remoteSecrets = &layeredStore{keychain: failingStore{err: errKeychainTimeout}, file: files, stderr: io.Discard}
+	row := &remoteLogins{Accounts: map[string]remoteAccount{}}
+	staged := stagedLogin{scope: scope, account: "acct", token: secretCanary}
+	if err := staged.publish(row, func() error { return nil }, nil); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if got := row.Accounts["acct"].Store; got != inFileStore {
+		t.Fatalf("the login book records Store %q, want %q", got, inFileStore)
+	}
+
+	// A later command, whose keychain would hang on that dialog.
+	gate := &gateStore{release: make(chan struct{})}
+	t.Cleanup(func() { close(gate.release) })
+	remoteSecrets = &layeredStore{keychain: boundedStore{inner: gate}, file: files, stderr: io.Discard}
+	start := time.Now()
+	if got, err := row.Accounts["acct"].token(scope, "acct"); err != nil || got != secretCanary {
+		t.Fatalf("token = %v (value matches: %t)", err, got == secretCanary)
+	}
+	if n := gate.asked.Load(); n != 0 {
+		t.Fatalf("reading a file-store login asked the keychain %d times", n)
+	}
+	if d := time.Since(start); d >= keychainTimeout {
+		t.Fatalf("reading a file-store login took %s", d)
+	}
+
+	// A login saved while the keychain works is recorded there and read there.
+	keychain := newMapStore()
+	remoteSecrets = &layeredStore{keychain: keychain, file: files, stderr: io.Discard}
+	staged.account = "kept"
+	if err := staged.publish(row, func() error { return nil }, nil); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if got := row.Accounts["kept"].Store; got != inKeychain {
+		t.Fatalf("the login book records Store %q, want %q", got, inKeychain)
+	}
+	if v, err := keychain.Get(keyringService(scope), "kept"); err != nil || v != secretCanary {
+		t.Fatal("the keychain does not hold the login")
+	}
+	if got, err := row.Accounts["kept"].token(scope, "kept"); err != nil || got != secretCanary {
+		t.Fatalf("token of a keychain login = %v", err)
+	}
 }

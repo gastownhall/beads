@@ -61,6 +61,23 @@ type secretStore interface {
 	Delete(service, account string) error
 }
 
+// Where a named login's bearer is kept, as the login book records it
+// (remoteAccount.Store). A login recorded before bd recorded this reads as
+// neither.
+const (
+	inKeychain  = "keychain"
+	inFileStore = "file"
+)
+
+// bearerVault is where named logins' bearers are kept: a secretStore that
+// also says where it saved a secret, and reads one from where the login book
+// says it is.
+type bearerVault interface {
+	secretStore
+	Save(service, account, secret string) (where string, err error)
+	Load(where, service, account string) (string, error)
+}
+
 // keychainStore is the OS keychain through go-keyring: the macOS Keychain
 // (through /usr/bin/security), the freedesktop Secret Service over D-Bus, and
 // the Windows Credential Manager. None of them needs cgo. A call first checks
@@ -314,6 +331,13 @@ func (l *layeredStore) Get(service, account string) (string, error) {
 }
 
 func (l *layeredStore) Set(service, account, secret string) error {
+	_, err := l.Save(service, account, secret)
+	return err
+}
+
+// Save is Set, and says where the secret was kept: inKeychain, or
+// inFileStore when the keychain failed or did not keep it.
+func (l *layeredStore) Save(service, account, secret string) (string, error) {
 	kerr := l.ask(func() error {
 		if err := l.keychain.Set(service, account, secret); err != nil {
 			return err
@@ -327,15 +351,26 @@ func (l *layeredStore) Set(service, account, secret string) error {
 		// A copy an earlier fallback left in the file store would be a stale
 		// secret on disk; the keychain now holds the login.
 		if err := l.file.Delete(service, account); err != nil && !errors.Is(err, errSecretNotFound) {
-			return err
+			return "", err
 		}
-		return nil
+		return inKeychain, nil
 	}
 	if ferr := l.file.Set(service, account, secret); ferr != nil {
-		return fmt.Errorf("%s, and bd's private file store failed: %w", keychainProblem(kerr), ferr)
+		return "", fmt.Errorf("%s, and bd's private file store failed: %w", keychainProblem(kerr), ferr)
 	}
 	l.noteFallback(kerr, false)
-	return nil
+	return inFileStore, nil
+}
+
+// Load reads a secret saved where the login book says it is. A login kept in
+// the file store is read without asking the keychain, so a locked keychain
+// costs it no wait and shows no unlock dialog. One kept in the keychain, or
+// recorded before bd recorded where, reads the keychain first, as Get does.
+func (l *layeredStore) Load(where, service, account string) (string, error) {
+	if where == inFileStore {
+		return l.file.Get(service, account)
+	}
+	return l.Get(service, account)
 }
 
 // Delete removes the secret from both stores. It fails only when it cannot
@@ -403,7 +438,7 @@ func remoteSecretDir() (string, error) {
 
 // remoteSecrets is where named logins' bearers are kept. A variable so tests
 // can substitute stores.
-var remoteSecrets secretStore = &layeredStore{
+var remoteSecrets bearerVault = &layeredStore{
 	keychain: boundedStore{inner: keychainStore{}},
 	file:     fileStore{dir: remoteSecretDir},
 }
