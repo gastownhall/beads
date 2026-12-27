@@ -222,8 +222,8 @@ func TestLayeredDeleteFailsClosed(t *testing.T) {
 // TestFileStoreRefusesAFileOthersCanRead: a saved login readable by group or
 // other is not trusted.
 func TestFileStoreRefusesAFileOthersCanRead(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("mode bits are checked on linux and darwin only")
+	if !ownerChecked {
+		t.Skip("owner and mode bits are checked on unix only")
 	}
 	dir := filepath.Join(t.TempDir(), "secrets")
 	f := fileStore{dir: func() (string, error) { return dir, nil }}

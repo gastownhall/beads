@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !unix
 
 package main
 
@@ -6,6 +6,13 @@ import (
 	"os"
 	"path/filepath"
 )
+
+// ownerChecked is false: this build has no portable owner check. bd remote
+// ignores the provider catalog (authn.json) and the credentials file's
+// provider sections and refuses --token-file; bearer logins work, kept in
+// the keychain or in a file store the user profile's ACL keeps private (on
+// Windows). A variable for symmetry with the unix build's.
+var ownerChecked = false
 
 func providerOwner(os.FileInfo) bool { return false }
 

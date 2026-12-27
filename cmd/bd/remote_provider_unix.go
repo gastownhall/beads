@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build unix
 
 package main
 
@@ -8,6 +8,12 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// ownerChecked reports that this build checks who owns bd's personal files
+// (providerOwner, openPersonalFile). The provider catalog (authn.json), the
+// credentials file's provider sections and --token-file rely on it. A
+// variable so a test can stand in for a build without it.
+var ownerChecked = true
 
 func providerOwner(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)

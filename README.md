@@ -296,7 +296,7 @@ alone cannot confirm a credential. A successful login does not guarantee
 permission for every operation.
 
 Login prompts for a bearer token and saves it in the OS keyring. Use
-`--with-token` for standard input. On Linux and macOS,
+`--with-token` for standard input. On Linux, macOS and other Unix systems,
 `bd remote login docs --token-file PATH` imports one token from a private
 regular file you own (mode 0600 or 0400, no symlinks). The token may be up
 to 65536 bytes plus one optional LF or CRLF. Only the OS keyring stores the
@@ -312,7 +312,8 @@ defaults pointing to that name.
 
 ### Named logins from the credentials file
 
-Keep `~/.config/beads/credentials` private (mode 0600). To select the
+Keep `~/.config/beads/credentials` private (mode 0600); on Windows,
+`bd remote` ignores the sections below (see the next section). To select the
 existing `[host:port]` section for one registered URL, use
 `bd remote login docs --provider credentials`. This reserved ID requires
 explicit selection on first use. A named login never falls back to a
@@ -361,11 +362,18 @@ Use `bd remote whoami docs` for identity information. The existing
 ### Local authentication providers
 
 The linked bearer provider works without installation. For an external
-provider on macOS or Linux, install a trusted executable implementing
+provider on macOS, Linux or another Unix system, install a trusted executable
+implementing
 [beads.credential/v1](https://github.com/gastownhall/beads/blob/fac8f9107897d8bd51cd23bc1197f2767b5c70a8/engdocs/design/credential-helper-v1.md).
 See the [remote contract](https://github.com/gastownhall/bdp/blob/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/packages/remote/v0.1.0/src/remote.lumen.md).
 Configure an owner-only file (mode 0600) in `$XDG_CONFIG_HOME/bd/authn.json`
 or `~/.config/bd/authn.json`. Use only one location.
+
+On Windows bd cannot check who owns `authn.json`, the credentials file or a
+token file, so `bd remote` ignores the catalog and the credentials file's
+`[remote "ID"]` sections (it says so once per command when they exist),
+refuses `--provider` for any external provider and refuses `--token-file`.
+Bearer logins with `--with-token` or `--token-env` work.
 
 ```json
 [

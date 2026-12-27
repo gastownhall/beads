@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,5 +88,56 @@ func TestNewLoginAccountsKeepTheirOwnHandle(t *testing.T) {
 	}
 	if again := newLogin("first").account(resource); again.Handle != first.Handle {
 		t.Fatal("a new-login ID's handle is not stable")
+	}
+}
+
+// TestProvidersUnavailableWithoutOwnerChecks: where bd cannot check who owns
+// the provider catalog or the credentials file (ownerChecked false, as on
+// Windows), bd remote ignores both, so a bearer login works whatever they
+// hold; an external provider selected explicitly is refused as unsupported
+// there, and so is --token-file.
+func TestProvidersUnavailableWithoutOwnerChecks(t *testing.T) {
+	prev := ownerChecked
+	ownerChecked = false
+	t.Cleanup(func() { ownerChecked = prev })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	credentials := filepath.Join(home, "credentials")
+	t.Setenv("BEADS_CREDENTIALS_FILE", credentials)
+	const scope = "https://example.org:443/team"
+	if providersConfigured() {
+		t.Fatal("no catalog and no credentials file, yet providers are configured")
+	}
+	// Files anyone could have written: a build without owner checks must
+	// not let them define a provider, nor fail a bearer login over them.
+	if err := os.WriteFile(credentials, []byte("[remote \"ini\"]\nendpoint = https://example.org/team\npassword = canary-provider-password\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !providersConfigured() {
+		t.Fatal("a [remote] section in the credentials file is not seen as configured providers")
+	}
+	dir := filepath.Join(home, ".config", "bd")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "authn.json"), []byte(`[{"id":"work","helper":"/opt/company/bin/bd-credential-work","resources":["https://example.org/team"],"config":{"account":"alice"}}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries, linked, err := eligibleProviders(scope)
+	if err != nil || len(entries) != 0 || linked != "bearer" {
+		t.Fatalf("eligibleProviders = %d entries, %q, %v; want only the linked bearer provider", len(entries), linked, err)
+	}
+	for _, id := range []string{"work", "ini", "credentials"} {
+		if _, err := installedProvider(id, scope, ""); !errors.Is(err, errProvidersUnsupported) {
+			t.Errorf("installedProvider(%q) = %v, want the unsupported-platform refusal", id, err)
+		}
+	}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("canary-token-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTokenFile(token); err == nil {
+		t.Error("--token-file was read without an owner check")
 	}
 }

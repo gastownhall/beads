@@ -99,6 +99,12 @@ func credentialProviders(scope string) ([]providerSpec, error) {
 }
 
 func allProviders(scope string) ([]providerSpec, error) {
+	if !ownerChecked {
+		// No external provider is trusted where bd cannot check who owns the
+		// files that define one; the linked bearer provider still works.
+		noteProvidersIgnored()
+		return nil, nil
+	}
 	entries, err := providerCatalog()
 	if err != nil {
 		return nil, err

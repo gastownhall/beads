@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -113,7 +112,8 @@ func keyringService(scope string) string {
 // Read the literal path once. Never retain it or surface filesystem errors.
 func readTokenFile(path string) (string, error) {
 	invalid := remoteProblem("invalid", "expected a private regular token file with one bearer token (up to 65536 bytes)")
-	if path == "" || path == "-" || (runtime.GOOS != "linux" && runtime.GOOS != "darwin") {
+	// Only a build that can check who owns the file reads one (ownerChecked).
+	if path == "" || path == "-" || !ownerChecked {
 		return "", invalid
 	}
 	f, err := openPersonalFile(path)

@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -29,6 +31,45 @@ var errWrongEndpoint = remoteProblem("untrusted", "provider is not configured fo
 var errUnknownProvider = remoteProblem("unsupported", "unknown provider, run bd remote providers NAME")
 var errProvider = remoteProblem("unavailable", "external authentication failed, check the installed provider")
 var errTrust = remoteProblem("untrusted", "check the local authentication catalog, permissions, digests and resource policy")
+var errProvidersUnsupported = remoteProblem("unsupported", "external providers are unsupported on this platform, where bd cannot check who owns authn.json or the credentials file; use --with-token or --token-env")
+
+var providersIgnored sync.Once
+
+// noteProvidersIgnored says once per process, in a build that cannot check
+// file ownership (ownerChecked is false) and only when the user has
+// configured external providers, that bd remote ignores them.
+func noteProvidersIgnored() {
+	providersIgnored.Do(func() {
+		if providersConfigured() {
+			fmt.Fprintln(os.Stderr, `Note: bd remote ignores authn.json and the credentials file's [remote "ID"] sections on this platform, where it cannot check who owns them; bearer logins (--with-token, --token-env) still work.`)
+		}
+	})
+}
+
+// providersConfigured reports whether a provider catalog exists, or the
+// credentials file has a [remote "ID"] section. It reads the file only to
+// decide whether to say so, and acts on nothing in it.
+func providersConfigured() bool {
+	var dirs []string
+	if root, err := config.UserConfigDir(); err == nil {
+		dirs = append(dirs, filepath.Join(root, "bd"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".config", "bd"))
+	}
+	for _, dir := range dirs {
+		if _, err := os.Lstat(filepath.Join(dir, "authn.json")); err == nil {
+			return true
+		}
+	}
+	f, err := os.Open(configfile.CredentialsFilePath()) // #nosec G304 -- the user's own credentials file, read only to decide whether to print the note
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	return err == nil && bytes.Contains(data, []byte(`[remote "`))
+}
 
 type providerSpec struct {
 	NewLogin bool `json:"newLogin,omitempty"`
@@ -185,6 +226,9 @@ func installedProvider(id, resource, pin string) (providerSpec, error) {
 			}
 			return p, nil
 		}
+	}
+	if !ownerChecked {
+		return providerSpec{}, errProvidersUnsupported
 	}
 	if pin != "" {
 		return providerSpec{}, errProvider
