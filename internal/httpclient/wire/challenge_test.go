@@ -185,3 +185,19 @@ func TestChallengeFromPrefersBearer(t *testing.T) {
 		t.Errorf("challengeFrom(none) = %+v, want nil", c)
 	}
 }
+
+// TestChallengeFromDropsOnlyUnusableParams: a refresh hint keeps a
+// challenge whose one value is not clean text, without that value; a
+// malformed challenge (a duplicate param, a value over 1 KiB) gives no hint
+// at all, never a partial one.
+func TestChallengeFromDropsOnlyUnusableParams(t *testing.T) {
+	c := challengeFrom(http.Header{"Www-Authenticate": {"Bearer realm=\"a\tb\", error=invalid_token"}})
+	if c == nil || c.Realm != "" || c.Error != "invalid_token" {
+		t.Errorf("unexpected challenge %+v", c)
+	}
+	for _, bad := range []string{`realm=a, Realm=b, realm=c`, `realm="` + strings.Repeat("x", 1100) + `"`} {
+		if c := challengeFrom(http.Header{"Www-Authenticate": {"Bearer " + bad + ", error=invalid_token"}}); c != nil {
+			t.Errorf("challengeFrom(%q) = %+v, want none", bad, c)
+		}
+	}
+}

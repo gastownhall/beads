@@ -125,3 +125,76 @@ func liveProcess(pid int) bool {
 	i := strings.LastIndex(s, ")")
 	return i < 0 || i+2 >= len(s) || s[i+2] != 'Z'
 }
+
+func TestE2E_CredentialHelperBatchInterrupt(t *testing.T) {
+	bin := buildBD(t)
+	srv := helperServer(t)
+	for _, verb := range []string{"login", "whoami", "logout"} {
+		t.Run(verb, func(t *testing.T) {
+			ws := t.TempDir()
+			configs := map[string]map[string]string{}
+			names := []string{"first", "second", "third"}
+			for _, name := range names {
+				configs[name] = map[string]string{"mode": "session", "dir": t.TempDir(), "token": "canary-reader"}
+			}
+			writeHelperCatalog(t, ws, srv.URL, configs)
+			for _, name := range names {
+				if runBD(t, bin, ws, nil, "remote", "add", name, srv.URL, "--protocol", "v0").code != 0 || runBD(t, bin, ws, nil, "remote", "login", name, "--provider", name).code != 0 {
+					t.Fatal("setup failed")
+				}
+			}
+			action := "get"
+			if verb == "logout" {
+				action = verb
+			}
+			second, third := configs["second"]["dir"], configs["third"]["dir"]
+			if err := os.WriteFile(filepath.Join(second, "pause-"+action), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, last := helperCalls(t, second), helperCalls(t, third)
+			cmd := exec.CommandContext(t.Context(), bin, "remote", verb, "first", "second", "third", "--json")
+			cmd.Dir, cmd.Env = ws, minimalBDEnv(ws)
+			var out strings.Builder
+			cmd.Stdout = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			defer func() { _ = cmd.Process.Kill() }()
+			deadline := time.Now().Add(15 * time.Second)
+			for helperCalls(t, second) == before {
+				if time.Now().After(deadline) {
+					t.Fatal("second helper did not start")
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("success on interrupt")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("did not exit on interrupt")
+			}
+			var rows []struct {
+				Name  string
+				Error *struct{ Code string }
+			}
+			if json.Unmarshal([]byte(out.String()), &rows) != nil || len(rows) != 3 {
+				t.Fatalf("unexpected output %q", out.String())
+			}
+			for i, row := range rows {
+				if row.Name != names[i] || i == 0 && row.Error != nil || i > 0 && (row.Error == nil || row.Error.Code != "cancelled") {
+					t.Fatalf("wrong partial results %q", out.String())
+				}
+			}
+			if helperCalls(t, third) != last || runBD(t, bin, ws, nil, "-R", "third", "show", "bd-123").code != 0 {
+				t.Fatal("third account touched")
+			}
+		})
+	}
+}

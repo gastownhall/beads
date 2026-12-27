@@ -149,6 +149,7 @@ go_test(
         "install_dolt_test.go",
         "install_sh_test.go",
         "oracle_a_script_test.go",
+        "os_keychain_script_test.go",
         "pr_preflight_test.go",
         "pre_push_suite_test.go",
         "pull_dolt_image_test.go",

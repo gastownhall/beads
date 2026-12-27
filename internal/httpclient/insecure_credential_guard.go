@@ -209,3 +209,22 @@ func (g *insecureCredentialGuard) Source() string {
 	}
 	return ""
 }
+
+func (g *insecureCredentialGuard) UsesCredentialHelper() bool {
+	inner, ok := g.inner.(interface{ UsesCredentialHelper() bool })
+	return ok && inner.UsesCredentialHelper()
+}
+
+func (g *insecureCredentialGuard) RefreshForRetry(ctx context.Context, info wire.RefreshInfo) (context.Context, bool, error) {
+	if inner, ok := g.inner.(wire.RetryRefresher); ok {
+		return inner.RefreshForRetry(ctx, info)
+	}
+	retry, err := g.RefreshChallenge(ctx, info)
+	return ctx, retry, err
+}
+
+func (g *insecureCredentialGuard) Rejected(ctx context.Context, header string) {
+	if observer, ok := g.inner.(wire.RejectionObserver); ok {
+		observer.Rejected(ctx, header)
+	}
+}

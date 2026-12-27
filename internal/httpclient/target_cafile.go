@@ -46,6 +46,38 @@ func CheckSidecarCAFile(beadsDir, caFile string) error {
 	return err
 }
 
+// CAFromSidecar reports whether target's CAFile is a ca_file LoadTarget read
+// from a workspace's http_target.json. Such a CA is the dial's to resolve and
+// vet: BEADS_HTTP_CA_FILE first when its pattern names the target, else the
+// ca_file under CheckSidecarCAFile's rules. A caller must not build a
+// transport for it with DialOptionsForFile, which trusts the file it is given
+// as given; that is for a CA the user names (`bd connect --ca-file`).
+func CAFromSidecar(target Target) bool {
+	return target.sidecarDir != "" && target.CAFile != ""
+}
+
+// TrustRoot resolves and vets, without dialing, the trust root a dial of
+// target uses (TransportFor's resolution): BEADS_HTTP_CA_FILE when its
+// pattern names target, else Target.CAFile, a sidecar's ca_file only under
+// CheckSidecarCAFile's rules. It returns the CA file and the setting that
+// named it (CAFileEnv or "ca_file"), both "" for the system roots, or the
+// refusal the dial would return. A command about to send a secret calls it
+// first, so a trust root the dial would refuse stops it before the secret is
+// read, and so it can say where the trust comes from.
+func TrustRoot(target Target) (path, setting string, err error) {
+	resolved, err := resolveCAFile(target)
+	if err != nil {
+		return "", "", err
+	}
+	if !resolved.configured() {
+		return "", "", nil
+	}
+	if _, err := transportForResolved(resolved); err != nil {
+		return "", "", err
+	}
+	return resolved.path, resolved.label, nil
+}
+
 // sidecarCASpellingProblem describes why caFile is not in clean form, or "".
 func sidecarCASpellingProblem(caFile string) string {
 	if caFile == "" {
