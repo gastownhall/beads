@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -1572,6 +1573,121 @@ func TestEmbeddedMigratePersonal_repoSyncMirrorHint(t *testing.T) {
 	}
 }
 
+// TestEmbeddedMigratePersonal_repoSyncMirrorEntryGone verifies the phase-0
+// refusal for a repo-sync mirror whose source_repo is no longer an entry of
+// repos.additional as spelled, which an edit or a pull of the shared
+// config.yaml leaves behind: bd repo remove of that spelling deletes nothing
+// then. The commands the refusal names for each state are run as printed, and
+// the rerun then moves the remaining personal issue.
+func TestEmbeddedMigratePersonal_repoSyncMirrorEntryGone(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	const personalTitle = "Personal issue beside a repo sync mirror"
+
+	// workspace is a project routed to a planning repo, with one personal
+	// issue of its own and one planning issue by the same creator, exported
+	// for bd repo sync to import.
+	workspace := func(t *testing.T) (dir, beadsDir, planningDir, personalID string) {
+		t.Helper()
+		dir, beadsDir, _ = bdInit(t, bd, "--prefix", "mps")
+		planningDir = setupContributorRouting(t, bd, dir)
+		personal := bdCreate(t, bd, dir, personalTitle)
+		bdCreate(t, bd, planningDir, "Planning issue mirrored by repo sync", "--actor", personal.CreatedBy)
+		if out, err := bdRunWithFlockRetry(t, bd, planningDir, "export", "-o", filepath.Join(".beads", "issues.jsonl")); err != nil {
+			t.Fatalf("bd export in the planning repo: %v\n%s", err, out)
+		}
+		return dir, beadsDir, planningDir, personal.ID
+	}
+	run := func(t *testing.T, dir string, args ...string) {
+		t.Helper()
+		if out, err := bdRunWithFlockRetry(t, bd, dir, args...); err != nil {
+			t.Fatalf("bd %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	setEntries := func(t *testing.T, beadsDir string, entries ...string) {
+		t.Helper()
+		if err := config.SetReposInYAML(filepath.Join(beadsDir, "config.yaml"), &config.ReposConfig{Primary: ".", Additional: entries}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shellQuoted := func(t *testing.T, value string) string {
+		t.Helper()
+		quoted, ok := remedy.ShellQuotedFor(runtime.GOOS, value)
+		if !ok {
+			t.Fatalf("remedy.ShellQuotedFor(%q, %q) cannot quote the path", runtime.GOOS, value)
+		}
+		return quoted
+	}
+
+	t.Run("another spelling of the directory, then no entry", func(t *testing.T) {
+		t.Parallel()
+		dir, beadsDir, planningDir, personalID := workspace(t)
+		run(t, dir, "repo", "add", planningDir)
+		run(t, dir, "repo", "sync")
+
+		// config.yaml now holds another spelling of the planning directory.
+		// Its absolute path is the same, so bd repo sync finds the JSONL
+		// unchanged and the copy keeps the spelling it was imported under.
+		twin := planningDir + string(filepath.Separator) + "."
+		setEntries(t, beadsDir, twin)
+		run(t, dir, "repo", "sync")
+		quoted, quotedTwin := shellQuoted(t, planningDir), shellQuoted(t, twin)
+		requireMigratePersonalRefused(t, bd, dir, "by bd repo sync, and repos.additional now holds that directory as "+twin+
+			" (remove those copies with bd repo remove "+quotedTwin+", bd repo add "+quoted+" and bd repo remove "+quoted+
+			", in that order, then rerun, and run bd repo add "+quotedTwin+" again if you want them hydrated); nothing was moved")
+
+		// The first of the three commands leaves no entry for the directory,
+		// which is also where a config.yaml that dropped the entry stands.
+		run(t, dir, "repo", "remove", twin)
+		requireMigratePersonalRefused(t, bd, dir, "by bd repo sync, and repos.additional no longer holds that path"+
+			" (remove those copies with bd repo add "+quoted+" and then bd repo remove "+quoted+
+			", then rerun, and run bd repo add "+quoted+" again if you want them hydrated); nothing was moved")
+		requireStillInProject(t, beadsDir, "mps", personalID)
+
+		run(t, dir, "repo", "add", planningDir)
+		run(t, dir, "repo", "remove", planningDir)
+		requireMigratePersonal(t, bd, dir)
+		requireMovedToPlanning(t, beadsDir, "mps", planningDir, personalID, personalTitle)
+		// The entry the first refusal named for turning hydration back on.
+		run(t, dir, "repo", "add", twin)
+	})
+
+	t.Run("a relative spelling", func(t *testing.T) {
+		t.Parallel()
+		dir, beadsDir, planningDir, personalID := workspace(t)
+		// An older bd stored a relative bd repo add as typed, and bd repo sync
+		// stamps the copies with the entry's spelling.
+		relative, err := filepath.Rel(dir, planningDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setEntries(t, beadsDir, relative)
+		run(t, dir, "repo", "sync")
+		quoted := shellQuoted(t, relative)
+		const rest = ", then rerun, and run bd repo add "
+		requireMigratePersonalRefused(t, bd, dir, "by bd repo sync (remove those copies with bd repo remove "+quoted+rest+quoted+
+			" again if you want them hydrated); nothing was moved")
+
+		// With the entry gone, bd repo add of that spelling stores an absolute
+		// path, so only an edit of config.yaml brings the entry back.
+		setEntries(t, beadsDir)
+		requireMigratePersonalRefused(t, bd, dir, "by bd repo sync, a relative path that repos.additional no longer holds and bd repo add would store as an absolute one"+
+			" (remove those copies with bd repo remove "+quoted+" once that path is back under repos.additional in .beads/config.yaml, which takes an edit by hand"+
+			rest+quoted+" again if you want them hydrated); nothing was moved")
+		requireStillInProject(t, beadsDir, "mps", personalID)
+
+		setEntries(t, beadsDir, relative)
+		run(t, dir, "repo", "remove", relative)
+		requireMigratePersonal(t, bd, dir)
+		requireMovedToPlanning(t, beadsDir, "mps", planningDir, personalID, personalTitle)
+		run(t, dir, "repo", "add", relative)
+	})
+}
+
 // TestEmbeddedMigratePersonal_abortLeavesLegacyPlanningConfig verifies that an
 // aborted run does not rewrite a planning repo that still has a legacy
 // config.json: the self-routing check runs before the prompt and must read the
@@ -1890,7 +2006,7 @@ func TestRepoSyncMirrorRefusal(t *testing.T) {
 		{"linux", "/home/me/planning/\x1b[2K\r/..", prefix + `"/home/me/planning/\x1b[2K\r/.." by ` + placeholders},
 		{"windows", "C:\\planning\u202e\\..", prefix + `"C:\\planning\u202e\\.." by ` + placeholders},
 	} {
-		err := repoSyncMirrorRefusal(&types.Issue{ID: "mps-1", SourceRepo: tc.sourceRepo}, "P", tc.goos)
+		err := repoSyncMirrorRefusal(&types.Issue{ID: "mps-1", SourceRepo: tc.sourceRepo}, "P", tc.goos, mirrorEntryConfigured, nil)
 		if err == nil || err.Error() != tc.want || strings.ContainsAny(err.Error(), "\x1b\r\u202e") {
 			t.Errorf("repoSyncMirrorRefusal(source_repo %q, %q) = %q\nwant %q", tc.sourceRepo, tc.goos, err, tc.want)
 		}
@@ -1898,9 +2014,102 @@ func TestRepoSyncMirrorRefusal(t *testing.T) {
 	// The issue ID and planning repo it names beside the commands are spelled
 	// the same way.
 	id, planningPath := "mps-1\x1b[2K", "/home/me/planning\r"
-	err := repoSyncMirrorRefusal(&types.Issue{ID: id, SourceRepo: planningPath}, planningPath, "linux")
+	err := repoSyncMirrorRefusal(&types.Issue{ID: id, SourceRepo: planningPath}, planningPath, "linux", mirrorEntryConfigured, nil)
 	want := `issue "mps-1\x1b[2K" already exists in the planning repo "/home/me/planning\r"; the project copy was imported from "/home/me/planning\r" by ` + placeholders
 	if err == nil || err.Error() != want || strings.ContainsAny(err.Error(), "\x1b\r") {
 		t.Errorf("repoSyncMirrorRefusal(ID %q, planning repo %q) = %q\nwant %q", id, planningPath, err, want)
+	}
+}
+
+// TestRepoSyncMirrorRefusalNamesTheEntryState pins the commands the phase-0
+// refusal names when the copies' source_repo is no longer an entry of
+// repos.additional as spelled (repoSyncMirrorEntry). bd repo remove alone
+// deletes nothing then: it reports "repository not found", or matches another
+// spelling of the directory and deletes by that one. The entry that holds the
+// directory now is quoted or left as an <entry> placeholder the way the
+// source_repo is (TestRepoSyncMirrorRefusal).
+func TestRepoSyncMirrorRefusalNamesTheEntryState(t *testing.T) {
+	t.Parallel()
+	const prefix = "issue mps-1 already exists in the planning repo P; the project copy was imported from "
+	const tail = "; nothing was moved"
+	for _, tc := range []struct {
+		name, goos, sourceRepo string
+		entry                  repoSyncMirrorEntry
+		twins                  []string
+		want                   string
+	}{
+		{"gone", "linux", "/home/me/planning", mirrorEntryGone, nil,
+			prefix + "/home/me/planning by bd repo sync, and repos.additional no longer holds that path (remove those copies with bd repo add '/home/me/planning' and then bd repo remove '/home/me/planning', then rerun, and run bd repo add '/home/me/planning' again if you want them hydrated)" + tail},
+		{"gone, no quoting", "linux", "/home/me/x'; calc #", mirrorEntryGone, nil,
+			prefix + `"/home/me/x\x27\x3b calc #" by ` + "bd repo sync, and repos.additional no longer holds that path (remove those copies with bd repo add <path> and then bd repo remove <path>, then rerun, and run bd repo add <path> again if you want them hydrated, with that path for <path>)" + tail},
+		{"twin", "linux", "/home/me/planning", mirrorEntryTwin, []string{"~/planning"},
+			prefix + "/home/me/planning by bd repo sync, and repos.additional now holds that directory as ~/planning (remove those copies with bd repo remove '~/planning', bd repo add '/home/me/planning' and bd repo remove '/home/me/planning', in that order, then rerun, and run bd repo add '~/planning' again if you want them hydrated)" + tail},
+		{"twin, no quoting for the entry", "windows", `C:\planning`, mirrorEntryTwin, []string{`C:\planning\`},
+			prefix + `C:\planning by bd repo sync, and repos.additional now holds that directory as "C:\\planning\\" ` + "(remove those copies with bd repo remove <entry>, bd repo add \"C:\\planning\" and bd repo remove \"C:\\planning\", in that order, then rerun, and run bd repo add <entry> again if you want them hydrated, with that entry for <entry>)" + tail},
+		{"twin, no quoting for either", "linux", "/home/me/x'; calc #", mirrorEntryTwin, []string{"/home/me/\x1b[2Ky'; calc #"},
+			prefix + `"/home/me/x\x27\x3b calc #" by bd repo sync, and repos.additional now holds that directory as "/home/me/\x1b[2Ky\x27\x3b calc #" ` + "(remove those copies with bd repo remove <entry>, bd repo add <path> and bd repo remove <path>, in that order, then rerun, and run bd repo add <entry> again if you want them hydrated, with that path for <path> and that entry for <entry>)" + tail},
+		{"two twins, no quoting for the second", "linux", "/home/me/planning", mirrorEntryTwin, []string{"~/planning", "/home/me/planning/'"},
+			prefix + `/home/me/planning by bd repo sync, and repos.additional now holds that directory as ~/planning and "/home/me/planning/\x27" ` + "(remove those copies with bd repo remove '~/planning', bd repo remove <entry2>, bd repo add '/home/me/planning' and bd repo remove '/home/me/planning', in that order, then rerun, and run bd repo add '~/planning' again if you want them hydrated, with entry 2 for <entry2>)" + tail},
+		{"not storable beside an entry for the directory", "linux", "../planning", mirrorEntryNotStorable, []string{"/home/me/planning", "/home/me/planning/\r"},
+			prefix + "../planning by bd repo sync, a relative path that repos.additional no longer holds and bd repo add would store as an absolute one (remove those copies with bd repo remove '../planning' once that path is back under repos.additional in .beads/config.yaml, which takes an edit by hand, then rerun; bd repo sync still hydrates them through /home/me/planning and " + `"/home/me/planning/\r")` + tail},
+		{"not storable", "linux", "../planning", mirrorEntryNotStorable, nil,
+			prefix + "../planning by bd repo sync, a relative path that repos.additional no longer holds and bd repo add would store as an absolute one (remove those copies with bd repo remove '../planning' once that path is back under repos.additional in .beads/config.yaml, which takes an edit by hand, then rerun, and run bd repo add '../planning' again if you want them hydrated)" + tail},
+	} {
+		err := repoSyncMirrorRefusal(&types.Issue{ID: "mps-1", SourceRepo: tc.sourceRepo}, "P", tc.goos, tc.entry, tc.twins)
+		if err == nil || err.Error() != tc.want || strings.ContainsAny(err.Error(), "\x1b\r\u202e") {
+			t.Errorf("%s: repoSyncMirrorRefusal(source_repo %q, %q, twins %q) = %q\nwant %q", tc.name, tc.sourceRepo, tc.goos, tc.twins, err, tc.want)
+		}
+	}
+}
+
+// TestRepoSyncMirrorEntryIn pins how repos.additional is read against a
+// mirror's source_repo: the answer is what bd repo add and bd repo remove would
+// do with that spelling. An entry equal to it is the only one bd repo remove
+// deletes these copies through. A relative one that is not an entry cannot be
+// stored again whatever else is configured, so it is asked before the twin.
+func TestRepoSyncMirrorEntryIn(t *testing.T) {
+	t.Parallel()
+	planning := t.TempDir()
+	other := t.TempDir()
+	// A second absolute spelling of the planning directory.
+	dotted := planning + string(filepath.Separator) + "."
+	relative := filepath.Join("..", "planning")
+	type entryCase struct {
+		name       string
+		additional []string
+		sourceRepo string
+		want       repoSyncMirrorEntry
+		wantTwins  []string
+	}
+	cases := []entryCase{
+		{"an entry as spelled", []string{other, planning}, planning, mirrorEntryConfigured, nil},
+		{"an entry as spelled beside another spelling", []string{dotted, planning}, planning, mirrorEntryConfigured, nil},
+		{"no entries", nil, planning, mirrorEntryGone, nil},
+		{"only another repository", []string{other}, planning, mirrorEntryGone, nil},
+		{"another spelling of the directory", []string{other, dotted}, planning, mirrorEntryTwin, []string{dotted}},
+		{"two other spellings of the directory", []string{dotted, other, dotted + dotted[len(planning):]}, planning, mirrorEntryTwin, []string{dotted, dotted + dotted[len(planning):]}},
+		{"the other spelling the other way round", []string{planning}, dotted, mirrorEntryTwin, []string{planning}},
+		{"a relative entry as spelled", []string{relative}, relative, mirrorEntryConfigured, nil},
+		{"a relative path that is no entry", nil, relative, mirrorEntryNotStorable, nil},
+	}
+	// A relative spelling of the planning directory itself, beside an absolute
+	// entry for it: bd repo remove would match that entry, and the copies would
+	// still be out of its reach. The working directory can be on another
+	// Windows volume, which has no relative path to it.
+	if cwd, err := os.Getwd(); err == nil {
+		if fromCwd, err := filepath.Rel(cwd, planning); err == nil {
+			cases = append(cases, entryCase{"a relative path to the directory beside an absolute entry", []string{planning}, fromCwd, mirrorEntryNotStorable, []string{planning}})
+		}
+	}
+	// Symlinks need privileges on some Windows hosts; the case is skipped there.
+	link := filepath.Join(t.TempDir(), "planning-link")
+	if err := os.Symlink(planning, link); err == nil {
+		cases = append(cases, entryCase{"the directory through a symlink", []string{link}, planning, mirrorEntryTwin, []string{link}})
+	}
+	for _, tc := range cases {
+		got, twins := repoSyncMirrorEntryIn(tc.additional, tc.sourceRepo)
+		if got != tc.want || !slices.Equal(twins, tc.wantTwins) {
+			t.Errorf("%s: repoSyncMirrorEntryIn(%q, %q) = %v, %q, want %v, %q", tc.name, tc.additional, tc.sourceRepo, got, twins, tc.want, tc.wantTwins)
+		}
 	}
 }
