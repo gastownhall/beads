@@ -9,7 +9,10 @@ import (
 // pinned byte for byte: bd-5hl9dg rewords it for proxied-server workspaces
 // only, and the other topologies must keep reading exactly this. Its
 // designated-migrator route names `bd migrate schema --force`, the forced verb
-// every topology accepts (gastownhall/beads#8975).
+// every topology accepts (gastownhall/beads#8975), and its adopt route is the
+// pull, which adopts an existing clone where `bd bootstrap` never replaces one
+// (gastownhall/beads#8974; with the smart gate opted out it keeps the
+// re-clone, see TestAdoptsByPull).
 const bluntRemoteBody = "\n" +
 	"  This database syncs with a remote. Applying schema migrations on more than\n" +
 	"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
@@ -21,13 +24,12 @@ const bluntRemoteBody = "\n" +
 	"        bd migrate schema --force\n" +
 	"        (or BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema in scripted/CI use)\n" +
 	"        bd dolt push\n" +
-	"    • Another machine has already migrated: adopt its database instead of\n" +
-	"      migrating here — re-clone from the remote so you receive the migrated\n" +
-	"      schema:\n" +
-	"        bd bootstrap\n" +
-	"      Re-cloning replaces your local database: any local issues you have not\n" +
-	"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
-	"      (`bd export --all -o backup.jsonl`) before re-cloning.\n" +
+	"    • Another machine has already migrated and pushed: adopt its database\n" +
+	"      instead of migrating here, by pulling it:\n" +
+	"        bd dolt pull\n" +
+	"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
+	"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
+	"      otherwise it stops without merging and says why.\n" +
 	"\n" +
 	"  Several machines on one remote? Only ONE migrates. Get every other clone\n" +
 	"  fully in sync on its current binary, then after the migrator pushes run\n" +
