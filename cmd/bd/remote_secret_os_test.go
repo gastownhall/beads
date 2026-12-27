@@ -35,7 +35,8 @@ var realKeychainLimit = map[string]int{"darwin": 2955, "windows": 2560}
 // entry is removed at the end. It runs only when BD_TEST_REAL_KEYCHAIN=1.
 func TestRealKeychainRoundTrip(t *testing.T) {
 	if os.Getenv(realKeychainEnv) != "1" {
-		t.Skipf("writes to this user's OS keychain; set %s=1 to run it", realKeychainEnv)
+		// The skip census classifies a skip that starts "set VAR=" as env-gated.
+		t.Skipf("set %s=1 to run it: it writes to the OS keychain of the user running it", realKeychainEnv)
 	}
 	// A cold keychain on a CI runner can be slow to answer; the bound is not
 	// what this test checks.
