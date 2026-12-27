@@ -408,7 +408,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when your `config.yaml` is there, kept private by the profile's ACL), with
   a one-line note. The file store is unencrypted at rest. The login book
   records which store holds each login, and a login in the file store is
-  read without asking the keychain. The Free\D release, built without cgo,
+  read without asking the keychain. The FreeBSD release, built without cgo,
   has no keychain and always uses the file store. After a keychain call
   fails bd does not ask the keychain again for the rest of the command; a
   locked desktop keychain can show its unlock dialog, and bd waits at most 3

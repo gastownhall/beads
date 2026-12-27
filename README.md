@@ -211,9 +211,10 @@ Where a named login is kept:
 
 - `--provider bearer`, `--with-token` and `--token-file` save the bearer in
   the OS keychain (macOS Keychain, the freedesktop Secret Service over D-Bus,
-  or the Windows Credential Manager), under service `bd.http.<sha256 of the
-  service URL>` and an opaque account handle. `--token-file` forgets the path
-  after the import.
+  or the Windows Credential Manager), under service `bd.http.<SHA-256 of the
+  login scope>` and an opaque account handle. The login scope is the
+  service URL as `scheme://host:port/path`, with the host lowercased (IDNA)
+  and the port explicit. `--token-file` forgets the path after the import.
 - bd keeps the bearer in its private file store instead when no keychain
   answers within 3 seconds (headless Linux without a Secret Service, CI,
   containers, an SSH session that cannot reach an unlocked keychain, a
@@ -266,7 +267,9 @@ Where a named login is kept:
   (`auth.json`), `secrets/` and the provider catalog (`authn.json`) all live
   in the user configuration directory that `HOME` and `XDG_CONFIG_HOME`
   (`USERPROFILE` and `APPDATA` on Windows) name, so a process with a
-  different `HOME` sees none of them. `BEADS_CREDENTIALS_FILE` moves only the
+  different `HOME` sees none of them. On macOS that holds for keychain logins
+  too: security(1) finds the user's keychain search list and default
+  keychain through `HOME`. `BEADS_CREDENTIALS_FILE` moves only the
   credentials file.
 
 ```sh
