@@ -193,6 +193,12 @@ the edge and close the source in one `issues:batchApply`. Against a server
 that does not advertise the token, the command refuses before sending any
 write.
 
+On `main`, `bd defer`, `bd undefer`, `bd note`, `bd priority` and `bd edit`
+work over HTTP: each sends the server's `updateIssue`, as `bd update` does,
+where Beads 1.4.0 refused them. Over HTTP a template is refused, as an update
+of one is. `bd defer` and `bd undefer` exit 1 when any id fails, on every
+workspace.
+
 ### Dependencies, routing and history in both versions
 
 [Cross-repo dependencies](../docs/core-concepts/dependencies.md#cross-repo-dependencies)

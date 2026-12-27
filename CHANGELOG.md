@@ -1975,6 +1975,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Response bodies are unchanged, and bd's client still maps the 401 to
   "bd serve refused the credential".
 
+- **`bd defer`, `bd undefer`, `bd note`, `bd priority` and `bd edit` work on a
+  `bd connect` workspace, and a failed `bd defer` or `bd undefer` exits 1.**
+  All five failed there with `operation "UpdateIssue" not supported by the
+  http backend`, and `bd defer` and `bd undefer` still exited 0, so a script
+  or an agent read the issue as deferred or reopened when nothing was
+  written. Over `bd connect` each now sends the server's `updateIssue`, the
+  operation `bd update` already sends:
+  - `bd defer` sets the status, the `--until` date and the `--reason` in one
+    request. The server appends the reason to the notes, as
+    `bd update --append-notes` does.
+  - `bd undefer` clears the date and reopens a deferred issue.
+  - `bd note` appends.
+  - `bd priority` sets the priority.
+  - `bd edit` writes the field the editor changed. It replaces notes whole,
+    as on a local workspace.
+
+  On every workspace, `bd defer` and `bd undefer` now exit 1 when any id
+  fails. That includes `bd undefer` of an issue that is not deferred, so a
+  script that runs `bd undefer` defensively should check the issue's status
+  first or tolerate exit 1. The other ids still run, `--json` still prints the
+  ones that landed, and on an embedded workspace they are committed before the
+  exit. Local workspaces write as before. One difference remains: over
+  `bd connect`, deferring, undeferring or editing a template is refused, as a
+  `bd update` of one is. An embedded or direct server-mode workspace still
+  writes it, and a proxied-server workspace already refuses to edit one.
+  (#8919, #7972)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
