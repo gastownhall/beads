@@ -327,8 +327,11 @@ anywhere else or weaken TLS for it (a `ca_file` it names must lie outside
 the workspace and its repository), as with the credentials file's
 `[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
 show and remove it from any directory, connected or not. `bd remote logout
-URL` also removes any login at that URL that no registered name uses, such
-as one `bd remote remove` had to keep.
+URL` also removes every login at that URL that no registered name uses,
+such as one `bd remote remove` had to keep, and reports how many
+(`alsoRemoved` in JSON); `bd remote whoami URL` counts them
+(`unboundLogins`). A logout with no NAME in a `bd connect URL` directory
+removes only the connection's own login.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.

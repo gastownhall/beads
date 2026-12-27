@@ -415,6 +415,159 @@ func TestRemoveKeepsALoginItCannotOrMustNotRetire(t *testing.T) {
 		}
 	})
 
+	t.Run("logout by URL keeps the logins names use", func(t *testing.T) {
+		// At one URL: a login the registered name keep uses, one no name
+		// uses, and the URL's own. whoami URL counts the one no name uses;
+		// logout URL removes it and the URL's own, and keeps keep's, with its
+		// bearer.
+		const kept, orphan, own = "ACCTKEPTACCTKEPTACCTKEPTAC", "ACCTSTRAYACCTSTRAYACCTSTRA", "ACCTOWNACCTOWNACCTOWNACCTO"
+		isolateUserConfigDirs(t, t.TempDir())
+		r, err := config.LoadPersonalRemotes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Remotes["keep"] = config.NamedRemote{URL: url, Account: kept, Protocol: "v0", Registration: "reg"}
+		if err := r.Save(); err != nil {
+			t.Fatal(err)
+		}
+		file, err := loginFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := &remoteLogins{Default: own, Accounts: map[string]remoteAccount{kept: {Store: inFileStore}, orphan: {Store: inFileStore}, own: {Store: inFileStore}}}
+		if err := (loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: row}}).save(file); err != nil {
+			t.Fatal(err)
+		}
+		files := fileStore{dir: remoteSecretDir}
+		for _, a := range []string{kept, orphan, own} {
+			if err := files.Set(keyringService(scope), a, secretCanary+a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		remoteSecrets = &layeredStore{keychain: newMapStore(), file: files, stderr: io.Discard}
+		target, err := unnamedLoginTarget(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		who := &bearerReport{Name: url, target: &target, byURL: true}
+		if err := runBearerAction(&cobra.Command{Use: "whoami"}, url, who); err != nil {
+			t.Fatalf("whoami %s: %v", url, err)
+		}
+		if who.Unbound != 1 || who.public("whoami", false)["unboundLogins"] != 1 {
+			t.Fatalf("whoami %s counted %d logins no name uses, want 1", url, who.Unbound)
+		}
+		out := &bearerReport{Name: url, target: &target, byURL: true}
+		if err := runBearerAction(&cobra.Command{Use: "logout"}, url, out); err != nil {
+			t.Fatalf("logout %s: %v", url, err)
+		}
+		if out.AlsoRemoved != 1 || out.public("logout", false)["alsoRemoved"] != 1 {
+			t.Fatalf("logout %s reported %d other logins removed, want 1", url, out.AlsoRemoved)
+		}
+		book, err := loadLoginBook(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accounts := book.row(scope).Accounts
+		if _, ok := accounts[kept]; !ok {
+			t.Fatal("logout by URL removed the login the name keep uses")
+		}
+		if v, err := files.Get(keyringService(scope), kept); err != nil || v != secretCanary+kept {
+			t.Fatalf("logout by URL removed keep's bearer: %v", err)
+		}
+		for _, a := range []string{orphan, own} {
+			if _, ok := accounts[a]; ok {
+				t.Fatalf("logout by URL kept %s", a)
+			}
+			if _, err := files.Get(keyringService(scope), a); !errors.Is(err, errSecretNotFound) {
+				t.Fatalf("logout by URL left %s's bearer: %v", a, err)
+			}
+		}
+	})
+
+	t.Run("a no-NAME logout leaves the logins no name uses", func(t *testing.T) {
+		// Only the URL form sweeps: a logout of a directory's connection
+		// removes the URL's own login and nothing else.
+		const orphan, own = "ACCTSTRAYACCTSTRAYACCTSTRA", "ACCTOWNACCTOWNACCTOWNACCTO"
+		isolateUserConfigDirs(t, t.TempDir())
+		file, err := loginFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		row := &remoteLogins{Default: own, Accounts: map[string]remoteAccount{orphan: {Store: inFileStore}, own: {Store: inFileStore}}}
+		if err := (loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: row}}).save(file); err != nil {
+			t.Fatal(err)
+		}
+		files := fileStore{dir: remoteSecretDir}
+		for _, a := range []string{orphan, own} {
+			if err := files.Set(keyringService(scope), a, secretCanary); err != nil {
+				t.Fatal(err)
+			}
+		}
+		remoteSecrets = &layeredStore{keychain: newMapStore(), file: files, stderr: io.Discard}
+		target, err := unnamedLoginTarget(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := &bearerReport{Name: "(directory)", target: &target}
+		if err := runBearerAction(&cobra.Command{Use: "logout"}, report.Name, report); err != nil {
+			t.Fatalf("logout of the directory's connection: %v", err)
+		}
+		book, err := loadLoginBook(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := book.row(scope).Accounts[own]; ok || report.AlsoRemoved != 0 {
+			t.Fatalf("own login kept: %t, also removed: %d", ok, report.AlsoRemoved)
+		}
+		if _, ok := book.row(scope).Accounts[orphan]; !ok {
+			t.Fatal("a no-NAME logout swept a login no name uses")
+		}
+	})
+
+	t.Run("partial logout by URL says what is gone", func(t *testing.T) {
+		// The URL's own login is in the file store; the one no name uses is
+		// in a keychain that does not answer, with no file copy.
+		const orphan, own = "ACCTSTRAYACCTSTRAYACCTSTRA", "ACCTOWNACCTOWNACCTOWNACCTO"
+		isolateUserConfigDirs(t, t.TempDir())
+		file, err := loginFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		row := &remoteLogins{Default: own, Accounts: map[string]remoteAccount{orphan: {Store: inKeychain}, own: {Store: inFileStore}}}
+		if err := (loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: row}}).save(file); err != nil {
+			t.Fatal(err)
+		}
+		files := fileStore{dir: remoteSecretDir}
+		if err := files.Set(keyringService(scope), own, secretCanary); err != nil {
+			t.Fatal(err)
+		}
+		remoteSecrets = &layeredStore{keychain: failingStore{err: errNoSessionBus}, file: files, stderr: io.Discard}
+		target, err := unnamedLoginTarget(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runBearerAction(&cobra.Command{Use: "logout"}, url, &bearerReport{Name: url, target: &target, byURL: true})
+		if err == nil || !strings.Contains(err.Error(), "the URL's own login is removed, but a login no name used is not") {
+			t.Fatalf("partial logout = %v", err)
+		}
+		book, err := loadLoginBook(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := book.row(scope).Accounts[own]; ok {
+			t.Fatal("the URL's own login is still recorded")
+		}
+		if _, ok := book.row(scope).Accounts[orphan]; !ok {
+			t.Fatal("the login whose bearer could not be removed lost its record")
+		}
+	})
+
 	t.Run("shared with the URL's own login", func(t *testing.T) {
 		file := setup(t, remoteAccount{Store: inFileStore}, true)
 		files := fileStore{dir: remoteSecretDir}

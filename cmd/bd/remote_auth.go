@@ -343,6 +343,14 @@ func (b loginBook) row(scope string) *remoteLogins {
 	return b.Scopes[scope]
 }
 
+// loginsCount is n logins in words: "1 login" or "n logins".
+func loginsCount(n int) string {
+	if n == 1 {
+		return "1 login"
+	}
+	return fmt.Sprintf("%d logins", n)
+}
+
 // orphans are the accounts in row that no registered name uses and that are
 // not the URL's own login (Default), sorted: a login a removed name left
 // behind. bd remote logout URL removes them.
@@ -405,10 +413,16 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 	// bd remote logout URL also removes the logins at that URL that no
 	// registered name uses and that are not the URL's own: one a removed
 	// name left behind, which retireLogin keeps when it cannot remove its
-	// saved bearer. No other command reaches them.
+	// saved bearer. No other command reaches them. Only the URL form sweeps
+	// them: it names the URL, where a no-NAME logout names only the
+	// directory's connection. whoami URL counts them.
 	var orphans []string
-	if !named && cmd.Name() == "logout" {
+	if report.byURL && (cmd.Name() == "logout" || cmd.Name() == "whoami") {
 		orphans = prior.orphans(r, scope)
+	}
+	if cmd.Name() == "whoami" {
+		report.Unbound = len(orphans)
+		orphans = nil
 	}
 	if cmd.Name() != "login" {
 		report.Provider = entry.Provider
@@ -560,13 +574,30 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 		row := book.row(scope)
 		saved := row.Accounts[current]
 		saveBook := func() error { return book.save(file) }
-		if cmd.Name() == "logout" && !known {
-			// Only logins no name uses (orphans): none is bound, so no alias
-			// or directory is affected, and a helper's session is its own.
+		// sweep removes the logins no name uses (orphans): none is bound, so
+		// no alias or directory is affected, and a helper's session is its
+		// own. Each removal is saved as it happens; a failure names what is
+		// already gone.
+		sweep := func(urlLoginRemoved bool) error {
 			for _, key := range orphans {
 				if err := row.forget(scope, key, saveBook, nil, nil); err != nil {
+					switch {
+					case urlLoginRemoved && report.AlsoRemoved == 0:
+						return fmt.Errorf("the URL's own login is removed, but a login no name used is not: %w", err)
+					case urlLoginRemoved:
+						return fmt.Errorf("the URL's own login and %s no name used are removed, but another is not: %w", loginsCount(report.AlsoRemoved), err)
+					case report.AlsoRemoved > 0:
+						return fmt.Errorf("%s no name used are removed, but another is not: %w", loginsCount(report.AlsoRemoved), err)
+					}
 					return err
 				}
+				report.AlsoRemoved++
+			}
+			return nil
+		}
+		if cmd.Name() == "logout" && !known {
+			if err := sweep(false); err != nil {
+				return err
 			}
 			report.State = "signed out"
 			return nil
@@ -596,10 +627,8 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			if err := row.forget(scope, current, saveBook, report, shared); err != nil {
 				return err
 			}
-			for _, key := range orphans {
-				if err := row.forget(scope, key, saveBook, nil, nil); err != nil {
-					return err
-				}
+			if err := sweep(true); err != nil {
+				return err
 			}
 			report.State = "signed out"
 			return nil
@@ -754,6 +783,10 @@ type bearerReport struct {
 	// byURL marks the unnamed login of a URL given on the command line
 	// (bd remote logout URL, whoami URL).
 	byURL bool
+	// AlsoRemoved counts the logins no name used that bd remote logout URL
+	// removed besides the URL's own; Unbound counts those whoami URL found.
+	AlsoRemoved int
+	Unbound     int
 }
 
 // Only project public operation fields. Account handles, secret sources and
@@ -783,6 +816,9 @@ func (row bearerReport) public(op string, revoke bool) map[string]any {
 		out["aliases"] = append([]string{}, row.Affected...)
 		out["directories"] = append([]string{}, row.Directories...)
 		out["removed"] = row.State == "signed out"
+		if row.byURL {
+			out["alsoRemoved"] = row.AlsoRemoved
+		}
 		out["revocation"] = "notRequested"
 		if revoke && row.State == "signed out" {
 			out["revocation"] = "unsupported"
@@ -805,6 +841,9 @@ func (row bearerReport) public(op string, revoke bool) map[string]any {
 			}
 		}
 		out["loginState"] = login
+		if row.byURL {
+			out["unboundLogins"] = row.Unbound
+		}
 	}
 	return out
 }
@@ -1237,6 +1276,8 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 	if !jsonOutput && !quietFlag && cmd.Name() == "whoami" {
 		fmt.Fprintln(table, "REMOTE\tPROVIDER\tIDENTITY\tSOURCE")
 	}
+	// notes follow the table, on stderr, so the table stays parseable.
+	var notes []string
 	for i := range rows {
 		row := &rows[i]
 		if row.HelperAction == "cleanupUnavailable" {
@@ -1267,6 +1308,9 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 					identity, source = row.Subject, "helper-reported"
 				}
 				fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", row.Name, label, identity, source)
+				if row.Unbound > 0 {
+					notes = append(notes, fmt.Sprintf("Note: %s at %s no registered name uses; bd remote logout %s removes them, with the URL's own login.", loginsCount(row.Unbound), row.Name, row.Name))
+				}
 				continue
 			case "login", "logout":
 				verb := "Logged in to"
@@ -1284,6 +1328,9 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 				if strings.HasSuffix(row.HelperAction, "Unsupported") {
 					fmt.Print(" Helper action unsupported, local binding only.")
 				}
+				if row.AlsoRemoved > 0 {
+					fmt.Printf(" Also removed %s no name used.", loginsCount(row.AlsoRemoved))
+				}
 			}
 			if len(row.Affected) > 1 {
 				fmt.Print(" Affected remotes: ", strings.Join(row.Affected, ", "))
@@ -1296,6 +1343,9 @@ func runBearerCommands(cmd *cobra.Command, args []string) error {
 	}
 	if err := table.Flush(); err != nil {
 		return err
+	}
+	for _, note := range notes {
+		fmt.Fprintln(cmd.ErrOrStderr(), note)
 	}
 	if jsonOutput {
 		out := make([]map[string]any, 0, len(rows))

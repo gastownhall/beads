@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/steveyegge/beads/internal/httpclient"
 )
 
 // TestNoSavedLoginOutlivesItsCommands: every saved bearer stays reachable by
@@ -249,5 +252,45 @@ func TestRemoveNeverTrapsANameOnItsLogin(t *testing.T) {
 	run("", false, "remote", "logout", base)
 	if len(accounts(book())) != 1 {
 		t.Fatal("a logout that could not remove the bearer dropped its record")
+	}
+
+	// whoami by URL points to the kept login.
+	if _, stderr := run("", true, "remote", "whoami", base); !strings.Contains(stderr, "1 login at "+base+" no registered name uses; bd remote logout "+base+" removes them") {
+		t.Fatalf("whoami %s stderr = %q", base, stderr)
+	}
+	// Once its bearer can be removed (here: a copy in the file store, as a
+	// keychain that answers again would allow), logout by URL removes it and
+	// says so.
+	b = book()
+	var handle string
+	for key, a := range accounts(b) {
+		handle = key
+		a.(map[string]any)["store"] = inFileStore
+		accounts(b)[key] = a
+	}
+	edited, err = json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "auth.json"), edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := httpclient.LoginScope(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fileStore{dir: func() (string, error) { return filepath.Join(config, "secrets"), nil }}
+	if err := files.Set(keyringService(scope), handle, token); err != nil {
+		t.Fatal(err)
+	}
+	if stdout, _ := run("", true, "remote", "logout", base); !strings.Contains(stdout, "Also removed 1 login no name used.") {
+		t.Fatalf("logout %s stdout = %q", base, stdout)
+	}
+	if len(accounts(book())) != 0 {
+		t.Fatal("logout by URL kept the login no name used")
 	}
 }
