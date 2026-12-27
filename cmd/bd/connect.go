@@ -742,6 +742,14 @@ func ensureConnectProjectGitignore(beadsDir string) error {
 	return doctor.EnsureProjectGitignore(root)
 }
 
+// caFileRefusal is verify's refusal of a named remote's own ca-file, made
+// before any request. Nothing in it came from the service, so login reports
+// it as it is rather than as a failed login check.
+type caFileRefusal struct{ failure *remoteFailure }
+
+func (e caFileRefusal) Error() string { return e.failure.Error() }
+func (e caFileRefusal) Unwrap() error { return e.failure }
+
 // remoteProbe applies the same discovery and project checks to a workspace
 // attachment and a personal name. It never writes either destination.
 type remoteProbe struct {
@@ -792,6 +800,11 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 			if err := httpclient.CheckSidecarCAFile(result.beadsDir, caFile); err != nil {
 				return fmt.Errorf("--ca-file %q: %v", caFile, err)
 			}
+		} else if _, _, err := httpclient.TrustRoot(result.target); err != nil {
+			// A named remote's ca-file: every command after this one would
+			// refuse a BEADS_HTTP_CA_FILE that names another CA for the
+			// host, so its login and first use refuse it too.
+			return caFileRefusal{remoteProblem("untrusted", "ca-file %q of this remote: %v", caFile, err)}
 		}
 		// Verify against EXACTLY this file, bypassing BEADS_HTTP_CA_FILE
 		// entirely: a connect run with the env var set to a different CA

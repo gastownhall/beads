@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestRemoteLoginRefusesASidecarCAInsideTheWorkspace: bd remote login without
@@ -151,5 +153,97 @@ func TestRemoteLoginRefusesASidecarCAInsideTheWorkspace(t *testing.T) {
 	sidecar(outside)
 	if out, err := login(); err != nil || authorized.Load() == 0 {
 		t.Fatalf("login with the user's own CA outside the workspace: %v %s", err, out)
+	}
+}
+
+// TestNamedRemoteLoginRefusesAConflictingCAEnv: a named remote's ca-file is
+// its whole trust root, and every command refuses to dial it while
+// BEADS_HTTP_CA_FILE names another CA for its host. Its login, which verifies
+// the service against exactly that ca-file, refuses the same way before it
+// sends a request, rather than save a login no later command can use.
+func TestNamedRemoteLoginRefusesAConflictingCAEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the CA files are checked as Unix files")
+	}
+	isolateBeadsDirForTest(t)
+	bin := buildBDUnderTest(t)
+	const token = "canary-named-ca-token"
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"api_version":"v0","wire_revision":2,"project_id":"named-ca-project"}`)
+	}))
+	defer srv.Close()
+	home, dir, certs := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, d := range []string{home, certs} {
+		if err := os.Chmod(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	mine, other := filepath.Join(certs, "ca.pem"), filepath.Join(certs, "other.pem")
+	for _, path := range []string{mine, other} {
+		if err := os.WriteFile(path, caPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := srv.URL + "/team"
+	env := append(userConfigEnv(home), "BD_NO_UPDATE=1", "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BEADS_HTTP_CA_FILE=", "BD_TOKEN_NAMED_CA="+token, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-bd-test-bus")
+	run := func(extra []string, args ...string) (string, error) {
+		t.Helper()
+		requests.Store(0)
+		c := exec.CommandContext(t.Context(), bin, args...) //nolint:gosec // the bd binary under test
+		c.Dir = dir
+		c.Env = append(append(os.Environ(), env...), extra...)
+		out, err := c.CombinedOutput()
+		if strings.Contains(string(out), token) {
+			t.Fatalf("%q printed the token", args)
+		}
+		return string(out), err
+	}
+	if out, err := run(nil, "remote", "add", "work", base, "--protocol", "v0"); err != nil {
+		t.Fatalf("remote add: %v %s", err, out)
+	}
+	registry := filepath.Join(home, ".config", "bd", "config.yaml")
+	raw, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	remotes, _ := doc["remotes"].(map[string]any)
+	work, _ := remotes["work"].(map[string]any)
+	if work == nil {
+		t.Fatalf("no work entry in %s", raw)
+	}
+	work["ca-file"] = mine
+	if raw, err = yaml.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := strings.TrimPrefix(srv.URL, "https://")
+	login := []string{"remote", "login", "work", "--token-env", "BD_TOKEN_NAMED_CA"}
+	out, err := run([]string{"BEADS_HTTP_CA_FILE=" + host + "=" + other}, login...)
+	if err == nil || !strings.Contains(out, "its own ca_file") || !strings.Contains(out, "remove one so the CA used here is unambiguous") {
+		t.Fatalf("login under a BEADS_HTTP_CA_FILE naming another CA: %v %s", err, out)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the refused login sent %d requests", n)
+	}
+	if out, err := run([]string{"BEADS_HTTP_CA_FILE=" + host + "=" + mine}, login...); err != nil || requests.Load() == 0 {
+		t.Fatalf("login under a BEADS_HTTP_CA_FILE naming the same CA: %v %s", err, out)
+	}
+	if out, err := run(nil, login...); err != nil || requests.Load() == 0 {
+		t.Fatalf("login with the ca-file alone: %v %s", err, out)
 	}
 }

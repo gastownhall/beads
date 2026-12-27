@@ -242,6 +242,10 @@ func verifyLogin(target httpclient.Target, scope, token string, entry *config.Na
 		if errors.Is(err, errHelperInteraction) {
 			return errHelperInteraction
 		}
+		var refusal caFileRefusal
+		if errors.As(err, &refusal) {
+			return refusal.failure
+		}
 		code := "unavailable"
 		var problem *wire.ProblemError
 		if errors.Is(err, wire.ErrProjectMismatch) {
