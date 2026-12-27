@@ -848,6 +848,12 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 			}
 			report := bearerReport{Name: "(directory)", target: &target}
 			if cmd.Name() == "login" {
+				// A repository can ship the connection's http_target.json:
+				// a trust root the dial would refuse stops the login before
+				// any token is read, with the dial's own reason (#8854).
+				if _, _, err := httpclient.TrustRoot(target); err != nil {
+					return nil, remoteProblem("untrusted", "%v", err)
+				}
 				_, linked, err := eligibleProviders("")
 				if err != nil {
 					return nil, err

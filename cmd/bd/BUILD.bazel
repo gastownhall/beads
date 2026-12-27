@@ -1292,6 +1292,7 @@ go_test(
         "relational_proxied_integration_test.go",
         "remedy_printing_test.go",
         "remedy_store_hint_pure_test.go",
+        "remote_login_sidecar_test.go",
         "remote_migrate_gate_test.go",
         "remote_precedence_test.go",
         "remote_provider_test.go",

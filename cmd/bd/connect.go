@@ -746,9 +746,10 @@ func ensureConnectProjectGitignore(beadsDir string) error {
 // attachment and a personal name. It never writes either destination.
 type remoteProbe struct {
 	login bool
-	// beadsDir is the workspace a bd connect attaches, "" for a personal
-	// remote. A --ca-file recorded in a workspace's sidecar must lie outside
-	// it (httpclient.CheckSidecarCAFile, #8854).
+	// beadsDir is the workspace a bd connect attaches, "" otherwise. The
+	// --ca-file it records in that workspace's sidecar must lie outside it
+	// (httpclient.CheckSidecarCAFile, #8854). A target read from a sidecar
+	// is vetted whatever beadsDir is (httpclient.CAFromSidecar).
 	beadsDir  string
 	target    httpclient.Target
 	report    connectProtocolReport
@@ -773,7 +774,15 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 		// permitted. See DialOptions.AllowInsecureCredential.
 		AllowInsecureCredential: result.target.AllowInsecureCredential,
 	}
-	if caFile != "" {
+	if caFile != "" && httpclient.CAFromSidecar(result.target) {
+		// A ca_file read from a workspace's http_target.json (the directory
+		// connection bd remote login logs in to) is the dial's to resolve and
+		// vet, as for every command in that workspace (#8854):
+		// DialOptionsForFile would trust it as given.
+		if _, _, err := httpclient.TrustRoot(result.target); err != nil {
+			return fmt.Errorf("connecting to %s: %w", redactedURL, err)
+		}
+	} else if caFile != "" {
 		abs, err := filepath.Abs(caFile)
 		if err != nil {
 			return fmt.Errorf("resolving --ca-file %q: %v", caFile, err)
