@@ -36,6 +36,7 @@ go_library(
         "dispatch.go",
         "errors.go",
         "heartbeater.go",
+        "helper_method.go",
         "insecure_credential_guard.go",
         "journal.go",
         "ladder_status.go",
@@ -83,6 +84,7 @@ go_library(
         "//internal/configfile",
         "//internal/creds",
         "//internal/httpapi/apigen",
+        "//internal/httpclient/credhelper",
         "//internal/httpclient/encode",
         "//internal/httpclient/oauth",
         "//internal/httpclient/wire",
@@ -146,6 +148,7 @@ go_test(
         "gate_fields_test.go",
         "getissue_miss_test.go",
         "heartbeater_test.go",
+        "helper_method_test.go",
         "helpers_test.go",
         "insecure_credential_guard_test.go",
         "ladder_status_review3_test.go",
@@ -258,9 +261,11 @@ go_test(
         "testdata/v0_wire/*.golden",
         "testdata/bdp_call/*.golden",
     ]) + [
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "//internal/httpclient/wire:repo_go_srcs",
     ],
     embed = [":httpclient"],
+    env = {"CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)"},
     shard_count = 2,
     deps = [
         "//:beads",
@@ -351,10 +356,12 @@ sh_test(
     data = [
         "served_pinned_shards.txt",
         ":httpclient_test",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
     ],
     env = {
         "BEADS_HTTP_TEST_REQUIRED": "1",
         "BEADS_TEST_EMBEDDED_DOLT": "1",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 26,
     tags = ["embedded"],
