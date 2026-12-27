@@ -131,16 +131,19 @@ bd blocked                      # lists the children, blocked by epic-a
 ```
 
 `bd show` on such a child lists only its `parent-child` link, not the
-inherited blocker; use `bd blocked` to see which ancestor holds it back. The
-child becomes ready again when the ancestor's blocker closes, or when the
-ancestor itself closes.
+inherited blocker. `bd blocked` names the direct parent only; for an issue
+deeper down, `bd dep tree <id>` shows the whole chain up to the original
+blocker. The child becomes ready again when the ancestor's blocker closes, or
+when the ancestor itself closes (`bd close` refuses a parent that still has
+open children unless you pass `--force`).
 
 This applies to every blocker kind: an open `blocks` or `conditional-blocks`
 target, or a blocking `waits-for` gate. Two cases do not propagate:
 
 - A parent that is blocked only by its own subtree. A "close gate" epic that
-  `blocks` on its own children stays blocked itself, but does not block those
-  children, so they can still be worked and closed.
+  `waits-for` one of its own children stays blocked itself, but does not block
+  the issues under it, so they can still be worked and closed. (`bd dep add`
+  refuses a plain `blocks` edge from a parent to its own subtree.)
 - A parent that is closed or pinned.
 
 To record the order of two epics without freezing the children of the later
