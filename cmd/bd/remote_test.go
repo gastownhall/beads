@@ -201,9 +201,35 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	}); err != nil || len(before) == 0 {
 		t.Fatalf("reading isolated login records: %v", err)
 	}
-	check(true, "directories", "remote", "remove", "Work", "--json")
-	if after, err := os.ReadFile(authPath); err != nil || string(after) != string(before) {
-		t.Fatal("removal changed saved logins")
+	check(true, `"loginRemoved": true`, "remote", "remove", "Work", "--json")
+	// Removing Work retires the login only Work used, and leaves every
+	// other saved login as it was.
+	after, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var priorBook, laterBook loginBook
+	if json.Unmarshal(before, &priorBook) != nil || json.Unmarshal(after, &laterBook) != nil {
+		t.Fatal("unreadable login book")
+	}
+	kept, dropped := 0, 0
+	for scope, row := range priorBook.Scopes {
+		laterRow := laterBook.Scopes[scope]
+		if laterRow == nil {
+			laterRow = &remoteLogins{}
+		}
+		for key, account := range row.Accounts {
+			if later, ok := laterRow.Accounts[key]; !ok {
+				dropped++
+			} else if later != account {
+				t.Fatal("removal changed another saved login")
+			} else {
+				kept++
+			}
+		}
+	}
+	if dropped != 1 || kept == 0 {
+		t.Fatalf("removal dropped %d logins and kept %d, want Work's alone dropped", dropped, kept)
 	}
 	check(true, "office", "-R", "work", "bdp", "get", "a")
 	check(false, "ambiguous", "remote", "add", "invalid", base+"%2Fother")

@@ -688,6 +688,9 @@ type bearerReport struct {
 	entry        config.NamedRemote
 	// destination is what a directory login prints before it reads a token.
 	destination string
+	// byURL marks the unnamed login of a URL given on the command line
+	// (bd remote logout URL, whoami URL).
+	byURL bool
 }
 
 // Only project public operation fields. Account handles, secret sources and
@@ -696,6 +699,8 @@ func (row bearerReport) public(op string, revoke bool) map[string]any {
 	out := map[string]any{}
 	if row.target == nil {
 		out["name"] = row.Name
+	} else if row.byURL {
+		out["url"] = row.Name
 	}
 	if row.Failure != nil {
 		out["error"] = row.Failure
@@ -771,8 +776,8 @@ func addRemoteAuthCommands(root *cobra.Command) {
 	} {
 		c := &cobra.Command{Use: op.name + " [NAME...]", Short: op.short, SilenceUsage: true, SilenceErrors: true,
 			Annotations: map[string]string{skipStoreAnnotation: "1"}, RunE: runBearerCommands}
-		if op.name == "login" {
-			c.Use = "login [NAME... | URL]"
+		if op.name == "login" || op.name == "logout" || op.name == "whoami" {
+			c.Use = op.name + " [NAME... | URL]"
 		}
 		if op.name == "providers" {
 			c.Use = "providers [NAME]"
@@ -817,6 +822,18 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 	directoryURL := ""
 	if cmd.Name() == "login" && len(args) == 1 && strings.Contains(args[0], "://") {
 		directoryURL, args = args[0], nil
+	}
+	// A URL given to logout or whoami names the unnamed login saved for it,
+	// from any directory: the directory connected to that URL may be gone.
+	if (cmd.Name() == "logout" || cmd.Name() == "whoami") && slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "://") }) {
+		if len(args) != 1 {
+			return nil, remoteProblem("invalid", "give one URL, or remote names")
+		}
+		target, err := unnamedLoginTarget(args[0])
+		if err != nil {
+			return nil, err
+		}
+		return []bearerReport{{Name: target.String(), target: &target, byURL: true}}, nil
 	}
 	if cmd.Name() == "login" {
 		if cmd.Flags().Changed("token-file") {
@@ -949,6 +966,20 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 		rows = append(rows, report)
 	}
 	return rows, nil
+}
+
+// unnamedLoginTarget is the target of the unnamed login saved for raw, a URL
+// given to bd remote logout or whoami. It reads no sidecar and dials nothing.
+// It never repeats raw, which may carry a credential.
+func unnamedLoginTarget(raw string) (httpclient.Target, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return httpclient.Target{}, remoteProblem("invalid", "expected an HTTP(S) service URL without user information")
+	}
+	if _, err := httpclient.LoginScope(u); err != nil {
+		return httpclient.Target{}, remoteProblem("invalid", "%v", err)
+	}
+	return httpclient.Target{BaseURL: u}, nil
 }
 
 // sameConnection accepts raw, a URL given to bd remote login, only when it

@@ -240,6 +240,8 @@ type remoteRemoval struct {
 	Name        string   `json:"name"`
 	UserDefault bool     `json:"userDefault"`
 	Directories []string `json:"directories"`
+	// LoginRemoved says the removed name's login went with it (retireLogin).
+	LoginRemoved bool `json:"loginRemoved"`
 }
 
 func reportDefault(r *config.PersonalRemotes, name string) error {
@@ -396,10 +398,10 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 		r.Remotes[name] = entry
 
 	case "remove":
-		if _, ok := r.Remotes[name]; !ok {
+		entry, ok := r.Remotes[name]
+		if !ok {
 			return remoteExit(remoteProblem("missing", "unknown remote %q, run bd remote list", name))
 		}
-		// Removing a registration never mutates shared credentials.
 		removed.Name, removed.UserDefault = name, r.Default == name
 		for path, n := range r.Directories {
 			if n == name {
@@ -420,6 +422,34 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 			delete(r.Directories, path)
 		}
 		delete(r.Remotes, name)
+		// Removing a registration never mutates shared credentials, but a
+		// login only this name used would otherwise stay at rest with no
+		// command left that reaches it.
+		err := r.WithRegistryLock(func(saveRegistry func() error) error {
+			retired, err := retireLogin(r, entry)
+			if err != nil {
+				return err
+			}
+			removed.LoginRemoved = retired
+			return saveRegistry()
+		})
+		if err != nil {
+			return remoteExit(err)
+		}
+		if jsonOutput {
+			return outputJSON(removed)
+		}
+		switch {
+		case removed.LoginRemoved && (removed.UserDefault || len(removed.Directories) > 0):
+			fmt.Printf("Removed remote %s and its saved login, and cleared its defaults\n", name)
+		case removed.LoginRemoved:
+			fmt.Printf("Removed remote %s and its saved login\n", name)
+		case removed.UserDefault || len(removed.Directories) > 0:
+			fmt.Printf("Removed remote %s and cleared its defaults\n", name)
+		default:
+			fmt.Println("Removed remote", name)
+		}
+		return nil
 	case "default":
 		clear, _ := cmd.Flags().GetBool("clear")
 		if clear && len(args) > 0 {
@@ -438,21 +468,50 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 	if err := r.Save(); err != nil {
 		return remoteExit(err)
 	}
-	if cmd.Name() == "remove" {
-		if jsonOutput {
-			return outputJSON(removed)
-		}
-		if removed.UserDefault || len(removed.Directories) > 0 {
-			fmt.Printf("Removed remote %s and cleared its defaults\n", name)
-		} else {
-			fmt.Println("Removed remote", name)
-		}
-		return nil
-	}
 	if cmd.Name() == "default" {
 		return reportDefault(r, name)
 	}
 	return reportNames(r, []string{name}, false)
+}
+
+// retireLogin forgets the login entry, a registration being removed from r,
+// was bound to, when no other name and no URL default use it: the rule a
+// login applies to the handle it replaces. A saved bearer is removed from
+// where it is kept, failing closed as a logout does; a helper's or a
+// credentials-file section's own session is left to it, as for a replaced
+// login. It reports whether a login was removed, and runs under the registry
+// lock.
+func retireLogin(r *config.PersonalRemotes, entry config.NamedRemote) (bool, error) {
+	if entry.Account == "" {
+		return false, nil
+	}
+	target, err := remoteEndpoint(entry)
+	if err != nil {
+		return false, nil
+	}
+	scope, err := httpclient.LoginScope(target.BaseURL)
+	if err != nil {
+		return false, nil
+	}
+	file, err := loginFile()
+	if err != nil {
+		return false, err
+	}
+	book, err := loadLoginBook(file)
+	if err != nil {
+		return false, err
+	}
+	row := book.Scopes[scope]
+	if row == nil {
+		return false, nil
+	}
+	if _, ok := row.Accounts[entry.Account]; !ok || row.Default == entry.Account || len(boundNames(r, scope, entry.Account)) > 0 {
+		return false, nil
+	}
+	if err := row.forget(scope, entry.Account, func() error { return book.save(file) }, nil, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Record independent identity evidence only after a successful handshake.

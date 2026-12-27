@@ -7239,7 +7239,7 @@ bd remote login
   flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a token from stdin and save it in the OS keychain (or, without one, bd's private file store)"
 
 bd remote logout
-  use: "logout [NAME...]"
+  use: "logout [NAME... | URL]"
   short: "Forget saved logins without removing remote registrations"
   hidden: false
   runnable: true
@@ -7276,7 +7276,7 @@ bd remote status
   flag --check type=bool default="false" usage="Verify protected access without prompting"
 
 bd remote whoami
-  use: "whoami [NAME...]"
+  use: "whoami [NAME... | URL]"
   short: "Inspect saved logins (opaque bearer identity is unknown)"
   hidden: false
   runnable: true
