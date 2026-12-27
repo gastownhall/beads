@@ -967,8 +967,13 @@ func TestPersonalRemotesUnderAFileHomeAreAbsent(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Every variable that names the user configuration directory on some
+	// OS, so no run reads the real one: HOME and XDG_CONFIG_HOME on Unix,
+	// USERPROFILE and APPDATA on Windows.
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(blocker, "xdg"))
 	t.Setenv("HOME", filepath.Join(blocker, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(blocker, "home"))
+	t.Setenv("APPDATA", filepath.Join(blocker, "appdata"))
 	r, err := LoadPersonalRemotes()
 	if err != nil {
 		t.Fatalf("LoadPersonalRemotes below a file = %v, want an empty registry", err)
