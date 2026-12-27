@@ -7049,6 +7049,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on this machine: in a clone without that directory `bd repo sync` skips the
   entry, exits 0 and says so only with `--verbose`.
 
+- **`bd repo remove` clears the cached file time `bd repo sync` stored for
+  the entry it removes (#8973).** `bd repo sync` stores an entry's file time
+  under the directory the entry names, and reads `~name` as the `name`
+  directory of the home directory. `bd repo remove` read the same entry as
+  `~/ame`. So an entry written `~name` kept its time when it was removed,
+  and the sync after a second `bd repo add` skipped it. Removing `~b` beside
+  an entry `~` cleared the time of `~`, and the next sync imported that entry
+  whole, over local edits to its issues. And where `~link` and `~/b` named
+  one directory, removing `~/b` left the time of `~link`, so the next sync
+  skipped it. Sync and remove now take the key from one function, and the
+  store's own expansion of a `~` path agrees with it. Two spellings of one
+  absolute path, such as `~/b` and `~b`, share one time: removing one of
+  them keeps it when no issue was deleted, because the other holds the
+  issues.
+
 - **Claims now reach the `.beads/interactions.jsonl` audit sidecar**
   ([#6146](https://github.com/gastownhall/beads/issues/6146)). With
   `audit.enabled` on, `bd update --claim` wrote no rows, and `--claim

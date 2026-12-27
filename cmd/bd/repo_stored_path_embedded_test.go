@@ -223,6 +223,194 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 	}
 }
 
+// TestEmbeddedRepoRemoveClearsTheTimeSyncStored drives bd repo sync and bd
+// repo remove over ~ entries against a real embedded store (GH#8973). Sync
+// stores an entry's cached file time under one key, and that is the key
+// remove has to clear for it: an entry written ~name is the name directory
+// of the home directory. The first three cases fail when remove expands the
+// entry another way, and the last when remove clears a time that an entry
+// which stays still needs.
+func TestEmbeddedRepoRemoveClearsTheTimeSyncStored(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt repo tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+
+	// workspace is a primary workspace and a home directory apart from it,
+	// so that a ~ entry names a directory this test owns.
+	type workspace struct {
+		primary, home string
+		run           func(args ...string) (string, error)
+		mustRun       func(args ...string)
+		setAdditional func(entries ...string)
+		ids           func() string
+		localID       string
+	}
+	newWorkspace := func(t *testing.T) workspace {
+		t.Helper()
+		primary, primaryBeads, _ := bdInit(t, bd, "--prefix", "pr")
+		home, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := workspace{primary: primary, home: home}
+		w.run = func(args ...string) (string, error) {
+			t.Helper()
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = primary
+			// The last value of a variable wins, so these replace the home
+			// directory bdEnv sets. os.UserHomeDir reads USERPROFILE on
+			// Windows and HOME elsewhere.
+			cmd.Env = append(bdEnv(primary), "BEADS_DIR="+primaryBeads, "HOME="+home, "USERPROFILE="+home)
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		w.mustRun = func(args ...string) {
+			t.Helper()
+			if out, err := w.run(args...); err != nil {
+				t.Fatalf("bd %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+		w.setAdditional = func(entries ...string) {
+			t.Helper()
+			configPath := filepath.Join(primaryBeads, "config.yaml")
+			if err := config.SetReposInYAML(configPath, &config.ReposConfig{Primary: ".", Additional: entries}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.ids = func() string {
+			t.Helper()
+			var got []string
+			for _, issue := range bdListJSONAllowError(t, bd, primary, "--all", "--limit", "0") {
+				got = append(got, issue.ID)
+			}
+			sort.Strings(got)
+			return strings.Join(got, " ")
+		}
+		w.localID = bdCreate(t, bd, primary, "Local issue").ID
+		return w
+	}
+
+	t.Run("a ~name entry removed, added again and synced is imported again", func(t *testing.T) {
+		t.Parallel()
+		w := newWorkspace(t)
+		writeHydrationSource(t, w.home, "name", "na")
+		w.setAdditional("~name")
+		w.mustRun("repo", "sync")
+		all := sortedRepoIssueIDs(w.localID + " na-1")
+		if got := w.ids(); got != all {
+			t.Fatalf("issues after sync = %q, want %q", got, all)
+		}
+
+		w.mustRun("repo", "remove", "~name")
+		if got := w.ids(); got != w.localID {
+			t.Fatalf("issues after remove = %q, want %q", got, w.localID)
+		}
+		// The source file has not changed, so only a cleared time makes the
+		// sync that follows import it.
+		w.setAdditional("~name")
+		w.mustRun("repo", "sync")
+		if got := w.ids(); got != all {
+			t.Fatalf("issues after the entry is added again and synced = %q, want %q", got, all)
+		}
+	})
+
+	t.Run("removing ~b keeps the time of the entry ~", func(t *testing.T) {
+		t.Parallel()
+		w := newWorkspace(t)
+		// The home directory is a source itself, and so is its b directory.
+		writeHydrationSource(t, filepath.Dir(w.home), filepath.Base(w.home), "ho")
+		writeHydrationSource(t, w.home, "b", "bb")
+		w.setAdditional("~", "~b")
+		w.mustRun("repo", "sync")
+		if got, want := w.ids(), sortedRepoIssueIDs(w.localID+" ho-1 bb-1"); got != want {
+			t.Fatalf("issues after sync = %q, want %q", got, want)
+		}
+		const edited = "edited in the workspace"
+		bdUpdate(t, bd, w.primary, "ho-1", "--title", edited)
+
+		w.mustRun("repo", "remove", "~b")
+		if got, want := w.ids(), sortedRepoIssueIDs(w.localID+" ho-1"); got != want {
+			t.Fatalf("issues after remove = %q, want %q", got, want)
+		}
+		// The source file of ~ has not changed, so the sync skips it and the
+		// edit stays. A remove that cleared the time of ~ would have the
+		// sync import ~ whole, over the edit.
+		w.mustRun("repo", "sync")
+		if got := bdShow(t, bd, w.primary, "ho-1").Title; got != edited {
+			t.Fatalf("title of ho-1 after the sync that follows the remove of ~b = %q, want %q: the sync imported ~ again", got, edited)
+		}
+	})
+
+	t.Run("removing ~b keeps the time it shares with ~/b when nothing is deleted", func(t *testing.T) {
+		t.Parallel()
+		w := newWorkspace(t)
+		writeHydrationSource(t, w.home, "b", "bb")
+		// One absolute path under two spellings: one cached time. ~/b is
+		// synced first and owns the issue; ~b finds the time and is skipped.
+		w.setAdditional("~/b", "~b")
+		w.mustRun("repo", "sync")
+		all := sortedRepoIssueIDs(w.localID + " bb-1")
+		if got := w.ids(); got != all {
+			t.Fatalf("issues after sync = %q, want %q", got, all)
+		}
+		const edited = "edited in the workspace"
+		bdUpdate(t, bd, w.primary, "bb-1", "--title", edited)
+
+		out, err := w.run("repo", "remove", "--json", "~b")
+		if err != nil {
+			t.Fatalf("bd repo remove ~b: %v\n%s", err, out)
+		}
+		var removed struct {
+			IssuesDeleted int `json:"issues_deleted"`
+		}
+		if err := json.Unmarshal([]byte(out), &removed); err != nil || removed.IssuesDeleted != 0 {
+			t.Fatalf("remove output %q (decode error %v), want issues_deleted 0: ~/b owns bb-1", out, err)
+		}
+		w.mustRun("repo", "sync")
+		if got := bdShow(t, bd, w.primary, "bb-1").Title; got != edited {
+			t.Fatalf("title of bb-1 after the sync that follows the remove of ~b = %q, want %q: the sync imported ~/b again", got, edited)
+		}
+	})
+
+	t.Run("removing ~/b clears the time of its twin ~link", func(t *testing.T) {
+		t.Parallel()
+		w := newWorkspace(t)
+		writeHydrationSource(t, w.home, "b", "bb")
+		if err := os.Symlink(filepath.Join(w.home, "b"), filepath.Join(w.home, "link")); err != nil {
+			t.Skipf("cannot create a symlink: %v", err)
+		}
+		// ~link stands first: the entry synced last owns the issues, and
+		// remove clears a twin's time only when it deleted issues.
+		w.setAdditional("~link", "~/b")
+		w.mustRun("repo", "sync")
+		all := sortedRepoIssueIDs(w.localID + " bb-1")
+		if got := w.ids(); got != all {
+			t.Fatalf("issues after the twins' sync = %q, want %q", got, all)
+		}
+
+		out, err := w.run("repo", "remove", "--json", "~/b")
+		if err != nil {
+			t.Fatalf("bd repo remove ~/b: %v\n%s", err, out)
+		}
+		var removed struct {
+			IssuesDeleted int `json:"issues_deleted"`
+		}
+		if err := json.Unmarshal([]byte(out), &removed); err != nil || removed.IssuesDeleted != 1 {
+			t.Fatalf("remove output %q (decode error %v), want issues_deleted 1: ~/b owns bb-1", out, err)
+		}
+		if got := w.ids(); got != w.localID {
+			t.Fatalf("issues after remove = %q, want %q", got, w.localID)
+		}
+		w.mustRun("repo", "sync")
+		if got := w.ids(); got != all {
+			t.Fatalf("issues after the sync that follows the remove of ~/b = %q, want %q: ~link was skipped", got, all)
+		}
+	})
+}
+
 // writeHydrationSource creates parent/name/.beads/issues.jsonl holding
 // prefix-1 and, for "ot", prefix-2, and returns parent/name.
 func writeHydrationSource(t *testing.T, parent, name, prefix string) string {

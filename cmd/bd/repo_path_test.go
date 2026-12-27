@@ -387,6 +387,10 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 		arg     func(w repoPathWorkspace) string
 		// want is the entry that must be removed and used as the issue key.
 		want func(w repoPathWorkspace) string
+		// key is the cached file time that must be cleared: the one bd repo
+		// sync stores, under the absolute path of the directory the entry
+		// names from the working directory.
+		key func(w repoPathWorkspace) string
 	}{
 		{
 			name:    "relative argument matches add-time absolute entry",
@@ -394,6 +398,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return w.primary },
 			arg:     func(repoPathWorkspace) string { return "../other" },
 			want:    func(w repoPathWorkspace) string { return w.other },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 		{
 			name:    "relative argument from nested cwd",
@@ -401,6 +406,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return filepath.Join(w.primary, "nested", "deep") },
 			arg:     func(repoPathWorkspace) string { return "../../../other" },
 			want:    func(w repoPathWorkspace) string { return w.other },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 		{
 			name:    "stored absolute entry from another cwd",
@@ -408,6 +414,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return filepath.Join(w.root, "elsewhere") },
 			arg:     func(w repoPathWorkspace) string { return w.other },
 			want:    func(w repoPathWorkspace) string { return w.other },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 		{
 			name:    "legacy relative entry from another cwd",
@@ -415,6 +422,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return filepath.Join(w.root, "elsewhere") },
 			arg:     func(repoPathWorkspace) string { return "../other" },
 			want:    func(repoPathWorkspace) string { return "../other" },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 		{
 			name:    "exact legacy entry wins over its absolute counterpart",
@@ -422,6 +430,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return w.primary },
 			arg:     func(repoPathWorkspace) string { return "../other" },
 			want:    func(repoPathWorkspace) string { return "../other" },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 		{
 			name:    "missing target directory by relative argument",
@@ -429,6 +438,7 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return w.primary },
 			arg:     func(repoPathWorkspace) string { return "../gone" },
 			want:    func(w repoPathWorkspace) string { return filepath.Join(w.root, "gone") },
+			key:     func(w repoPathWorkspace) string { return filepath.Join(w.root, "gone") },
 		},
 		{
 			name:    "tilde entry by its tilde spelling",
@@ -436,11 +446,13 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			cwd:     func(w repoPathWorkspace) string { return w.primary },
 			arg:     func(repoPathWorkspace) string { return "~/other" },
 			want:    func(repoPathWorkspace) string { return "~/other" },
+			key:     func(w repoPathWorkspace) string { return w.other },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newRepoPathWorkspace(t)
 			t.Setenv("HOME", w.root)
+			t.Setenv("USERPROFILE", w.root)
 			fake := installRepoRemoveStore(t)
 			entries := tc.entries(w)
 			w.writeAdditional(t, entries...)
@@ -454,8 +466,8 @@ func TestRepoPathRemovalMatchesStoredEntry(t *testing.T) {
 			if len(fake.deleted) != 1 || fake.deleted[0] != want {
 				t.Fatalf("deleted source repos %q, want only [%q]", fake.deleted, want)
 			}
-			if len(fake.cleared) != 1 || fake.cleared[0] != want {
-				t.Fatalf("cleared mtime keys %q, want only [%q]", fake.cleared, want)
+			if key := tc.key(w); len(fake.cleared) != 1 || fake.cleared[0] != key {
+				t.Fatalf("cleared mtime keys %q, want only [%q]", fake.cleared, key)
 			}
 			var remaining []string
 			for _, e := range entries {
@@ -906,6 +918,119 @@ func TestRepoPathTildeEntryMatchesItsDirectory(t *testing.T) {
 			}
 			if got := w.additional(t); len(got) != 0 {
 				t.Fatalf("repos.additional after remove = %q, want empty", got)
+			}
+		})
+	}
+}
+
+// TestRepoMtimeKey pins the key of an entry's cached file time: the entry
+// tilde-expanded, all after the tilde joined to the home directory, and made
+// absolute.
+func TestRepoMtimeKey(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// os.UserHomeDir reads USERPROFILE on Windows and HOME elsewhere.
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(home)
+	for _, tc := range []struct{ in, want string }{
+		{"~", home},
+		{"~/b", filepath.Join(home, "b")},
+		{"~b", filepath.Join(home, "b")},
+		{"~name", filepath.Join(home, "name")},
+		{filepath.Join(home, "abs"), filepath.Join(home, "abs")},
+		{"rel", filepath.Join(home, "rel")},
+	} {
+		got, err := repoMtimeKey(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("repoMtimeKey(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+}
+
+// TestRepoPathRemovalClearsTheKeySyncStores pins what bd repo remove hands
+// the store to clear (GH#8973): the key bd repo sync stored the entry's
+// cached file time under, for the removed entry and for a twin that stays.
+// The entry as written is not that key, and a store that expands it again
+// can name another directory: the home directory itself for ~b.
+func TestRepoPathRemovalClearsTheKeySyncStores(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		link    bool // home/link is a symlink to home/other
+		// ownsNoIssues makes the delete report 0 issues.
+		ownsNoIssues bool
+		arg          string
+		want         func(home string) []string
+	}{
+		{
+			name:    "a ~name entry",
+			entries: []string{"~other"},
+			arg:     "~other",
+			want:    func(home string) []string { return []string{filepath.Join(home, "other")} },
+		},
+		{
+			name:    "~other beside the entry ~",
+			entries: []string{"~", "~other"},
+			arg:     "~other",
+			want:    func(home string) []string { return []string{filepath.Join(home, "other")} },
+		},
+		{
+			// ~/other and ~other are one absolute path, so they share one
+			// cached time. The remove deleted issues, so the time goes, by
+			// the entry's own clear and by the twin's.
+			name:    "~other beside ~/other, which shares its key",
+			entries: []string{"~/other", "~other"},
+			arg:     "~other",
+			want: func(home string) []string {
+				return []string{filepath.Join(home, "other"), filepath.Join(home, "other")}
+			},
+		},
+		{
+			// Nothing was deleted, so ~/other holds the issues and the
+			// time they share is kept: a sync that imported them again
+			// would write over local edits.
+			name:         "~other beside ~/other, deleting nothing",
+			entries:      []string{"~/other", "~other"},
+			ownsNoIssues: true,
+			arg:          "~other",
+			want:         func(string) []string { return nil },
+		},
+		{
+			name:    "~/other with the twin ~link",
+			entries: []string{"~link", "~/other"},
+			link:    true,
+			arg:     "~/other",
+			want: func(home string) []string {
+				return []string{filepath.Join(home, "other"), filepath.Join(home, "link")}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRepoPathWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			fake.ownsNoIssues = tc.ownsNoIssues
+			t.Setenv("HOME", w.root)
+			t.Setenv("USERPROFILE", w.root)
+			if tc.link {
+				if err := os.Symlink(w.other, filepath.Join(w.root, "link")); err != nil {
+					t.Skipf("cannot create a symlink: %v", err)
+				}
+			}
+			w.writeAdditional(t, tc.entries...)
+			t.Chdir(w.primary)
+
+			if _, err := runRepoRemove(t, tc.arg); err != nil {
+				t.Fatalf("repo remove %s: %v", tc.arg, err)
+			}
+			if len(fake.deleted) != 1 || fake.deleted[0] != tc.arg {
+				t.Fatalf("deleted source repos %q, want [%q]", fake.deleted, tc.arg)
+			}
+			want := tc.want(w.root)
+			if strings.Join(fake.cleared, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("cleared mtime keys %q, want %q", fake.cleared, want)
 			}
 		})
 	}

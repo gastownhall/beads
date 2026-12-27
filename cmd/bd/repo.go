@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -188,8 +189,14 @@ that came from the removed repository.`,
 			return HandleError("failed to delete issues from repo: %v", err)
 		}
 
-		if err := store.ClearRepoMtime(ctx, repoPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache: %v\n", err)
+		// The entry's cached time goes with it, unless an entry that stays
+		// has the same key (~/b beside ~b) and nothing was deleted: that
+		// entry holds the issues, and without its time the next sync would
+		// import them again, over local edits.
+		if deletedCount > 0 || !repoMtimeKeyShared(repos.Additional, repoPath) {
+			if err := clearRepoMtime(ctx, repoPath); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache: %v\n", err)
+			}
 		}
 		// Another entry may name the same directory, through a symlink for
 		// one. It stays configured, and the issues just deleted are the ones
@@ -204,7 +211,7 @@ that came from the removed repository.`,
 		// twin owns, as the next change of the source file would.
 		if deletedCount > 0 {
 			for _, twin := range repoTwinEntries(repos.Additional, repoPath) {
-				if err := store.ClearRepoMtime(ctx, twin); err != nil {
+				if err := clearRepoMtime(ctx, twin); err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache for %s: %v\n", twin, err)
 				}
 			}
@@ -392,11 +399,9 @@ Also triggers Dolt push/pull if a remote is configured.`,
 				continue
 			}
 
-			// Local path: expand tilde
-			expandedPath := expandRepoTilde(repoPath)
-
-			// Resolve to absolute path for consistent mtime caching
-			absPath, err := filepath.Abs(expandedPath)
+			// Local path: the tilde-expanded, absolute form, which is also
+			// the key of the entry's cached file time
+			absPath, err := repoMtimeKey(repoPath)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to resolve path %s: %v\n", repoPath, err)
 				continue
@@ -498,6 +503,43 @@ func expandRepoTilde(repoPath string) string {
 		}
 	}
 	return repoPath
+}
+
+// repoMtimeKey returns the key under which a local repos.additional entry's
+// cached file time is stored: the entry tilde-expanded and made absolute. bd
+// repo sync reads and writes the time under it and bd repo remove clears it,
+// so every caller takes the key from here: a second expansion that differed
+// for one spelling would clear another entry's time, or none.
+func repoMtimeKey(entry string) (string, error) {
+	return filepath.Abs(expandRepoTilde(entry))
+}
+
+// repoMtimeKeyShared reports whether another local entry in additional has
+// the cached-time key of entry: two spellings of one absolute path, such as
+// ~/b and ~b, share one cached time.
+func repoMtimeKeyShared(additional []string, entry string) bool {
+	key, err := repoMtimeKey(entry)
+	if err != nil {
+		return false
+	}
+	for _, other := range additional {
+		if other == entry || remotecache.IsRemoteURL(other) {
+			continue
+		}
+		if k, err := repoMtimeKey(other); err == nil && k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// clearRepoMtime drops the cached file time bd repo sync stored for entry.
+func clearRepoMtime(ctx context.Context, entry string) error {
+	key, err := repoMtimeKey(entry)
+	if err != nil {
+		return err
+	}
+	return store.ClearRepoMtime(ctx, key)
 }
 
 // normalizeRepoPathForStorage returns the repos.additional spelling for a

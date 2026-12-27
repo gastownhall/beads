@@ -480,15 +480,14 @@ func ClearRepoMtimeInTx(ctx context.Context, tx *sql.Tx, repoPath string) error 
 	return nil
 }
 
+// expandAndAbsPath expands a leading ~ to the home directory and makes the
+// path absolute. All after the tilde is joined to the home directory, as bd
+// repo sync does for the path it stores a time under, so ~name is the name
+// directory of the home directory and never the home directory itself.
 func expandAndAbsPath(p string) string {
 	if strings.HasPrefix(p, "~") {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			if p == "~" {
-				p = home
-			} else {
-				p = filepath.Join(home, p[2:])
-			}
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
 		}
 	}
 	abs, err := filepath.Abs(p)
