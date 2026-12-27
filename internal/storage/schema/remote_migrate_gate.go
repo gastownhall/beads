@@ -15,8 +15,8 @@ import (
 // the designated migrator apply pending schema migrations to a remote-backed
 // database despite the gate below. It is consulted only when the gate would
 // otherwise fire, so exporting it permanently does not warn on every store open.
-// The CLI-flag twin `bd migrate --force` is the preferred interactive form;
-// this env var remains supported for scripted/CI use.
+// The CLI-flag twin `bd migrate schema --force` is the preferred interactive
+// form; this env var remains supported for scripted/CI use.
 //
 // It also unlocks the shared-store arm below, where a shared database has NO
 // remote at all — "REMOTE" in the name is then a wart. It is deliberate: this
@@ -220,6 +220,15 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 	return e != nil && e.Decision == "" && e.FallbackReason == fallbackReasonDataBehind
 }
 
+// IsBluntStop reports whether this refusal is the blunt #4515 stop: no smart
+// gate decision, and not the #6575 data-behind stop, which shares its empty
+// Decision but has a remedy of its own. The blunt stop's designated-migrator
+// step is the forced verb (gastownhall/beads#8975), so the surfaces that
+// retarget that verb under --global key on this one predicate.
+func (e *RemoteMigrateGateError) IsBluntStop() bool {
+	return e != nil && e.Decision == "" && !e.IsDataBehind()
+}
+
 func (e *RemoteMigrateGateError) Error() string {
 	unit := "migrations"
 	if e.Pending == 1 {
@@ -331,7 +340,7 @@ func (e *RemoteMigrateGateError) fallbackReasonNote() string {
 // dataBehindBody is the guidance block for the #6575 data-behind stop. It
 // REPLACES the blunt migrate-or-adopt body rather than decorating it, because
 // in this state both of that body's options are wrong and were measured wrong:
-// `bd migrate --force` is exactly the migration this stop exists to prevent
+// its forced migrate is exactly the migration this stop exists to prevent
 // (and the `bd dolt push` that follows it is rejected as a non-fast-forward,
 // since the clone is still behind), and `bd bootstrap` against an existing
 // workspace reports "Database already exists … Nothing to do." and exits 0.
@@ -428,21 +437,25 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 			"  The migration then runs on its own: with nothing left to pull, this clone\n" +
 			"  is the first-mover it looked like.\n"
 	}
+	// The forced verb is named in both spellings (gastownhall/beads#8975):
+	// every other surface now prescribes the two-word form for the designated
+	// migrator, so a warning naming only `bd migrate --force` would read as
+	// leaving `bd migrate schema --force` open.
 	body += "" +
 		"\n" +
-		"  Do NOT use `bd migrate --force` to get past this. It applies the migration\n" +
-		"  while this clone is still behind — the exact state this stop exists to\n" +
-		"  prevent — and the `bd dolt push` that would follow is rejected as a\n" +
-		"  non-fast-forward, because the clone is still missing the remote's commits.\n"
+		"  Do NOT use `" + SharedConsentCommandForced + "` (or `bd migrate --force`) to get past\n" +
+		"  this. It applies the migration while this clone is still behind — the\n" +
+		"  exact state this stop exists to prevent — and the `bd dolt push` that would\n" +
+		"  follow is rejected as a non-fast-forward, because the clone is still\n" +
+		"  missing the remote's commits.\n"
 	if e.Shared {
-		// The consent command this arm prescribes is itself a forced migrate,
-		// so the warning above has to say what makes that one different: the
-		// pull having already landed, not the flag. Named in full rather than
-		// as "the command above", which is ambiguous once the proxied clause
-		// below is also printed.
+		// The consent command this arm prescribes is that same forced
+		// migrate, so the warning above has to say what makes that one
+		// different: the pull having already landed, not the flag.
 		body += "" +
-			"  The same holds for `" + SharedConsentCommandForced + "` until the pull has\n" +
-			"  finished: what makes it safe is that there is nothing left to pull by then.\n"
+			"  The consent step above is that same command, so the same applies to it\n" +
+			"  until the pull has finished: what makes it safe then is that there is\n" +
+			"  nothing left to pull.\n"
 	}
 	if e.Proxied {
 		// Only the BARE `bd migrate` the warning above names is refused here.
@@ -557,8 +570,8 @@ func (e *RemoteMigrateGateError) userBody() string {
 			"  Choose one:\n" +
 			"    • You are the designated migrator (only ONE machine should be): migrate,\n" +
 			"      then publish the migrated database to the remote:\n" +
-			"        bd migrate --force\n" +
-			"        (or " + AllowRemoteMigrateEnv + "=1 bd migrate in scripted/CI use)\n" +
+			"        " + SharedConsentCommandForced + "\n" +
+			"        (or " + AllowRemoteMigrateEnv + "=1 " + SharedConsentCommand + " in scripted/CI use)\n" +
 			"        bd dolt push\n" +
 			"    • Another machine has already migrated: adopt its database instead of\n" +
 			"      migrating here — re-clone from the remote so you receive the migrated\n" +
@@ -576,14 +589,15 @@ func (e *RemoteMigrateGateError) userBody() string {
 }
 
 // proxiedBluntBody is the blunt #4515 body for a proxied-server workspace
-// (bd-5hl9dg). The ordinary body's remedies are `bd migrate --force`,
-// `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate`, `bd dolt push`, `bd dolt pull` and
-// `bd bootstrap`. The proxied front door refuses the first four
-// (cmd/bd/capability_registry.go), and bootstrap does not adopt the served
-// database from here: it creates a separate local one (bd-0mxde7). The
-// forced two-word verb is what this workspace can run, so the
-// designated-migrator route names it, and the steps that need direct access
-// to the database are sent to where it lives. The env hatch is left out, as
+// (bd-5hl9dg). The ordinary body's remedies are `bd migrate schema --force`,
+// `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema`, `bd dolt push`,
+// `bd dolt pull` and `bd bootstrap`. The proxied front door lets only the
+// first through (cmd/bd/capability_registry.go; the env form lacks --force,
+// gastownhall/beads#6656), and bootstrap does not adopt the served database
+// from here: it creates a separate local one (bd-0mxde7). So the
+// designated-migrator route keeps the forced two-word verb, with the library
+// clients to stop around it, and the steps that need direct access to the
+// database are sent to where it lives. The env hatch is left out, as
 // on the shared-no-remote stop: the front door refuses
 // `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema` without --force
 // (gastownhall/beads#6656), and on any other command it skips the warning
@@ -627,13 +641,11 @@ func (e *RemoteMigrateGateError) EscapeHint() string {
 		}
 		return SharedConsentCommand
 	}
-	// bd-5hl9dg: the proxied front door refuses the bare `bd migrate` on
-	// every arm, so the forced two-word verb it lets through is the only
-	// escape command that workspace can run. Server and embedded keep theirs.
-	if e.Proxied {
-		return SharedConsentCommandForced
-	}
-	return "bd migrate --force"
+	// The forced two-word verb on every topology (gastownhall/beads#8975): the
+	// proxied front door refuses the bare `bd migrate` on every arm
+	// (bd-5hl9dg), and `bd migrate schema --force` is the one forced form that
+	// server, embedded and proxied-server mode all accept.
+	return SharedConsentCommandForced
 }
 
 // AgentDirective is the non-runnable instruction surfaced to agents in place of
@@ -751,7 +763,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		Risk:     "re-clones and replaces the local database; push or export unpushed work first or it is lost" + sharedRisk,
 	}
 	// #6575: exactly ONE option, and it is the pull. The blunt pair below is
-	// actively wrong in this state — `bd migrate --force` is the bug, its
+	// actively wrong in this state — its forced migrate is the bug, its
 	// `bd dolt push` is rejected non-fast-forward while the clone is still
 	// behind, and `bd bootstrap` no-ops against an existing workspace — so
 	// offering them here would hand an agent two dead ends and no exit.
@@ -874,7 +886,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 			{
 				ID:       "migrate",
 				When:     "you are the single designated migrator (only ONE machine, confirmed with the operator) and no other clone has migrated yet",
-				Commands: []string{"bd migrate --force", "bd dolt push"},
+				Commands: []string{SharedConsentCommandForced, "bd dolt push"},
 				Risk:     "if another clone also migrates independently, the schema forks unrecoverably (#4259)",
 			},
 			adopt,
@@ -884,13 +896,14 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 
 // proxiedBluntOptions is the blunt stop's migrate-or-adopt pair for a
 // proxied-server workspace (bd-5hl9dg), the JSON twin of proxiedBluntBody.
-// The ordinary pair hands out `bd migrate --force` and `bd dolt push`, which
-// that front door refuses (proxy.migrate.unsupported,
-// proxy.dolt_push.unsupported), and `bd bootstrap`, which does not adopt the
-// served database from there. Each option keeps its precondition and risk;
-// what moves is the one command the workspace can run, and where the rest of
-// the work happens. The adopt path carries no command because nothing run
-// from this workspace adopts: its id and precondition say where to do it.
+// The ordinary pair hands out `bd dolt push`, which that front door refuses
+// (proxy.dolt_push.unsupported), and `bd bootstrap`, which does not adopt the
+// served database from there; its forced migrate does run there, but only
+// with the proxy's library clients stopped around it. Each option keeps its
+// precondition and risk; what moves is the one command the workspace can
+// run, and where the rest of the work happens. The adopt path carries no
+// command because nothing run from this workspace adopts: its id and
+// precondition say where to do it.
 func (e *RemoteMigrateGateError) proxiedBluntOptions(adoptRisk string) []GateOption {
 	return []GateOption{
 		{
@@ -1237,10 +1250,14 @@ type migrateConsent struct {
 func forceOrEnvConsent() migrateConsent {
 	// Process-local by design: unlike os.Setenv(AllowRemoteMigrateEnv), the
 	// programmatic twin cannot leak into child processes (git hooks, dolt
-	// subprocesses). Set by `bd migrate --force` in the root PersistentPreRunE
-	// before both autoMigrateOnVersionBump and the main store open.
+	// subprocesses). Set by --force on `bd migrate` or `bd migrate schema` in
+	// the root PersistentPreRunE before both autoMigrateOnVersionBump and the
+	// main store open. The warnings name it by the two-word form whichever of
+	// the two set it (gastownhall/beads#8975): that is the forced verb every
+	// topology accepts, where the proxied front door refuses `bd migrate`, so
+	// a warning quoting it hands no operator a command their workspace rejects.
 	if forceAllowRemoteMigrate {
-		return migrateConsent{allowed: true, how: "bd migrate --force"}
+		return migrateConsent{allowed: true, how: SharedConsentCommandForced}
 	}
 	v := os.Getenv(AllowRemoteMigrateEnv)
 	if v == "" {
@@ -1262,21 +1279,17 @@ func forceOrEnvConsent() migrateConsent {
 // remoteBackedConsentWarning is what the gate prints when forced consent lets
 // a migration of a remote-backed database through. On a proxied-server
 // workspace (bd-5hl9dg) the front door refuses `bd dolt push`, so the push is
-// sent to a workspace with direct access to the database, and the programmatic
-// consent is named for the one forced verb that front door lets through:
-// `bd migrate --force` is refused there, so `bd migrate schema --force` is
-// what the operator typed.
+// sent to a workspace with direct access to the database. The programmatic
+// consent is named for the one forced verb every topology accepts
+// (forceOrEnvConsent): `bd migrate --force` is refused there, so
+// `bd migrate schema --force` is what the operator typed.
 func remoteBackedConsentWarning(pending int, consent migrateConsent, proxied bool) string {
 	if !proxied {
 		return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone should migrate, then `bd dolt push`\n",
 			pending, consent.how)
 	}
-	how := consent.how
-	if forceAllowRemoteMigrate {
-		how = SharedConsentCommandForced
-	}
 	return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone of that remote should migrate. Publish the result with `bd dolt push` from a workspace with direct access to the database: this proxied-server workspace refuses it\n",
-		pending, how)
+		pending, consent.how)
 }
 
 // SharedConsentCommand is the command that consents to migrating a shared
@@ -1302,8 +1315,8 @@ const SharedConsentCommandGlobal = SharedConsentCommand + " --global"
 // checkRemoteMigrateGate reaches only on the !hasRemote branch. With a remote
 // configured the retry routes through forceOrEnvConsent instead, so typing the
 // bare verb sets a consent nothing reads and the operator lands on the blunt
-// shared-store refusal, whose body prescribes the `bd migrate --force` this
-// stop's own body tells them not to use.
+// shared-store refusal, whose body prescribes the forced migrate this stop's
+// own body tells them not to use.
 //
 // The fix is deliberately the command, not the gate: widening
 // sharedNoRemoteGate's verb consent to the remote-backed arm would drop the

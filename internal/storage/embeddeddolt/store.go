@@ -101,7 +101,7 @@ type EmbeddedDoltStore struct {
 const lenientSharedGateGuidance = "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
 	"  migration unless you are the single designated migrator (only ONE\n" +
 	"  clone may migrate a shared remote, else the schema forks; #4259):\n" +
-	"    • designated migrator (only ONE machine): bd migrate --force && bd dolt push\n" +
+	"    • designated migrator (only ONE machine): bd migrate schema --force && bd dolt push\n" +
 	"    • every other clone (another already migrated): bd bootstrap\n" +
 	"    • several machines: only ONE migrates; sync each other clone and run\n" +
 	"      bd dolt pull after the migrator pushes, before upgrading it\n"
@@ -172,12 +172,12 @@ const (
 // to be the terminator of the two non-data-behind arms, moved to the front).
 //
 // #6575/#6660: lenientSharedGateGuidance is the blunt migrate-or-adopt block.
-// On data-behind its bullets are measurably wrong — `bd migrate --force`
+// On data-behind its bullets are measurably wrong — the forced migrate
 // applies the migration this stop exists to prevent, the `bd dolt push` after
 // it is rejected non-fast-forward while the clone is still behind, and
 // `bd bootstrap` no-ops against an existing workspace. On the smart decisions
 // they are instead redundant with the shaped body — and, for the
-// `bd migrate --force` bullet, contradicted by it (fork-skew's body says
+// forced-migrate bullet, contradicted by it (fork-skew's body says
 // migrating cannot un-fork the schema). Either way gateErr's own UserMessage
 // is where the right body lives, already branched per decision and, for
 // data-behind, per fast-forward vs diverged pull. Printing %v (Error(), the
@@ -201,7 +201,7 @@ func lenientGateWarning(intent openIntent, gateErr *schema.RemoteMigrateGateErro
 		// the operator has necessarily just been handed that body by the
 		// command this pull is unblocking, and re-printing "pull first"
 		// at the moment they are finally doing it is noise. What it must
-		// never do is name `bd migrate --force`.
+		// never do is name a forced migrate.
 		return fmt.Sprintf(
 			"Warning: %[1]v\n"+
 				"  Remote-sync command: continuing on schema v%[2]d without migrating, so\n"+
