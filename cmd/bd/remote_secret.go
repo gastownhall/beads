@@ -80,8 +80,12 @@ type bearerVault interface {
 
 // keychainStore is the OS keychain through go-keyring: the macOS Keychain
 // (through /usr/bin/security), the freedesktop Secret Service over D-Bus, and
-// the Windows Credential Manager. None of them needs cgo. A call first checks
-// that the keychain can be asked without side effects (keychainReachable).
+// the Windows Credential Manager. On Linux, macOS and Windows none of them
+// needs cgo. go-keyring's Secret Service backend needs cgo on FreeBSD and
+// DragonFly, so the FreeBSD release, built without cgo, has no keychain
+// (keyring.ErrUnsupportedPlatform) and keeps every login in the file store.
+// A call first checks that the keychain can be asked without side effects
+// (keychainReachable).
 type keychainStore struct{}
 
 func (keychainStore) Get(service, account string) (string, error) {

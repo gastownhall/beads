@@ -139,8 +139,7 @@ func (b *fakeSecretService) messages(c net.Conn, r *bufio.Reader) {
 		}
 		send(m)
 	}
-	completed := func(path dbus.ObjectPath) {
-		body := []any{true, dbus.MakeVariant([]dbus.ObjectPath{"/"})}
+	completed := func(path dbus.ObjectPath, body ...any) {
 		send(&dbus.Message{Type: dbus.TypeSignal, Headers: map[dbus.HeaderField]dbus.Variant{
 			dbus.FieldPath:        dbus.MakeVariant(path),
 			dbus.FieldInterface:   dbus.MakeVariant("org.freedesktop.Secret.Prompt"),
@@ -208,11 +207,13 @@ func (b *fakeSecretService) messages(c net.Conn, r *bufio.Reader) {
 				time.Sleep(200 * time.Millisecond)
 				_ = c.Close() // the bus goes away while the prompt is up
 				return
-			case "dismiss":
-				if v, ok := msg.Headers[dbus.FieldPath]; ok {
-					if path, ok := v.Value().(dbus.ObjectPath); ok {
-						completed(path)
-					}
+			case "dismiss": // KWallet's answer to a cancel
+				if path, ok := msg.Headers[dbus.FieldPath].Value().(dbus.ObjectPath); ok {
+					completed(path, true, dbus.MakeVariant([]dbus.ObjectPath{"/"}))
+				}
+			case "bad-completed": // a Completed of the wrong signature
+				if path, ok := msg.Headers[dbus.FieldPath].Value().(dbus.ObjectPath); ok {
+					completed(path, "dismissed", "/")
 				}
 			} // otherwise the Completed signal never follows
 		default:
@@ -246,9 +247,9 @@ func TestKeychainDismissedPromptsAreNotSuccess(t *testing.T) {
 }
 
 // TestKeychainLibraryPanicsFallBackToTheFileStore: go-keyring v0.2.9 panics
-// on a Collections property of the wrong type, and on a session bus that
-// goes away while an unlock prompt is up, including one bd already stopped
-// waiting for. Each is a failed keychain call: the login is saved in, read
+// on a Collections property of the wrong type, on a prompt's Completed
+// signal of the wrong signature, and on a session bus that goes away while
+// an unlock prompt is up, including one bd already stopped waiting for. Each is a failed keychain call: the login is saved in, read
 // from and removed from the file store, with one note, and bd does not crash.
 // One process per scenario: godbus keeps one session bus connection per
 // process.
@@ -257,7 +258,7 @@ func TestKeychainLibraryPanicsFallBackToTheFileStore(t *testing.T) {
 		fakeSecretServiceChild(t, scenario)
 		return
 	}
-	for _, scenario := range []string{"bad-collections", "prompt-close", "prompt-hang-then-close"} {
+	for _, scenario := range []string{"bad-collections", "bad-completed", "prompt-close", "prompt-hang-then-close"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKeychainLibraryPanicsFallBackToTheFileStore$", "-test.v") //nolint:gosec // re-runs this test binary
 			c.Env = append(os.Environ(), fakeSecretServiceEnv+"="+scenario)
