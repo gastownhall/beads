@@ -6649,6 +6649,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write that may have been applied. Against a gateway that does not send the
   marker, and over BDP, writes behave as before.
 
+- **On a `bd connect` workspace, a server's 501 Not Implemented is an
+  unsupported operation, not a server failure.** `bd update`, `bd close`,
+  `bd reopen`, `bd assign` and `bd delete` with `--if-revision` reported a 501
+  as an ordinary failure with no machine code. They now report
+  `conditional_write_unsupported` (exit 1), the code `--if-revision` already
+  uses for a local backend that cannot honor the guard, so a caller such as
+  Gas City can stop sending it. A Beads Cloud cell answers 501 to such a write,
+  because its backend cannot honor bd's revision token; behind the hosted
+  gateway the change takes effect once the gateway relays the cell's 501,
+  which today it answers as 502 `outcome_unknown`. For library callers, a 501
+  whose code bd does not know (or that has none) now matches
+  `*beads.ErrUnsupported` instead of `bdhttp.ErrServerFault`.
+
 ### Added
 
 - **`POST /v0/beads/issues:batchApply` accepts up to 1000 items, up from 100.**
