@@ -1341,6 +1341,16 @@ func PersistDependenciesWithOptionsResult(ctx context.Context, tx DBTX, issues [
 			if metadata == "" {
 				metadata = "{}"
 			}
+			// A pair that is stored is left as it is: the insert below would
+			// match it and change nothing, and its count cannot tell a new row
+			// from a matched duplicate on every connection (edgeStored).
+			stored, err := lookups.edgeStored(ctx, tx, item.depTable, dep)
+			if err != nil {
+				return result, err
+			}
+			if stored {
+				continue
+			}
 			//nolint:gosec // G201: item.depTable is one of two hardcoded constants; target column from DepTargetKind.Column()
 			sqlResult, err := tx.ExecContext(ctx, fmt.Sprintf(`
 					INSERT INTO %s (id, issue_id, %s, type, created_by, created_at, metadata, thread_id)

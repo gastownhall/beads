@@ -138,6 +138,7 @@ func TestPersistDependenciesHonorsImportedCreatedBy(t *testing.T) {
 	mock.ExpectQuery("SELECT 1 FROM issues WHERE id = \\?").
 		WithArgs("target").
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	expectEdgeStoredRead(mock, "dependencies", "source", "target", false)
 	mock.ExpectExec("INSERT INTO dependencies").
 		WithArgs(depid.New("source", "target"), "source", "target", types.DepRelated, "someone.else", sqlmock.AnyArg(), "{}", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -180,6 +181,7 @@ func TestPersistDependenciesDefaultsCreatedByToActor(t *testing.T) {
 	mock.ExpectQuery("SELECT 1 FROM issues WHERE id = \\?").
 		WithArgs("target").
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	expectEdgeStoredRead(mock, "dependencies", "source", "target", false)
 	mock.ExpectExec("INSERT INTO dependencies").
 		WithArgs(depid.New("source", "target"), "source", "target", types.DepRelated, "current.user", sqlmock.AnyArg(), "{}", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -215,6 +217,8 @@ func TestPersistDependenciesClassifiesBareCrossPrefixTargetAsExternal(t *testing
 
 	// A bare target with a different issue prefix is external. In particular,
 	// persistence must not probe either local target table before this insert.
+	// The one read is of the edge's own pair.
+	expectEdgeStoredRead(mock, "dependencies", "sym-3su", "mkt-456", false)
 	mock.ExpectExec("INSERT INTO dependencies \\(id, issue_id, depends_on_external").
 		WithArgs(depid.New("sym-3su", "mkt-456"), "sym-3su", "mkt-456", types.DepRelated, "tester", sqlmock.AnyArg(), "{}", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -396,6 +400,7 @@ func TestPersistDependenciesValidatesPlannedHierarchyBeforeBlocking(t *testing.T
 		mock.ExpectQuery("WITH RECURSIVE reachable").
 			WithArgs(pair[1], pair[0]).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		expectEdgeStoredRead(mock, "dependencies", pair[0], pair[1], false)
 		mock.ExpectExec("INSERT INTO dependencies").
 			WithArgs(depid.New(pair[0], pair[1]), pair[0], pair[1], types.DepParentChild, "tester", sqlmock.AnyArg(), "{}", "").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -445,6 +450,7 @@ func TestPersistDependenciesSkipsHierarchyValidationAcrossPrefixes(t *testing.T)
 	mock.ExpectQuery("WITH RECURSIVE reachable").
 		WithArgs("bb-target", "aa-source").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	expectEdgeStoredRead(mock, "dependencies", "aa-source", "bb-target", false)
 	mock.ExpectExec("INSERT INTO dependencies \\(id, issue_id, depends_on_external").
 		WithArgs(depid.New("aa-source", "bb-target"), "aa-source", "bb-target", types.DepBlocks, "tester", sqlmock.AnyArg(), "{}", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -986,6 +992,153 @@ func TestPersistDependenciesTolerantSkipsTypedRefusals(t *testing.T) {
 		}
 		finish(t, mock, tx)
 	})
+}
+
+// TestPersistDependenciesDoesNotCountAStoredEdge pins what the pass does with
+// an edge that is stored already. Its insert would report one row on a
+// connection opened with clientFoundRows (the proxied server's), as a new
+// row's does, so the pass asks whether the pair is stored first and leaves a
+// stored pair alone: no insert, not marked changed, not queued for the blocked
+// recompute or the journal's dep_add, and its parent's coordination row is not
+// touched. A new edge in the same pass is still inserted and counted.
+func TestPersistDependenciesDoesNotCountAStoredEdge(t *testing.T) {
+	finish := func(t *testing.T, mock sqlmock.Sqlmock, tx *sql.Tx) {
+		t.Helper()
+		mock.ExpectRollback()
+		if err := tx.Rollback(); err != nil {
+			t.Fatalf("rollback: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	}
+	persisted := func(result CreateIssueResult) []string {
+		var out []string
+		for _, dep := range result.persistedDependencies {
+			out = append(out, dep.source+" -> "+dep.target)
+		}
+		return out
+	}
+	expectInsert := func(mock sqlmock.Sqlmock, source, target string, depType types.DependencyType) {
+		mock.ExpectExec("INSERT INTO dependencies").
+			WithArgs(depid.New(source, target), source, target, depType, "tester", sqlmock.AnyArg(), "{}", "").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+
+	// One edge: no batch lookups, so the pair is read from the table.
+	t.Run("per edge", func(t *testing.T) {
+		ctx := context.Background()
+		db, mock, tx := beginMockTx(t)
+		defer db.Close()
+		child := &types.Issue{
+			ID:           "bd-child",
+			IssueType:    types.TypeTask,
+			Dependencies: []*types.Dependency{{DependsOnID: "bd-parent", Type: types.DepParentChild}},
+		}
+		mock.ExpectQuery("SELECT 1 FROM wisps WHERE id = \\? LIMIT 1").
+			WithArgs("bd-parent").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery("SELECT 1 FROM issues WHERE id = \\?").
+			WithArgs("bd-parent").
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		mock.ExpectQuery("WITH RECURSIVE reachable").
+			WithArgs("bd-parent", "bd-child").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		expectEdgeStoredRead(mock, "dependencies", "bd-child", "bd-parent", true)
+
+		result, err := PersistDependenciesWithOptionsResult(ctx, tx, []*types.Issue{child}, "tester", storage.BatchCreateOptions{})
+		if err != nil {
+			t.Fatalf("PersistDependenciesWithOptionsResult error = %v, want nil", err)
+		}
+		if result.ChangedTables["dependencies"] || len(result.persistedDependencies) != 0 {
+			t.Fatalf("a stored edge was counted: ChangedTables = %#v, persisted = %v", result.ChangedTables, persisted(result))
+		}
+		finish(t, mock, tx)
+	})
+
+	// Two scheduling edges: the walk's graph holds the stored pair.
+	t.Run("batch with the walk", func(t *testing.T) {
+		ctx := context.Background()
+		db, mock, tx := beginMockTx(t)
+		defer db.Close()
+		child := &types.Issue{
+			ID:           "bd-child",
+			IssueType:    types.TypeTask,
+			Dependencies: []*types.Dependency{{DependsOnID: "bd-parent", Type: types.DepParentChild}},
+		}
+		parent := &types.Issue{
+			ID:           "bd-parent",
+			IssueType:    types.TypeTask,
+			Dependencies: []*types.Dependency{{DependsOnID: "bd-grand", Type: types.DepParentChild}},
+		}
+		expectDepBatchReads(mock, []driver.Value{"bd-parent", "bd-grand"}, []driver.Value{"bd-child", "bd-parent", "bd-grand"},
+			[]driver.Value{"bd-child", "bd-parent", string(types.DepParentChild)})
+		expectInsert(mock, "bd-parent", "bd-grand", types.DepParentChild)
+		mock.ExpectExec("REPLACE INTO local_metadata").
+			WithArgs(dependencyCoordinationKey("bd-grand", dependencyCoordinationDurableTier), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		result, err := PersistDependenciesWithOptionsResult(ctx, tx, []*types.Issue{child, parent}, "tester", storage.BatchCreateOptions{})
+		if err != nil {
+			t.Fatalf("PersistDependenciesWithOptionsResult error = %v, want nil", err)
+		}
+		if got := persisted(result); len(got) != 1 || got[0] != "bd-parent -> bd-grand" {
+			t.Fatalf("persisted = %v, want the new edge bd-parent -> bd-grand alone", got)
+		}
+		finish(t, mock, tx)
+	})
+
+	// Two edges and no scheduling edge: no walk, and the outgoing rows of the
+	// batch's one source answer both pairs.
+	t.Run("batch without the walk", func(t *testing.T) {
+		ctx := context.Background()
+		db, mock, tx := beginMockTx(t)
+		defer db.Close()
+		issue := &types.Issue{
+			ID:        "bd-a",
+			IssueType: types.TypeTask,
+			Dependencies: []*types.Dependency{
+				{DependsOnID: "bd-b", Type: types.DepRelated},
+				{DependsOnID: "bd-c", Type: types.DepRelated},
+			},
+		}
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM wisps LIMIT 1")).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM issues WHERE id IN (?,?)")).
+			WithArgs("bd-b", "bd-c").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("bd-b").AddRow("bd-c"))
+		for _, table := range []string{"dependencies", "wisp_dependencies"} {
+			rows := sqlmock.NewRows([]string{"issue_id", "target", "type"})
+			if table == "dependencies" {
+				rows.AddRow("bd-a", "bd-b", string(types.DepRelated))
+			}
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT issue_id, " + DepTargetExpr + ", type FROM " + table + " WHERE issue_id IN (?)")).
+				WithArgs("bd-a").
+				WillReturnRows(rows)
+		}
+		expectInsert(mock, "bd-a", "bd-c", types.DepRelated)
+
+		result, err := PersistDependenciesWithOptionsResult(ctx, tx, []*types.Issue{issue}, "tester", storage.BatchCreateOptions{})
+		if err != nil {
+			t.Fatalf("PersistDependenciesWithOptionsResult error = %v, want nil", err)
+		}
+		if got := persisted(result); len(got) != 1 || got[0] != "bd-a -> bd-c" {
+			t.Fatalf("persisted = %v, want the new edge bd-a -> bd-c alone", got)
+		}
+		finish(t, mock, tx)
+	})
+}
+
+// expectEdgeStoredRead expects the read a pass without batch lookups makes
+// before each insert (depBatchLookups.edgeStored): whether the table holds a
+// row for the pair.
+func expectEdgeStoredRead(mock sqlmock.Sqlmock, table, source, target string, stored bool) {
+	query := mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM "+table+" WHERE issue_id = ? AND "+DepTargetExpr+" = ? LIMIT 1")).
+		WithArgs(source, target)
+	if stored {
+		query.WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		return
+	}
+	query.WillReturnError(sql.ErrNoRows)
 }
 
 // expectDepBatchReads expects newDepBatchLookups' reads for a batch with no
