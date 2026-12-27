@@ -394,7 +394,7 @@ Use `bd remote whoami docs` for identity information. The existing
 The linked bearer provider works without installation. For an external
 provider on macOS, Linux or another Unix system, install a trusted executable
 implementing
-[beads.credential/v1](https://github.com/gastownhall/beads/blob/fac8f9107897d8bd51cd23bc1197f2767b5c70a8/engdocs/design/credential-helper-v1.md).
+[beads.credential/v1](engdocs/design/credential-helper-v1.md).
 See the [remote contract](https://github.com/gastownhall/bdp/blob/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/packages/remote/v0.1.0/src/remote.lumen.md).
 Configure an owner-only file (mode 0600) in `$XDG_CONFIG_HOME/bd/authn.json`
 or `~/.config/bd/authn.json`. Use only one location.
@@ -436,23 +436,25 @@ catalogs must be replaced. No service or project can install a helper.
 
 To trust a helper to onboard a new endpoint, add a separate entry to
 the personal catalog. The helper must implement
-[new endpoint login](engdocs/design/credential-helper-v1.md#new-endpoint-login).
+[new endpoint login](engdocs/design/credential-helper-v1.md#new-endpoint-login-the-onboarding-extension).
 
 ```json
-{"id":"studio","helper":"/opt/company/bin/bd-credential-studio","newLogin":true,"config":{"state":"/private/studio"}}
+{"id":"sso","helper":"/opt/company/bin/bd-credential-sso","newLogin":true,"config":{"state":"/private/sso"}}
 ```
 
 Run `bd remote providers docs` to check applicability, then
-`bd remote login docs --provider studio`. This requires one explicit
+`bd remote login docs --provider sso`. This requires one explicit
 registration. The helper must independently allow that endpoint and
-isolate each account. Omit `resources`, `config.account` and
-`config.newLogin` from this entry. Existing endpoint-specific profiles
-retain their restrictions.
+isolate each account. Omit `resources` and `config.account` from this
+entry: bd derives a separate account for each provider ID and endpoint and
+sends it to the helper in the request's `onboarding` member, never in
+`config`. Existing endpoint-specific profiles retain their restrictions.
 
 Choose an eligible ID with `--provider` when several are available. Later
 logins use the saved selection. Token input selects the linked provider.
-Use separate `config.account` values for separate identities. The helper
-must isolate sessions by resource and account.
+For endpoint-specific entries, use separate `config.account` values for
+separate identities. The helper must isolate sessions by resource and
+account.
 
 To share a session, log in another name at the same endpoint with the same
 helper and account. The client checks access with noninteractive `get`.
@@ -465,15 +467,12 @@ leaves the old binding intact. Clean up unused sessions with the helper.
 Only explicit logout requests helper logout.
 
 Login can prompt through the helper. Configure its interaction method
-there. If login is unsupported, the client tries the required `get`
-action and verifies the result before binding. Unsupported logout removes
-only the local binding. Neither action proves issuer revocation.
+there. If an endpoint-specific helper does not support login, the client
+verifies the binding with the required `get` action alone; a new-login
+helper must support login. Unsupported logout removes only the local
+binding. Neither action proves issuer revocation.
 A subject shown by `whoami` comes from the helper. The service principal
 remains unknown in JSON. Helper tokens are cached in memory only.
-
-This preview uses explicit configuration. The planned 1.6 OAuth discovery
-stage uses RFC 9728 and RFC 8414, with the STS as the sole advertised
-authorization server in Cloud.
 
 
 ## 🧹 Compacting Claude Rules
