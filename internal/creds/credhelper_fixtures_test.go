@@ -53,8 +53,8 @@ var (
 	credhelperEnvelopeNames = []string{"apiVersion", "kind"}
 	credhelperKindNames     = map[string][]string{
 		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "onboarding", "client"},
-		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
-		"Status":            {"subject", "expirationTimestamp"},
+		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject", "provider", "resource", "onboarding"},
+		"Status":            {"subject", "expirationTimestamp", "provider", "resource", "onboarding"},
 		"CredentialError":   {"error", "error_description", "supported"},
 	}
 	credhelperChallengeNames = []string{"scheme", "realm", "error", "scope", "resource_metadata"}
@@ -136,25 +136,27 @@ type credhelperProvider struct {
 	Name string `json:"name"`
 }
 type credhelperCredential struct {
-	Resource            string              `json:"resource,omitempty"`
-	Provider            *credhelperProvider `json:"provider,omitempty"`
-	APIVersion          string              `json:"apiVersion"`
-	Kind                string              `json:"kind"`
-	AccessToken         string              `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
-	TokenType           string              `json:"token_type,omitempty"`
-	ExpirationTimestamp string              `json:"expirationTimestamp,omitempty"`
-	ExpiresIn           *int64              `json:"expires_in,omitempty"`
-	Scope               string              `json:"scope,omitempty"`
-	Subject             string              `json:"subject,omitempty"`
+	Resource            string                `json:"resource,omitempty"`
+	Onboarding          *credhelperOnboarding `json:"onboarding,omitempty"`
+	Provider            *credhelperProvider   `json:"provider,omitempty"`
+	APIVersion          string                `json:"apiVersion"`
+	Kind                string                `json:"kind"`
+	AccessToken         string                `json:"access_token"` //nolint:gosec // G117: protocol field name (wire format), not an embedded secret
+	TokenType           string                `json:"token_type,omitempty"`
+	ExpirationTimestamp string                `json:"expirationTimestamp,omitempty"`
+	ExpiresIn           *int64                `json:"expires_in,omitempty"`
+	Scope               string                `json:"scope,omitempty"`
+	Subject             string                `json:"subject,omitempty"`
 }
 
 type credhelperStatus struct {
-	Resource            string              `json:"resource,omitempty"`
-	Provider            *credhelperProvider `json:"provider,omitempty"`
-	APIVersion          string              `json:"apiVersion"`
-	Kind                string              `json:"kind"`
-	Subject             string              `json:"subject,omitempty"`
-	ExpirationTimestamp string              `json:"expirationTimestamp,omitempty"`
+	Resource            string                `json:"resource,omitempty"`
+	Onboarding          *credhelperOnboarding `json:"onboarding,omitempty"`
+	Provider            *credhelperProvider   `json:"provider,omitempty"`
+	APIVersion          string                `json:"apiVersion"`
+	Kind                string                `json:"kind"`
+	Subject             string                `json:"subject,omitempty"`
+	ExpirationTimestamp string                `json:"expirationTimestamp,omitempty"`
 }
 
 type credhelperError struct {
@@ -591,47 +593,68 @@ func kindFilePrefix(kind string) string {
 }
 
 // Authored examples are stricter than production, which ignores unusable
-// display metadata and only requires an exact echo for new-login helpers.
-func checkSuccessFixture(raw []byte) (bool, error) {
+// display metadata and only requires the acknowledgement (the resource and
+// the onboarding account echoed exactly) for new-login helpers. It reports
+// whether raw carries provider metadata with a resource echo, and whether it
+// carries a whole onboarding acknowledgement.
+func checkSuccessFixture(raw []byte) (complete, acknowledges bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return false, err
+		return false, false, err
 	}
-	if err := checkCredhelperCase(credhelperObjectKeys(raw), []string{"provider", "resource"}); err != nil {
-		return false, err
+	if err := checkCredhelperCase(credhelperObjectKeys(raw), []string{"provider", "resource", "onboarding"}); err != nil {
+		return false, false, err
 	}
 	if value, ok := fields["resource"]; ok {
 		var resource string
 		if err := json.Unmarshal(value, &resource); err != nil {
-			return false, err
+			return false, false, err
 		}
 		u, err := url.Parse(resource)
 		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || strings.ContainsAny(resource, "?#") {
-			return false, errors.New("invalid resource echo")
+			return false, false, errors.New("invalid resource echo")
 		}
+	}
+	if value, ok := fields["onboarding"]; ok {
+		var onboarding credhelperOnboarding
+		if err := decodeStrict(value, &onboarding); err != nil {
+			return false, false, err
+		}
+		if err := checkCredhelperCase(credhelperObjectKeys(value), []string{"account"}); err != nil {
+			return false, false, err
+		}
+		if !credhelperOnboardingAccountRE.MatchString(onboarding.Account) {
+			return false, false, errors.New(`onboarding account must be "bd-" and 64 lowercase hex digits`)
+		}
+		if fields["resource"] == nil {
+			return false, false, errors.New("an onboarding acknowledgement also echoes resource")
+		}
+		acknowledges = true
 	}
 	value, ok := fields["provider"]
 	if !ok {
-		return false, nil
+		return false, acknowledges, nil
 	}
 	var provider credhelperProvider
 	if err := decodeStrict(value, &provider); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := checkCredhelperCase(credhelperObjectKeys(value), []string{"id", "name"}); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !credhelperProviderID.MatchString(provider.ID) || strings.TrimSpace(provider.Name) == "" || strings.IndexFunc(provider.Name, unicode.IsControl) >= 0 {
-		return false, errors.New("invalid provider metadata")
+		return false, false, errors.New("invalid provider metadata")
 	}
-	return fields["resource"] != nil, nil
+	return fields["resource"] != nil, acknowledges, nil
 }
 
 var credhelperProviderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func TestCredhelperSuccessFixtureMetadata(t *testing.T) {
-	for _, bad := range []string{`{"provider":null}`, `{"provider":{"name":"Label"}}`, `{"provider":{"id":"abc"}}`, `{"provider":{"id":"bad id","name":"Label"}}`, `{"provider":{"id":"abc","name":"  "}}`, `{"provider":{"ID":"abc","name":"Label"}}`, `{"provider":{"id":"abc","name":"Label","extra":1}}`, `{"resource":null}`, `{"resource":"relative"}`} {
-		if _, err := checkSuccessFixture([]byte(bad)); err == nil {
+	account := "bd-" + strings.Repeat("0", 64)
+	for _, bad := range []string{`{"provider":null}`, `{"provider":{"name":"Label"}}`, `{"provider":{"id":"abc"}}`, `{"provider":{"id":"bad id","name":"Label"}}`, `{"provider":{"id":"abc","name":"  "}}`, `{"provider":{"ID":"abc","name":"Label"}}`, `{"provider":{"id":"abc","name":"Label","extra":1}}`, `{"resource":null}`, `{"resource":"relative"}`,
+		`{"onboarding":null,"resource":"https://h/"}`, `{"onboarding":{"account":"bd-short"},"resource":"https://h/"}`, `{"onboarding":{"Account":"` + account + `"},"resource":"https://h/"}`, `{"onboarding":{"account":"` + account + `"}}`, `{"Onboarding":{"account":"` + account + `"},"resource":"https://h/"}`} {
+		if _, _, err := checkSuccessFixture([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
@@ -664,12 +687,15 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 				t.Fatalf("valid fixture has a member the spec does not define: %v", err)
 			}
 			if f.kind == "Credential" || f.kind == "Status" {
-				complete, err := checkSuccessFixture(raw)
+				complete, acknowledges, err := checkSuccessFixture(raw)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if complete {
 					seen[f.kind+"/provider+resource"] = true
+				}
+				if acknowledges {
+					seen[f.kind+"/onboarding"] = true
 				}
 			}
 			seen[f.kind] = true
@@ -684,6 +710,7 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 	want := []string{
 		"CredentialRequest/get", "CredentialRequest/login", "CredentialRequest/logout",
 		"Credential", "Status", "CredentialError", "Credential/provider+resource", "Status/provider+resource",
+		"Credential/onboarding", "Status/onboarding",
 	}
 	for code := range credhelperErrorCodes {
 		want = append(want, "CredentialError/"+code)
@@ -706,6 +733,9 @@ var credhelperInvalid = map[string]string{
 	"credential-duplicate-member.json":              "duplicate member name",
 	"credential-case-variant-field.json":            "differs only in case",
 	"credential-case-variant-access-token.json":     "differs only in case",
+	"credential-case-variant-resource.json":         "differs only in case",
+	"credential-case-variant-provider.json":         "differs only in case",
+	"status-case-variant-onboarding.json":           "differs only in case",
 	"credential-legacy-token-field.json":            `reserved member name "token"`,
 	"credential-token-case-variant.json":            `reserved member name "Token"`,
 	"credential-username-field.json":                `reserved member name "username"`,

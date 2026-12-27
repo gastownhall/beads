@@ -219,7 +219,7 @@ ships no later than the `method = helper` implementation.
 | `refused_token_sha256` | exactly when `refresh` is true | Lowercase hex SHA-256 of the refused `access_token`. A helper that keeps its own cache can compare it: if its current token is already a different one, it may return that without minting. |
 | `challenge` | only with `refresh: true`, when the 401 carried a usable challenge | See [The challenge](#the-challenge). |
 | `config` | when the section has `helper.<key>` entries | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, all strings. These values are not treated as secret: the credentials file is readable configuration, and bd may show `config` in diagnostics. Never put a secret there. |
-| `onboarding` | only for a new-endpoint login | The `onboarding` extension, `{"account": "bd-<hex>"}`, which the helper acknowledges by echoing `resource`. See [New endpoint login](#new-endpoint-login-the-onboarding-extension). bd never puts its own values in `config`. |
+| `onboarding` | only for a new-endpoint login | The `onboarding` extension, `{"account": "bd-<hex>"}`, which every success reply acknowledges by echoing `resource` and the account. See [New endpoint login](#new-endpoint-login-the-onboarding-extension). bd never puts its own values in `config`. |
 | `client` | always | `name` and `version` of the program sending the request. For display and diagnostics only. |
 
 A helper MUST ignore request fields it does not know.
@@ -294,15 +294,19 @@ request field paired with a response acknowledgement.
   string, `account`: `"bd-"` followed by the lowercase hexadecimal SHA-256
   digest of the UTF-8 local configuration ID, one NUL byte and the UTF-8
   request `resource`. bd adds nothing to `config`, which stays the user's.
-- **Acknowledgement.** The login `Status` and every `Credential` (including
-  refresh and later reads) of an `onboarding` request must include a
-  top-level string `resource` equal to the request resource after JSON
-  decoding, compared without further normalization. On mismatch or omission
-  bd stops before using the response. A helper that does not know
-  `onboarding` ignores it and sends no echo, so bd refuses it for this mode
-  rather than use a token minted for an unchecked destination.
-- **Without `onboarding`**, bd ignores a `resource` member in a response;
-  ordinary profiles need no echo.
+- **Acknowledgement.** Every success reply to an `onboarding` request (the
+  login `Status`, every `Credential`, refreshes and later reads included,
+  and the logout `Status`) must include a top-level string `resource` equal
+  to the request resource and a top-level object `onboarding` whose
+  `account` equals the request's, both after JSON decoding and compared
+  without further normalization. On mismatch or omission bd stops before
+  using the response; a logout it cannot confirm fails and keeps the local
+  binding. A helper that does not know `onboarding` ignores it and sends no
+  account echo, so bd refuses it for this mode rather than use a token
+  minted for an unchecked destination. The `resource` echo alone is not an
+  acknowledgement: a helper may send one to any request.
+- **Without `onboarding`**, bd ignores the `resource` and `onboarding`
+  members of a response; ordinary profiles need no echo.
 
 The helper must check the exact resource independently, refuse unsupported
 destinations and keep sessions separate by resource and account. Never reuse
@@ -334,6 +338,7 @@ use noninteractive verification without another interactive login.
 | `expires_in` | no | Seconds from now, a JSON integer (not a string) from 1 to 31536000 (one year). Read only when `expirationTimestamp` is absent. |
 | `scope` | no | The token's space-separated scopes. Informational. |
 | `provider` | no | Optional display metadata for a successful Credential or Status response. See below. |
+| `resource`, `onboarding` | only to acknowledge `onboarding` | See [New endpoint login](#new-endpoint-login-the-onboarding-extension). Also allowed in a `Status`. |
 | `subject` | no | Who the token is for, for display by `bd auth status`. bd never makes a decision on it. Before display bd removes control characters and Unicode format characters (category Cf, which includes bidirectional overrides and zero-width characters) and shows at most 256 characters. |
 
 **Every v1 `Credential` is also a valid `BEADS_HTTP_TOKEN_COMMAND` output.**

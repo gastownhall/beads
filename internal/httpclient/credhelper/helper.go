@@ -33,8 +33,9 @@ var nameRE = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^
 // Config is a `method = helper` section after its keys were checked.
 type Config struct {
 	// Onboarding, when set, sends the new-endpoint login extension and
-	// requires its acknowledgement: an exact resource echo on login and on
-	// every get.
+	// requires its acknowledgement on every success reply, logout's
+	// included: the request's resource and onboarding account echoed
+	// exactly.
 	Onboarding *Onboarding
 	// Where names the file and the section for an error; never a value.
 	Where string
@@ -373,11 +374,19 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		if resp.kind != want {
 			return response{}, fail("", "", "", protoErr("a %s does not answer %s", resp.kind, action))
 		}
-		if cfg.Onboarding != nil && action != ActionLogout && (t.Resource == "" || resp.resource != t.Resource) {
-			return response{}, fail("", "", "", protoErr("missing or mismatched helper resource"))
+		if cfg.Onboarding != nil && !acknowledged(cfg.Onboarding, t, resp) {
+			return response{}, fail("", "", "", protoErr("missing or mismatched onboarding acknowledgement"))
 		}
 		return resp, nil
 	}
+}
+
+// acknowledged reports whether a success reply to an onboarding request
+// acknowledges the extension: it echoes the request's resource and its
+// onboarding account exactly. A resource echo alone is not enough; a helper
+// may send one to any request.
+func acknowledged(o *Onboarding, t Target, resp response) bool {
+	return t.Resource != "" && resp.resource == t.Resource && o.Account != "" && resp.onboarding == o.Account
 }
 
 func sanitizeAll(in []string) []string {

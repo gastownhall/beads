@@ -21,6 +21,13 @@
 //	          from stdin first when stdin_line is set)
 //	          get-only: answer unsupported_action to login and logout, as a
 //	          helper that implements only get does; get as counter
+//	          onboard: the new-endpoint login extension. The request's
+//	          onboarding account must be alpha or beta (and config has no
+//	          account); every reply echoes resource and the onboarding
+//	          account, and dir/fault holds <stage>-missing or -wrong (the
+//	          resource echo), <stage>-noack or -wrongack (the account echo),
+//	          or unsupported (login answers unsupported_action), where stage
+//	          is get, login, logout or refresh
 //	sleep_ms  how long mode sleep (and delay before any answer) waits
 //	grandchild when "1", start a grandchild that holds stdout and sleeps,
 //	          writing its pid to dir/grandchild.pid
@@ -99,7 +106,7 @@ func main() {
 			answerError("unsupported_action", "unsupported")
 			os.Exit(1)
 		}
-		out := map[string]string{"apiVersion": req.APIVersion, "kind": "Status", "resource": req.Resource}
+		out := map[string]any{"apiVersion": req.APIVersion, "kind": "Status", "resource": req.Resource, "onboarding": map[string]string{"account": req.Onboarding.Account}}
 		if req.Action == "get" {
 			out["kind"] = "Credential"
 			out["access_token"] = "canary-" + req.Onboarding.Account
@@ -112,6 +119,10 @@ func main() {
 			delete(out, "resource")
 		case stage + "-wrong":
 			out["resource"] = req.Resource + "/"
+		case stage + "-noack":
+			delete(out, "onboarding")
+		case stage + "-wrongack":
+			out["onboarding"] = map[string]string{"account": "bd-other"}
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 			os.Exit(1)

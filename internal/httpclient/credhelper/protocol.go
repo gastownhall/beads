@@ -96,8 +96,8 @@ var (
 var (
 	envelopeNames = []string{"apiVersion", "kind"}
 	kindNames     = map[string][]string{
-		kindCredential: {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
-		kindStatus:     {"subject", "expirationTimestamp"},
+		kindCredential: {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject", "provider", "resource", "onboarding"},
+		kindStatus:     {"subject", "expirationTimestamp", "provider", "resource", "onboarding"},
 		kindError:      {"error", "error_description", "supported"},
 	}
 	reservedNames = []string{"token", "username"}
@@ -176,7 +176,9 @@ type request struct {
 }
 
 // Onboarding is what bd tells a helper onboarding a new endpoint: the account
-// handle bd derived for this configuration and resource.
+// handle bd derived for this configuration and resource. Every success reply
+// to such a request acknowledges it by echoing the request's resource and
+// this account (acknowledged).
 type Onboarding struct {
 	Account string `json:"account"`
 }
@@ -204,9 +206,10 @@ func encodeRequest(r request, where string) ([]byte, error) {
 
 // response is a helper's answer after it passed the reader rules.
 type response struct {
-	resource string
-	provider ProviderInfo
-	kind     string
+	resource   string
+	onboarding string // the account a reply echoes in its onboarding member
+	provider   ProviderInfo
+	kind       string
 	// Credential
 	token   string
 	expiry  time.Time // zero: none given
@@ -220,6 +223,7 @@ type response struct {
 
 type wireResponse struct {
 	Resource            json.RawMessage `json:"resource"`
+	Onboarding          json.RawMessage `json:"onboarding"`
 	Provider            json.RawMessage `json:"provider"`
 	APIVersion          string          `json:"apiVersion"`
 	Kind                string          `json:"kind"`
@@ -300,7 +304,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 	switch w.Kind {
 	case kindCredential:
 		r, err := parseCredential(w, now)
-		r.resource = replyResource(top, w.Resource)
+		r.resource, r.onboarding = replyResource(w.Resource), replyOnboarding(w.Onboarding)
 		return r, err
 	case kindStatus:
 		for _, name := range top {
@@ -312,7 +316,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 		if err != nil {
 			return response{}, err
 		}
-		return response{kind: kindStatus, resource: replyResource(top, w.Resource), provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
+		return response{kind: kindStatus, resource: replyResource(w.Resource), onboarding: replyOnboarding(w.Onboarding), provider: parseProvider(w.Provider, ""), subject: Sanitize(w.Subject), expiry: exp}, nil
 	default: // kindError
 		for _, name := range top {
 			if strings.EqualFold(name, "access_token") {
@@ -549,17 +553,34 @@ func parseProvider(raw json.RawMessage, secret string) ProviderInfo {
 	return p.Safe()
 }
 
-// Ordinary helpers may omit the extension. Only an exact top-level member
-// can supply evidence for an explicitly enabled new login.
-func replyResource(names []string, raw json.RawMessage) string {
+// replyResource is a success reply's top-level resource string, or "".
+// Ordinary helpers may omit it; only the onboarding extension reads it. A
+// case variant of the name is refused with the reply (checkCase).
+func replyResource(raw json.RawMessage) string {
 	var resource string
-	for _, name := range names {
-		if name != "resource" && strings.EqualFold(name, "resource") {
-			return ""
-		}
-	}
 	if json.Unmarshal(raw, &resource) != nil {
 		return ""
 	}
 	return resource
+}
+
+// replyOnboarding is the account a success reply echoes in its top-level
+// onboarding object, or "": the extension's acknowledgement, which a helper
+// that does not know the extension never sends. The account member must be
+// spelled exactly.
+func replyOnboarding(raw json.RawMessage) string {
+	var members map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil {
+		return ""
+	}
+	for name := range members {
+		if name != "account" && strings.EqualFold(name, "account") {
+			return ""
+		}
+	}
+	var account string
+	if json.Unmarshal(members["account"], &account) != nil {
+		return ""
+	}
+	return account
 }

@@ -1224,3 +1224,63 @@ func TestProviderDisplayRejectsSecrets(t *testing.T) {
 		}
 	}
 }
+
+// TestOnboardingExtension: a request with Config.Onboarding carries the
+// onboarding member and nothing of bd's in config, and every success reply
+// to it, logout's included, must echo the request's resource and onboarding
+// account exactly. A reply that does not, or a resource echo alone (which a
+// helper may send to any request), is refused before bd uses it.
+func TestOnboardingExtension(t *testing.T) {
+	account := "bd-" + strings.Repeat("ab", 32)
+	run := func(t *testing.T, fault string, call func(Config) error) ([]callRecord, error) {
+		t.Helper()
+		cfg, dir := setup(t, map[string]string{"mode": "onboard", "alpha": account})
+		cfg.Onboarding = &Onboarding{Account: account}
+		if fault != "" {
+			if err := os.WriteFile(filepath.Join(dir, "fault"), []byte(fault), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := call(cfg)
+		return calls(t, dir), err
+	}
+	resolve := func(cfg Config) error { _, err := Resolve(context.Background(), cfg, target); return err }
+	login := func(cfg Config) error { _, err := Login(context.Background(), cfg, target); return err }
+	logout := func(cfg Config) error { _, err := Logout(context.Background(), cfg, target); return err }
+
+	cs, err := run(t, "", resolve)
+	if err != nil {
+		t.Fatalf("an acknowledged get: %v", err)
+	}
+	var req map[string]any
+	if err := json.Unmarshal(cs[0].Request, &req); err != nil {
+		t.Fatal(err)
+	}
+	if onboarding, _ := req["onboarding"].(map[string]any); len(onboarding) != 1 || onboarding["account"] != account {
+		t.Fatalf("request onboarding = %v, want exactly {account: %s}", req["onboarding"], account)
+	}
+	if config, _ := req["config"].(map[string]any); config["account"] != nil || config["onboarding"] != nil || config["newLogin"] != nil {
+		t.Fatalf("bd put its own keys in config: %v", req["config"])
+	}
+	for _, call := range []func(Config) error{login, logout} {
+		if _, err := run(t, "", call); err != nil {
+			t.Fatalf("an acknowledged login or logout: %v", err)
+		}
+	}
+	for _, c := range []struct {
+		fault string
+		call  func(Config) error
+	}{
+		{"get-missing", resolve}, {"get-wrong", resolve}, {"get-noack", resolve}, {"get-wrongack", resolve},
+		{"login-missing", login}, {"login-noack", login}, {"login-wrongack", login},
+		{"logout-missing", logout}, {"logout-wrong", logout}, {"logout-noack", logout}, {"logout-wrongack", logout},
+	} {
+		t.Run(c.fault, func(t *testing.T) {
+			_, err := run(t, c.fault, c.call)
+			if err == nil || !errors.Is(err, errProtocol) || !strings.Contains(err.Error(), "onboarding acknowledgement") {
+				t.Fatalf("a reply without the acknowledgement = %v, want the protocol refusal", err)
+			}
+			noCanary(t, "the refusal", err.Error())
+		})
+	}
+}
