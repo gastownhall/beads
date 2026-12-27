@@ -104,11 +104,16 @@ type EmbeddedDoltStore struct {
 // (RemoteMigrateGateError.AdoptsByPull, gastownhall/beads#8974): its open
 // fetches and fast-forwards a clone with nothing of its own to lose, while
 // `bd bootstrap` never replaces an existing database. With the smart gate
-// opted out the pull cannot adopt, so that stop keeps `bd bootstrap`.
+// opted out the pull cannot adopt, so that stop keeps `bd bootstrap`. Under
+// dolt.local-only the pull fetches nothing until remote sync is back on, so
+// the bullet says to turn it on first (RemoteSyncDisabled).
 func lenientSharedGateGuidance(gateErr *schema.RemoteMigrateGateError) string {
 	adopt := "    • every other clone (another already migrated): bd bootstrap\n"
 	if gateErr.AdoptsByPull() {
 		adopt = "    • every other clone (another already migrated and pushed): bd dolt pull\n"
+		if gateErr.RemoteSyncDisabled {
+			adopt += "      (remote sync is off here: run " + schema.RemoteSyncEnableCommand + " first)\n"
+		}
 	}
 	return "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
 		"  migration unless you are the single designated migrator (only ONE\n" +
@@ -877,6 +882,11 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 	// Embedded mode relies on the dolthub/driver/v2's local file/concurrency
 	// controls; schema.MigrateUpWithLock requires a sql-server session lock.
 	if _, err := schema.MigrateUp(ctx, conn); err != nil {
+		// gastownhall/beads#8974: a pull whose pre-gate fetch failed, or was
+		// skipped for a federation peer, can pass the gate on its last fetch
+		// (the first-mover arm) and be refused here instead of adopting. This
+		// refusal is all the operator sees, so it says the fetch failed.
+		adopt.AnnotateConsentRefusal(err)
 		var consentErr *schema.MigrateConsentError
 		if s.toleratesConsentRefusal() && errors.As(err, &consentErr) {
 			fmt.Fprint(os.Stderr, consentErr.WorkingSetWarning())

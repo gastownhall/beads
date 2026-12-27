@@ -30,7 +30,9 @@ import (
 // migrated here. The non-adopting remote-sync open (OpenForRemoteSync, for a
 // dolt.local-only pull or a pull of another remote) fetches nothing, and
 // neither does the adopting open for an origin that is a federation peer with
-// stored credentials.
+// stored credentials. When the adopting open's fetch fails (an unreachable
+// remote) or is skipped (that peer), it decides from its last fetch and the
+// migration-consent check refuses; that refusal says the fetch failed.
 func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
@@ -121,12 +123,35 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		t.Fatalf("fixture: clone at v%d, ahead %d, behind %d against its cached ref; want v%d, level", v, ahead, behind, latest-1)
 	}
 
+	// consentRefusal asserts err is the migration-consent refusal, and that it
+	// reports a failed fetch exactly when fetchFailed (with cause in it, when
+	// one is given). Only the adopting open fetches, so only its refusal may.
+	consentRefusal := func(stage string, err error, fetchFailed bool, cause string) {
+		t.Helper()
+		var consentErr *schema.MigrateConsentError
+		if !errors.As(err, &consentErr) {
+			t.Fatalf("%s: want the migration-consent refusal, got %v", stage, err)
+		}
+		if !fetchFailed {
+			if consentErr.RefreshError != "" {
+				t.Fatalf("%s: the refusal reports a fetch failure, but this open does not fetch: %q", stage, consentErr.RefreshError)
+			}
+			return
+		}
+		if !strings.HasPrefix(consentErr.RefreshError, "could not fetch origin: ") || !strings.Contains(consentErr.RefreshError, cause) {
+			t.Errorf("%s: RefreshError = %q, want the failed fetch of origin and %q", stage, consentErr.RefreshError, cause)
+		}
+		if msg := consentErr.UserMessage(); !strings.Contains(msg, "Note: this pull could not fetch origin") {
+			t.Errorf("%s: the refusal does not say the fetch failed:\n%s", stage, msg)
+		}
+	}
+
 	// An ordinary open still refuses without consent and moves nothing.
 	if s, err := embeddeddolt.Open(ctx, cloneBeads, database, "main"); err == nil {
 		closeEmbeddedDoltStore(t, s)
 		t.Fatal("an ordinary open of an unconsented, level-looking clone must refuse")
-	} else if !schema.IsMigrateConsentError(err) {
-		t.Fatalf("ordinary open: want the migration-consent refusal, got %v", err)
+	} else {
+		consentRefusal("ordinary open", err, false, "")
 	}
 	if v, _, _, _ := cloneState(); v != latest-1 {
 		t.Fatalf("the refused ordinary open migrated the clone to v%d", v)
@@ -153,14 +178,37 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 	if s, err := embeddeddolt.OpenForRemoteSync(ctx, cloneBeads, database, "main"); err == nil {
 		closeEmbeddedDoltStore(t, s)
 		t.Fatal("a non-adopting remote-sync open of a level-looking clone must refuse")
-	} else if !schema.IsMigrateConsentError(err) {
-		t.Fatalf("non-adopting remote-sync open: want the migration-consent refusal, got %v", err)
+	} else {
+		consentRefusal("non-adopting remote-sync open", err, false, "")
 	}
 	if v, _, _, _ := cloneState(); v != latest-1 {
 		t.Fatalf("the non-adopting remote-sync open moved the clone to v%d", v)
 	}
 	if got := cachedRef(); got != staleRef {
 		t.Fatalf("the non-adopting remote-sync open fetched (cached ref %q -> %q)", staleRef, got)
+	}
+
+	// An unreachable remote: the adopting open's fetch fails, so it decides
+	// from its last fetch, which still looks level. The gate passes it as a
+	// first-mover, the migration-consent check refuses, and that refusal is
+	// all the operator sees, so it says the fetch failed. Nothing moves.
+	if err := os.Rename(remoteDir, remoteDir+".gone"); err != nil {
+		t.Fatalf("take the remote away: %v", err)
+	}
+	unreachableStore, unreachableErr := embeddeddolt.OpenForRemoteSyncAdopt(ctx, cloneBeads, database, "main")
+	if err := os.Rename(remoteDir+".gone", remoteDir); err != nil {
+		t.Fatalf("restore the remote: %v", err)
+	}
+	if unreachableErr == nil {
+		closeEmbeddedDoltStore(t, unreachableStore)
+		t.Fatal("the adopting open of an unreachable remote adopted or migrated")
+	}
+	consentRefusal("adopting open, remote unreachable", unreachableErr, true, "")
+	if v, _, _, _ := cloneState(); v != latest-1 {
+		t.Fatalf("the adopting open of an unreachable remote moved the clone to v%d", v)
+	}
+	if got := cachedRef(); got != staleRef {
+		t.Fatalf("the adopting open of an unreachable remote changed the cached ref (%q -> %q)", staleRef, got)
 	}
 
 	// An origin that is also a federation peer with stored credentials is
@@ -177,8 +225,9 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 	if s, err := embeddeddolt.OpenForRemoteSyncAdopt(ctx, cloneBeads, database, "main"); err == nil {
 		closeEmbeddedDoltStore(t, s)
 		t.Fatal("the adopting open fetched a peer-backed origin with the environment's credentials and adopted it")
-	} else if !schema.IsMigrateConsentError(err) {
-		t.Fatalf("adopting open of a peer-backed origin: want the last fetch's verdict (consent refusal), got %v", err)
+	} else {
+		// The last fetch's verdict, and the refusal says the fetch was skipped.
+		consentRefusal("adopting open of a peer-backed origin", err, true, "federation peer with stored credentials")
 	}
 	if got := cachedRef(); got != staleRef {
 		t.Fatalf("the adopting open fetched a peer-backed origin (cached ref %q -> %q)", staleRef, got)

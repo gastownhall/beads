@@ -413,8 +413,13 @@ server mode alike, and the new binary then finds nothing to migrate. On a
 shared server that promotes the schema for every client of the server, so
 upgrade them first.
 
-If the pull stops with an adopt refusal instead, the clone has work of its
-own, and adopting the migrated database means re-cloning it. Releases before
+If the pull stops with a refusal instead, check why before re-cloning. Under
+`dolt.local-only` the pull fetches nothing: turn remote sync back on
+(`bd config unset dolt.local-only`) and pull again. When the fetch fails, the
+refusal says so; fix that and pull again. The pull also cannot fast-forward
+to a remote that a different bd release migrated; install the migrator's
+release and pull again. Otherwise the clone has work of its own, and adopting
+the migrated database means re-cloning it. Releases before
 1.5 do not fetch before the gate decides, so there a clone that already runs
 the new binary usually needs the same recipe. `bd bootstrap` never replaces
 an existing database — run against one, it prints `Database already exists`

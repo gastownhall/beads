@@ -55,6 +55,24 @@ var sharedMigrateConsent bool
 // test packages may reset it to false after each test case.
 func SetSharedMigrateConsent(v bool) { sharedMigrateConsent = v }
 
+// remoteSyncDisabled records that remote sync is off for this command: the
+// project sets dolt.local-only, so `bd dolt pull` pulls nothing and its open
+// fetches nothing (gastownhall/beads#8974). The gate stamps it on its
+// refusals (RemoteMigrateGateError.RemoteSyncDisabled) so that a stop naming
+// the pull as the adopt route names turning remote sync back on first.
+var remoteSyncDisabled bool
+
+// SetRemoteSyncDisabled sets (or clears) remoteSyncDisabled. Like the consent
+// flags above it is set unconditionally in the root PersistentPreRunE, before
+// both autoMigrateOnVersionBump and the store open, and is process-local.
+// External test packages may reset it to false after each test case.
+func SetRemoteSyncDisabled(v bool) { remoteSyncDisabled = v }
+
+// RemoteSyncEnableCommand turns remote sync back on for a project that sets
+// dolt.local-only: the command `bd dolt pull` itself names when it declines to
+// pull under that setting (cmd/bd/dolt.go).
+const RemoteSyncEnableCommand = "bd config unset dolt.local-only"
+
 // RemoteMigrateGateError is returned when bd is about to auto-apply pending
 // schema migrations to an existing database that has a remote configured.
 //
@@ -166,6 +184,14 @@ type RemoteMigrateGateError struct {
 	// bullet) instead of only sending the operator back to the pull. Empty on
 	// every open that does not refresh.
 	RefreshError string
+
+	// RemoteSyncDisabled records that remote sync is off for the command
+	// that hit this stop (dolt.local-only, SetRemoteSyncDisabled). `bd dolt
+	// pull` then fetches nothing, so a stop that adopts by pulling
+	// (AdoptsByPull) names RemoteSyncEnableCommand before the pull
+	// (adoptPullCommands): sending the operator to the pull alone would loop
+	// back to this same stop.
+	RemoteSyncDisabled bool
 }
 
 const (
@@ -264,6 +290,9 @@ func (e *RemoteMigrateGateError) IsBluntStop() bool {
 //   - never a plain adopt (unpushed commits or uncommitted changes: the pull
 //     would have to merge), a fork, or a proxied workspace, whose front door
 //     refuses the pull.
+//
+// Under dolt.local-only (RemoteSyncDisabled) the pull fetches nothing, so the
+// route is adoptPullCommands: turn remote sync back on, then pull.
 func (e *RemoteMigrateGateError) AdoptsByPull() bool {
 	if e == nil || e.Proxied {
 		return false
@@ -276,6 +305,36 @@ func (e *RemoteMigrateGateError) AdoptsByPull() bool {
 	default:
 		return false
 	}
+}
+
+// adoptPullCommands is the adopt-by-pull route's commands, in order
+// (AdoptsByPull): `bd dolt pull`, preceded under dolt.local-only
+// (RemoteSyncDisabled) by RemoteSyncEnableCommand, without which the pull
+// fetches nothing and so adopts nothing.
+func (e *RemoteMigrateGateError) adoptPullCommands() []string {
+	if e.RemoteSyncDisabled {
+		return []string{RemoteSyncEnableCommand, "bd dolt pull"}
+	}
+	return []string{"bd dolt pull"}
+}
+
+// adoptPullLines renders adoptPullCommands one per line, at the command
+// indent the adopt-ff body and the blunt adopt bullet share.
+func (e *RemoteMigrateGateError) adoptPullLines() string {
+	var b strings.Builder
+	for _, c := range e.adoptPullCommands() {
+		b.WriteString("        " + c + "\n")
+	}
+	return b.String()
+}
+
+// adoptPullRisk is the adopt-by-pull option's extra risk under
+// dolt.local-only: its first command reverses a setting the operator chose.
+func (e *RemoteMigrateGateError) adoptPullRisk() string {
+	if !e.RemoteSyncDisabled {
+		return ""
+	}
+	return "; " + RemoteSyncEnableCommand + " turns remote sync back on for this project (dolt.local-only had turned it off), so later pushes and pulls reach the remote again"
 }
 
 func (e *RemoteMigrateGateError) Error() string {
@@ -559,8 +618,16 @@ func (e *RemoteMigrateGateError) userBody() string {
 			body := "\n" +
 				"  The remote has already been migrated by another clone, and this clone's local\n" +
 				"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
-				"  local would be lost by adopting it. Adopt it by pulling:\n" +
-				"        bd dolt pull\n" +
+				"  local would be lost by adopting it. Adopt it by pulling:\n"
+			if e.RemoteSyncDisabled {
+				body = "\n" +
+					"  The remote has already been migrated by another clone, and this clone's local\n" +
+					"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+					"  local would be lost by adopting it. Adopt it by pulling. Remote sync is off for\n" +
+					"  this project (dolt.local-only=true), and a pull fetches nothing until it is\n" +
+					"  back on:\n"
+			}
+			body += e.adoptPullLines() +
 				"  The pull fast-forwards this clone to the remote's migrated database. This\n" +
 				"  clone migrates nothing itself, and it has no unpushed commits or uncommitted\n" +
 				"  changes to lose.\n"
@@ -663,13 +730,21 @@ func (e *RemoteMigrateGateError) userBody() string {
 // never replaces an existing database, so the re-clone it names only works
 // after the local database is moved aside, and on a shared server it fails
 // with "database exists". With the smart gate opted out the pull cannot adopt
-// either, so that stop keeps the re-clone.
+// either, so that stop keeps the re-clone. Under dolt.local-only the bullet
+// turns remote sync back on before the pull (adoptPullCommands).
 func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 	if e.AdoptsByPull() {
 		bullet := "" +
 			"    • Another machine has already migrated and pushed: adopt its database\n" +
-			"      instead of migrating here, by pulling it:\n" +
-			"        bd dolt pull\n" +
+			"      instead of migrating here, by pulling it:\n"
+		if e.RemoteSyncDisabled {
+			bullet = "" +
+				"    • Another machine has already migrated and pushed: adopt its database\n" +
+				"      instead of migrating here, by pulling it. Remote sync is off for this\n" +
+				"      project (dolt.local-only=true), and a pull fetches nothing until it is\n" +
+				"      back on:\n"
+		}
+		bullet += e.adoptPullLines() +
 			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
 			"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
 			"      otherwise it stops without merging and says why.\n"
@@ -818,7 +893,13 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 				d += ": on this shared server the adopted schema is promoted for every co-resident client, and clients " +
 					"still on an older bd will refuse the database until upgraded (#5920)"
 			}
-			return d + "."
+			d += "."
+			if e.RemoteSyncDisabled {
+				d += " Remote sync is off for this project (dolt.local-only=true), so the pull fetches nothing until `" +
+					RemoteSyncEnableCommand + "` turns it back on; the option lists that first. It reverses a setting the " +
+					"operator chose, so it is theirs to run."
+			}
+			return d
 		}
 		return "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
 			"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
@@ -959,14 +1040,15 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		if e.Shared {
 			ffRisk = "nothing local is discarded (this clone's history is a strict ancestor of the remote's), but on this shared server the adopted schema is promoted for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 		}
-		ffCommand := "bd bootstrap"
+		ffCommands := []string{"bd bootstrap"}
 		if e.AdoptsByPull() {
-			ffCommand = "bd dolt pull" // gastownhall/beads#8974; see AdoptsByPull
+			ffCommands = e.adoptPullCommands() // gastownhall/beads#8974; see AdoptsByPull
+			ffRisk += e.adoptPullRisk()
 		}
 		return []GateOption{{
 			ID:       "adopt-fast-forward",
 			When:     "the remote is already migrated and this clone can fast-forward to it losslessly (no unpushed commits, clean working set)",
-			Commands: []string{ffCommand},
+			Commands: ffCommands,
 			Risk:     ffRisk,
 		}}
 	case gateDecisionForkSkew:
@@ -1006,8 +1088,8 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 			adopt = GateOption{
 				ID:       "adopt",
 				When:     "another machine has already migrated and pushed",
-				Commands: []string{"bd dolt pull"},
-				Risk:     "none when this clone has no unpushed commits and no uncommitted changes: the pull fast-forwards it to the migrated database; otherwise the pull stops without merging and names the refusal that applies" + sharedRisk,
+				Commands: e.adoptPullCommands(),
+				Risk:     "none when this clone has no unpushed commits and no uncommitted changes: the pull fast-forwards it to the migrated database; otherwise the pull stops without merging and names the refusal that applies" + sharedRisk + e.adoptPullRisk(),
 			}
 		}
 		return []GateOption{
@@ -1240,6 +1322,8 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				RefreshError:    refreshErr,
 				Shared:          shared,
 				Decision:        gateDecisionAdopt,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
 			}
 		case smartAdoptFastForward:
 			// mybd-ae1i piece 3 (+ follow-up fix): turn a detected
@@ -1284,6 +1368,8 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 					RefreshError:    refreshErr,
 					Shared:          shared,
 					Decision:        gateDecisionAdopt,
+
+					RemoteSyncDisabled: remoteSyncDisabled,
 				}
 			}
 			// Disqualified from auto-execution — read-only store, no
@@ -1304,6 +1390,8 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				Shared:           shared,
 				Decision:         gateDecisionAdoptFastForward,
 				PullFastForwards: atLatest,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
 			}
 		case smartForkSkew:
 			return &RemoteMigrateGateError{
@@ -1315,6 +1403,8 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				Shared:          shared,
 				Decision:        gateDecisionForkSkew,
 				SkewVersions:    skew,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
 			}
 		case smartDataBehind, smartDataDiverged:
 			// gastownhall/beads#6575: schema parity held but this clone is
@@ -1371,6 +1461,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 		Shared:                   shared,
 		UnrecognizedSmartGateEnv: unrecognizedSmartGateEnv,
 		DataDiverged:             dataDiverged,
+		RemoteSyncDisabled:       remoteSyncDisabled,
 	}
 }
 

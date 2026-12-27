@@ -2187,6 +2187,11 @@ var rootCmd = &cobra.Command{
 		// set-or-clear discipline as the gate override above.
 		schema.SetLocalMigrateConsent(isMigrateConsentCommand(cmd))
 
+		// Under dolt.local-only `bd dolt pull` fetches nothing, so a gate
+		// refusal that adopts by pulling must say to turn remote sync back
+		// on first (gastownhall/beads#8974). Same set-or-clear discipline.
+		schema.SetRemoteSyncDisabled(isDoltLocalOnly())
+
 		// Auto-migrate database on version bump (bd-jgxi).
 		// Runs for ALL non-preview commands (including read-only ones) because
 		// the migration opens its own store connection, writes the version

@@ -3,7 +3,9 @@ package schema
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -494,4 +496,243 @@ func TestAdoptsByPull(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAnnotateConsentRefusal covers the refusal a gate that passed leaves to
+// MigrateUp (gastownhall/beads#8974). On an unshared store whose cached ref
+// still looks level, a pull whose fetch failed passes the gate's first-mover
+// arm, and MigrateUp's migration-consent check refuses instead. That refusal
+// is all the operator sees, so the adopter's fetch failure goes on it: without
+// it, nothing says why the pull did not adopt.
+func TestAnnotateConsentRefusal(t *testing.T) {
+	floor := LastNonDeterministicMigration
+	local := map[int]string{floor: "h1"}
+	consentRefusal := func() (*MigrateConsentError, error) {
+		e := &MigrateConsentError{CurrentVersion: floor, LatestVersion: floor + 1, Pending: 1}
+		return e, fmt.Errorf("embeddeddolt: migrate: %w", e)
+	}
+
+	t.Run("a failed fetch on a gate that passes reaches the consent refusal", func(t *testing.T) {
+		resetConsent(t)
+		t.Setenv(SmartGateEnv, "1")
+		t.Setenv(AllowRemoteMigrateEnv, "0")
+		db, mock, _ := sqlmock.New()
+		defer db.Close()
+		expectSmartFiringGate(mock, floor)
+		// No fetch reaches the database; the cached ref is still level.
+		expectSmartRemoteRead(mock, local, local)
+
+		fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, withAheadBehind: true}
+		refreshes := 0
+		adopt := pullAdopter(fa, &refreshes, errors.New("remote unreachable"))
+		var err error
+		stderr := captureStderr(t, func() {
+			err = CheckRemoteMigrateGateWithAdopt(context.Background(), db, adopt)
+		})
+		if err != nil {
+			t.Fatalf("an unshared clone level with its cached ref passes the gate as a first-mover, got %v", err)
+		}
+		if merr := mock.ExpectationsWereMet(); merr != nil {
+			t.Fatalf("unmet expectations: %v", merr)
+		}
+		if refreshes != 1 || !strings.Contains(stderr, "auto-applying") {
+			t.Fatalf("fixture: Refresh calls = %d, want 1, and the first-mover arm; stderr:\n%s", refreshes, stderr)
+		}
+
+		consentErr, wrapped := consentRefusal()
+		adopt.AnnotateConsentRefusal(wrapped)
+		if want := "could not fetch origin: remote unreachable"; consentErr.RefreshError != want {
+			t.Fatalf("RefreshError = %q, want %q", consentErr.RefreshError, want)
+		}
+		msg := consentErr.UserMessage()
+		for _, want := range []string{
+			"Note: this pull could not fetch origin: remote unreachable",
+			"another clone has already migrated and pushed",
+			"run `bd dolt pull` again",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("UserMessage is missing %q:\n%s", want, msg)
+			}
+		}
+	})
+
+	t.Run("a later fetch that succeeds clears the failure", func(t *testing.T) {
+		calls := 0
+		adopt := &FastForwardAdopter{Refresh: func(context.Context, DBConn, string) error {
+			calls++
+			if calls == 1 {
+				return errors.New("remote unreachable")
+			}
+			return nil
+		}}
+		if got := refreshCachedRemoteRef(context.Background(), nil, "", adopt); got == "" {
+			t.Fatal("fixture: the first Refresh did not fail")
+		}
+		if got := refreshCachedRemoteRef(context.Background(), nil, "", adopt); got != "" {
+			t.Fatalf("refreshCachedRemoteRef = %q after a fetch that succeeded, want \"\"", got)
+		}
+		consentErr, wrapped := consentRefusal()
+		adopt.AnnotateConsentRefusal(wrapped)
+		if consentErr.RefreshError != "" {
+			t.Errorf("RefreshError = %q after a fetch that succeeded", consentErr.RefreshError)
+		}
+	})
+
+	t.Run("no fetch failure, or no consent refusal, changes nothing", func(t *testing.T) {
+		failed := &FastForwardAdopter{Refresh: func(context.Context, DBConn, string) error {
+			return errors.New("remote unreachable")
+		}}
+		_ = refreshCachedRemoteRef(context.Background(), nil, "", failed)
+		// Neither panics nor touches an error that is not a consent refusal.
+		failed.AnnotateConsentRefusal(nil)
+		failed.AnnotateConsentRefusal(errors.New("embeddeddolt: migrate: something else"))
+
+		for name, adopt := range map[string]*FastForwardAdopter{
+			"nil adopter":                nil,
+			"an adopter without Refresh": {},
+		} {
+			consentErr, wrapped := consentRefusal()
+			adopt.AnnotateConsentRefusal(wrapped)
+			if consentErr.RefreshError != "" || strings.Contains(consentErr.UserMessage(), "could not fetch") {
+				t.Errorf("%s: the consent refusal reports a fetch failure: %q", name, consentErr.RefreshError)
+			}
+		}
+	})
+}
+
+// TestAdoptByPullUnderLocalOnly covers the adopt route under dolt.local-only
+// (gastownhall/beads#8974): `bd dolt pull` fetches nothing there, so a refusal
+// that adopts by pulling has to name turning remote sync back on first, on
+// every surface. Naming the pull alone sends the operator to a command whose
+// open stops on the same refusal.
+func TestAdoptByPullUnderLocalOnly(t *testing.T) {
+	floor := LastNonDeterministicMigration
+	local := map[int]string{floor: "h1"}
+	migrated := map[int]string{floor: "h1", LatestVersion(): "h2"}
+	enableThenPull := []string{RemoteSyncEnableCommand, "bd dolt pull"}
+
+	// Both stops that adopt by pulling, as the gate builds them on a shared
+	// store: adopt-ff from a migrated remote, the blunt shared-store stop
+	// from a level one.
+	for _, stop := range []struct {
+		name     string
+		remote   map[int]string
+		decision string
+	}{
+		{name: "adopt-ff", remote: migrated, decision: gateDecisionAdoptFastForward},
+		{name: "blunt", remote: local, decision: ""},
+	} {
+		for _, disabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the gate stamps remote sync disabled=%v on the %s stop", disabled, stop.name), func(t *testing.T) {
+				resetConsent(t)
+				SetRemoteSyncDisabled(disabled)
+				t.Setenv(SmartGateEnv, "1")
+				t.Setenv(AllowRemoteMigrateEnv, "0")
+				db, mock, _ := sqlmock.New()
+				defer db.Close()
+				expectSmartFiringGate(mock, floor)
+				expectSmartRemoteRead(mock, local, stop.remote)
+
+				fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, withAheadBehind: true}
+				err := CheckSharedStoreMigrateGate(context.Background(), db, "", nil, fa.adopter())
+				var gateErr *RemoteMigrateGateError
+				if !errors.As(err, &gateErr) || gateErr.Decision != stop.decision || !gateErr.AdoptsByPull() {
+					t.Fatalf("want the %s stop, adopting by pulling, got %v", stop.name, err)
+				}
+				if err := mock.ExpectationsWereMet(); err != nil {
+					t.Fatalf("unmet expectations: %v", err)
+				}
+				if gateErr.RemoteSyncDisabled != disabled {
+					t.Fatalf("RemoteSyncDisabled = %v, want %v", gateErr.RemoteSyncDisabled, disabled)
+				}
+				wantCmds := []string{"bd dolt pull"}
+				if disabled {
+					wantCmds = enableThenPull
+				}
+				var adoptCmds []string
+				for _, o := range gateErr.Options() {
+					if strings.HasPrefix(o.ID, "adopt") {
+						adoptCmds = o.Commands
+					}
+				}
+				if !slices.Equal(adoptCmds, wantCmds) {
+					t.Errorf("adopt option commands = %v, want %v", adoptCmds, wantCmds)
+				}
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		e    RemoteMigrateGateError
+	}{
+		{name: "blunt, shared store", e: RemoteMigrateGateError{Shared: true, FallbackReason: fallbackReasonSharedStore}},
+		{name: "blunt, unreadable remote state", e: RemoteMigrateGateError{FallbackReason: fallbackReasonUnreadableState}},
+		{name: "adopt-ff at latest", e: RemoteMigrateGateError{Shared: true, Decision: gateDecisionAdoptFastForward, PullFastForwards: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.e
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 67, 1
+			adoptCommands := func() []string {
+				for _, o := range e.Options() {
+					if strings.HasPrefix(o.ID, "adopt") {
+						return o.Commands
+					}
+				}
+				return nil
+			}
+
+			// Remote sync on: the pull alone, and no word of the setting.
+			if msg := e.UserMessage(); strings.Contains(msg, "dolt.local-only") || !strings.Contains(msg, "\n        bd dolt pull\n") {
+				t.Errorf("with remote sync on the stop must name the pull alone:\n%s", msg)
+			}
+			if got := adoptCommands(); !slices.Equal(got, []string{"bd dolt pull"}) {
+				t.Errorf("adopt option commands = %v with remote sync on, want [bd dolt pull]", got)
+			}
+
+			e.RemoteSyncDisabled = true
+			if !e.AdoptsByPull() {
+				t.Fatal("AdoptsByPull = false under dolt.local-only; the route is still the pull, once remote sync is on")
+			}
+			msg := e.UserMessage()
+			if want := "\n        " + RemoteSyncEnableCommand + "\n        bd dolt pull\n"; !strings.Contains(msg, want) {
+				t.Errorf("the stop must turn remote sync back on before the pull (want %q):\n%s", want, msg)
+			}
+			if !strings.Contains(msg, "Remote sync is off for") || !strings.Contains(msg, "dolt.local-only=true") {
+				t.Errorf("the stop must say why the pull alone does not adopt:\n%s", msg)
+			}
+			if got := adoptCommands(); !slices.Equal(got, enableThenPull) {
+				t.Errorf("adopt option commands = %v, want %v", got, enableThenPull)
+			}
+			for _, o := range e.Options() {
+				if strings.HasPrefix(o.ID, "adopt") && !strings.Contains(o.Risk, "turns remote sync back on") {
+					t.Errorf("adopt option risk must say it reverses dolt.local-only: %q", o.Risk)
+				}
+			}
+			if e.Decision == gateDecisionAdoptFastForward {
+				if d := e.AgentDirective(); !strings.Contains(d, RemoteSyncEnableCommand) {
+					t.Errorf("AgentDirective must name turning remote sync back on:\n%s", d)
+				}
+			}
+		})
+	}
+
+	t.Run("a stop that does not adopt by pulling is unchanged", func(t *testing.T) {
+		for name, e := range map[string]RemoteMigrateGateError{
+			"opted out":           {FallbackReason: fallbackReasonOptedOut},
+			"adopt-ff off latest": {Shared: true, Decision: gateDecisionAdoptFastForward},
+			"plain adopt":         {Shared: true, Decision: gateDecisionAdopt},
+		} {
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 67, 1
+			e.RemoteSyncDisabled = true
+			if msg := e.UserMessage(); strings.Contains(msg, "dolt.local-only") {
+				t.Errorf("%s: names turning remote sync back on, though it does not adopt by pulling:\n%s", name, msg)
+			}
+			for _, o := range e.Options() {
+				if slices.Contains(o.Commands, RemoteSyncEnableCommand) {
+					t.Errorf("%s: option %s runs %q", name, o.ID, RemoteSyncEnableCommand)
+				}
+			}
+		}
+	})
 }

@@ -3991,6 +3991,11 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		return schema.CheckSharedStoreMigrateGate(ctx, db, s.remote, s.hasPersistedCLIRemote, adopt)
 	}
 	applied, err := initSchemaOnDBWithRetryAndGateBootstrapHeal(ctx, migDB, gate, bootstrapHeal, s.serverEndpoint)
+	// gastownhall/beads#8974: a pull whose pre-gate fetch failed can pass the
+	// gate on its last fetch (the first-mover arm of a bd-owned server) and
+	// be refused by the migration-consent check instead of adopting. This
+	// refusal is all the operator sees, so it says the fetch failed.
+	adopt.AnnotateConsentRefusal(err)
 	if fastForwarded && applied == 0 {
 		// The caller rebuilds the pool only for a migrating open; a
 		// fast-forward to migrated history is one (see fastForwarded).

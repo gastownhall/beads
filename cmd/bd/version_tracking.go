@@ -429,7 +429,8 @@ func noticeSharedMigrateRefusal(err error) {
 		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
 		// never replaces an existing database (gastownhall/beads#8974).
 		if !proxied && gateErr.AdoptsByPull() {
-			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", pull)
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", pull) +
+				remoteSyncOffClause(gateErr)
 		} else {
 			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
 		}
@@ -469,13 +470,25 @@ func noticeSharedMigrateRefusal(err error) {
 			if !proxied && gateErr.AdoptsByPull() {
 				// gastownhall/beads#8974: the pull is how an existing clone
 				// adopts; see schema.RemoteMigrateGateError.AdoptsByPull.
-				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with '%s' once the migrator has pushed, instead of migrating.", forced, pull)
+				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with '%s' once the migrator has pushed, instead of migrating.", forced, pull) +
+					remoteSyncOffClause(gateErr)
 			}
 		}
 	}
 	fmt.Fprintf(os.Stderr,
 		"bd upgraded to %s: %d schema migration(s) pending on this database — not auto-applying (#5920).\n%s\n",
 		displayVersion(Version), gateErr.Pending, remedy)
+}
+
+// remoteSyncOffClause is the sentence the notice's adopt-by-pull remedies end
+// with under dolt.local-only (gastownhall/beads#8974): the pull fetches
+// nothing until remote sync is back on, so naming it alone would send the
+// operator to a command that cannot adopt.
+func remoteSyncOffClause(gateErr *schema.RemoteMigrateGateError) string {
+	if !gateErr.RemoteSyncDisabled {
+		return ""
+	}
+	return fmt.Sprintf(" Remote sync is off for this project (dolt.local-only=true): run '%s' first, or the pull fetches nothing.", schema.RemoteSyncEnableCommand)
 }
 
 // recordedWorkspaceVersion reads the marker through the role's accessor on a

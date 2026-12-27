@@ -241,6 +241,33 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		}
 	})
 
+	// gastownhall/beads#8974: under dolt.local-only the pull fetches nothing,
+	// so a notice naming it alone as the adopt would send the operator to a
+	// command that cannot adopt.
+	t.Run("local-only names turning remote sync back on before the adopting pull", func(t *testing.T) {
+		for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+			"blunt":    {CurrentVersion: 65, LatestVersion: 66, Pending: 1, RemoteSyncDisabled: true},
+			"adopt-ff": {CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt-ff", PullFastForwards: true, RemoteSyncDisabled: true},
+		} {
+			out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(refusal) })
+			for _, want := range []string{"'bd dolt pull'", "'" + schema.RemoteSyncEnableCommand + "' first", "dolt.local-only=true"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("%s notice under dolt.local-only is missing %q:\n%s", name, want, out)
+				}
+			}
+		}
+		for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+			"remote sync on":           {CurrentVersion: 65, LatestVersion: 66, Pending: 1},
+			"smart gate opted out":     {CurrentVersion: 65, LatestVersion: 66, Pending: 1, FallbackReason: "opted-out", RemoteSyncDisabled: true},
+			"adopt-ff short of latest": {CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt-ff", RemoteSyncDisabled: true},
+		} {
+			out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(refusal) })
+			if strings.Contains(out, "dolt.local-only") {
+				t.Errorf("%s: the notice names dolt.local-only though it does not adopt by pulling:\n%s", name, out)
+			}
+		}
+	})
+
 	t.Run("global flag names the forced global verb on the blunt stop", func(t *testing.T) {
 		orig := globalFlag
 		globalFlag = true

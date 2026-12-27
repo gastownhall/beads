@@ -2,6 +2,7 @@ package schema
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -229,6 +230,32 @@ type FastForwardAdopter struct {
 	// first-mover auto-migrate stays suppressed, because a pull is not
 	// consent to migrate this database in place.
 	ExplicitPull bool
+
+	// refreshFailure is why the last Refresh failed (refreshCachedRemoteRef),
+	// or "" when it succeeded or never ran. The gate puts it on its own
+	// refusals, and AnnotateConsentRefusal on the one a gate that passed
+	// leaves to MigrateUp (gastownhall/beads#8974).
+	refreshFailure string
+}
+
+// AnnotateConsentRefusal copies why this adopter's last Refresh failed onto
+// the migration-consent refusal in err, if err holds one
+// (MigrateConsentError.RefreshError, gastownhall/beads#8974). A pull's open
+// whose fetch failed, or was skipped, can pass the gate on its last fetch (the
+// first-mover arm of an unshared store) and then be refused by MigrateUp's
+// consent check instead of the gate. That refusal is all the operator sees,
+// so each store calls this on MigrateUp's error: without it nothing says the
+// pull could not fetch, which is why it did not adopt. A nil adopter, an
+// adopter whose Refresh succeeded or never ran, and any other error are left
+// as they are.
+func (a *FastForwardAdopter) AnnotateConsentRefusal(err error) {
+	if a == nil || a.refreshFailure == "" {
+		return
+	}
+	var consentErr *MigrateConsentError
+	if errors.As(err, &consentErr) {
+		consentErr.RefreshError = a.refreshFailure
+	}
 }
 
 // explicitPull reports whether adopt was built for `bd dolt pull`'s own open
@@ -243,9 +270,10 @@ func explicitPull(adopt *FastForwardAdopter) bool {
 // is wired). A failure changes nothing else: the router then decides from the
 // cached ref, which is what it does on every open without a Refresh. The
 // failure is not printed here: the gate carries it on its refusal
-// (RemoteMigrateGateError.RefreshError), so the text block notes it and the
-// --json block reports it as a field, instead of a stray line on stderr
-// ahead of the JSON.
+// (RemoteMigrateGateError.RefreshError), and the adopter keeps it for the
+// consent refusal a gate that passed leaves to MigrateUp
+// (AnnotateConsentRefusal), so the text block notes it and the --json block
+// reports it as a field, instead of a stray line on stderr ahead of the JSON.
 func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) string {
 	if adopt == nil || adopt.Refresh == nil {
 		return ""
@@ -253,10 +281,11 @@ func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, a
 	if remoteName == "" {
 		remoteName = smartGateDefaultRemote
 	}
+	adopt.refreshFailure = ""
 	if err := adopt.Refresh(ctx, db, remoteName); err != nil {
-		return fmt.Sprintf("could not fetch %s: %v", remoteName, err)
+		adopt.refreshFailure = fmt.Sprintf("could not fetch %s: %v", remoteName, err)
 	}
-	return ""
+	return adopt.refreshFailure
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case
