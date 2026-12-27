@@ -351,9 +351,10 @@ published: follow the steps below.
    events`. If that has already happened, the next bd command that writes
    recreates an empty `events` table; the lost rows come back only from a
    backup.
-4. Do not force past the problem. `bd migrate --force` and retrying the pull
-   on the same bd release do not change the history that conflicts, and the
-   advice in [Clone behind the remote](/getting-started/upgrading#clone-behind-the-remote)
+4. Do not force past the problem. `bd migrate schema --force` (or
+   `bd migrate --force`) and retrying the pull on the same bd release do not
+   change the history that conflicts, and the advice in
+   [Clone behind the remote](/getting-started/upgrading#clone-behind-the-remote)
    still holds: pull before migrating, never force past a data-behind stop.
 5. Do not delete the peer's work: keep its branch and the remote ref that
    holds it. Step 6 merges it.

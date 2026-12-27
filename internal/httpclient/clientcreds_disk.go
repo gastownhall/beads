@@ -94,6 +94,7 @@ var (
 
 // ccDiskRef names one entry of one disk store.
 type ccDiskRef struct {
+	key   ccKey
 	store *ccDiskStore
 	name  string // <k>.json
 }
@@ -101,6 +102,7 @@ type ccDiskRef struct {
 // ccEntry is one disk-cache entry. Every key field must match the current
 // configuration for the entry to be used.
 type ccEntry struct {
+	Mount         string    `json:"named_mount,omitempty"`
 	AccessToken   string    `json:"access_token"` //nolint:gosec // G117: the disk-cache entry format; the token is stored 0600 by design (engdocs/design/oauth-client-credentials.md)
 	IssuedAt      time.Time `json:"issued_at"`
 	ExpiresIn     int64     `json:"expires_in"`
@@ -123,7 +125,7 @@ func (e ccEntry) String() string {
 func (e ccEntry) GoString() string { return e.String() }
 
 func (e ccEntry) key() ccKey {
-	return ccKey{issuer: e.Issuer, endpoint: e.TokenEndpoint, clientID: e.ClientID, secretMAC: e.SecretHMAC, scope: e.Scope, audience: e.Audience, resource: e.Resource}
+	return ccKey{mount: e.Mount, issuer: e.Issuer, endpoint: e.TokenEndpoint, clientID: e.ClientID, secretMAC: e.SecretHMAC, scope: e.Scope, audience: e.Audience, resource: e.Resource}
 }
 
 // valid reports whether the entry is well formed: a token, a lifetime in
@@ -147,7 +149,11 @@ func (e ccEntry) usable(now time.Time) bool {
 
 // ccEntryFileName is the entry file for key: sha256 of the whole key.
 func ccEntryFileName(key ccKey) string {
-	b, _ := json.Marshal([]string{key.issuer, key.endpoint, key.clientID, key.secretMAC, key.scope, key.audience, key.resource}) //nolint:errchkjson // a []string always marshals
+	fields := []string{key.issuer, key.endpoint, key.clientID, key.secretMAC, key.scope, key.audience, key.resource}
+	if key.mount != "" {
+		fields = append(fields, key.mount)
+	}
+	b, _ := json.Marshal(fields) //nolint:errchkjson // a []string always marshals
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]) + ".json"
 }
@@ -355,7 +361,7 @@ func (d *ccDiskStore) load(key ccKey, now time.Time) (ccToken, bool) {
 	}
 	tok := e.token()
 	d.mem.save(key, tok)
-	d.mem.noteDisk(ccDiskRef{d, name}, tok.value)
+	d.mem.noteDisk(ccDiskRef{key: key, store: d, name: name}, tok.value)
 	return tok, true
 }
 
@@ -379,6 +385,7 @@ func (d *ccDiskStore) save(key ccKey, tok ccToken) {
 		Scope:         key.scope,
 		Audience:      key.audience,
 		Resource:      key.resource,
+		Mount:         key.mount,
 		SecretHMAC:    key.secretMAC,
 	}
 	b, err := json.Marshal(e)
@@ -390,7 +397,7 @@ func (d *ccDiskStore) save(key ccKey, tok ccToken) {
 		d.fail("cannot be written (" + ccErrText(err) + ")")
 		return
 	}
-	d.mem.noteDisk(ccDiskRef{d, name}, tok.value)
+	d.mem.noteDisk(ccDiskRef{key: key, store: d, name: name}, tok.value)
 	d.cleanup(name, ccNow())
 }
 

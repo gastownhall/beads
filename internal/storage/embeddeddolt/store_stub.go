@@ -45,3 +45,8 @@ func OpenForWorkingSetReconcile(_ context.Context, _, _, _ string) (*EmbeddedDol
 func OpenForRemoteSync(_ context.Context, _, _, _ string) (*EmbeddedDoltStore, error) {
 	return nil, errNoCGO
 }
+
+// OpenForRemoteSyncAdopt returns an error when CGO is not enabled.
+func OpenForRemoteSyncAdopt(_ context.Context, _, _, _ string) (*EmbeddedDoltStore, error) {
+	return nil, errNoCGO
+}

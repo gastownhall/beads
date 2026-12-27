@@ -384,6 +384,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Named remotes: `bd remote` keeps personal HTTP and BDP services under a
+  name, with their own logins.** `bd remote add NAME URL` registers a
+  service in your user `config.yaml` without contacting it (`--protocol
+  auto`, `bdp` or `v0`), and `-R NAME`, `BD_REMOTE` or `bd connect NAME` (for
+  a directory and its subdirectories) selects it; `bd remote list`, `show`,
+  `remove` and `default` manage the registry, and `bd show //NAME/ID` reads
+  named destinations. The first use pins the verified protocol, the project
+  ID and the BDP scope. `bd remote login NAME` verifies a credential against
+  the service before saving the login: a bearer typed at a prompt, read from
+  standard input (`--with-token`) or a private file (`--token-file`, which
+  Windows refuses), or named as a `BD_TOKEN_*` variable bd reads when it
+  uses the login (`--token-env`); or an external provider chosen with
+  `--provider ID` (a credential helper from the personal `authn.json`
+  catalog, or a credentials-file `[remote "ID"]` or `[host:port]` section).
+  A saved bearer goes to the OS keychain (macOS Keychain, the Secret Service
+  over D-Bus, the Windows Credential Manager) when the save and a read back
+  that confirms it finish within 3 seconds, and otherwise, or when the token
+  is too large for it, to an owner-only file under `secrets/` beside your
+  user `config.yaml` (`~/.config/bd/secrets`, or
+  `$XDG_CONFIG_HOME/bd/secrets`;
+  on Windows `%USERPROFILE%\.config\bd\secrets`, or `%APPDATA%\bd\secrets`
+  when your `config.yaml` is there, kept private by the profile's ACL), with
+  a one-line note. The file store is unencrypted at rest. The login book
+  records which store holds each login, and a login in the file store is
+  read without asking the keychain. The FreeBSD release, built without cgo,
+  has no keychain and always uses the file store. After a keychain call
+  fails bd does not ask the keychain again for the rest of the command; a
+  locked desktop keychain can show its unlock dialog, and bd waits at most 3
+  seconds for each keychain operation (a read, or a save or removal with its
+  read back). `bd remote logout`, `whoami`, `status [--check]` and
+  `providers` complete the set: `bd remote logout URL` and `whoami URL`
+  reach the login saved for a URL from any directory, and `bd remote remove
+  NAME` also removes the login only that name used. The name is removed even
+  when that login's saved bearer cannot be: bd keeps the login, says why
+  (`loginKeptReason` in JSON), and `bd remote logout URL`, which also removes
+  the logins at its URL that no name uses and reports how many, removes it
+  later; `bd remote whoami URL` counts them. A login to a
+  directory's `bd connect URL` connection prints the URL and what TLS trusts
+  there first, and token input for it must name that URL. A project
+  `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*` variable. On
+  Windows, `bd remote` ignores the provider catalog and the credentials
+  file's provider sections. New dependencies: `github.com/zalando/go-keyring`
+  v0.2.9; `github.com/danieljoos/wincred` v1.2.3, on Windows only; and
+  `github.com/godbus/dbus/v5` v5.2.4, for the Secret Service on Linux (it
+  was in the module graph at v5.0.4 but never compiled, and v5.2.4 is a
+  deliberate step above the v5.2.2 go-keyring requires). Their license
+  notices are in THIRD_PARTY_LICENSES, which every release archive now
+  ships, the macOS archives included.
+
+- **`BD_NO_PERSONAL_REMOTES` turns off ambient remote selection.** Set to
+  `1`, `true` or `yes` in the caller's environment (empty means unset), it
+  makes bd ignore `BD_REMOTE`, `bd connect NAME` directory connections and
+  the user default, so only `-R NAME` or a qualified `//NAME/ID` selects a
+  named remote, and outside a workspace bd fails as it did before named
+  remotes. bd also stops sending the login `bd remote login` saved for a
+  `bd connect URL` directory; requests use the ordinary credential ladder.
+  `bd remote login`, `logout` and `whoami` with no NAME refuse instead of
+  acting on that login; the forms that name a remote or the URL still work.
+  A project `.beads/.env` cannot set it. An orchestrator that runs bd for its
+  own workspaces sets it, so a user's personal registry and logins cannot
+  redirect its agents' bd or speak for them.
+
+- **`bd disconnect` disconnects the current directory** from a named remote
+  (`bd connect NAME`) or a service URL (`bd connect URL`), as `bd connect
+  --clear` does. The registration and its login stay. Disconnect before
+  switching a directory between a name and a URL.
+
+- **`bd call` and `bd bdp call` take `--named-arguments`**, for a BDP
+  service that requires named Call arguments: the arguments go as one named
+  JSON object, and the Call is never retried. Without the flag the array
+  encoding is unchanged.
+
+- **Qualified writes: `bd update //NAME/ID`, `bd close //NAME/ID` and
+  `bd delete //NAME/ID` act on an issue of a named remote.** A qualified
+  write names one destination. A qualified `bd delete` takes positional IDs
+  only (no `--from-file`) and previews unless given `--force`. Qualified
+  operands cannot be combined with `-C`, `--db`, `--database`, `--global`,
+  `--scope` or a literal `--id`.
+
+- **`bd connect --json` and `bd context --json` report
+  `protocol_preference`**: the protocol choice the connection was made with
+  (`auto`, `bdp` or `v0`), beside the verified `protocol`.
+
 - **`client_credentials` tokens are shared across bd processes.** A token
   minted for a `method = client_credentials` section is cached in
   `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
@@ -1298,6 +1381,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bd connect` tries BDP only when v0 is missing, not when it fails.**
+  With `--protocol auto` (now a value you can give; it is still the
+  default), bd tries v0 first and tries BDP discovery only when v0 answers
+  404, 405, 406 or 415. It used to try BDP discovery after any error from
+  v0, authentication failures and server errors included. A forced
+  `--protocol v0` that gets a 404 suggests `--protocol bdp` without probing
+  the service again.
+
+- **A project `.beads/.env` no longer sets any `BD_TOKEN_*` variable**, such
+  as a `BD_TOKEN_BUDGET` of your own tooling. A named remote's `--token-env`
+  login reads its bearer from such a variable, and every process bd starts
+  would inherit one imported from a repository. bd ignores them there with
+  a warning; set them in your shell.
+
 - **A credentials-file section with a `method` key is no longer read as "no
   credential" by an http workspace.** bd now reads the whole `[host:port]`
   section of the credentials file (`BEADS_CREDENTIALS_FILE`, or the default
@@ -2042,6 +2139,123 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **The http backend re-applies metadata filters that a server ignored
+  ([#8991](https://github.com/gastownhall/beads/issues/8991)).** Some servers
+  ignore `metadata_field` and `has_metadata_key` and fail open. Against one of
+  them, `bd list` and `bd ready` with `--metadata-field` or
+  `--has-metadata-key` showed rows that do not match, `bd count` counted them,
+  and a metadata-filtered claim (`bd ready --claim`) could claim one. The http
+  client now:
+  - re-checks every row a listing or ready read returns against the filter,
+    with bd serve's rules: a key counts as present even when its value is
+    null, and a value compares as its unquoted text, case-sensitively, with
+    numbers compared numerically and arrays and objects as JSON. The request
+    goes out as before. Only when a returned row fails the filter, which
+    means the server ignored it, does the client fall back: `bd list` walks
+    the listing page by page until it has enough matching rows, and a ready
+    read fetches the whole ready front, up to `BEADS_HTTP_UNLIMITED_READ_CAP`
+    (10000 rows by default) and refused past it, then applies `--limit`. The
+    fallback asks for full rows rather than brief ones, since a brief row may
+    lack metadata, and the ready total it reports is the number of matching
+    rows. When every returned row matches, the rows are the right ones,
+    though `has_more` and the ready total may still count rows a server
+    applying the filter would have left out.
+  - trusts a metadata-filtered count (`bd count`, a grouped count, the ready
+    count) only from a server that applies the filter. It first asks the same
+    count with an impossible metadata filter, and when the answer is not 0 it
+    refuses with an unsupported-operation error that names the ignored filter
+    rather than report the number. That costs one or two extra count requests.
+  - never sends a metadata-filtered claim to the server's `claimNext`. It lists
+    the ready front, re-checks each row, claims a matching row by id, and
+    releases it again (only if this actor still holds it) when its metadata
+    changed before the claim. A metadata-filtered claim therefore no longer
+    happens in one server transaction: a row can change between the listing
+    and the claim, and under contention the claim reports lost races rather
+    than an empty queue. Claims without a metadata filter are unchanged.
+
+  Against bd serve, which applies both filters, listings and ready reads send
+  the same requests and return the same answers as before. A
+  metadata-filtered count costs one or two extra count requests, and a
+  metadata-filtered claim takes the listing-and-claim path described above.
+
+- **`bd serve` no longer leaves its database proxy running after it exits
+  ([#8985](https://github.com/gastownhall/beads/issues/8985)).** On a
+  server-mode workspace (`bd init --server`), serve reaches the Dolt server
+  through a `bd db-proxy-child` process of its own. The child runs in its own
+  session and was started with no idle timeout (`--idle-timeout -1ns`), so it
+  survived serve's SIGTERM and SIGKILL and the death of its Dolt server, and
+  every serve on a host left one behind (one host had 81, about 8 GiB). The
+  child now carries serve's process identity (`--owner-pid`,
+  `--owner-birth`) and a 5-second idle timeout. It does not idle out while
+  serve runs, so a quiet period still costs no proxy restart. Once serve is
+  gone, by any exit, it exits 5 seconds after its last connection closes. A
+  child whose record another bd has replaced in its root no longer counts on
+  serve, and idles out the same way. Where bd cannot check whether serve is
+  still running (an access-denied error on Windows, for example), the child
+  stays up rather than exit under a live serve. Proxied-server workspaces
+  are unchanged: their proxy carries no owner and keeps its configured idle
+  timeout. Proxies that an earlier serve left running are not stopped by
+  this change. Each one's command line has `--idle-timeout -1ns`, no
+  `--owner-pid`, and `--root` set to a server-mode workspace's proxy
+  directory: `<workspace>/.beads/dolt`, or for a shared server
+  `~/.beads/shared-server/dolt` (`$BEADS_SHARED_SERVER_DIR/dolt` when that
+  is set). List the candidates with `ps -eo pid,args | grep '[d]b-proxy-child'`
+  and stop them with `kill <pid>`. On Windows, list them with
+  `Get-CimInstance -ClassName Win32_Process | Where-Object { $_.CommandLine -like '*db-proxy-child*' } | Select-Object ProcessId, CommandLine`
+  and stop them with `Stop-Process -Id <pid>`. A proxied-server workspace
+  configured with `--proxied-server-idle-timeout 0` also runs its proxy with
+  `-1ns`; that proxy is not an orphan.
+
+- **`bd dolt pull` adopts a remote that another clone already migrated
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
+  installed the new bd before pulling the designated migrator's push could not
+  adopt the migration without the old binary. The pull's own store open ran
+  the remote-migrate gate against the clone's last fetch, which still showed
+  the remote at the clone's schema, so the open refused before the pull could
+  fetch: with the shared-store stop in server mode, with the
+  migration-consent refusal in embedded mode. After a manual fetch, a shared
+  server still would not fast-forward, and the stop's remedy, `bd bootstrap`,
+  failed there with `Error 1007 ... database exists`. The pull's open now
+  fetches first. When the remote is at this bd's schema and the clone has no
+  unpushed commits or uncommitted changes, it fast-forwards the clone to the
+  migrated database and migrates nothing itself. On a shared server that
+  promotes the schema for every client of the server, and the pull says so.
+  The remote-migrate stops and the upgrade notice name `bd dolt pull` as the
+  adopt route instead of `bd bootstrap`, which never replaces an existing
+  database (`bd dolt pull --global` when the command targeted the global
+  database). A clone with unpushed commits or uncommitted changes is still
+  refused, and so is a pull of a remote that no clone has migrated; neither
+  moves the clone. Only a pull of the default remote with remote sync enabled
+  fetches before the gate: under `dolt.local-only`, or for
+  `bd dolt pull <other-remote>`, the open fetches nothing, as before; under
+  `dolt.local-only` the stops that adopt by pulling name
+  `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which syncs that one pull and
+  leaves the setting as it is. The fetch takes the pull's own route and
+  credentials; an embedded `origin` that is a federation peer with stored
+  credentials is not fetched by it. When the remote cannot be reached, the
+  pull now waits for the connection timeout (about 30 seconds) before it
+  refuses. When the fetch fails or is skipped, the refusal says so, whether it
+  is a remote-migrate stop or the migration-consent refusal (`refresh_error`
+  under `--json`). On a bd-owned server, any open that fast-forwards to a
+  migrated remote now rebuilds its connection pool, as a migrating open does.
+
+- **Migrate remedies name `bd migrate schema --force`, the forced verb every
+  topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
+  The remote-migrate refusal's designated-migrator step, its `--json` option,
+  the lenient-open warning and the bootstrap and init guidance named
+  `bd migrate --force`, which a proxied-server workspace refuses. The warning
+  a forced migration prints said `(bd migrate --force)` even when
+  `bd migrate schema --force` was typed, and the version-bump notice on a
+  remote-backed store said to run `bd migrate`, which only refuses there. They
+  now name `bd migrate schema --force` (`BD_ALLOW_REMOTE_MIGRATE=1 bd migrate
+  schema` in scripts), and the notice names the designated-migrator step
+  directly. On a clone that is behind its remote in commits it has not
+  pulled, the notice names only `bd dolt pull`, never a forced migrate, which
+  would wedge that clone (#6575). A read on a remote-backed store reached
+  through `bd serve` no longer suggests the bare `bd migrate schema`, whose
+  consent is not read when a remote is configured. `bd migrate --force` still
+  works where it did.
 
 - **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
   when the command prints a new token.** 1.4.2 made a 401 drop the command's

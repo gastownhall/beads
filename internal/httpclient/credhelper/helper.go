@@ -32,6 +32,11 @@ var nameRE = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^
 
 // Config is a `method = helper` section after its keys were checked.
 type Config struct {
+	// Onboarding, when set, sends the new-endpoint login extension and
+	// requires its acknowledgement on every success reply, logout's
+	// included: the request's resource and onboarding account echoed
+	// exactly.
+	Onboarding *Onboarding
 	// Where names the file and the section for an error; never a value.
 	Where string
 	// Helper is the helper key's value: a name or an absolute path.
@@ -155,6 +160,11 @@ func (c Config) digest() string {
 	}
 	sort.Strings(keys)
 	h := sha256.New()
+	if c.Onboarding != nil {
+		// The onboarding account is not in config, so it enters the key
+		// here: two accounts onboarding one endpoint never share a token.
+		fmt.Fprintf(h, "new-login\x00%d:%s\n", len(c.Onboarding.Account), c.Onboarding.Account)
+	}
 	for _, k := range keys {
 		fmt.Fprintf(h, "%d:%s=%d:%s\n", len(k), k, len(c.Keys[k]), c.Keys[k])
 	}
@@ -225,10 +235,20 @@ type Error struct {
 	Helper, Origin, Action string
 	// Code is the helper's CredentialError code, or "" for a protocol or
 	// run failure.
-	Code        string
-	Description string
-	Stderr      string
-	Err         error
+	Code               string
+	Description        string
+	Stderr             string
+	suppressDiagnostic bool
+	Err                error
+}
+
+// Diagnostic returns bounded helper text for the terminal. Suppress it
+// when a failed helper also wrote an unexpected or malformed payload.
+func (e *Error) Diagnostic() string {
+	if e.suppressDiagnostic {
+		return ""
+	}
+	return Sanitize(e.Stderr)
 }
 
 func (e *Error) Error() string {
@@ -262,9 +282,10 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Token is a credential a helper supplied.
 type Token struct {
-	Value   string
-	Expires time.Time // zero: none reported (cached for 60 s)
-	Subject string    // sanitized, for display only
+	Provider ProviderInfo
+	Value    string
+	Expires  time.Time // zero: none reported (cached for 60 s)
+	Subject  string    // sanitized, for display only
 	// ReuseUntil is when bd's process cache stops handing this token out:
 	// the reported expiry minus the skew, or the default lifetime after the
 	// run. A holder that keeps the token (BearerProvider) resolves again from
@@ -274,8 +295,9 @@ type Token struct {
 
 // Session is what login or logout reported.
 type Session struct {
-	Subject string
-	Expires time.Time
+	Provider ProviderInfo
+	Subject  string
+	Expires  time.Time
 }
 
 // call runs one helper action with version negotiation.
@@ -299,6 +321,7 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		if len(cfg.Keys) > 0 {
 			req.Config = cfg.Keys
 		}
+		req.Onboarding = cfg.Onboarding
 		if action == ActionGet && t.Refresh && t.RefusedSHA256 != "" {
 			req.Refresh, req.RefusedTokenSHA256, req.Challenge = true, t.RefusedSHA256, t.Challenge
 		}
@@ -307,14 +330,21 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 			return response{}, err
 		}
 		res := runHelper(ctx, exe, action, scrubEnv(os.Environ(), body))
+		runFailure := func() error {
+			return &Error{
+				Helper: cfg.Name(), Origin: t.Origin, Action: action,
+				Stderr: res.stderr, Err: res.exit,
+				suppressDiagnostic: len(res.stdout) > 0 || errors.Is(res.exit, errStdoutTooLarge),
+			}
+		}
 		if errors.Is(res.exit, errStdoutTooLarge) {
-			return response{}, fail("", "", res.stderr, res.exit)
+			return response{}, runFailure()
 		}
 		resp, perr := parseResponse(res.stdout, version, now())
 		if res.exit != nil {
 			// A failure: only a well-formed CredentialError on stdout is read.
 			if perr != nil || resp.kind != kindError {
-				return response{}, fail("", "", res.stderr, res.exit)
+				return response{}, runFailure()
 			}
 		} else {
 			if perr != nil {
@@ -335,7 +365,7 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		// Any other well-formed answer shows the helper speaks version.
 		setNegotiated(exe, version)
 		if resp.kind == kindError {
-			return response{}, fail(resp.code, resp.description, "", nil)
+			return response{}, fail(resp.code, resp.description, res.stderr, nil)
 		}
 		want := kindCredential
 		if action != ActionGet {
@@ -344,8 +374,19 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		if resp.kind != want {
 			return response{}, fail("", "", "", protoErr("a %s does not answer %s", resp.kind, action))
 		}
+		if cfg.Onboarding != nil && !acknowledged(cfg.Onboarding, t, resp) {
+			return response{}, fail("", "", "", protoErr("missing or mismatched onboarding acknowledgement"))
+		}
 		return resp, nil
 	}
+}
+
+// acknowledged reports whether a success reply to an onboarding request
+// acknowledges the extension: it echoes the request's resource and its
+// onboarding account exactly. A resource echo alone is not enough; a helper
+// may send one to any request.
+func acknowledged(o *Onboarding, t Target, resp response) bool {
+	return t.Resource != "" && resp.resource == t.Resource && o.Account != "" && resp.onboarding == o.Account
 }
 
 func sanitizeAll(in []string) []string {

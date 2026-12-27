@@ -280,11 +280,14 @@ The gate is **state-aware by default**
 
 - **requires consent** even when the remote is at the same schema version.
   Only the designated clone should run `bd migrate schema` and publish the result.
-- **stops and directs you to adopt** (`bd bootstrap`) when the remote has
-  already been migrated by another clone. On a clone that already has a local
-  database, `bd bootstrap` by itself reports `Nothing to do.` and changes
-  nothing; adopt with the steps under *Multiple clones sharing one remote*
-  below.
+- **stops and directs you to adopt** when the remote has already been
+  migrated by another clone. From bd 1.5 the adopt is `bd dolt pull`: it
+  fetches the remote and, when this clone has no unpushed commits and no
+  uncommitted changes, fast-forwards it to the migrated database without
+  migrating anything here. A clone with commits or changes of its own still
+  stops; see *Multiple clones sharing one remote* below. Releases before 1.5
+  name `bd bootstrap` here, which reports `Nothing to do.` on a clone that
+  already has a local database.
 - **stops for a human decision** when this clone and the remote applied
   different content for the same migration (a genuine fork), or when the
   remote's schema state cannot be read from the cached ref.
@@ -293,19 +296,30 @@ Set `BD_SMART_GATE=0` to opt out and make the gate block unconditionally.
 The recipes below are the explicit path and work the same in either mode.
 
 **Important ordering:** once the new binary is installed, a database with
-pending migrations is gated on **every** open — `bd dolt push` and `bd dolt
-pull` are refused too, not just `bd migrate`. So do all syncing with your
-**current** binary, *before* you install the new one.
+pending migrations is gated on **every** open — `bd dolt push` is refused
+too, not just `bd migrate`. So do all syncing with your **current** binary,
+*before* you install the new one.
 
-There is one exception, and the gate names it when it applies: if the stop is
-the *data-behind* one — this clone is level with the remote on schema but is
-missing commits it has not pulled — then `bd dolt pull` is the remedy and is
-allowed through, because migrating before that pull is what wedges the clone.
-A proxied-server workspace refuses `bd dolt pull` outright, so there the pull
-runs on the server host instead. See
-[Clone behind the remote](#clone-behind-the-remote). Every other
-pending-migration refusal still blocks the pull, so the ordering rule above is
-what to plan for.
+`bd dolt pull` gets through in two cases, and the gate names each one when it
+applies:
+
+- The *data-behind* stop: this clone is level with the remote on schema but
+  is missing commits it has not pulled. The pull is the remedy, because
+  migrating before it is what wedges the clone. See
+  [Clone behind the remote](#clone-behind-the-remote).
+- From bd 1.5, *adopting*: another clone has migrated and pushed, and this
+  clone has no unpushed commits and no uncommitted changes. The pull fetches
+  first and fast-forwards this clone to the migrated database; nothing is
+  migrated here. On a shared server that promotes the schema for every client
+  of the server, so upgrade them first.
+
+Every other pending-migration refusal still stops the pull, and the pull then
+moves nothing: a clone with commits or changes of its own (they would have to
+merge into the migrated history), a forked schema, and a remote that no clone
+has migrated yet. With `dolt.local-only` set, the pull does not contact the
+remote at all. A proxied-server workspace refuses `bd dolt pull` outright, so
+there the pull runs on the server host instead. The ordering rule above is
+still what to plan for.
 
 **Back up before you migrate.** Schema migrations assume the database matches
 the shape the previous migrations left behind; real databases sometimes drift
@@ -391,12 +405,27 @@ migrates as if it were level, and its push is then rejected as a
 non-fast-forward. On the upgrade to 1.3.0 that leaves the migrator in
 [Merge blocked on the events table (migration 0062)](/recovery/sync-failures#merge-blocked-on-the-events-table-migration-0062).
 
-**An embedded clone that already runs the new binary** cannot take step 3 as written: the
-gate refuses `bd dolt pull` while the clone has pending migrations. Adopt the
-migrated database by re-cloning it. `bd bootstrap` never replaces an existing
-database — run against one, it prints `Database already exists` and
-`Nothing to do.` and leaves the clone on the old schema — so move the local
-database aside first, then re-apply the step 1 backup:
+**A clone that already runs the new binary** can still take step 3 from bd
+1.5 on: run `bd dolt pull` with the new binary. If the clone finished step 1
+(no unpushed commits, no uncommitted changes), the pull fetches the
+migrator's push and fast-forwards to the migrated database, in embedded and
+server mode alike, and the new binary then finds nothing to migrate. On a
+shared server that promotes the schema for every client of the server, so
+upgrade them first.
+
+If the pull stops with a refusal instead, check why before re-cloning. Under
+`dolt.local-only` a plain pull fetches nothing: run
+`BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which syncs that one pull and leaves
+the setting as it is. When the fetch fails, the refusal says so; fix that and
+pull again. The pull also cannot fast-forward
+to a remote that a different bd release migrated; install the migrator's
+release and pull again. Otherwise the clone has work of its own, and adopting
+the migrated database means re-cloning it. Releases before
+1.5 do not fetch before the gate decides, so there a clone that already runs
+the new binary usually needs the same recipe. `bd bootstrap` never replaces
+an existing database — run against one, it prints `Database already exists`
+and `Nothing to do.` and leaves the clone on the old schema — so in embedded
+mode move the local database aside first, then re-apply the step 1 backup:
 
 ```bash
 mv .beads/embeddeddolt ../embeddeddolt.pre-adopt   # embedded mode (the default)
@@ -565,10 +594,10 @@ succeeds, the next pull has nothing to merge. If the push is rejected as a
 non-fast-forward, or the merge stops on an `events` schema conflict instead,
 follow that section's steps.
 
-Do **not** force past this stop. `bd migrate --force` applies the migration
-while the clone is still behind — precisely the state the stop exists to
-prevent — and the `bd dolt push` that would follow is rejected as a
-non-fast-forward anyway.
+Do **not** force past this stop. `bd migrate schema --force` (or
+`bd migrate --force`) applies the migration while the clone is still behind —
+precisely the state the stop exists to prevent — and the `bd dolt push` that
+would follow is rejected as a non-fast-forward anyway.
 
 **On a shared server**, the pull is still the first step, but the migration
 after it needs explicit consent, because it promotes the schema for every
@@ -654,9 +683,9 @@ re-release of the 1.1 line): 1.4 refuses its reads at open with the same
 hazards now apply at once — the co-resident lockout above and the cross-clone
 fork of [Remote-backed databases](#remote-backed-databases-and-multiple-clones)
 — so `bd` requires the stronger designated-migrator consent it describes:
-`bd migrate --force`, from exactly one machine, followed by `bd dolt push`. If
-another clone has already migrated and pushed, adopt its database instead of
-migrating, as described under
+`bd migrate schema --force`, from exactly one machine, followed by
+`bd dolt push`. If another clone has already migrated and pushed, adopt its
+database instead of migrating, as described under
 [Remote-backed databases](#remote-backed-databases-and-multiple-clones) —
 `bd bootstrap` alone does not replace an existing database. On a shared
 server, adopting also promotes the schema for every client of that server, so
@@ -664,11 +693,10 @@ step 1 still comes first either way.
 
 In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
 designated migrator stops every library client connected to the proxy's
-backend, runs `bd migrate schema --force` instead, restarts the clients, and
+backend, runs the same `bd migrate schema --force`, restarts the clients, and
 pushes from the server host. That `--force` skips the adopt and pull-first
-stops just as `bd migrate --force` does, so run a read command such as
-`bd list` first: if it prints one of those stops, follow it instead of
-forcing.
+stops, so run a read command such as `bd list` first: if it prints one of
+those stops, follow it instead of forcing.
 
 <Warning>
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
