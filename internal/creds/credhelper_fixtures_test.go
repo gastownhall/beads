@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -354,11 +355,26 @@ func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
 		}
 		return credhelperFixture{kind: h.Kind}, nil
 	case "CredentialError":
+		for _, name := range top {
+			if strings.EqualFold(name, "access_token") {
+				return credhelperFixture{}, errors.New("a CredentialError never carries a token")
+			}
+		}
+		// Presence, not value: a null supported or error_description is
+		// still the member.
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &members); err != nil {
+			return credhelperFixture{}, err
+		}
+		if raw, ok := members["error_description"]; ok && !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) {
+			return credhelperFixture{}, errors.New("error_description must be a string")
+		}
 		var e credhelperError
 		if err := json.Unmarshal(trimmed, &e); err != nil {
 			return credhelperFixture{}, err
 		}
-		return credhelperFixture{kind: h.Kind, errorCode: e.Error}, validateCredhelperError(e)
+		_, supported := members["supported"]
+		return credhelperFixture{kind: h.Kind, errorCode: e.Error}, validateCredhelperError(e, supported)
 	default:
 		return credhelperFixture{}, fmt.Errorf("unknown kind %q", h.Kind)
 	}
@@ -532,7 +548,9 @@ func parseCredhelperTimestamp(s string) (time.Time, error) {
 	return t, nil
 }
 
-func validateCredhelperError(e credhelperError) error {
+// validateCredhelperError applies the CredentialError rules; supported says
+// whether the member is present at all, null included.
+func validateCredhelperError(e credhelperError, supported bool) error {
 	if e.Error == "" {
 		return errors.New("missing error")
 	}
@@ -548,7 +566,10 @@ func validateCredhelperError(e credhelperError) error {
 				return errors.New("supported entry is not a beads.credential version")
 			}
 		}
-	} else if e.Supported != nil {
+		if !slices.Contains(e.Supported, e.APIVersion) {
+			return errors.New("supported does not list the reply's own apiVersion")
+		}
+	} else if supported {
 		return errors.New("supported is only sent with unsupported_version")
 	}
 	return nil
@@ -769,6 +790,11 @@ var credhelperInvalid = map[string]string{
 	"error-unsupported-version-no-supported.json":   "without supported",
 	"error-supported-on-other-code.json":            "only sent with unsupported_version",
 	"error-other-apiversion.json":                   "apiVersion",
+	"error-with-access-token.json":                  "a CredentialError never carries a token",
+	"error-unsupported-version-lacks-own.json":      "does not list the reply's own apiVersion",
+	"error-supported-null-on-other-code.json":       "only sent with unsupported_version",
+	"error-description-not-string.json":             "error_description must be a string",
+	"error-description-null.json":                   "error_description must be a string",
 	"request-missing-action.json":                   "missing action",
 	"request-unknown-action.json":                   "unknown action",
 	"request-interactive-get.json":                  "interactive",

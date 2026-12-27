@@ -109,6 +109,14 @@ explicit login. For such a binding:
 - bd attaches the token only to requests under the registered service URL:
   the same origin and the same path prefix.
 
+On Windows, and on any other build that cannot check who owns a file, bd
+ignores the provider catalog and the credentials file's `[remote "ID"]`
+sections, and refuses `bd remote login NAME --provider ID` for every ID,
+`credentials` included: nothing there can show that the user wrote them. A
+named remote there signs in with a bearer (`--with-token` or `--token-env`).
+The `[host:port]` sections still serve `bd auth` and directory connections
+through the usual credential ladder.
+
 ## Resolving the executable
 
 - `helper = <name>`: `<name>` MUST match `^[a-z0-9][a-z0-9-]{0,62}$`. bd looks
@@ -433,7 +441,7 @@ stdout; without one, bd reports the exit status and the captured stderr.
 | `access_denied` | The helper will not issue a token for this resource. | Shows `error_description`. |
 | `invalid_request` | The request was malformed, missing, or `config` is wrong. | Shows `error_description`. |
 | `temporarily_unavailable` | The helper's backend is down. | Shows `error_description`. Never retried automatically. |
-| `unsupported_version` | The helper does not speak the requested `apiVersion`. MUST carry `supported`, a list of versions. | See [Versioning](#versioning). |
+| `unsupported_version` | The helper does not speak the requested `apiVersion`. MUST carry `supported`, the list of versions it speaks, which includes the error's own `apiVersion`. | See [Versioning](#versioning). |
 | `unsupported_action` | The helper does not implement this action. | "helper `<name>` does not support `<action>`". |
 
 `error_description` is optional. bd shows it on one line, at most 256
@@ -453,13 +461,18 @@ the origin but never a value:
 - a missing `apiVersion` or `kind`, or an `apiVersion` other than the one asked
   (outside `unsupported_version`);
 - a reserved member name (`token`, `username`) in any response, or a token
-  member in a `Status`;
+  member (`access_token`, in any case) in a `Status` or a `CredentialError`;
 - a `kind` that does not fit the action (a `Credential` from `login`, a
   `Status` from `get`);
 - a `Credential` without `access_token`, or with a `token_type` other than
   Bearer, an `expirationTimestamp` not in the format above, or an `expires_in`
   outside 1 to 31536000;
-- a `CredentialError` with an unknown `error`, or on exit 0.
+- a `CredentialError` with an unknown `error`, or on exit 0;
+- an `unsupported_version` error whose `supported` list does not include the
+  error's own `apiVersion`, or has an entry that is not a `beads.credential`
+  version;
+- a `supported` member on any other `error`, even `null`;
+- an `error_description` that is not a string, `null` included.
 
 The legacy command rung (`BEADS_HTTP_TOKEN_COMMAND`) is not this protocol and
 keeps its looser rules: a bare token, or JSON without `apiVersion`.
