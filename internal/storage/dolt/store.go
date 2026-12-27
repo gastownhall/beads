@@ -482,7 +482,9 @@ type Config struct {
 	// with this set every connection of the store does. Empty dials a Dolt
 	// server directly. BEADS_DOLT_SERVER_PROXY_ROOT sets it when empty. A
 	// proxy listens on TCP only, so it cannot be combined with ServerSocket,
-	// and a store with it never auto-starts a server.
+	// and a store with it never auto-starts a server. The store does not read
+	// a root_password in that directory: when the root has one, the caller
+	// supplies it as ServerPassword.
 	ServerProxyRoot string
 
 	// ServerPortSource records which step of doltserver's port-resolution

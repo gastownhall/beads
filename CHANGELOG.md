@@ -388,8 +388,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under that root's secret, so in a process that opens several roots, a
   store whose proxy exits fails with `ErrProxyDataAuth` rather than follow
   its port to another root's proxy. Such an open never auto-starts a server
-  and refuses a Unix socket beside the proxy root. Like the other settings that
-  choose which credential bd presents, `.beads/.env` cannot set it.
+  and refuses a Unix socket beside the proxy root. It does not read the
+  root's `root_password` (#8899): for a proxy root that has one, the caller
+  supplies that password (`BEADS_DOLT_PASSWORD`, or the store's
+  `Config.ServerPassword`); without it the server refuses the connection
+  with `Error 1045`. Like the other settings that choose which credential bd
+  presents, `.beads/.env` cannot set `BEADS_DOLT_SERVER_PROXY_ROOT`.
 
 - **A refused credential on a `bd connect` workspace says what was refused.**
   The http client now parses the `WWW-Authenticate` challenge on every 401
