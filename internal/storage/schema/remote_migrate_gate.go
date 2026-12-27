@@ -220,6 +220,15 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 	return e != nil && e.Decision == "" && e.FallbackReason == fallbackReasonDataBehind
 }
 
+// IsBluntStop reports whether this refusal is the blunt #4515 stop: no smart
+// gate decision, and not the #6575 data-behind stop, which shares its empty
+// Decision but has a remedy of its own. The blunt stop's designated-migrator
+// step is the forced verb (gastownhall/beads#8975), so the surfaces that
+// retarget that verb under --global key on this one predicate.
+func (e *RemoteMigrateGateError) IsBluntStop() bool {
+	return e != nil && e.Decision == "" && !e.IsDataBehind()
+}
+
 func (e *RemoteMigrateGateError) Error() string {
 	unit := "migrations"
 	if e.Pending == 1 {
@@ -890,10 +899,11 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 // The ordinary pair hands out `bd dolt push`, which that front door refuses
 // (proxy.dolt_push.unsupported), and `bd bootstrap`, which does not adopt the
 // served database from there; its forced migrate does run there, but only
-// with the proxy's library clients stopped around it. Each option keeps its precondition and risk;
-// what moves is the one command the workspace can run, and where the rest of
-// the work happens. The adopt path carries no command because nothing run
-// from this workspace adopts: its id and precondition say where to do it.
+// with the proxy's library clients stopped around it. Each option keeps its
+// precondition and risk; what moves is the one command the workspace can
+// run, and where the rest of the work happens. The adopt path carries no
+// command because nothing run from this workspace adopts: its id and
+// precondition say where to do it.
 func (e *RemoteMigrateGateError) proxiedBluntOptions(adoptRisk string) []GateOption {
 	return []GateOption{
 		{

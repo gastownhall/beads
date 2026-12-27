@@ -128,7 +128,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		retargetShared := globalFlag && (e.Decision == "shared-no-remote" || (e.IsDataBehind() && e.Shared))
 		// The blunt stop's designated-migrator option carries the forced verb
 		// too (gastownhall/beads#8975), so it is retargeted the same way.
-		retargetShared = retargetShared || (globalFlag && e.Decision == "" && !e.IsDataBehind())
+		retargetShared = retargetShared || (globalFlag && e.IsBluntStop())
 
 		opts := make([]map[string]interface{}, 0, len(e.Options()))
 		for _, o := range e.Options() {

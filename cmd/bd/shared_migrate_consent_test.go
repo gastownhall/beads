@@ -78,10 +78,23 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 	// this code.
 	pinJSONOutput(t, false)
 
+	// dataBehindAbsent is what a data-behind notice must never print: any
+	// forced migrate, the push that follows one, or the designated-migrator
+	// framing that leads to both. On this stop that recipe IS the #6575
+	// wedge — the forced migrate lands while the clone is still behind and the
+	// push is then rejected as a non-fast-forward.
+	dataBehindAbsent := []string{"--force", "bd dolt push", "designated migrator", "bd migrate"}
+
 	for _, tt := range []struct {
+		name     string
 		decision string
-		want     []string
-		absent   []string
+		// reason and shared shape the refusal: why the smart gate fell back
+		// (data-behind is the one empty-Decision stop with its own remedy),
+		// and whether it came from a shared store.
+		reason string
+		shared bool
+		want   []string
+		absent []string
 	}{
 		{decision: "shared-no-remote", want: []string{"bd migrate schema"}},
 		{decision: "adopt", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema"}},
@@ -97,8 +110,29 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 			want:     []string{"designated migrator", "'" + schema.SharedConsentCommandForced + "'", "'bd dolt push'"},
 			absent:   []string{"'bd migrate'", "'" + schema.SharedConsentCommand + "'", "bd migrate --force"},
 		},
+		// The #6575 data-behind stop also has an empty Decision, but its only
+		// remedy is the pull. The read that prints this notice succeeds, so
+		// the stop's own block (with its "Do NOT use ... --force") may never
+		// be shown: the notice alone has to get it right, on a shared store
+		// and off one.
+		{
+			name:   "data-behind",
+			reason: "data-behind",
+			want:   []string{"behind its remote", "'" + schema.DataBehindRemedyCommand + "'", "#6575"},
+			absent: dataBehindAbsent,
+		},
+		{
+			name:   "data-behind, shared store",
+			reason: "data-behind",
+			shared: true,
+			want:   []string{"behind its remote", "'" + schema.DataBehindRemedyCommand + "'", "#6575"},
+			absent: dataBehindAbsent,
+		},
 	} {
-		name := tt.decision
+		name := tt.name
+		if name == "" {
+			name = tt.decision
+		}
 		if name == "" {
 			name = "blunt stop"
 		}
@@ -106,7 +140,7 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 			out := captureNoticeStderr(t, func() {
 				noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
 					CurrentVersion: 65, LatestVersion: 66, Pending: 1,
-					Decision: tt.decision,
+					Decision: tt.decision, FallbackReason: tt.reason, Shared: tt.shared,
 				})
 			})
 			for _, want := range tt.want {
@@ -155,6 +189,24 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		})
 		if !strings.Contains(out, schema.SharedConsentCommandGlobal) {
 			t.Errorf("notice under --global must name %q:\n%s", schema.SharedConsentCommandGlobal, out)
+		}
+	})
+
+	t.Run("global flag aims the data-behind pull at the global database", func(t *testing.T) {
+		orig := globalFlag
+		globalFlag = true
+		defer func() { globalFlag = orig }()
+		out := captureNoticeStderr(t, func() {
+			noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
+				CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+				FallbackReason: "data-behind", Shared: true,
+			})
+		})
+		if want := "'" + schema.DataBehindRemedyCommand + " --global'"; !strings.Contains(out, want) {
+			t.Errorf("data-behind notice under --global must name %s:\n%s", want, out)
+		}
+		if strings.Contains(out, "--force") {
+			t.Errorf("data-behind notice under --global names a forced migrate:\n%s", out)
 		}
 	})
 
@@ -573,6 +625,44 @@ func TestNoticeSharedMigrateRefusalProxiedPrescribesTheForcedVerb(t *testing.T) 
 			}
 			if strings.Contains(out, "keep working") {
 				t.Errorf("notice promises reads keep working:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestNoticeDataBehindProxiedSendsThePullToTheServerHost pins the version-bump
+// notice's data-behind remedy on a proxied workspace. The front door refuses
+// `bd dolt pull` there (proxy.dolt_pull.unsupported), so the notice says where
+// to run it instead, and, as everywhere else on this stop, never names a forced
+// migrate: the proxied front door lets `bd migrate schema --force` through, so
+// naming it would hand the wedge to the one topology that can still take it.
+func TestNoticeDataBehindProxiedSendsThePullToTheServerHost(t *testing.T) {
+	pinJSONOutput(t, false)
+	for _, tt := range []struct {
+		name          string
+		gateProxied   bool
+		workspaceProx bool
+	}{
+		{name: "gate marks proxied", gateProxied: true},
+		{name: "workspace is proxied", workspaceProx: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pinProxiedServerGlobals(t, tt.workspaceProx)
+			out := captureNoticeStderr(t, func() {
+				noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
+					CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+					FallbackReason: "data-behind", Shared: true, Proxied: tt.gateProxied,
+				})
+			})
+			for _, want := range []string{"'" + schema.DataBehindRemedyCommand + "'", "server host", "#6575"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("proxied data-behind notice is missing %q:\n%s", want, out)
+				}
+			}
+			for _, absent := range []string{"--force", "bd dolt push", "designated migrator"} {
+				if strings.Contains(out, absent) {
+					t.Errorf("proxied data-behind notice names %q:\n%s", absent, out)
+				}
 			}
 		})
 	}

@@ -1324,6 +1324,35 @@ func TestDataBehindRemedySurfaces(t *testing.T) {
 		}
 	})
 
+	t.Run("IsBluntStop is every empty-Decision refusal but this one", func(t *testing.T) {
+		// The --global retargets of the forced verb key on this predicate
+		// (gastownhall/beads#8975); data-behind must stay out of it, or its
+		// consent step would be retargeted as if it were the blunt stop's.
+		if base(false, false).IsBluntStop() {
+			t.Error("IsBluntStop() = true for the data-behind stop")
+		}
+		for _, reason := range []string{
+			fallbackReasonUnreadableState, fallbackReasonBelowFloor,
+			fallbackReasonOptedOut, fallbackReasonUnparseableEnv, fallbackReasonSharedStore, "",
+		} {
+			e := base(false, false)
+			e.FallbackReason = reason
+			if !e.IsBluntStop() {
+				t.Errorf("IsBluntStop() = false for FallbackReason %q", reason)
+			}
+		}
+		for _, decision := range []string{gateDecisionAdopt, gateDecisionAdoptFastForward, gateDecisionForkSkew, gateDecisionSharedNoRemote} {
+			e := base(false, false)
+			e.Decision, e.FallbackReason = decision, ""
+			if e.IsBluntStop() {
+				t.Errorf("IsBluntStop() = true for decision %q", decision)
+			}
+		}
+		if (*RemoteMigrateGateError)(nil).IsBluntStop() {
+			t.Error("IsBluntStop() = true on a nil receiver")
+		}
+	})
+
 	// Proxied-server mode is the one topology where the remedy command is
 	// correct and unrunnable at the same time: `bd dolt pull` is refused at the
 	// front door (proxy.dolt_pull.unsupported), as are `bd dolt push`,

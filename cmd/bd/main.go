@@ -467,7 +467,7 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// The blunt remote-backed stop's migrate step is the designated migrator's
 	// forced verb (gastownhall/beads#8975), for the same reason: with a remote
 	// configured the bare verb's consent is never read.
-	if e != nil && e.Decision == "" && !e.IsDataBehind() {
+	if e.IsBluntStop() {
 		consent = schema.SharedConsentCommandForcedGlobal
 	}
 	// A proxied front door refuses the bare verb (gastownhall/beads#6656), so

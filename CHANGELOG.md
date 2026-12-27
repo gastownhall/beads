@@ -2031,9 +2031,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remote-backed store said to run `bd migrate`, which only refuses there. They
   now name `bd migrate schema --force` (`BD_ALLOW_REMOTE_MIGRATE=1 bd migrate
   schema` in scripts), and the notice names the designated-migrator step
-  directly. A read on a remote-backed store reached through `bd serve` no
-  longer suggests the bare `bd migrate schema`, whose consent is not read when
-  a remote is configured. `bd migrate --force` still works where it did.
+  directly. On a clone that is behind its remote in commits it has not
+  pulled, the notice names only `bd dolt pull`, never a forced migrate, which
+  would wedge that clone (#6575). A read on a remote-backed store reached
+  through `bd serve` no longer suggests the bare `bd migrate schema`, whose
+  consent is not read when a remote is configured. `bd migrate --force` still
+  works where it did.
 
 - **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
   when the command prints a new token.** 1.4.2 made a 401 drop the command's
