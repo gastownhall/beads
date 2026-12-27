@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
 // defaultEngineIdle is how long a store keeps its engine open after its last
@@ -66,8 +68,13 @@ type engineSlot struct {
 	idle time.Duration
 }
 
-func newEngineSlot() *engineSlot {
-	return &engineSlot{sem: make(chan struct{}, 1), disposed: make(chan struct{}), open: OpenSQL, idle: defaultEngineIdle}
+// newEngineSlot returns a slot whose engine opens under the store's committer,
+// so every connection the slot hands out carries that identity.
+func newEngineSlot(committer versioncontrolops.Committer) *engineSlot {
+	open := func(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+		return openSQL(ctx, dir, database, branch, committer)
+	}
+	return &engineSlot{sem: make(chan struct{}, 1), disposed: make(chan struct{}), open: open, idle: defaultEngineIdle}
 }
 
 // dispose closes the cached engine, if any. Callers hold sem.
