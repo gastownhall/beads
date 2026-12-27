@@ -60,6 +60,20 @@ type ProxyOpts struct {
 	// LogSizeCheckInterval is how often the running proxy checks its logs'
 	// size; zero means defaultLogSizeCheckInterval.
 	LogSizeCheckInterval time.Duration
+	// Owner, when set, is the process this proxy stays up for, whatever its
+	// idleness (OpenOpts.HeldByOpener, gastownhall/beads#8985): the proxy
+	// does not idle out while Owner verifies alive and RootDir still
+	// publishes this proxy. Once the owner is gone, or another proxy's record
+	// has replaced this one's, IdleTimeout applies as usual. The zero value
+	// holds nothing, and a never-idle proxy (IdleTimeout <= 0) is unaffected.
+	Owner ProxyOwner
+}
+
+// ProxyOwner identifies the process a held proxy stays up for (ProxyOpts.Owner)
+// by PID and procid birth token, so a recycled PID is not mistaken for it.
+type ProxyOwner struct {
+	PID   int
+	Birth string
 }
 
 type proxyServer struct {
@@ -93,6 +107,17 @@ type proxyServer struct {
 	// idle clock monotonic. idleWatcher seeds it when it starts.
 	activityBase time.Time
 	lastActivity atomic.Int64
+
+	// owner is ProxyOpts.Owner. ownerReleased and ownerCheckErrLogged belong
+	// to idleWatcher's goroutine alone (ownerHolds).
+	owner               ProxyOwner
+	ownerReleased       bool
+	ownerCheckErrLogged bool
+	// selfPID and selfBirth are this process as its own record names it,
+	// set before idleWatcher starts, so ownerHolds can tell whether the
+	// root still publishes this proxy.
+	selfPID   int
+	selfBirth string
 }
 
 const (
@@ -170,6 +195,8 @@ func NewProxyServer(opts ProxyOpts) *proxyServer {
 		reportUpstreamOutage: reportsUpstreamOutage(opts.Server),
 
 		activityBase: time.Now(),
+
+		owner: opts.Owner,
 	}
 }
 
@@ -383,6 +410,7 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 		_ = stopBackendBounded(p.server)
 		return fmt.Errorf("capture proxy birth identity: %w", err)
 	}
+	p.selfPID, p.selfBirth = os.Getpid(), string(birth)
 	rootID, err := identity.RootID(p.rootDir)
 	if err != nil {
 		p.stats.IncBackendStop()
@@ -503,6 +531,11 @@ func (p *proxyServer) idleWatcher(ctx context.Context) error {
 			p.tracef("idleWatcher exit (ctx done)")
 			return nil
 		case <-tick.C:
+			// A held proxy does not idle out while its owner lives
+			// (gastownhall/beads#8985).
+			if p.ownerHolds() {
+				continue
+			}
 			// Load the count before the stamp: handleConn stamps before it
 			// changes the count, so a zero count read here comes with the
 			// stamp of the connection that brought it to zero.
@@ -537,6 +570,54 @@ func (p *proxyServer) idleWatcher(ctx context.Context) error {
 			return errIdleTimeout
 		}
 	}
+}
+
+// ownerHolds reports whether ProxyOpts.Owner still keeps this proxy up,
+// whatever its idleness (gastownhall/beads#8985). The hold lasts while the
+// owner verifies alive and the root still publishes this proxy. A proxy whose
+// record another opener has quarantined and replaced can get no new client,
+// so its owner no longer keeps it. Once released, the hold stays released.
+//
+// The owner's process identity is checked with procid.Verify, which the
+// proxy records already use. "Gone" means exited or a recycled PID, and that
+// releases the hold. Any other failure to check keeps it, as does a record
+// that cannot be read: exiting early under a live owner would cost that owner
+// its proxy, while holding on costs no more than a never-idle proxy did.
+func (p *proxyServer) ownerHolds() bool {
+	if p.owner.PID == 0 || p.ownerReleased {
+		return false
+	}
+	if published, err := p.stillPublished(); err == nil && !published {
+		p.ownerReleased = true
+		p.tracef("idleWatcher: %s no longer names this proxy; owner pid %d no longer holds it, idle timeout %s applies",
+			pidfile.Path(p.rootDir, PIDFileName), p.owner.PID, p.idleTimeout)
+		return false
+	}
+	alive, err := verifyProcessIdentity(p.owner.PID, procid.Token(p.owner.Birth))
+	switch {
+	case err != nil:
+		if !p.ownerCheckErrLogged {
+			p.ownerCheckErrLogged = true
+			p.tracef("idleWatcher: cannot verify owner pid %d (%v); still holding", p.owner.PID, err)
+		}
+		return true
+	case !alive:
+		p.ownerReleased = true
+		p.tracef("idleWatcher: owner pid %d is gone; idle timeout %s applies", p.owner.PID, p.idleTimeout)
+		return false
+	}
+	return true
+}
+
+// stillPublished reports whether this proxy's root still names this process
+// in its record. A missing record names nothing; a record that cannot be read
+// is an error, and ownerHolds keeps holding on one.
+func (p *proxyServer) stillPublished() (bool, error) {
+	pf, err := pidfile.Read(p.rootDir, PIDFileName)
+	if err != nil {
+		return false, err
+	}
+	return pf != nil && pf.Pid == p.selfPID && pf.Birth == p.selfBirth, nil
 }
 
 func (p *proxyServer) acceptLoop(ctx context.Context) error {

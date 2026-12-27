@@ -119,6 +119,9 @@ func OpenTopology(ctx context.Context, beadsDir string, topology Topology, o Opt
 	if o.ProxyExecutable != nil {
 		o.ProviderOptions = append(append([]uow.ProviderOption{}, o.ProviderOptions...), uow.WithProxyExecutable(o.ProxyExecutable))
 	}
+	if topology.ProxyHeldByOpener {
+		o.ProviderOptions = append(append([]uow.ProviderOption{}, o.ProviderOptions...), uow.WithProxyHeldByOpener())
+	}
 	var p uow.UnitOfWorkProvider
 	var err error
 	if topology.External != nil {
