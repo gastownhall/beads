@@ -384,6 +384,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Named remotes: `bd remote` keeps personal HTTP and BDP services under a
+  name, with their own logins.** `bd remote add NAME URL` registers a
+  service in your user `config.yaml` without contacting it (`--protocol
+  auto`, `bdp` or `v0`), and `-R NAME`, `BD_REMOTE` or `bd connect NAME` (for
+  a directory and its subdirectories) selects it; `bd remote list`, `show`,
+  `remove` and `default` manage the registry, and `bd show //NAME/ID` reads
+  named destinations. The first use pins the verified protocol, the project
+  ID and the BDP scope. `bd remote login NAME` verifies a credential against
+  the service before saving the login: a bearer typed at a prompt, read from
+  standard input (`--with-token`) or a private file (`--token-file`), or
+  named as a `BD_TOKEN_*` variable bd reads when it uses the login
+  (`--token-env`); or an external provider chosen with `--provider ID` (a
+  credential helper from the personal `authn.json` catalog, or a
+  credentials-file `[remote "ID"]` or `[host:port]` section). A saved bearer
+  goes to the OS keychain (macOS Keychain, the Secret Service over D-Bus,
+  the Windows Credential Manager) when it answers within 3 seconds, and
+  otherwise, or when the token is too large for it, to an owner-only file
+  under `secrets/` beside your user `config.yaml` (`~/.config/bd/secrets`,
+  or `$XDG_CONFIG_HOME/bd/secrets`; `%USERPROFILE%\.config\bd\secrets` on
+  Windows, kept private by the profile's ACL), with a one-line note; after a
+  keychain call fails bd does not ask the keychain again for the rest of the
+  command. `bd remote logout`, `whoami`, `status [--check]` and `providers`
+  complete the set. A login to a directory's `bd connect URL` connection
+  prints the URL and what TLS trusts there first, and token input for it
+  must name that URL. A project `.beads/.env` cannot set `BD_REMOTE` or a
+  `BD_TOKEN_*` variable. On Windows, `bd remote` ignores the provider
+  catalog and the credentials file's provider sections. New dependencies:
+  `github.com/zalando/go-keyring` v0.2.9, with `danieljoos/wincred` and
+  `godbus/dbus/v5` v5.2.4 (THIRD_PARTY_LICENSES).
+
 - **`client_credentials` tokens are shared across bd processes.** A token
   minted for a `method = client_credentials` section is cached in
   `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
