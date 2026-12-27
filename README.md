@@ -198,12 +198,14 @@ inheritance. Run `bd connect` to see which directory owns an inherited
 connection. Disconnect it from that directory. The user fallback applies
 outside workspaces.
 
-Selection order: `-R NAME` first; then a workspace the environment names
-(`BEADS_DIR`, `BEADS_DB` or `BD_DB`), so an exported `BD_REMOTE` never
-redirects a tool that runs bd for one workspace; then `BD_REMOTE`; then a
-`bd connect NAME` directory connection or the workspace found from the
-current directory; then the user fallback. A project `.beads/.env` cannot
-set `BD_REMOTE` or a `BD_TOKEN_*` variable.
+Selection order: `-R NAME` first; then a local selector (`-C DIR`, `--db`,
+`--database`, `--global` or `--scope`), which `-R` cannot be combined with;
+then a workspace the environment names (`BEADS_DIR`, `BEADS_DB` or
+`BD_DB`), so an exported `BD_REMOTE` never redirects a tool that runs bd for
+one workspace; then `BD_REMOTE`; then a `bd connect NAME` directory
+connection or the workspace found from the current directory; then the user
+fallback. A project `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*`
+variable.
 
 Where a named login is kept:
 
@@ -214,12 +216,23 @@ Where a named login is kept:
   after the import.
 - bd keeps the bearer in its private file store instead when no keychain
   answers within 3 seconds (headless Linux without a Secret Service, CI,
-  containers, SSH sessions, a locked or non-interactive macOS keychain, a
-  Windows session without the Credential Manager), or when the token is too
-  large for the keychain (on macOS, from about 2.9 KB; on Windows, over 2560
-  bytes). Saving or removing a login there prints a one-line note naming the
-  directory. After a keychain call fails, bd does not ask the keychain again
-  for the rest of the command, so bd never hangs or waits on a prompt.
+  containers, an SSH session that cannot reach an unlocked keychain, a
+  locked or non-interactive macOS keychain, a Windows session without the
+  Credential Manager), when the keychain does not keep it (a dismissed
+  prompt), or when the token is too large for the keychain (on macOS, over
+  2955 bytes; on Windows, over 2560 bytes). The FreeBSD release has no
+  keychain support and always uses the file store. Saving or removing a
+  login there prints a one-line note naming the directory.
+- The login book records where each bearer was saved. A login kept in the
+  file store is read without asking the keychain.
+- Asking a locked desktop keychain can open its unlock dialog. bd waits up
+  to 3 seconds per command for an answer; after a keychain call fails, it
+  does not ask the keychain again for the rest of the command. The dialog,
+  or a macOS `security` process waiting on it, can stay open after bd moves
+  on. If the keychain then completes a save bd gave up on, the keychain
+  holds a copy the login book does not point to. A logout removes that copy
+  only if the keychain answers then; otherwise remove it with the
+  keychain's own tool (its service name starts with `bd.http.`).
 - The file store is `secrets/` beside your user `config.yaml`:
   `~/.config/bd/secrets`, or `$XDG_CONFIG_HOME/bd/secrets` when your
   `config.yaml` is there and not in `~/.config/bd`. On Windows it is
@@ -228,9 +241,22 @@ Where a named login is kept:
   other Unix systems the files are `0600` in a `0700` directory you own, and
   bd refuses any other; on Windows they inherit your user profile's ACL, and
   bd sets no mode bits.
+- The file store holds the bearer unencrypted, and so do backups of it.
+  Only the file permissions (on Windows, your profile's ACL) and disk
+  encryption protect it.
+- No keychain keeps the bearer from your other processes. On macOS bd saves
+  it through `/usr/bin/security`, which the item then trusts, so any process
+  that runs `security` can read it while the keychain is unlocked. The
+  Secret Service gives an unlocked collection's secrets to any client on
+  your session bus (go-keyring uses its unencrypted `plain` session). Any
+  process of yours can read a Windows generic credential. A keychain
+  protects the bearer on disk and while it is locked.
 - `--token-env NAME` stores nothing: bd reads the variable when it uses the
   login.
-- A helper (`--provider ID`) keeps its own credentials; bd stores none.
+- A helper (`--provider ID`) keeps its own credentials; bd stores none. A
+  `client_credentials` section (`--provider ID`) caches the access tokens it
+  mints on disk, in an owner-only `auth/cc/` beside the credentials file,
+  unless it sets `token_cache = process`.
 - `bd remote logout` removes the saved bearer from the keychain and the file
   store. If the keychain cannot be reached and the file store holds no copy,
   it refuses rather than report a removal it could not make.
@@ -268,6 +294,14 @@ connection. Its `.beads/http_target.json` can come with a repository, so
 login first prints the URL and what TLS trusts there, and token input
 (`--with-token`, `--token-env`, `--token-file`) must name the connection's
 URL: `bd remote login https://example.org/issues --with-token`.
+
+That login belongs to the URL, not to the directory: bd sends it to that URL
+from every directory connected to it, including a cloned repository whose
+`.beads/http_target.json` names the URL. Such a file cannot send the token
+anywhere else or weaken TLS for it (a `ca_file` it names must lie outside
+the workspace and its repository), as with the credentials file's
+`[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
+show and remove it from any directory, connected or not.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
@@ -330,15 +364,18 @@ On Linux, macOS and other Unix systems,
 `bd remote login docs --token-file PATH` imports one token from a private
 regular file you own (mode 0600 or 0400, no symlinks). The token may be up
 to 65536 bytes plus one optional LF or CRLF. bd saves the imported token
-the same way, forgets the path and leaves your file unchanged.
+the same way, forgets the path and leaves your file unchanged. Windows
+refuses `--token-file`, as bd cannot check who owns the file there.
 Use `--token-env BD_TOKEN_DOCS` to save only the variable name. A newly registered name starts anonymous, even
 if another name or a direct URL connection already has a login at the same
 address. Sign in to each name separately. Replacing one login leaves other
 names on their existing credentials. `whoami` shows the remote, provider
 and any helper-reported subject. It cannot verify the principal. Logout forgets the local credential without revoking it on the server.
-Removing a remote leaves credentials intact. To forget the credential too,
-log out before removal. Use `bd remote remove NAME --force` to clear all
-defaults pointing to that name.
+`bd remote remove NAME` also removes the login the name was bound to, unless
+another name or a URL's own login still uses it (`--json` reports
+`loginRemoved`). A helper's or a credentials-file section's own session is
+left to it: run `bd remote logout NAME` first to end that too. Use
+`bd remote remove NAME --force` to clear all defaults pointing to that name.
 
 ### Named logins from the credentials file
 
