@@ -7038,7 +7038,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "repository not found" or add store a second entry for the same directory.
   A `~` entry and the absolute path of the directory it names are one
   repository to both commands as well. An entry an older version stored as a
-  relative path still matches only the spelling it was stored under.
+  relative path still matches only the spelling it was stored under. Where
+  two entries already name one directory, both commands take the one spelled
+  the way `bd repo add` would store the argument, not the first in the list.
+  The help of `bd repo add` now says that an absolute path names a directory
+  on this machine: in a clone without that directory `bd repo sync` skips the
+  entry, exits 0 and says so only with `--verbose`.
 
 - **Claims now reach the `.beads/interactions.jsonl` audit sidecar**
   ([#6146](https://github.com/gastownhall/beads/issues/6146)). With

@@ -54,7 +54,11 @@ Absolute paths, remote URLs and ~/ paths are stored as typed; a ~/ entry
 stays relative to each user's home directory.
 
 This modifies .beads/config.yaml, which is version-controlled and
-shared across all clones of this repository.`,
+shared across all clones of this repository. An absolute path names a
+directory on this machine: in a clone where that directory is missing,
+'bd repo sync' skips the entry, still exits 0, and says so only with
+--verbose. Use a ~/ path or a remote URL for a repository that other
+clones should hydrate too.`,
 	Args:          cobra.ExactArgs(1),
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -513,12 +517,15 @@ func repoMembershipKey(entry string) (string, bool) {
 // (or bd repo add) argument names. An entry equal to the argument as typed
 // wins, so entries written verbatim by older versions, relative ones
 // included, stay removable by the spelling they were stored under and are not
-// added a second time. Otherwise the entry is the one that names the same
-// directory: the argument's and each entry's canonical key (repoMembershipKey)
-// are compared, so a working directory reached through a symlink, or the
-// spelling a path was added with, does not decide the match. A relative entry
-// has no key and matches by exact spelling only. A remote URL is compared as
-// written and never reaches the filesystem.
+// added a second time. Next comes an entry equal to the spelling bd repo add
+// would store for the argument, so that when two entries name one directory
+// the one spelled like the argument is chosen, not the first in the list.
+// Otherwise the entry is the one that names the same directory: the
+// argument's and each entry's canonical key (repoMembershipKey) are compared,
+// so a working directory reached through a symlink, or the spelling a path
+// was added with, does not decide the match. A relative entry has no key and
+// matches by exact spelling only. A remote URL is compared as written and
+// never reaches the filesystem.
 func findConfiguredRepo(additional []string, arg string) (string, error) {
 	// Issues of the primary repository have an empty source_repo, so an empty
 	// argument must never reach DeleteIssuesBySourceRepo.
@@ -535,6 +542,13 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 	target, err := normalizeRepoPathForStorage(arg)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve repository path: %w", err)
+	}
+	if target != arg {
+		for _, existing := range additional {
+			if existing == target {
+				return existing, nil
+			}
+		}
 	}
 	targetKey, _ := repoMembershipKey(target)
 	for _, existing := range additional {
