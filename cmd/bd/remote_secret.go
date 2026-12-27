@@ -35,6 +35,10 @@ var errSecretNotFound = errors.New("no saved secret")
 // keychainTimeout, as a locked keychain waiting on a prompt would not.
 var errKeychainTimeout = errors.New("the OS keychain did not answer in time")
 
+// errNoSessionBus reports that no D-Bus session bus can be found without
+// launching one, so the Secret Service is not asked (keychainReachable).
+var errNoSessionBus = errors.New("no D-Bus session bus")
+
 // secretStore holds named logins' bearers at rest, keyed by (service,
 // account). Implementations never put a secret in an error.
 type secretStore interface {
@@ -45,10 +49,14 @@ type secretStore interface {
 
 // keychainStore is the OS keychain through go-keyring: the macOS Keychain
 // (through /usr/bin/security), the freedesktop Secret Service over D-Bus, and
-// the Windows Credential Manager. None of them needs cgo.
+// the Windows Credential Manager. None of them needs cgo. A call first checks
+// that the keychain can be asked without side effects (keychainReachable).
 type keychainStore struct{}
 
 func (keychainStore) Get(service, account string) (string, error) {
+	if err := keychainReachable(); err != nil {
+		return "", err
+	}
 	v, err := keyring.Get(service, account)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", errSecretNotFound
@@ -57,10 +65,16 @@ func (keychainStore) Get(service, account string) (string, error) {
 }
 
 func (keychainStore) Set(service, account, secret string) error {
+	if err := keychainReachable(); err != nil {
+		return err
+	}
 	return keyring.Set(service, account, secret)
 }
 
 func (keychainStore) Delete(service, account string) error {
+	if err := keychainReachable(); err != nil {
+		return err
+	}
 	err := keyring.Delete(service, account)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return errSecretNotFound
@@ -228,10 +242,11 @@ func (l *layeredStore) ask(call func() error) error {
 	return err
 }
 
-// noteFallback says once per process that the file store is in use, naming
-// the directory, never a secret. Only saving and removing a login say it: a
-// read that finds the login in the file store is the store working.
-func (l *layeredStore) noteFallback(kerr error) {
+// noteFallback says once per process why the file store is in use, naming
+// the directory, never a secret. Only saving (removed false) and removing a
+// login say it: a read that finds the login in the file store is the store
+// working.
+func (l *layeredStore) noteFallback(kerr error, removed bool) {
 	l.warned.Do(func() {
 		dir, err := l.file.dir()
 		if err != nil {
@@ -241,7 +256,11 @@ func (l *layeredStore) noteFallback(kerr error) {
 		if w == nil {
 			w = os.Stderr
 		}
-		_, _ = fmt.Fprintf(w, "Note: the OS keychain %s; bd keeps named logins in owner-only files under %s instead.\n", keychainProblem(kerr), dir)
+		if removed {
+			_, _ = fmt.Fprintf(w, "Note: %s; bd removed the login from its owner-only files under %s.\n", keychainProblem(kerr), dir)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "Note: %s; bd saved the login in an owner-only file under %s instead.\n", keychainProblem(kerr), dir)
 	})
 }
 
@@ -263,7 +282,7 @@ func (l *layeredStore) Get(service, account string) (string, error) {
 	case errors.Is(kerr, errSecretNotFound):
 		return "", errSecretNotFound
 	default:
-		return "", fmt.Errorf("the OS keychain %s, and bd's private file store holds no saved login", keychainProblem(kerr))
+		return "", fmt.Errorf("%s, and bd's private file store holds no saved login", keychainProblem(kerr))
 	}
 }
 
@@ -278,9 +297,9 @@ func (l *layeredStore) Set(service, account, secret string) error {
 		return nil
 	}
 	if ferr := l.file.Set(service, account, secret); ferr != nil {
-		return fmt.Errorf("the OS keychain %s, and bd's private file store failed: %w", keychainProblem(kerr), ferr)
+		return fmt.Errorf("%s, and bd's private file store failed: %w", keychainProblem(kerr), ferr)
 	}
-	l.noteFallback(kerr)
+	l.noteFallback(kerr, false)
 	return nil
 }
 
@@ -298,23 +317,27 @@ func (l *layeredStore) Delete(service, account string) error {
 		return nil
 	}
 	if ferr == nil {
-		l.noteFallback(kerr)
+		l.noteFallback(kerr, true)
 		return nil
 	}
-	return fmt.Errorf("the OS keychain %s; run bd remote logout where it is available to remove the saved login", keychainProblem(kerr))
+	return fmt.Errorf("%s; run bd remote logout where it is available to remove the saved login", keychainProblem(kerr))
 }
 
-// keychainProblem names why the keychain was not used, without echoing the
+// keychainProblem says why the keychain was not used, without echoing the
 // keychain's own error text (D-Bus and security(1) errors are not bd's to
 // show).
 func keychainProblem(err error) string {
 	switch {
+	case errors.Is(err, keyring.ErrSetDataTooBig):
+		return "the token is too large for the OS keychain"
 	case errors.Is(err, errKeychainTimeout):
-		return "did not answer in time"
+		return "the OS keychain did not answer in time"
+	case errors.Is(err, errNoSessionBus):
+		return "the OS keychain is unavailable (no D-Bus session bus)"
 	case errors.Is(err, keyring.ErrUnsupportedPlatform):
-		return "is not supported here"
+		return "the OS keychain is not supported here"
 	default:
-		return "is unavailable"
+		return "the OS keychain is unavailable"
 	}
 }
 

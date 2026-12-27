@@ -288,7 +288,9 @@ func TestNamedRemoteKeyring(t *testing.T) {
 		home := t.TempDir()
 		c := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNamedRemoteKeyring$")
 		c.Dir = home
-		c.Env = append(os.Environ(), "BD_TEST_LOGIN_CHILD=1", "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+		// The mock keychain is reached only with a session bus configured
+		// where the keychain is the Secret Service (keychainReachable).
+		c.Env = append(os.Environ(), "BD_TEST_LOGIN_CHILD=1", "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-bd-test-bus")
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("mock keyring: %v %s", err, out)
 		}

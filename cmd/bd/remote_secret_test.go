@@ -251,6 +251,9 @@ func TestFileStoreRefusesAFileOthersCanRead(t *testing.T) {
 // its mock, maps a missing entry to errSecretNotFound, and a keychain the
 // mock makes fail sends the layered store to the file store.
 func TestKeychainStoreThroughGoKeyring(t *testing.T) {
+	// Where the keychain is the Secret Service, bd asks it only when a
+	// session bus is configured (keychainReachable); the mock needs none.
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-bd-test-bus")
 	keyring.MockInit()
 	k := keychainStore{}
 	if err := k.Set("svc", "acct", secretCanary); err != nil {
@@ -425,5 +428,45 @@ func TestHungKeychainCostsOneTimeoutPerProcess(t *testing.T) {
 	}
 	if providerStderr.Len() != 0 {
 		t.Fatalf("requests printed %q", providerStderr.String())
+	}
+}
+
+// sizedStore is a working keychain that refuses values over max bytes, as
+// macOS (security -i's line limit) and Windows (2560-byte blobs) do.
+type sizedStore struct {
+	*mapStore
+	max int
+}
+
+func (s sizedStore) Set(service, account, secret string) error {
+	if len(secret) > s.max {
+		return keyring.ErrSetDataTooBig
+	}
+	return s.mapStore.Set(service, account, secret)
+}
+
+// TestTokenTooLargeForTheKeychain: a token the keychain cannot hold goes to
+// the file store with a note saying the token is too large (not that the
+// keychain is unavailable), and the keychain still takes other logins.
+func TestTokenTooLargeForTheKeychain(t *testing.T) {
+	keychain := sizedStore{mapStore: newMapStore(), max: 32}
+	l, dir, stderr := testLayered(t, keychain)
+	big := secretCanary + strings.Repeat("x", 64)
+	if err := l.Set("svc", "big", big); err != nil {
+		t.Fatalf("Set of a token too large for the keychain: %v", err)
+	}
+	if got, err := l.Get("svc", "big"); err != nil || got != big {
+		t.Fatalf("Get = %v (value matches: %t)", err, got == big)
+	}
+	note := stderr.String()
+	if !strings.Contains(note, "the token is too large for the OS keychain") || !strings.Contains(note, dir) || strings.Contains(note, "unavailable") {
+		t.Fatalf("note = %q, want it to say the token is too large and name %s", note, dir)
+	}
+	assertNoCanary(t, "the note", note)
+	if err := l.Set("svc", "small", "small-token"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := keychain.Get("svc", "small"); err != nil || v != "small-token" {
+		t.Fatalf("after a too-large token the keychain no longer takes logins: %q, %v", v, err)
 	}
 }
