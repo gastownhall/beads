@@ -12,38 +12,31 @@ This runbook helps you resolve merge conflicts that occur during Dolt sync opera
 
 ## Diagnosis
 
-```bash
-# Check database health
-bd doctor
+For a schema fork or migration refusal, follow [upgrade recovery](/recovery/upgrade). For row conflicts, use a workspace with direct database access.
 
-# Preview what fixes would be applied
-bd doctor --dry-run
+```bash
+bd conflicts list
+bd conflicts show
 ```
 
 ## Solution
 
-**Step 1:** Back up current state
+**Step 1:** Pause writers and [back up the database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
+
+**Step 2:** Inspect each conflicting issue using its full ID.
 ```bash
-cp -r .beads .beads.backup
+bd conflicts show bd-a1b2 --all-fields
 ```
 
-**Step 2:** Check for conflicts
-```bash
-bd doctor
-```
-
-**Step 3:** Fix to reconcile
-```bash
-bd doctor --fix
-```
+**Step 3:** For an issue present on both sides, save any edits you need from the other side. Choose `bd conflicts resolve bd-a1b2 --ours` for the local row or `bd conflicts resolve bd-a1b2 --theirs` for the incoming row. This replaces the entire row. For deletions or other tables, see [resolution options](/cli-reference/conflicts).
 
 **Step 4:** Verify state
 ```bash
-bd list
-bd stats
+bd conflicts list
+bd show bd-a1b2
 ```
 
-**Step 5:** Push resolved state
+**Step 5:** Reapply any saved edits, then push the resolved state
 ```bash
 bd dolt push
 ```

@@ -89,7 +89,7 @@ bd doctor
 | Remote refused a chunk ("Found dangling references") | See [Push fails with "Found dangling references"](#push-fails-with-found-dangling-references) |
 | Local `dolt fsck` refused the push | See [Push refused by the pre-push integrity check](#push-refused-by-the-pre-push-integrity-check) |
 
-## Push fails with "Found dangling references"
+## Push fails with Found dangling references
 
 **Symptom:** `bd dolt push` exits 1 with one of:
 

@@ -60,7 +60,7 @@ const bazelDoltIntTestStepTimeout = 25
 // --gate-tier or a second --tier/--check cannot sneak past a Contains check
 // (argparse and dict() would otherwise just let the last value silently
 // win, un-gating or re-gating a tier).
-const bazelDoltIntClassifyRun = `python3 tools/bazel/classify_tier_results.py --bep "$RUNNER_TEMP/bazel-bep.json" --rc "$TEST_RC" --tier server-storage=//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test,//internal/storage/versioncontrolops:versioncontrolops_dolt_test --tier cmd-dolt=//cmd/bd:bd_dolt_server_test,//tests/regression:regression_test --gate-tier server-storage --check "server-storage=$CHECK_SS_OUTCOME" --check "cmd-dolt=$CHECK_CD_OUTCOME" --github-output "$GITHUB_OUTPUT"`
+const bazelDoltIntClassifyRun = `python3 tools/bazel/classify_tier_results.py --bep "$RUNNER_TEMP/bazel-bep.json" --rc "$TEST_RC" --tier server-storage=//internal/doltserver:doltserver_dolt_test,//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test,//internal/storage/versioncontrolops:versioncontrolops_dolt_test --tier cmd-dolt=//cmd/bd:bd_dolt_server_test,//tests/regression:regression_test --gate-tier server-storage --check "server-storage=$CHECK_SS_OUTCOME" --check "cmd-dolt=$CHECK_CD_OUTCOME" --github-output "$GITHUB_OUTPUT"`
 
 // bazelDoltIntTestRun: the union's `bazel test` step body, exactly. Unlike
 // the retired tiers' (bazelTierTestRun), it captures rc as a step output (no
@@ -95,6 +95,15 @@ var bazelDoltIntMembers = []struct{ config, tag string }{
 // target's own env/args rather than the member's build configuration). Both
 // arms run, the mode deciding which, so drift between them would split
 // results by mode: a flag added to a member must be added to the union too.
+// bazelDoltIntJobs is the union's own --jobs: remote exec's 64 plus
+// //internal/doltserver:doltserver_dolt_test, so every union test
+// action still starts in the first wave (TestBazelDoltIntFitsTheJobsBudget).
+const bazelDoltIntJobs = 65
+
+// bazelDoltIntNonMemberLines are the lines --config=dolt-int carries that no
+// member does; TestBazelDoltIntConfigIsMemberUnion sets them aside.
+var bazelDoltIntNonMemberLines = []string{"test --jobs=" + strconv.Itoa(bazelDoltIntJobs)}
+
 func TestBazelDoltIntConfigIsMemberUnion(t *testing.T) {
 	rc := readPolicyFile(t, bazelPolicyRoot(t), ".bazelrc")
 	const tagPrefix = "test --test_tag_filters="
@@ -128,6 +137,9 @@ func TestBazelDoltIntConfigIsMemberUnion(t *testing.T) {
 	for _, l := range got {
 		if v, ok := strings.CutPrefix(l, tagPrefix); ok {
 			gotTags = append(gotTags, v)
+			continue
+		}
+		if slices.Contains(bazelDoltIntNonMemberLines, l) {
 			continue
 		}
 		gotRest = append(gotRest, l)
@@ -290,6 +302,7 @@ func TestBazelDoltIntIsGated(t *testing.T) {
 		labels []string
 	}{
 		"check-ss": {"Every target and shard ran tests (server-storage)", []string{
+			"//internal/doltserver:doltserver_dolt_test",
 			"//internal/storage/dolt:dolt_server_full_test",
 			"//internal/storage/dolt:dolt_server_conformance_test",
 			"//internal/storage/versioncontrolops:versioncontrolops_dolt_test",
@@ -536,7 +549,10 @@ func TestCheckTestcasesUnitTests(t *testing.T) {
 // no room for it). That is exactly --jobs=64, so the union has no headroom:
 // any new test action in either tier would make 65 and needs a --jobs or
 // shard-count change first.
-const bazelDoltIntTestActions = 64
+//
+// 65 since doltserver_dolt_test joined server-storage, with the
+// union's --jobs raised to match (bazelDoltIntJobs).
+const bazelDoltIntTestActions = 65
 
 // TestBazelDoltIntFitsTheJobsBudget pins the one-wave rule (closed PR #7542,
 // carried from dolt-race: see TestBazelDoltRaceFitsTheJobsBudget's own
