@@ -1996,7 +1996,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones that landed, and on an embedded workspace they are committed before the
   exit. Local workspaces write as before. One difference remains: over
   `bd connect`, deferring, undeferring or editing a template is refused, as a
-  `bd update` of one is, while a local workspace still writes it.
+  `bd update` of one is. An embedded or direct server-mode workspace still
+  writes it, and a proxied-server workspace already refuses to edit one.
   (#8919, #7972)
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**

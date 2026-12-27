@@ -4,9 +4,10 @@ package main
 
 // On an http workspace (`bd connect`) bd defer, bd undefer, bd note, bd
 // priority and bd edit write through the server's updateIssue, the operation
-// bd update already uses there (#8919). They used to call the store's UpdateIssue, which the http backend
-// does not serve: each printed `operation "UpdateIssue" not supported by the
-// http backend`, wrote nothing, and defer and undefer still exited 0.
+// bd update already uses there (#8919). They used to call the store's
+// UpdateIssue, which the http backend does not serve: each printed
+// `operation "UpdateIssue" not supported by the http backend`, wrote nothing,
+// and defer and undefer still exited 0.
 //
 // These cases run the real bd binary against an in-process bd serve over an
 // embedded store (holderGuardServe), through the gateway double that records
@@ -162,10 +163,12 @@ func TestHTTPWorkspaceDeferUndeferAndNoteWriteThroughTheServer(t *testing.T) {
 		}
 	})
 
-	// The server's update guards templates, as it does for bd update, where a
-	// local workspace's bd defer and bd undefer still write one (the pending
-	// B8 ruling in template_guard_verbs_test.go). bd note refuses on both,
-	// before the write.
+	// Over bd connect a template is refused, in the CLI's words, by all five.
+	// The server's update guards it for bd defer, bd undefer and bd edit, as it
+	// does for bd update; bd note and bd priority refuse it before the write,
+	// on every route. A local workspace's bd defer and bd undefer still write
+	// one (the pending B8 ruling in template_guard_verbs_test.go), and so does
+	// a direct bd edit.
 	t.Run("a template is refused, in the CLI's words", func(t *testing.T) {
 		tpl := &types.Issue{Title: "a template", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2, IsTemplate: true}
 		deferred := &types.Issue{Title: "a deferred template", IssueType: types.TypeTask, Status: types.StatusDeferred, Priority: 2, IsTemplate: true}
@@ -249,24 +252,27 @@ func TestHTTPWorkspaceDeferUndeferAndNoteWriteThroughTheServer(t *testing.T) {
 		}
 		id := c.create(t, bd, "edit over connect")
 		c.mustRun(t, bd, "update", id, "--append-notes", "the notes before", "--json")
-		for _, field := range []string{"--title", "--notes"} {
-			stdout, stderr, err := edit(t, id, field)
+		// No flag edits the description, the default field.
+		for _, args := range [][]string{{id, "--title"}, {id, "--notes"}, {id}} {
+			stdout, stderr, err := edit(t, args...)
 			if err != nil || strings.Contains(stderr, notSupported) {
-				t.Fatalf("bd edit %s: exit %d, stdout:\n%s\nstderr:\n%s", field, holderGuardExitCode(err), stdout, stderr)
+				t.Fatalf("bd edit %v: exit %d, stdout:\n%s\nstderr:\n%s", args, holderGuardExitCode(err), stdout, stderr)
 			}
 		}
 		out := c.mustRun(t, bd, "show", id, "--json")
 		var rows []struct {
-			Title string `json:"title"`
-			Notes string `json:"notes"`
+			Title       string `json:"title"`
+			Notes       string `json:"notes"`
+			Description string `json:"description"`
 		}
 		if jerr := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); jerr != nil || len(rows) != 1 {
 			t.Fatalf("parse show %s: %v\n%s", id, jerr, out)
 		}
 		// The notes are replaced whole, as the local route replaces them: the
 		// server's notes-overwrite fence does not refuse an editor's rewrite.
-		if rows[0].Title != "edited over connect" || rows[0].Notes != "edited over connect" {
-			t.Errorf("after bd edit: title %q, notes %q; want both %q", rows[0].Title, rows[0].Notes, "edited over connect")
+		const edited = "edited over connect"
+		if rows[0].Title != edited || rows[0].Notes != edited || rows[0].Description != edited {
+			t.Errorf("after bd edit: title %q, notes %q, description %q; want each %q", rows[0].Title, rows[0].Notes, rows[0].Description, edited)
 		}
 	})
 
