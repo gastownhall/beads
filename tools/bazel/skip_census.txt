@@ -59,6 +59,7 @@
 //cmd/bd/doctor/fix:fix_dolt_test TestUntrackedJSONL_E2E other
 //cmd/bd/doctor/fix:fix_dolt_test TestUntrackedJSONL_EdgeCases other
 //cmd/bd/doctor/fix:fix_dolt_test TestUntrackedJSONL_Validation other
+//cmd/bd:bd_dolt_server_test * env-gate BD_TEST_REAL_KEYCHAIN
 //cmd/bd:bd_dolt_server_test * env-gate BEADS_TEST_EMBEDDED_DOLT
 //cmd/bd:bd_dolt_server_test * env-gate BEADS_TEST_MIGRATION_FRONTDOOR
 //cmd/bd:bd_dolt_server_test * env-gate BEADS_TEST_PROXIED_LOCAL

@@ -139,9 +139,19 @@ func newestLinuxReleases(catalogJSON string, count int) ([]string, error) {
 	return releases[:count], nil
 }
 
+// wispOracleCannotRead reports whether the wisp-plane lane's external Dolt
+// cannot read a store the release's binary created: Dolt v2.1.8 cannot read
+// one from bd v1.4.1 or v1.4.2 (GH#8965). The exception names that oracle and
+// those two releases only, so a later release, or a new oracle pin, has to be
+// in WISP_PLANE_VERSIONS again.
+func wispOracleCannotRead(oracle, release string) bool {
+	return oracle == "v2.1.8" && (release == "v1.4.1" || release == "v1.4.2")
+}
+
 // corpusReleaseGaps reports which of the two newest releases each in-place
 // upgrade list in versions.sh lacks. Two, because the release stability gate
-// upgrades from N-1 and N-2 (engdocs/RELEASE-STABILITY-GATE.md).
+// upgrades from N-1 and N-2 (engdocs/RELEASE-STABILITY-GATE.md). The wisp-plane
+// list may lack a release its oracle cannot read.
 func corpusReleaseGaps(t *testing.T, catalogJSON, versions string) []string {
 	t.Helper()
 	newest, err := newestLinuxReleases(catalogJSON, 2)
@@ -151,10 +161,14 @@ func corpusReleaseGaps(t *testing.T, catalogJSON, versions string) []string {
 	// bashArray reads every quoted string, and a commented-out release is not
 	// in the list.
 	versions = shellCommentRE.ReplaceAllString(versions, "")
+	oracle := bashScalar(t, versions, "DOLT_TEST_RUNTIME_VERSION")
 	var gaps []string
 	for _, list := range []string{"EMBEDDED_DOLT_VERSIONS", "WISP_PLANE_VERSIONS"} {
 		have := unquote(bashArray(t, versions, list))
 		for _, release := range newest {
+			if list == "WISP_PLANE_VERSIONS" && wispOracleCannotRead(oracle, release) {
+				continue
+			}
 			if !slices.Contains(have, release) {
 				gaps = append(gaps, list+" lacks "+release)
 			}
@@ -172,8 +186,15 @@ func TestMigrationCorpusCoversNewestReleases(t *testing.T) {
 	catalog := readPolicyFile(t, root, "scripts/migration-test/release-catalog.json")
 	versions := readPolicyFile(t, root, "scripts/migration-test/lib/versions.sh")
 	for _, gap := range corpusReleaseGaps(t, catalog, versions) {
-		t.Errorf("versions.sh %s, one of the two newest linux/amd64 releases in release-catalog.json: add it to that list, pin its linux/amd64 asset and digest, and add it to the matching list in tests/migration/BUILD.bazel", gap)
+		t.Errorf("versions.sh %s, one of the two newest linux/amd64 releases in release-catalog.json: add it to that list, pin its linux/amd64 asset and digest, and add it to the matching list in tests/migration/BUILD.bazel. The wisp-plane lane also needs an oracle that can read the release (GH#8965)", gap)
 	}
+}
+
+// syntheticVersionsSh is the part of versions.sh that corpusReleaseGaps reads.
+func syntheticVersionsSh(oracle, embedded, wisp string) string {
+	return "readonly DOLT_TEST_RUNTIME_VERSION=\"" + oracle + "\"\n" +
+		"declare -ar EMBEDDED_DOLT_VERSIONS=(" + embedded + ")\n" +
+		"declare -ar WISP_PLANE_VERSIONS=(" + wisp + ")\n"
 }
 
 func TestMigrationCorpusNewestReleaseSelection(t *testing.T) {
@@ -210,8 +231,7 @@ func TestMigrationCorpusNewestReleaseSelection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			versions := "declare -ar EMBEDDED_DOLT_VERSIONS=(" + tc.embedded + ")\n" +
-				"declare -ar WISP_PLANE_VERSIONS=(" + tc.wisp + ")\n"
+			versions := syntheticVersionsSh("v2.1.8", tc.embedded, tc.wisp)
 			if got := corpusReleaseGaps(t, catalog, versions); !slices.Equal(got, tc.want) {
 				t.Errorf("gaps = %q, want %q", got, tc.want)
 			}
@@ -219,6 +239,52 @@ func TestMigrationCorpusNewestReleaseSelection(t *testing.T) {
 	}
 	if got, err := newestLinuxReleases(`{"versions": [{"version": "v1.0.0", "github_release": {"linux_amd64_asset": {}}}]}`, 2); err == nil {
 		t.Errorf("a catalog with one eligible release returned %q, want an error", got)
+	}
+}
+
+func TestMigrationCorpusWispOracleException(t *testing.T) {
+	const entry = `{"version": %q, "github_release": {"linux_amd64_asset": {}}}`
+	for _, tc := range []struct {
+		name, oracle, older, newer, embedded, wisp string
+		want                                       []string
+	}{
+		{
+			name: "unreadable releases may be absent from the wisp list", oracle: "v2.1.8",
+			older: "v1.4.1", newer: "v1.4.2", embedded: `"v1.4.1" "v1.4.2"`, wisp: `"v1.3.4"`,
+		},
+		{
+			name: "the embedded list still needs them", oracle: "v2.1.8",
+			older: "v1.4.1", newer: "v1.4.2", embedded: `"v1.3.4"`, wisp: `"v1.3.4"`,
+			want: []string{"EMBEDDED_DOLT_VERSIONS lacks v1.4.2", "EMBEDDED_DOLT_VERSIONS lacks v1.4.1"},
+		},
+		{
+			name: "a new oracle pin ends the exception", oracle: "v2.6.0",
+			older: "v1.4.1", newer: "v1.4.2", embedded: `"v1.4.1" "v1.4.2"`, wisp: `"v1.3.4"`,
+			want: []string{"WISP_PLANE_VERSIONS lacks v1.4.2", "WISP_PLANE_VERSIONS lacks v1.4.1"},
+		},
+		{
+			name: "a later patch release is not exempt", oracle: "v2.1.8",
+			older: "v1.4.2", newer: "v1.4.3", embedded: `"v1.4.2" "v1.4.3"`, wisp: `"v1.3.4"`,
+			want: []string{"WISP_PLANE_VERSIONS lacks v1.4.3"},
+		},
+		{
+			name: "a later minor release is not exempt", oracle: "v2.1.8",
+			older: "v1.4.2", newer: "v1.5.0", embedded: `"v1.4.2" "v1.5.0"`, wisp: `"v1.3.4"`,
+			want: []string{"WISP_PLANE_VERSIONS lacks v1.5.0"},
+		},
+		{
+			name: "earlier releases are not exempt", oracle: "v2.1.8",
+			older: "v1.3.4", newer: "v1.4.0", embedded: `"v1.3.4" "v1.4.0"`, wisp: `"v1.3.3"`,
+			want: []string{"WISP_PLANE_VERSIONS lacks v1.4.0", "WISP_PLANE_VERSIONS lacks v1.3.4"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := fmt.Sprintf(`{"versions": [`+entry+`, `+entry+`]}`, tc.older, tc.newer)
+			versions := syntheticVersionsSh(tc.oracle, tc.embedded, tc.wisp)
+			if got := corpusReleaseGaps(t, catalog, versions); !slices.Equal(got, tc.want) {
+				t.Errorf("gaps = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

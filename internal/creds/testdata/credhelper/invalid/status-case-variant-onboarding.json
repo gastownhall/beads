@@ -1,0 +1,1 @@
+{"apiVersion": "beads.credential/v1", "kind": "Status", "resource": "https://api.example.com/beads/api/v0/projects/p_123", "Onboarding": {"account": "bd-6a3c1f0e9b5d4a2c8e7f1b0d3c5a9e2f4b6d8a0c1e3f5b7d9a2c4e6f8b0d2a4c"}}

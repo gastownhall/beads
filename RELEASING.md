@@ -208,6 +208,10 @@ Before starting a release:
       the lists in `tests/migration/BUILD.bazel`. `//scripts:scripts_test`
       fails when either corpus list lacks one of the catalog's two newest
       linux/amd64 releases, but it cannot tell that the catalog is behind.
+      One exception: v1.4.1 and v1.4.2 may be absent from
+      `WISP_PLANE_VERSIONS` while `DOLT_TEST_RUNTIME_VERSION` is v2.1.8, which
+      cannot read their stores (GH#8965). If it cannot read a later release
+      either, that release needs a newer oracle first.
 - [ ] **Upgrade smoke tests pass** (`make test-upgrade`) — see [Release Stability Gate](engdocs/RELEASE-STABILITY-GATE.md)
 - [ ] **Regression tests pass**
       (`bazel test //tests/regression:regression_test --config=doltserver-cmd`)

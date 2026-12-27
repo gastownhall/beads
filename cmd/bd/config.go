@@ -1101,8 +1101,9 @@ func validateSyncConfig(repoPath string) []string {
 		issues = append(issues, fmt.Sprintf("federation.sovereignty: %q is invalid (valid values: %s, or empty for no restriction)", federationSov, strings.Join(config.ValidSovereigntyTiers(), ", ")))
 	}
 
-	// Validate federation.remote is set (required for Dolt sync)
-	if federationRemote == "" {
+	// Validate federation.remote is set (required for Dolt sync). A connected
+	// workspace has no local database to sync, so it has no remote to set.
+	if federationRemote == "" && !workspaceIsConnectedAt(doctor.ResolveBeadsDirForRepo(repoPath)) {
 		issues = append(issues, "federation.remote: required for Dolt sync")
 	}
 
