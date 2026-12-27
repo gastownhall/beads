@@ -146,6 +146,16 @@ type RemoteMigrateGateError struct {
 	// plumbed into the gate: the topology is the caller's fact, and every
 	// other injection site would have to pass a constant false.
 	Proxied bool
+
+	// PullFastForwards marks an adopt-ff stop that `bd dolt pull` resolves
+	// (gastownhall/beads#8974): the remote is exactly at this binary's latest
+	// schema, so the pull's own open fetches, finds this same verdict, and
+	// fast-forwards the clone to the migrated database (ExplicitPull) instead
+	// of stopping. Only then may the stop name the pull as its adopt command.
+	// A remote short of or past latest does not qualify: the fast-forward
+	// must land exactly at latest (attemptFastForward), so there the pull
+	// would stop on this same refusal. Set only with Decision "adopt-ff".
+	PullFastForwards bool
 }
 
 const (
@@ -227,6 +237,35 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 // retarget that verb under --global key on this one predicate.
 func (e *RemoteMigrateGateError) IsBluntStop() bool {
 	return e != nil && e.Decision == "" && !e.IsDataBehind()
+}
+
+// AdoptsByPull reports whether this refusal may name `bd dolt pull` as the way
+// to adopt a remote another clone already migrated (gastownhall/beads#8974).
+// The pull's own open fetches before the gate routes and, when this clone can
+// fast-forward to a remote at exactly this binary's latest schema, adopts it
+// (FastForwardAdopter.Refresh, ExplicitPull), on a shared store too. When the
+// clone cannot, the pull stops on the precise refusal instead of merging.
+//
+//   - adopt-ff: when PullFastForwards, i.e. the remote is at latest.
+//   - the blunt stop: unless the smart gate is opted out (BD_SMART_GATE=0),
+//     which turns off the routing the pull relies on, so the pull would stop
+//     on this same block. The data-behind stop names its pull for a different
+//     reason (DataBehindRemedyCommand) and is not covered here.
+//   - never a plain adopt (unpushed commits or uncommitted changes: the pull
+//     would have to merge), a fork, or a proxied workspace, whose front door
+//     refuses the pull.
+func (e *RemoteMigrateGateError) AdoptsByPull() bool {
+	if e == nil || e.Proxied {
+		return false
+	}
+	switch e.Decision {
+	case gateDecisionAdoptFastForward:
+		return e.PullFastForwards
+	case "":
+		return !e.IsDataBehind() && e.FallbackReason != fallbackReasonOptedOut
+	default:
+		return false
+	}
 }
 
 func (e *RemoteMigrateGateError) Error() string {
@@ -495,6 +534,26 @@ func (e *RemoteMigrateGateError) userBody() string {
 			"  are LOST. Push first (`bd dolt push`) or save a copy\n" +
 			"  (`bd export --all -o backup.jsonl`) before re-cloning.\n"
 	case gateDecisionAdoptFastForward:
+		if e.AdoptsByPull() {
+			// gastownhall/beads#8974: `bd bootstrap` never replaces an
+			// existing database (on a shared server it fails with "database
+			// exists"), while the pull's own open fast-forwards to this very
+			// remote.
+			body := "\n" +
+				"  The remote has already been migrated by another clone, and this clone's local\n" +
+				"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+				"  local would be lost by adopting it. Adopt it by pulling:\n" +
+				"        bd dolt pull\n" +
+				"  The pull fast-forwards this clone to the remote's migrated database. This\n" +
+				"  clone migrates nothing itself, and it has no unpushed commits or uncommitted\n" +
+				"  changes to lose.\n"
+			if e.Shared {
+				body += "" +
+					"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+					"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+			}
+			return body
+		}
 		return "\n" +
 			"  The remote has already been migrated by another clone, and this clone's local\n" +
 			"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
@@ -573,19 +632,39 @@ func (e *RemoteMigrateGateError) userBody() string {
 			"        " + SharedConsentCommandForced + "\n" +
 			"        (or " + AllowRemoteMigrateEnv + "=1 " + SharedConsentCommand + " in scripted/CI use)\n" +
 			"        bd dolt push\n" +
-			"    • Another machine has already migrated: adopt its database instead of\n" +
-			"      migrating here — re-clone from the remote so you receive the migrated\n" +
-			"      schema:\n" +
-			"        bd bootstrap\n" +
-			"      Re-cloning replaces your local database: any local issues you have not\n" +
-			"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
-			"      (`bd export --all -o backup.jsonl`) before re-cloning.\n" +
+			e.bluntAdoptBullet() +
 			"\n" +
 			"  Several machines on one remote? Only ONE migrates. Get every other clone\n" +
 			"  fully in sync on its current binary, then after the migrator pushes run\n" +
 			"  `bd dolt pull` on each before upgrading it — its upgrade then has nothing\n" +
 			"  to migrate and needs no re-clone.\n"
 	}
+}
+
+// bluntAdoptBullet is the blunt body's adopt route. It is `bd dolt pull`
+// wherever that adopts (AdoptsByPull, gastownhall/beads#8974): `bd bootstrap`
+// never replaces an existing database, so the re-clone it names only works
+// after the local database is moved aside, and on a shared server it fails
+// with "database exists". With the smart gate opted out the pull cannot adopt
+// either, so that stop keeps the re-clone.
+func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
+	if e.AdoptsByPull() {
+		return "" +
+			"    • Another machine has already migrated and pushed: adopt its database\n" +
+			"      instead of migrating here, by pulling it:\n" +
+			"        bd dolt pull\n" +
+			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
+			"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
+			"      otherwise it stops without merging and says why.\n"
+	}
+	return "" +
+		"    • Another machine has already migrated: adopt its database instead of\n" +
+		"      migrating here — re-clone from the remote so you receive the migrated\n" +
+		"      schema:\n" +
+		"        bd bootstrap\n" +
+		"      Re-cloning replaces your local database: any local issues you have not\n" +
+		"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
+		"      (`bd export --all -o backup.jsonl`) before re-cloning.\n"
 }
 
 // proxiedBluntBody is the blunt #4515 body for a proxied-server workspace
@@ -706,6 +785,18 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 			"Adoption re-clones and replaces the local database (unpushed local work is lost), so it is a destructive " +
 			"operator decision — surface remote_migrate_gate.options to the operator, do NOT auto-run bd bootstrap."
 	case gateDecisionAdoptFastForward:
+		if e.AdoptsByPull() {
+			d := "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
+				"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
+				"uncommitted changes discarded). The adopt is `bd dolt pull` (remote_migrate_gate.options): it fast-forwards " +
+				"this clone to the remote's migrated database and migrates nothing here. Surface it to the operator rather " +
+				"than auto-running it"
+			if e.Shared {
+				d += ": on this shared server the adopted schema is promoted for every co-resident client, and clients " +
+					"still on an older bd will refuse the database until upgraded (#5920)"
+			}
+			return d + "."
+		}
 		return "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
 			"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
 			"uncommitted changes discarded) — unlike a typical adopt. Still surface remote_migrate_gate.options to " +
@@ -845,10 +936,14 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		if e.Shared {
 			ffRisk = "nothing local is discarded (this clone's history is a strict ancestor of the remote's), but on this shared server the adopted schema is promoted for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 		}
+		ffCommand := "bd bootstrap"
+		if e.AdoptsByPull() {
+			ffCommand = "bd dolt pull" // gastownhall/beads#8974; see AdoptsByPull
+		}
 		return []GateOption{{
 			ID:       "adopt-fast-forward",
 			When:     "the remote is already migrated and this clone can fast-forward to it losslessly (no unpushed commits, clean working set)",
-			Commands: []string{"bd bootstrap"},
+			Commands: []string{ffCommand},
 			Risk:     ffRisk,
 		}}
 	case gateDecisionForkSkew:
@@ -881,6 +976,16 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 	default:
 		if e.Proxied {
 			return e.proxiedBluntOptions(adopt.Risk)
+		}
+		if e.AdoptsByPull() {
+			// gastownhall/beads#8974: the pull is what adopts an existing
+			// clone; see bluntAdoptBullet.
+			adopt = GateOption{
+				ID:       "adopt",
+				When:     "another machine has already migrated and pushed",
+				Commands: []string{"bd dolt pull"},
+				Risk:     "none when this clone has no unpushed commits and no uncommitted changes: the pull fast-forwards it to the migrated database; otherwise the pull stops without merging and names the refusal that applies" + sharedRisk,
+			}
 		}
 		return []GateOption{
 			{
@@ -1084,6 +1189,9 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 	// a fast-forward). Meaningless unless fallbackReason is data-behind.
 	dataDiverged := false
 	if SmartGateEnabled() {
+		// `bd dolt pull`'s own open refreshes the ref it is about to read
+		// (gastownhall/beads#8974); every other open reads it as cached.
+		refreshCachedRemoteRef(ctx, db, remoteName, adopt)
 		decision, skew, ref, atLatest := routeSmartGate(ctx, db, current, latest, remoteName, adopt)
 		switch decision {
 		case smartAutoMigrate:
@@ -1120,13 +1228,20 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 			// first-mover arm above: the fast-forward is a WRITE that promotes
 			// the schema for every co-resident client. The adopt-ff refusal
 			// directive below is still accurate and still offered.
-			if !shared && atLatest && canAutoFastForward(adopt) {
+			//
+			// Except on `bd dolt pull`'s own open (gastownhall/beads#8974):
+			// taking the remote's history is what the operator asked for, so
+			// promoting the schema the remote already carries is the consent
+			// this arm otherwise lacks on a shared store. Every other
+			// precondition below is unchanged, and the refusal it degrades to
+			// is unchanged too.
+			if (!shared || explicitPull(adopt)) && atLatest && canAutoFastForward(adopt) {
 				// attemptFastForward re-verifies the ancestry/clean/
 				// remoteMax-at-latest preconditions in this SAME db session
 				// immediately before the write (TOCTOU guard) and performs
 				// CALL DOLT_MERGE('--ff-only', ref) — never forcing it.
 				if attemptFastForward(ctx, db, ref, adopt, latest) {
-					smartGateNotifyFastForward(current, latest)
+					smartGateNotifyFastForward(current, latest, shared)
 					return nil
 				}
 				// A re-check miss or the merge itself refused (a dirty
@@ -1144,19 +1259,22 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				}
 			}
 			// Disqualified from auto-execution — read-only store, no
-			// FastForward callback wired, or the fast-forward would not
-			// land exactly at latest — but routeSmartGate already proved
-			// this clone a strict ancestor of ref with a clean working set,
-			// so adopting is still loss-free. Give the operator the
-			// accurate adopt-ff directive instead of the generic
-			// destructive-adopt text.
+			// FastForward callback wired, a shared store opened by anything
+			// but the pull, or the fast-forward would not land exactly at
+			// latest — but routeSmartGate already proved this clone a strict
+			// ancestor of ref with a clean working set, so adopting is still
+			// loss-free. Give the operator the accurate adopt-ff directive
+			// instead of the generic destructive-adopt text. When the remote
+			// is exactly at latest, that directive is `bd dolt pull`, whose
+			// own open reaches the branch above (PullFastForwards).
 			return &RemoteMigrateGateError{
-				CurrentVersion:  current,
-				LatestVersion:   latest,
-				Pending:         len(pending),
-				UnrecognizedEnv: unrecognizedEnv,
-				Shared:          shared,
-				Decision:        gateDecisionAdoptFastForward,
+				CurrentVersion:   current,
+				LatestVersion:    latest,
+				Pending:          len(pending),
+				UnrecognizedEnv:  unrecognizedEnv,
+				Shared:           shared,
+				Decision:         gateDecisionAdoptFastForward,
+				PullFastForwards: atLatest,
 			}
 		case smartForkSkew:
 			return &RemoteMigrateGateError{

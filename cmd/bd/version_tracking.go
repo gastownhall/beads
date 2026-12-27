@@ -425,8 +425,14 @@ func noticeSharedMigrateRefusal(err error) {
 		}
 	case "adopt", "adopt-ff":
 		// The remote is already migrated: migrating here would fork it, and
-		// the verb consent deliberately does not unlock this arm.
-		remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+		// the verb consent deliberately does not unlock this arm. Where
+		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
+		// never replaces an existing database (gastownhall/beads#8974).
+		if !proxied && gateErr.AdoptsByPull() {
+			remedy = "Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with 'bd dolt pull' rather than migrating here."
+		} else {
+			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+		}
 	case "fork-skew":
 		remedy = "This database and its remote already applied different content for the same migration (#4259) — run 'bd doctor' and follow its migration-content-skew guidance; do not migrate."
 	default:
@@ -460,6 +466,11 @@ func noticeSharedMigrateRefusal(err error) {
 			// `bd migrate schema --force` is the one forced form every
 			// topology accepts (gastownhall/beads#8975).
 			remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database instead of migrating.", forced)
+			if !proxied && gateErr.AdoptsByPull() {
+				// gastownhall/beads#8974: the pull is how an existing clone
+				// adopts; see schema.RemoteMigrateGateError.AdoptsByPull.
+				remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database with 'bd dolt pull' once the migrator has pushed, instead of migrating.", forced)
+			}
 		}
 	}
 	fmt.Fprintf(os.Stderr,

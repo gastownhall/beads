@@ -3905,6 +3905,12 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 	// has actually advanced; any execution failure (dirty working set raced
 	// in, non-fast-forward, concurrent writer) falls back to the plain
 	// destructive adopt directive instead of forcing the write.
+	//
+	// fastForwarded records that the gate moved HEAD to the remote's
+	// migrated history. That changes the schema under any connection pooled
+	// before this open, exactly as a migration does, so it asks for the same
+	// pool rebuild below even when nothing is left for MigrateUp.
+	fastForwarded := false
 	adopt := &schema.FastForwardAdopter{
 		IsStrictAncestor: func(ctx context.Context, db schema.DBConn, ref string) (bool, error) {
 			return versioncontrolops.LocalIsStrictAncestorOf(ctx, db, ref)
@@ -3920,7 +3926,11 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 			return versioncontrolops.WorkingSetClean(ctx, db)
 		},
 		FastForward: func(ctx context.Context, db schema.DBConn, ref string) error {
-			return versioncontrolops.FastForwardAdopt(ctx, db, ref)
+			if err := versioncontrolops.FastForwardAdopt(ctx, db, ref); err != nil {
+				return err
+			}
+			fastForwarded = true
+			return nil
 		},
 		// s.initSchema is only ever invoked from the writable-open path (the
 		// caller guards it on !cfg.ReadOnly), so this is always false in
@@ -3928,6 +3938,27 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		// invariant (ReadOnly means "cannot write here") does not silently
 		// depend on that external guard alone.
 		ReadOnly: s.readOnly,
+	}
+	// gastownhall/beads#8974: `bd dolt pull`'s own open adopts a remote
+	// another clone already migrated. Without this it read the cached
+	// remote-tracking ref its pull had not refreshed yet, so a clone whose
+	// last fetch predated the migrator's push looked level with the remote
+	// and the open refused, before the pull that would have adopted the
+	// migration could run; and with that ref fetched by hand, a shared
+	// store still refused the fast-forward the pull asks for. Refresh fetches
+	// that ref first (once per open: the gate is retried below), and
+	// ExplicitPull lets the shared gate execute the fast-forward on this one
+	// command. Both live on the adopter, so no other open changes.
+	if s.cfg != nil && s.cfg.RemoteSyncOpen {
+		adopt.ExplicitPull = true
+		refreshed := false
+		adopt.Refresh = func(ctx context.Context, _ schema.DBConn, remote string) error {
+			if refreshed {
+				return nil
+			}
+			refreshed = true
+			return s.refreshTrackingRef(ctx, remote)
+		}
 	}
 	// #5920: on a database served to OTHER workspaces' bd clients, migrating
 	// promotes the schema for all of them at once, so this open must not do it
@@ -3942,6 +3973,11 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		return schema.CheckSharedStoreMigrateGate(ctx, db, s.remote, s.hasPersistedCLIRemote, adopt)
 	}
 	applied, err := initSchemaOnDBWithRetryAndGateBootstrapHeal(ctx, migDB, gate, bootstrapHeal, s.serverEndpoint)
+	if fastForwarded && applied == 0 {
+		// The caller rebuilds the pool only for a migrating open; a
+		// fast-forward to migrated history is one (see fastForwarded).
+		applied = 1
+	}
 	return applied, err
 }
 

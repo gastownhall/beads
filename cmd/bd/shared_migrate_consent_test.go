@@ -88,27 +88,43 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		decision string
-		// reason and shared shape the refusal: why the smart gate fell back
+		// pullFF, reason and shared shape the refusal: whether an adopt-ff
+		// remote is at this binary's latest, why the smart gate fell back
 		// (data-behind is the one empty-Decision stop with its own remedy),
 		// and whether it came from a shared store.
+		pullFF bool
 		reason string
 		shared bool
 		want   []string
 		absent []string
 	}{
 		{decision: "shared-no-remote", want: []string{"bd migrate schema"}},
-		{decision: "adopt", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema"}},
-		{decision: "adopt-ff", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema"}},
+		{decision: "adopt", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema", "bd dolt pull"}},
+		// gastownhall/beads#8974: where the pull fast-forwards to the remote
+		// (the remote is at latest), it is the adopt; bd bootstrap never
+		// replaces an existing database. Short of latest the pull would stop
+		// on the same refusal, so the notice keeps the re-clone there.
+		{name: "adopt-ff at latest", decision: "adopt-ff", pullFF: true, want: []string{"'bd dolt pull'"}, absent: []string{"bd migrate schema", "bd bootstrap"}},
+		{decision: "adopt-ff", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema", "bd dolt pull"}},
 		{decision: "fork-skew", want: []string{"bd doctor"}, absent: []string{"bd migrate schema"}},
 		// gastownhall/beads#8975: the blunt stop names the designated
 		// migrator's forced two-word verb and the push, with the condition
 		// that picks it. Not the bare `bd migrate`, which only refuses here,
 		// nor the bare two-word verb, whose consent is never read with a
-		// remote configured.
+		// remote configured. gastownhall/beads#8974: every other clone adopts
+		// with the pull.
 		{
 			decision: "",
-			want:     []string{"designated migrator", "'" + schema.SharedConsentCommandForced + "'", "'bd dolt push'"},
+			want:     []string{"designated migrator", "'" + schema.SharedConsentCommandForced + "'", "'bd dolt push'", "'bd dolt pull'"},
 			absent:   []string{"'bd migrate'", "'" + schema.SharedConsentCommand + "'", "bd migrate --force"},
+		},
+		// With the smart gate opted out the pull cannot adopt.
+		{
+			name:     "blunt stop, smart gate opted out",
+			decision: "",
+			reason:   "opted-out",
+			want:     []string{"designated migrator", "'" + schema.SharedConsentCommandForced + "'"},
+			absent:   []string{"bd dolt pull"},
 		},
 		// The #6575 data-behind stop also has an empty Decision, but its only
 		// remedy is the pull. The read that prints this notice succeeds, so
@@ -140,7 +156,7 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 			out := captureNoticeStderr(t, func() {
 				noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
 					CurrentVersion: 65, LatestVersion: 66, Pending: 1,
-					Decision: tt.decision, FallbackReason: tt.reason, Shared: tt.shared,
+					Decision: tt.decision, PullFastForwards: tt.pullFF, FallbackReason: tt.reason, Shared: tt.shared,
 				})
 			})
 			for _, want := range tt.want {

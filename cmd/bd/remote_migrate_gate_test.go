@@ -311,8 +311,7 @@ func TestHandleRemoteMigrateGateJSON_SharedNoRemoteGlobal(t *testing.T) {
 // stop's twin of the test above (gastownhall/beads#8975). Its
 // designated-migrator option carries the forced two-word verb, which is
 // target-scoped like the consent verb, so under --global the runnable command
-// must aim at the global database; the adopt option's `bd bootstrap` is not
-// rewritten.
+// must aim at the global database; the adopt option's pull is not rewritten.
 func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
 	origGlobal := globalFlag
 	globalFlag = true
@@ -357,8 +356,8 @@ func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
 	if cmds := got["migrate"]; len(cmds) != 2 || cmds[0] != schema.SharedConsentCommandForcedGlobal || cmds[1] != "bd dolt push" {
 		t.Errorf("migrate commands = %v, want [%q \"bd dolt push\"]", cmds, schema.SharedConsentCommandForcedGlobal)
 	}
-	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != "bd bootstrap" {
-		t.Errorf("adopt commands = %v, want [\"bd bootstrap\"] (not retargeted)", cmds)
+	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != "bd dolt pull" {
+		t.Errorf("adopt commands = %v, want [\"bd dolt pull\"] (not retargeted)", cmds)
 	}
 }
 

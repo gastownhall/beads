@@ -269,6 +269,7 @@ go_test(
         "remote_git_ref_test.go",
         "remote_migrate_gate_test.go",
         "remote_peer_auth_test.go",
+        "remote_sync_adopt_test.go",
         "remote_sync_gate_test.go",
         "reopen_category_test.go",
         "restore_database_test.go",

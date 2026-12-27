@@ -98,13 +98,25 @@ type EmbeddedDoltStore struct {
 // first fragment continued that sentence on the same line; it now always leads
 // the warning and so starts its own line, which is why the opening sentence is
 // wrapped as a full line rather than as a continuation.
-const lenientSharedGateGuidance = "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
-	"  migration unless you are the single designated migrator (only ONE\n" +
-	"  clone may migrate a shared remote, else the schema forks; #4259):\n" +
-	"    • designated migrator (only ONE machine): bd migrate schema --force && bd dolt push\n" +
-	"    • every other clone (another already migrated): bd bootstrap\n" +
-	"    • several machines: only ONE migrates; sync each other clone and run\n" +
-	"      bd dolt pull after the migrator pushes, before upgrading it\n"
+//
+// The adopt bullet names `bd dolt pull` wherever that adopts
+// (RemoteMigrateGateError.AdoptsByPull, gastownhall/beads#8974): its open
+// fetches and fast-forwards a clone with nothing of its own to lose, while
+// `bd bootstrap` never replaces an existing database. With the smart gate
+// opted out the pull cannot adopt, so that stop keeps `bd bootstrap`.
+func lenientSharedGateGuidance(gateErr *schema.RemoteMigrateGateError) string {
+	adopt := "    • every other clone (another already migrated): bd bootstrap\n"
+	if gateErr.AdoptsByPull() {
+		adopt = "    • every other clone (another already migrated and pushed): bd dolt pull\n"
+	}
+	return "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
+		"  migration unless you are the single designated migrator (only ONE\n" +
+		"  clone may migrate a shared remote, else the schema forks; #4259):\n" +
+		"    • designated migrator (only ONE machine): bd migrate schema --force && bd dolt push\n" +
+		adopt +
+		"    • several machines: only ONE migrates; sync each other clone and run\n" +
+		"      bd dolt pull after the migrator pushes, before upgrading it\n"
+}
 
 // lenientGateWarningBody preserves the generic migrate-or-adopt guidance for
 // blunt gate refusals while allowing smart-gate decisions to explain their
@@ -119,7 +131,7 @@ func lenientGateWarningBody(gateErr *schema.RemoteMigrateGateError) string {
 	if gateErr.Decision != "" || gateErr.IsDataBehind() {
 		return "Warning: " + gateErr.UserMessage()
 	}
-	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance + gateErr.Notes()
+	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance(gateErr) + gateErr.Notes()
 }
 
 // openIntent classifies why a store is being opened. openStrict fails the
@@ -770,6 +782,29 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 		// server mode's cfg.ReadOnly is (dolt/store.go initSchema). If that
 		// ever changes — e.g. initSchema starts running on a store that can
 		// report readOnly true — wire it here too.
+	}
+	// gastownhall/beads#8974: `bd dolt pull`'s own open fetches the ref the
+	// gate is about to read. Without that, a clone whose last fetch predated
+	// the migrator's push looked level with the remote, so the router took
+	// it for a first-mover and the migration-consent refusal then failed the
+	// open — the pull never ran, and never saw the migration it was run to
+	// adopt. With the ref fresh, the fast-forward below adopts it. It
+	// authenticates from the environment only (DOLT_REMOTE_USER and
+	// DOLT_REMOTE_PASSWORD), as the pull does for a remote with no stored
+	// federation credentials: resolving those needs a store connection this
+	// half-open store cannot take. If it fails, routing reads the cached
+	// ref, as before. ExplicitPull is set for symmetry with server mode; an
+	// embedded store is not shared, so the fast-forward ran here already.
+	if s.intent == openRemoteSync {
+		adopt.ExplicitPull = true
+		adopt.Refresh = func(ctx context.Context, db schema.DBConn, remote string) error {
+			federationEnvMutex.Lock()
+			defer federationEnvMutex.Unlock()
+			if s.branch == "" {
+				return versioncontrolops.Fetch(ctx, db, remote, remoteAuthUser())
+			}
+			return versioncontrolops.FetchBranch(ctx, db, remote, s.branch, remoteAuthUser())
+		}
 	}
 	if err := schema.CheckRemoteMigrateGateWithAdopt(ctx, conn, adopt); err != nil {
 		var gateErr *schema.RemoteMigrateGateError

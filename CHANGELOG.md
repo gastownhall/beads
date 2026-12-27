@@ -2021,6 +2021,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd dolt pull` adopts a remote that another clone already migrated
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
+  installed the new bd before pulling the designated migrator's push could not
+  adopt the migration without the old binary. The pull's own store open ran
+  the remote-migrate gate against the clone's last fetch, which still showed
+  the remote at the clone's schema, so the open refused before the pull could
+  fetch: with the shared-store stop in server mode, with the
+  migration-consent refusal in embedded mode. After a manual fetch, a shared
+  server still would not fast-forward, and the stop's remedy, `bd bootstrap`,
+  failed there with `Error 1007 ... database exists`. The pull's open now
+  fetches first. When the remote is at this bd's schema and the clone has no
+  unpushed commits or uncommitted changes, it fast-forwards the clone to the
+  migrated database and migrates nothing itself. On a shared server that
+  promotes the schema for every client of the server, and the pull says so.
+  The remote-migrate stops and the upgrade notice name `bd dolt pull` as the
+  adopt route instead of `bd bootstrap`, which never replaces an existing
+  database. A clone with commits of its own is still refused, and so is a
+  pull of a remote that no clone has migrated.
+
 - **Migrate remedies name `bd migrate schema --force`, the forced verb every
   topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
   The remote-migrate refusal's designated-migrator step, its `--json` option,

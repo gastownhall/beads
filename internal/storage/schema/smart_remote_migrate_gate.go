@@ -202,6 +202,55 @@ type FastForwardAdopter struct {
 	// invoking FastForward and falls back to the destructive smartAdopt
 	// directive instead of attempting (and failing) the write.
 	ReadOnly bool
+
+	// Refresh, when set, brings the cached remote-tracking ref of the named
+	// remote up to date (a fetch, never a merge) right before the smart
+	// router reads it (gastownhall/beads#8974). Only `bd dolt pull`'s own
+	// open wires it. That pull fetches anyway, but only after its open, and
+	// its open is where this gate runs: a clone whose last fetch predates
+	// the migrator's push still sees the remote at its own schema, so the
+	// router calls it a first-mover and the open refuses (blunt on a shared
+	// store, the migration-consent refusal elsewhere) before the pull can
+	// see the migration it was run to adopt. It runs only once the gate
+	// would otherwise fire, so a pull with nothing pending fetches once, as
+	// before. A failed refresh is reported and changes nothing: routing
+	// then reads the cached ref, exactly as every other open does.
+	Refresh func(ctx context.Context, db DBConn, remote string) error
+
+	// ExplicitPull marks an adopter built for `bd dolt pull`'s own open
+	// (gastownhall/beads#8974). The operator asked to take the remote's
+	// history, and on a shared store that is the consent the auto
+	// fast-forward otherwise lacks (#5920): the smartAdoptFastForward arm
+	// then executes there as it does on an owned store, under the same
+	// preconditions (no content skew, local HEAD a strict ancestor with a
+	// clean working set, the remote exactly at this binary's latest, the
+	// TOCTOU re-check, a --ff-only merge). Nothing else changes: the
+	// first-mover auto-migrate stays suppressed, because a pull is not
+	// consent to migrate this database in place.
+	ExplicitPull bool
+}
+
+// explicitPull reports whether adopt was built for `bd dolt pull`'s own open
+// (FastForwardAdopter.ExplicitPull). A nil adopter is not.
+func explicitPull(adopt *FastForwardAdopter) bool {
+	return adopt != nil && adopt.ExplicitPull
+}
+
+// refreshCachedRemoteRef runs the adopter's Refresh, if one is wired, for the
+// remote the smart router is about to read (gastownhall/beads#8974). A failure
+// is reported on stderr and otherwise ignored: the router then decides from
+// the cached ref, which is what it does on every open without a Refresh.
+func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) {
+	if adopt == nil || adopt.Refresh == nil {
+		return
+	}
+	if remoteName == "" {
+		remoteName = smartGateDefaultRemote
+	}
+	if err := adopt.Refresh(ctx, db, remoteName); err != nil {
+		fmt.Fprintf(os.Stderr, "Note: could not fetch %s before checking its schema (%v); deciding from the last fetch instead.\n",
+			remoteName, err)
+	}
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case
@@ -475,8 +524,18 @@ func smartGateAllowMigrate(pending int, current int) {
 // succeeds, which itself only ever executes once remoteMax == latest (see
 // routeSmartGate's atLatest gate) — so the printed "->v%d" is always the
 // binary's latest, matching what actually landed.
-func smartGateNotifyFastForward(current, latest int) {
+//
+// On a shared store (reachable only through `bd dolt pull`,
+// FastForwardAdopter.ExplicitPull) the adopted schema is now every
+// co-resident client's, so the line says what that does to the ones still on
+// an older bd (#5920).
+func smartGateNotifyFastForward(current, latest int, shared bool) {
 	fmt.Fprintf(os.Stderr,
 		"Smart gate (%s): fast-forwarded to remote's migrated schema (v%d->v%d), nothing discarded (#4259).\n",
 		SmartGateEnv, current, latest)
+	if shared {
+		fmt.Fprint(os.Stderr,
+			"  This database is served to co-resident bd clients: any still on an older bd\n"+
+				"  will refuse it until they are upgraded (#5920).\n")
+	}
 }
