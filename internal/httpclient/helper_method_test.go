@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -346,25 +347,40 @@ func TestHelperMethodHoldsOnlyItsCachedToken(t *testing.T) {
 // hands BearerProvider the end of the token's reuse window as its Expiry, so
 // a long-lived provider (an embedder's in-process client) resolves again
 // then, and the helper cache runs the helper, instead of holding the token
-// until a server refuses it.
+// until a server refuses it. A window that has already ended when the token
+// arrives is held for minReresolveInterval, never re-run per request.
 func TestHelperMethodTokenIsResolvedAgainAfterItsReuseWindow(t *testing.T) {
+	clock := fakeCCClock(t)
 	// expires_in 10 s less the helper cache's 10 s skew: the window has
-	// already ended when the first answer arrives.
+	// already ended when the answer arrives.
 	dir := helperSection(t, "helper.mode = counter\nhelper.expires_in = 10\n")
 	p := NewBearerProvider(mustParseURL(t, "https://api.example.com"))
 	first, err := p.Token(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := 0; i < 10; i++ {
+		got, err := p.Token(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != first {
+			t.Fatalf("call %d re-ran the helper inside minReresolveInterval", i)
+		}
+	}
+	if n := len(helperCalls(t, dir)); n != 1 {
+		t.Fatalf("the helper ran %d times inside minReresolveInterval, want 1", n)
+	}
+	clock.Add(int64(minReresolveInterval + time.Second))
 	second, err := p.Token(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == second {
+	if second == first {
 		t.Error("the provider held the helper's token past its reuse window")
 	}
 	if n := len(helperCalls(t, dir)); n != 2 {
-		t.Fatalf("the helper ran %d times, want 2", n)
+		t.Fatalf("the helper ran %d times, want 2 (once more after the window)", n)
 	}
 
 	// A token well inside its window is held: one run serves both.

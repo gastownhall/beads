@@ -398,7 +398,14 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 
 - bd caches a helper's token in process, per (helper executable, origin,
   resource, digest of `config`), single-flight, until its expiry minus 10 s.
-  Without an expiry it uses 60 s, as the command rung does.
+  Without an expiry it uses 60 s, as the command rung does. A token whose
+  window has already ended when it arrives (one reported with less than
+  about 15 s left) is still sent for 5 s rather than asked for again on every
+  request, so it can go out after its reported expiry: a helper should hand
+  out tokens with comfortably more than 15 s left.
+- A failed `get` is not cached: the next request runs the helper again. A
+  short-lived bd stops at the first error; a long-lived client (an embedder's
+  in-process ladder) runs a failing helper once per request.
 - bd never writes a helper's token to disk. The helper owns persistence,
   refresh tokens and their rotation.
 - When the server answers 401 with token T:

@@ -60,8 +60,16 @@ func (helperMethod) Resolve(ctx context.Context, req SectionRequest) (creds.Cred
 	}
 	// Expiry is the end of the token's reuse window in bd's helper cache, so
 	// BearerProvider resolves again then (and the cache runs the helper)
-	// instead of holding the token until a server refuses it.
-	return creds.Credential{Value: tok.Value, Kind: creds.KindIdentity, Expiry: tok.ReuseUntil}, true, nil
+	// instead of holding the token until a server refuses it. A window that
+	// has already ended when the answer arrives (a token reported with less
+	// than the cache's skew left, a clock ahead of the helper's) is held for
+	// minReresolveInterval, as the token command's proactive refresh is, so
+	// the helper runs at most that often rather than once per request.
+	expiry := tok.ReuseUntil
+	if floor := ccNow().Add(minReresolveInterval); expiry.Before(floor) {
+		expiry = floor
+	}
+	return creds.Credential{Value: tok.Value, Kind: creds.KindIdentity, Expiry: expiry}, true, nil
 }
 
 // holds reports whether a helper's cached token is refused: only then can
