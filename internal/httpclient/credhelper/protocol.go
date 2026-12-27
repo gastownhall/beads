@@ -168,7 +168,17 @@ type request struct {
 	RefusedTokenSHA256 string            `json:"refused_token_sha256,omitempty"`
 	Challenge          *Challenge        `json:"challenge,omitempty"`
 	Config             map[string]string `json:"config,omitempty"`
-	Client             client            `json:"client"`
+	// Onboarding is the new-endpoint login extension: present only when bd
+	// asks a trusted helper to onboard an endpoint, never in config (which is
+	// the user's). The helper acknowledges it by echoing resource exactly.
+	Onboarding *Onboarding `json:"onboarding,omitempty"`
+	Client     client      `json:"client"`
+}
+
+// Onboarding is what bd tells a helper onboarding a new endpoint: the account
+// handle bd derived for this configuration and resource.
+type Onboarding struct {
+	Account string `json:"account"`
 }
 
 type client struct {

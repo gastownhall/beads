@@ -52,7 +52,7 @@ var (
 var (
 	credhelperEnvelopeNames = []string{"apiVersion", "kind"}
 	credhelperKindNames     = map[string][]string{
-		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "client"},
+		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "onboarding", "client"},
 		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
 		"Status":            {"subject", "expirationTimestamp"},
 		"CredentialError":   {"error", "error_description", "supported"},
@@ -111,17 +111,24 @@ type credhelperClient struct {
 }
 
 type credhelperRequest struct {
-	APIVersion         string               `json:"apiVersion"`
-	Kind               string               `json:"kind"`
-	Action             string               `json:"action"`
-	Resource           string               `json:"resource"`
-	Origin             string               `json:"origin"`
-	Interactive        *bool                `json:"interactive"`
-	Refresh            *bool                `json:"refresh"`
-	RefusedTokenSHA256 string               `json:"refused_token_sha256,omitempty"`
-	Challenge          *credhelperChallenge `json:"challenge,omitempty"`
-	Config             map[string]string    `json:"config,omitempty"`
-	Client             *credhelperClient    `json:"client"`
+	APIVersion         string                `json:"apiVersion"`
+	Kind               string                `json:"kind"`
+	Action             string                `json:"action"`
+	Resource           string                `json:"resource"`
+	Origin             string                `json:"origin"`
+	Interactive        *bool                 `json:"interactive"`
+	Refresh            *bool                 `json:"refresh"`
+	RefusedTokenSHA256 string                `json:"refused_token_sha256,omitempty"`
+	Challenge          *credhelperChallenge  `json:"challenge,omitempty"`
+	Config             map[string]string     `json:"config,omitempty"`
+	Onboarding         *credhelperOnboarding `json:"onboarding,omitempty"`
+	Client             *credhelperClient     `json:"client"`
+}
+
+// credhelperOnboarding mirrors the new-endpoint login extension: bd's own
+// account handle, never a config key.
+type credhelperOnboarding struct {
+	Account string `json:"account"`
 }
 
 type credhelperProvider struct {
@@ -390,6 +397,9 @@ func validateCredhelperRequest(r credhelperRequest) error {
 	if err := validateCredhelperResource(r.Resource, r.Origin); err != nil {
 		return err
 	}
+	if r.Onboarding != nil && !credhelperOnboardingAccountRE.MatchString(r.Onboarding.Account) {
+		return errors.New(`onboarding account must be "bd-" and 64 lowercase hex digits`)
+	}
 	if r.Challenge != nil {
 		if !*r.Refresh {
 			return errors.New("challenge is only sent with refresh")
@@ -398,6 +408,10 @@ func validateCredhelperRequest(r credhelperRequest) error {
 	}
 	return nil
 }
+
+// credhelperOnboardingAccountRE is the account bd derives for new-endpoint
+// login: "bd-" and the SHA-256 of the configuration id, NUL and the resource.
+var credhelperOnboardingAccountRE = regexp.MustCompile(`^bd-[0-9a-f]{64}$`)
 
 func validateCredhelperOrigin(origin string) error {
 	if origin == "" {
@@ -749,6 +763,7 @@ var credhelperInvalid = map[string]string{
 	"request-config-non-string.json":                "cannot unmarshal",
 	"request-missing-client.json":                   "client",
 	"request-missing-resource.json":                 "missing resource",
+	"request-onboarding-bad-account.json":           "onboarding account must be",
 }
 
 func TestCredhelperInvalidFixturesRefused(t *testing.T) {

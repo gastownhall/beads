@@ -31,13 +31,17 @@ var errProvider = remoteProblem("unavailable", "external authentication failed, 
 var errTrust = remoteProblem("untrusted", "check the local authentication catalog, permissions, digests and resource policy")
 
 type providerSpec struct {
-	NewLogin       bool `json:"newLogin,omitempty"`
-	method, source string
-	section        *httpclient.NamedSection
-	ID             string            `json:"id"`
-	Helper         string            `json:"helper"`
-	Config         map[string]string `json:"config"`
-	Resources      []string          `json:"resources"`
+	NewLogin bool `json:"newLogin,omitempty"`
+	// OnboardingAccount is the account handle bd derives for a new-login
+	// provider and the resource it onboards, sent in the request's
+	// onboarding extension, never in config. Part of the pin.
+	OnboardingAccount string `json:"onboardingAccount,omitempty"`
+	method, source    string
+	section           *httpclient.NamedSection
+	ID                string            `json:"id"`
+	Helper            string            `json:"helper"`
+	Config            map[string]string `json:"config"`
+	Resources         []string          `json:"resources"`
 }
 
 func (p providerSpec) pin() string {
@@ -117,11 +121,6 @@ func providerCatalog() ([]providerSpec, error) {
 			if !filepath.IsAbs(p.Helper) || p.Resources != nil {
 				return nil, errTrust
 			}
-			for k := range p.Config {
-				if strings.EqualFold(k, "account") || strings.EqualFold(k, "newLogin") {
-					return nil, errTrust
-				}
-			}
 			st, e := os.Stat(p.Helper)
 			if e != nil || !st.Mode().IsRegular() || !trustedLoginExecutable(st) || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 {
 				return nil, remoteProblem("untrusted", "new login requires a trusted absolute helper executable, check bd remote providers NAME")
@@ -170,12 +169,7 @@ func installedProvider(id, resource, pin string) (providerSpec, error) {
 				if e != nil {
 					return providerSpec{}, e
 				}
-				p.Config = maps.Clone(p.Config)
-				if p.Config == nil {
-					p.Config = map[string]string{}
-				}
-				p.Config["account"] = fmt.Sprintf("bd-%x", sha256.Sum256([]byte(p.ID+"\x00"+target.Resource)))
-				p.Config["newLogin"] = "true"
+				p.OnboardingAccount = fmt.Sprintf("bd-%x", sha256.Sum256([]byte(p.ID+"\x00"+target.Resource)))
 			} else if !slices.Contains(p.Resources, resource) {
 				return providerSpec{}, errWrongEndpoint
 			}
@@ -237,7 +231,10 @@ func (p providerSpec) helper(scope string) (credhelper.Config, credhelper.Target
 		}
 		target.Resource = u.Scheme + "://" + host + u.EscapedPath()
 	}
-	cfg = credhelper.Config{Helper: p.Helper, Keys: p.Config, Where: p.ID, RequireResource: p.NewLogin}
+	cfg = credhelper.Config{Helper: p.Helper, Keys: p.Config, Where: p.ID}
+	if p.NewLogin {
+		cfg.Onboarding = &credhelper.Onboarding{Account: p.OnboardingAccount}
+	}
 	return cfg, target, nil
 }
 

@@ -58,6 +58,9 @@ type request struct {
 	Refresh            bool              `json:"refresh"`
 	RefusedTokenSHA256 string            `json:"refused_token_sha256"`
 	Config             map[string]string `json:"config"`
+	Onboarding         *struct {
+		Account string `json:"account"`
+	} `json:"onboarding"`
 }
 
 func main() {
@@ -83,7 +86,7 @@ func main() {
 	}
 	n := record(cfg["dir"], raw)
 	if cfg["mode"] == "onboard" {
-		if cfg["newLogin"] != "true" || cfg["account"] != cfg["alpha"] && cfg["account"] != cfg["beta"] {
+		if req.Onboarding == nil || cfg["account"] != "" || req.Onboarding.Account != cfg["alpha"] && req.Onboarding.Account != cfg["beta"] {
 			answerError("invalid_request", "account")
 			os.Exit(1)
 		}
@@ -99,7 +102,7 @@ func main() {
 		out := map[string]string{"apiVersion": req.APIVersion, "kind": "Status", "resource": req.Resource}
 		if req.Action == "get" {
 			out["kind"] = "Credential"
-			out["access_token"] = "canary-" + cfg["account"]
+			out["access_token"] = "canary-" + req.Onboarding.Account
 			if req.Refresh {
 				out["access_token"] = "canary-replacement"
 			}

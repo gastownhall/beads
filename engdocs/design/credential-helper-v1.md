@@ -219,6 +219,7 @@ ships no later than the `method = helper` implementation.
 | `refused_token_sha256` | exactly when `refresh` is true | Lowercase hex SHA-256 of the refused `access_token`. A helper that keeps its own cache can compare it: if its current token is already a different one, it may return that without minting. |
 | `challenge` | only with `refresh: true`, when the 401 carried a usable challenge | See [The challenge](#the-challenge). |
 | `config` | when the section has `helper.<key>` entries | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, all strings. These values are not treated as secret: the credentials file is readable configuration, and bd may show `config` in diagnostics. Never put a secret there. |
+| `onboarding` | only for a new-endpoint login | The `onboarding` extension, `{"account": "bd-<hex>"}`, which the helper acknowledges by echoing `resource`. See [New endpoint login](#new-endpoint-login-the-onboarding-extension). bd never puts its own values in `config`. |
 | `client` | always | `name` and `version` of the program sending the request. For display and diagnostics only. |
 
 A helper MUST ignore request fields it does not know.
@@ -278,7 +279,7 @@ every v1 response. The legacy command-rung parser reads `token` before
 carrying either would mean one thing to this protocol and another to an older
 bd. A helper MUST NOT send them, and bd refuses a response that does.
 
-### New endpoint login
+### New endpoint login (the `onboarding` extension)
 
 A user may explicitly trust a local helper for onboarding at registered
 endpoints. This mode requires an absolute executable and the client
@@ -286,22 +287,29 @@ invocation `bd remote login NAME --provider ID` with exactly one name.
 Defaults, directory connections, multi-name requests and service replies
 cannot start it. It inherits no credentials from an existing profile.
 
-For this mode the client adds two strings to the helper request's `config`.
-Set `newLogin` to `"true"` and derive `account` as `"bd-"` followed by
-the lowercase hexadecimal SHA-256 digest of the UTF-8 local configuration
-ID, one NUL byte and the UTF-8 request `resource`. The helper must check
-the exact resource independently, refuse unsupported destinations and
-keep sessions separate by resource and account. Never reuse a credential
-from another destination.
+It is an opt-in extension in the sense of [Versioning](#versioning): a
+request field paired with a response acknowledgement.
 
-For an unbound account, require a successful interactive `login` before
-`get`. An unsupported login fails. The login `Status` and every `Credential`
-(including refresh and later reads) must include a top-level string
-`resource` equal to the request resource after JSON decoding. Compare
-without further normalization. On mismatch or omission stop before using
-the response. Only save a binding after protected service acceptance.
-An existing binding may use noninteractive verification without another
-interactive login. Ordinary profiles need no echo.
+- **Request.** bd adds the top-level member `onboarding`, an object with one
+  string, `account`: `"bd-"` followed by the lowercase hexadecimal SHA-256
+  digest of the UTF-8 local configuration ID, one NUL byte and the UTF-8
+  request `resource`. bd adds nothing to `config`, which stays the user's.
+- **Acknowledgement.** The login `Status` and every `Credential` (including
+  refresh and later reads) of an `onboarding` request must include a
+  top-level string `resource` equal to the request resource after JSON
+  decoding, compared without further normalization. On mismatch or omission
+  bd stops before using the response. A helper that does not know
+  `onboarding` ignores it and sends no echo, so bd refuses it for this mode
+  rather than use a token minted for an unchecked destination.
+- **Without `onboarding`**, bd ignores a `resource` member in a response;
+  ordinary profiles need no echo.
+
+The helper must check the exact resource independently, refuse unsupported
+destinations and keep sessions separate by resource and account. Never reuse
+a credential from another destination. For an unbound account, require a
+successful interactive `login` before `get`; an unsupported login fails. Only
+save a binding after protected service acceptance. An existing binding may
+use noninteractive verification without another interactive login.
 
 ### `Credential` (from `get`, exit 0)
 
@@ -313,7 +321,7 @@ interactive login. Ordinary profiles need no echo.
   "token_type": "Bearer",
   "expirationTimestamp": "2026-12-17T21:30:00Z",
   "scope": "beads:read beads:write",
-  "provider": {"id": "com.gascity.gasworks", "name": "Gasworks SSO"},
+  "provider": {"id": "com.example.sso", "name": "Example SSO"},
   "subject": "user@example.com"
 }
 ```
@@ -345,7 +353,7 @@ the helper's session, not an access token, ends. `subject` is sanitised for
 display as in a `Credential`.
 
 Both success replies can include `provider`, an object with `id` and `name`.
-Use a short ASCII identifier such as `com.gascity.gasworks` (1–64 letters,
+Use a short ASCII identifier such as `com.example.sso` (1–64 letters,
 digits, periods, underscores or hyphens, starting with a letter or digit).
 Clients sanitize the display name like `subject`. Missing or unusable
 metadata leaves authentication unchanged. For display, use the executable

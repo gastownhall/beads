@@ -168,7 +168,7 @@ func TestReaderAcceptsEveryValidResponseFixture(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: refused: %v", name, err)
 		}
-		if (name == "credential-full.json" || name == "status-login.json") && (resp.provider.ID != "com.gascity.gasworks" || resp.provider.Name != "Gasworks SSO") {
+		if (name == "credential-full.json" || name == "status-login.json") && (resp.provider.ID != "com.example.sso" || resp.provider.Name != "Example SSO") {
 			t.Errorf("%s lost display metadata", name)
 		}
 	}

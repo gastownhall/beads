@@ -32,8 +32,10 @@ var nameRE = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^
 
 // Config is a `method = helper` section after its keys were checked.
 type Config struct {
-	// RequireResource requires an exact echo on login and every get.
-	RequireResource bool
+	// Onboarding, when set, sends the new-endpoint login extension and
+	// requires its acknowledgement: an exact resource echo on login and on
+	// every get.
+	Onboarding *Onboarding
 	// Where names the file and the section for an error; never a value.
 	Where string
 	// Helper is the helper key's value: a name or an absolute path.
@@ -157,8 +159,10 @@ func (c Config) digest() string {
 	}
 	sort.Strings(keys)
 	h := sha256.New()
-	if c.RequireResource {
-		h.Write([]byte("new-login\x00"))
+	if c.Onboarding != nil {
+		// The onboarding account is not in config, so it enters the key
+		// here: two accounts onboarding one endpoint never share a token.
+		fmt.Fprintf(h, "new-login\x00%d:%s\n", len(c.Onboarding.Account), c.Onboarding.Account)
 	}
 	for _, k := range keys {
 		fmt.Fprintf(h, "%d:%s=%d:%s\n", len(k), k, len(c.Keys[k]), c.Keys[k])
@@ -316,6 +320,7 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		if len(cfg.Keys) > 0 {
 			req.Config = cfg.Keys
 		}
+		req.Onboarding = cfg.Onboarding
 		if action == ActionGet && t.Refresh && t.RefusedSHA256 != "" {
 			req.Refresh, req.RefusedTokenSHA256, req.Challenge = true, t.RefusedSHA256, t.Challenge
 		}
@@ -368,7 +373,7 @@ func call(ctx context.Context, cfg Config, exe string, t Target, action string, 
 		if resp.kind != want {
 			return response{}, fail("", "", "", protoErr("a %s does not answer %s", resp.kind, action))
 		}
-		if cfg.RequireResource && action != ActionLogout && (t.Resource == "" || resp.resource != t.Resource) {
+		if cfg.Onboarding != nil && action != ActionLogout && (t.Resource == "" || resp.resource != t.Resource) {
 			return response{}, fail("", "", "", protoErr("missing or mismatched helper resource"))
 		}
 		return resp, nil
