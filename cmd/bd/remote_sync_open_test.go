@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -435,6 +436,46 @@ func TestHandleRemoteMigrateGateJSON_HumanDecisionRequired(t *testing.T) {
 				if when, _ := o["when"].(string); !strings.HasPrefix(when, "always") {
 					t.Errorf("human_decision_required=false but option when = %q; want an unconditional option", when)
 				}
+			}
+		})
+	}
+}
+
+// TestRemoteSyncAdoptsUnderTheLocalOnlyOverride: the pull a stop prescribes
+// under dolt.local-only is schema.LocalOnlyPullCommand, whose
+// BD_DOLT_LOCAL_ONLY=false outranks the project's config.yaml for that one
+// run, so that pull's open adopts (gastownhall/beads#8974) while the setting
+// stays as it is. Without the override the project's setting holds.
+func TestRemoteSyncAdoptsUnderTheLocalOnlyOverride(t *testing.T) {
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("dolt:\n  local-only: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEADS_DIR", beadsDir)
+	if !strings.HasPrefix(schema.LocalOnlyPullCommand, "BD_DOLT_LOCAL_ONLY=false ") {
+		t.Fatalf("this test overrides BD_DOLT_LOCAL_ONLY=false; the prescribed command is now %q", schema.LocalOnlyPullCommand)
+	}
+	for _, tc := range []struct {
+		name string
+		env  string
+		want bool
+	}{
+		{name: "the project's setting", env: "", want: false},
+		{name: "the prescribed one-run override", env: "false", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BD_DOLT_LOCAL_ONLY", tc.env)
+			config.ResetForTesting()
+			t.Cleanup(config.ResetForTesting)
+			if err := config.Initialize(); err != nil {
+				t.Fatalf("config.Initialize: %v", err)
+			}
+			if got := remoteSyncAdopts(doltPullCmd, nil); got != tc.want {
+				t.Errorf("remoteSyncAdopts with config.yaml dolt.local-only=true and BD_DOLT_LOCAL_ONLY=%q = %v, want %v",
+					tc.env, got, tc.want)
 			}
 		})
 	}

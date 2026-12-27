@@ -110,15 +110,15 @@ func TestLenientGateWarningBody_BluntRefusalKeepsSharedGuidance(t *testing.T) {
 	if want := "every other clone (another already migrated): bd bootstrap"; !strings.Contains(lenientGateWarningBody(&optedOut), want) {
 		t.Errorf("opted-out blunt refusal's adopt bullet is missing %q:\n%s", want, lenientGateWarningBody(&optedOut))
 	}
-	// Under dolt.local-only the pull fetches nothing until remote sync is
-	// back on, so the bullet says to turn it on first; with sync on it does
-	// not mention the setting.
+	// Under dolt.local-only a plain pull fetches nothing, so the bullet names
+	// the pull that syncs anyway; with sync on it does not mention the
+	// setting.
 	if strings.Contains(warning, "dolt.local-only") {
 		t.Errorf("with remote sync on the adopt bullet names dolt.local-only:\n%s", warning)
 	}
 	localOnly := *gateErr
 	localOnly.RemoteSyncDisabled = true
-	want := "bd dolt pull\n      (remote sync is off here: run " + schema.RemoteSyncEnableCommand + " first)\n"
+	want := "(another already migrated and pushed):\n      " + schema.LocalOnlyPullCommand + "\n      (remote sync is off here; the prefix syncs that one pull)\n"
 	if got := lenientGateWarningBody(&localOnly); !strings.Contains(got, want) {
 		t.Errorf("local-only blunt refusal's adopt bullet is missing %q:\n%s", want, got)
 	}

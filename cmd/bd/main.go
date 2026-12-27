@@ -515,12 +515,17 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// same database: --global is a root flag, so the pull's open moves
 	// whichever database it selects, and the bare one moves the project's.
 	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
+		pull := globalPullCommand
+		if e.AdoptsByPull() && e.RemoteSyncDisabled {
+			// The adopting pull under dolt.local-only (gastownhall/beads#8974).
+			pull = globalLocalOnlyPullCommand
+		}
 		fmt.Fprintf(w,
 			"\n  This command targeted the global database (--global), so run the\n"+
 				"  pull and any migrate step with the same flag:\n"+
 				"        %s\n"+
 				"        %s\n",
-			globalPullCommand, consent)
+			pull, consent)
 		return
 	}
 	fmt.Fprintf(w,

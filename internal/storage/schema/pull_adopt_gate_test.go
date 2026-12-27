@@ -601,15 +601,17 @@ func TestAnnotateConsentRefusal(t *testing.T) {
 }
 
 // TestAdoptByPullUnderLocalOnly covers the adopt route under dolt.local-only
-// (gastownhall/beads#8974): `bd dolt pull` fetches nothing there, so a refusal
-// that adopts by pulling has to name turning remote sync back on first, on
-// every surface. Naming the pull alone sends the operator to a command whose
-// open stops on the same refusal.
+// (gastownhall/beads#8974): a plain `bd dolt pull` fetches nothing there, so a
+// refusal that adopts by pulling has to name the pull that syncs anyway
+// (LocalOnlyPullCommand), on every surface. Naming the plain pull sends the
+// operator to a command whose open stops on the same refusal, and turning the
+// setting off first cannot run here: `bd config unset` opens the store this
+// refusal blocks.
 func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 	floor := LastNonDeterministicMigration
 	local := map[int]string{floor: "h1"}
 	migrated := map[int]string{floor: "h1", LatestVersion(): "h2"}
-	enableThenPull := []string{RemoteSyncEnableCommand, "bd dolt pull"}
+	localOnlyPull := []string{LocalOnlyPullCommand}
 
 	// Both stops that adopt by pulling, as the gate builds them on a shared
 	// store: adopt-ff from a migrated remote, the blunt shared-store stop
@@ -647,7 +649,7 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 				}
 				wantCmds := []string{"bd dolt pull"}
 				if disabled {
-					wantCmds = enableThenPull
+					wantCmds = localOnlyPull
 				}
 				var adoptCmds []string
 				for _, o := range gateErr.Options() {
@@ -695,23 +697,26 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 				t.Fatal("AdoptsByPull = false under dolt.local-only; the route is still the pull, once remote sync is on")
 			}
 			msg := e.UserMessage()
-			if want := "\n        " + RemoteSyncEnableCommand + "\n        bd dolt pull\n"; !strings.Contains(msg, want) {
-				t.Errorf("the stop must turn remote sync back on before the pull (want %q):\n%s", want, msg)
+			if want := "\n        " + LocalOnlyPullCommand + "\n"; !strings.Contains(msg, want) {
+				t.Errorf("the stop must name the pull that syncs under dolt.local-only (want %q):\n%s", want, msg)
+			}
+			if strings.Contains(msg, "bd config") {
+				t.Errorf("the stop prescribes a bd config command, which opens the store this refusal blocks:\n%s", msg)
 			}
 			if !strings.Contains(msg, "Remote sync is off for") || !strings.Contains(msg, "dolt.local-only=true") {
 				t.Errorf("the stop must say why the pull alone does not adopt:\n%s", msg)
 			}
-			if got := adoptCommands(); !slices.Equal(got, enableThenPull) {
-				t.Errorf("adopt option commands = %v, want %v", got, enableThenPull)
+			if got := adoptCommands(); !slices.Equal(got, localOnlyPull) {
+				t.Errorf("adopt option commands = %v, want %v", got, localOnlyPull)
 			}
 			for _, o := range e.Options() {
-				if strings.HasPrefix(o.ID, "adopt") && !strings.Contains(o.Risk, "turns remote sync back on") {
-					t.Errorf("adopt option risk must say it reverses dolt.local-only: %q", o.Risk)
+				if strings.HasPrefix(o.ID, "adopt") && !strings.Contains(o.Risk, "leaving the setting as it is") {
+					t.Errorf("adopt option risk must say the pull overrides dolt.local-only once: %q", o.Risk)
 				}
 			}
 			if e.Decision == gateDecisionAdoptFastForward {
-				if d := e.AgentDirective(); !strings.Contains(d, RemoteSyncEnableCommand) {
-					t.Errorf("AgentDirective must name turning remote sync back on:\n%s", d)
+				if d := e.AgentDirective(); !strings.Contains(d, LocalOnlyPullCommand) {
+					t.Errorf("AgentDirective must name the pull that syncs under dolt.local-only:\n%s", d)
 				}
 			}
 		})
@@ -729,8 +734,8 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 				t.Errorf("%s: names turning remote sync back on, though it does not adopt by pulling:\n%s", name, msg)
 			}
 			for _, o := range e.Options() {
-				if slices.Contains(o.Commands, RemoteSyncEnableCommand) {
-					t.Errorf("%s: option %s runs %q", name, o.ID, RemoteSyncEnableCommand)
+				if slices.Contains(o.Commands, LocalOnlyPullCommand) {
+					t.Errorf("%s: option %s runs %q", name, o.ID, LocalOnlyPullCommand)
 				}
 			}
 		}

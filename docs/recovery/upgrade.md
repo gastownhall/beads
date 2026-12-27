@@ -32,10 +32,10 @@ clone to the migrated database, in embedded and server mode, and migrates
 nothing here. On a shared server that promotes the schema for every client of
 the server, so upgrade them first. If the pull stops with a refusal instead,
 first rule out what another pull fixes: a failed fetch (the refusal says so),
-remote sync turned off by `dolt.local-only` (turn it back on with
-`bd config unset dolt.local-only`), or a remote that a different bd release
-migrated (install that release). A clone with work of its own needs the
-steps below.
+remote sync turned off by `dolt.local-only` (pull with
+`BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which leaves the setting as it is),
+or a remote that a different bd release migrated (install that release). A
+clone with work of its own needs the steps below.
 
 If both clones migrated independently, a pull can fail with
 `cannot merge because table dependencies has different primary keys in its common ancestor`.

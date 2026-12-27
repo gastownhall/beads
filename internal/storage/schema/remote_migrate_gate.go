@@ -59,7 +59,8 @@ func SetSharedMigrateConsent(v bool) { sharedMigrateConsent = v }
 // project sets dolt.local-only, so `bd dolt pull` pulls nothing and its open
 // fetches nothing (gastownhall/beads#8974). The gate stamps it on its
 // refusals (RemoteMigrateGateError.RemoteSyncDisabled) so that a stop naming
-// the pull as the adopt route names turning remote sync back on first.
+// the pull as the adopt route names the pull that syncs anyway
+// (LocalOnlyPullCommand).
 var remoteSyncDisabled bool
 
 // SetRemoteSyncDisabled sets (or clears) remoteSyncDisabled. Like the consent
@@ -68,10 +69,13 @@ var remoteSyncDisabled bool
 // External test packages may reset it to false after each test case.
 func SetRemoteSyncDisabled(v bool) { remoteSyncDisabled = v }
 
-// RemoteSyncEnableCommand turns remote sync back on for a project that sets
-// dolt.local-only: the command `bd dolt pull` itself names when it declines to
-// pull under that setting (cmd/bd/dolt.go).
-const RemoteSyncEnableCommand = "bd config unset dolt.local-only"
+// LocalOnlyPullCommand is `bd dolt pull` for a project that sets
+// dolt.local-only: the environment overrides the setting for this one run, so
+// the pull syncs (and its open adopts) while the project's setting stays as it
+// is. Turning the setting off first is no route here: `bd config set` and
+// `bd config unset` open the store when a database exists, and the open is
+// refused by the very stop that prescribes this (gastownhall/beads#8974).
+const LocalOnlyPullCommand = "BD_DOLT_LOCAL_ONLY=false bd dolt pull"
 
 // RemoteMigrateGateError is returned when bd is about to auto-apply pending
 // schema migrations to an existing database that has a remote configured.
@@ -186,11 +190,10 @@ type RemoteMigrateGateError struct {
 	RefreshError string
 
 	// RemoteSyncDisabled records that remote sync is off for the command
-	// that hit this stop (dolt.local-only, SetRemoteSyncDisabled). `bd dolt
-	// pull` then fetches nothing, so a stop that adopts by pulling
-	// (AdoptsByPull) names RemoteSyncEnableCommand before the pull
-	// (adoptPullCommands): sending the operator to the pull alone would loop
-	// back to this same stop.
+	// that hit this stop (dolt.local-only, SetRemoteSyncDisabled). A plain
+	// `bd dolt pull` then fetches nothing, so a stop that adopts by pulling
+	// (AdoptsByPull) names LocalOnlyPullCommand instead (adoptPullCommands):
+	// sending the operator to the plain pull would loop back to this stop.
 	RemoteSyncDisabled bool
 }
 
@@ -291,8 +294,8 @@ func (e *RemoteMigrateGateError) IsBluntStop() bool {
 //     would have to merge), a fork, or a proxied workspace, whose front door
 //     refuses the pull.
 //
-// Under dolt.local-only (RemoteSyncDisabled) the pull fetches nothing, so the
-// route is adoptPullCommands: turn remote sync back on, then pull.
+// Under dolt.local-only (RemoteSyncDisabled) a plain pull fetches nothing, so
+// the route is adoptPullCommands: the pull that syncs anyway.
 func (e *RemoteMigrateGateError) AdoptsByPull() bool {
 	if e == nil || e.Proxied {
 		return false
@@ -307,13 +310,13 @@ func (e *RemoteMigrateGateError) AdoptsByPull() bool {
 	}
 }
 
-// adoptPullCommands is the adopt-by-pull route's commands, in order
-// (AdoptsByPull): `bd dolt pull`, preceded under dolt.local-only
-// (RemoteSyncDisabled) by RemoteSyncEnableCommand, without which the pull
-// fetches nothing and so adopts nothing.
+// adoptPullCommands is the adopt-by-pull route's command (AdoptsByPull):
+// `bd dolt pull`, or under dolt.local-only (RemoteSyncDisabled) the pull that
+// syncs anyway, LocalOnlyPullCommand, since a plain pull fetches nothing there
+// and so adopts nothing.
 func (e *RemoteMigrateGateError) adoptPullCommands() []string {
 	if e.RemoteSyncDisabled {
-		return []string{RemoteSyncEnableCommand, "bd dolt pull"}
+		return []string{LocalOnlyPullCommand}
 	}
 	return []string{"bd dolt pull"}
 }
@@ -328,13 +331,14 @@ func (e *RemoteMigrateGateError) adoptPullLines() string {
 	return b.String()
 }
 
-// adoptPullRisk is the adopt-by-pull option's extra risk under
-// dolt.local-only: its first command reverses a setting the operator chose.
+// adoptPullRisk is what the adopt-by-pull option adds to its risk under
+// dolt.local-only: the pull reaches the remote although the project turned
+// remote sync off, for that one run.
 func (e *RemoteMigrateGateError) adoptPullRisk() string {
 	if !e.RemoteSyncDisabled {
 		return ""
 	}
-	return "; " + RemoteSyncEnableCommand + " turns remote sync back on for this project (dolt.local-only had turned it off), so later pushes and pulls reach the remote again"
+	return "; this project sets dolt.local-only, and the BD_DOLT_LOCAL_ONLY=false prefix makes this one pull reach the remote anyway, leaving the setting as it is"
 }
 
 func (e *RemoteMigrateGateError) Error() string {
@@ -624,8 +628,8 @@ func (e *RemoteMigrateGateError) userBody() string {
 					"  The remote has already been migrated by another clone, and this clone's local\n" +
 					"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
 					"  local would be lost by adopting it. Adopt it by pulling. Remote sync is off for\n" +
-					"  this project (dolt.local-only=true), and a pull fetches nothing until it is\n" +
-					"  back on:\n"
+					"  this project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
+					"  syncs for that run only and leaves the setting as it is:\n"
 			}
 			body += e.adoptPullLines() +
 				"  The pull fast-forwards this clone to the remote's migrated database. This\n" +
@@ -731,7 +735,7 @@ func (e *RemoteMigrateGateError) userBody() string {
 // after the local database is moved aside, and on a shared server it fails
 // with "database exists". With the smart gate opted out the pull cannot adopt
 // either, so that stop keeps the re-clone. Under dolt.local-only the bullet
-// turns remote sync back on before the pull (adoptPullCommands).
+// names the pull that syncs anyway (adoptPullCommands).
 func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 	if e.AdoptsByPull() {
 		bullet := "" +
@@ -741,8 +745,8 @@ func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 			bullet = "" +
 				"    • Another machine has already migrated and pushed: adopt its database\n" +
 				"      instead of migrating here, by pulling it. Remote sync is off for this\n" +
-				"      project (dolt.local-only=true), and a pull fetches nothing until it is\n" +
-				"      back on:\n"
+				"      project (dolt.local-only=true), so a plain pull fetches nothing; this\n" +
+				"      one syncs for that run only and leaves the setting as it is:\n"
 		}
 		bullet += e.adoptPullLines() +
 			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
@@ -895,9 +899,9 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 			}
 			d += "."
 			if e.RemoteSyncDisabled {
-				d += " Remote sync is off for this project (dolt.local-only=true), so the pull fetches nothing until `" +
-					RemoteSyncEnableCommand + "` turns it back on; the option lists that first. It reverses a setting the " +
-					"operator chose, so it is theirs to run."
+				d += " Remote sync is off for this project (dolt.local-only=true), so a plain pull fetches nothing: the " +
+					"option's command is `" + LocalOnlyPullCommand + "`, which syncs that one pull and leaves the setting " +
+					"as it is."
 			}
 			return d
 		}

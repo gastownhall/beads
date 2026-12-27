@@ -30,6 +30,11 @@ const (
 // the command, as in schema.SharedConsentCommandGlobal).
 const globalPullCommand = schema.DataBehindRemedyCommand + " --global"
 
+// globalLocalOnlyPullCommand is schema.LocalOnlyPullCommand aimed at the
+// global database, for an adopt-by-pull refusal raised under --global and
+// dolt.local-only (gastownhall/beads#8974).
+const globalLocalOnlyPullCommand = schema.LocalOnlyPullCommand + " --global"
+
 // humanDecisionRequired reports whether this refusal is one an agent must stop
 // and hand to a human, rather than act on.
 //
@@ -163,6 +168,9 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 						// data-behind pull and, since gastownhall/beads#8974,
 						// for the pull that adopts.
 						retargeted[i] = globalPullCommand
+					case c == schema.LocalOnlyPullCommand:
+						// The same pull under dolt.local-only.
+						retargeted[i] = globalLocalOnlyPullCommand
 					default:
 						retargeted[i] = c
 					}

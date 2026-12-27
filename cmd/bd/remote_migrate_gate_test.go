@@ -363,6 +363,58 @@ func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
 	}
 }
 
+// TestHandleRemoteMigrateGateJSON_LocalOnlyAdopt: under dolt.local-only the
+// adopt option runs the pull that syncs anyway (schema.LocalOnlyPullCommand,
+// gastownhall/beads#8974), and under --global that pull aims at the global
+// database like the plain one does.
+func TestHandleRemoteMigrateGateJSON_LocalOnlyAdopt(t *testing.T) {
+	origGlobal := globalFlag
+	defer func() { globalFlag = origGlobal }()
+	for global, want := range map[bool]string{false: schema.LocalOnlyPullCommand, true: globalLocalOnlyPullCommand} {
+		globalFlag = global
+		gate := &schema.RemoteMigrateGateError{
+			CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+			FallbackReason: "shared-store", Shared: true, RemoteSyncDisabled: true,
+		}
+
+		origStderr := os.Stderr
+		r, w, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			t.Fatal(pipeErr)
+		}
+		os.Stderr = w
+		handleRemoteMigrateGateJSON(gate)
+		_ = w.Close()
+		os.Stderr = origStderr
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, r); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+
+		var parsed struct {
+			Gate struct {
+				Options []struct {
+					ID       string   `json:"id"`
+					Commands []string `json:"commands"`
+				} `json:"options"`
+			} `json:"remote_migrate_gate"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+			t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+		}
+		var adopt []string
+		for _, o := range parsed.Gate.Options {
+			if o.ID == "adopt" {
+				adopt = o.Commands
+			}
+		}
+		if len(adopt) != 1 || adopt[0] != want {
+			t.Errorf("--global=%v: adopt commands = %v, want [%q]", global, adopt, want)
+		}
+	}
+}
+
 // TestHandleRemoteMigrateGateJSON_RefreshError covers a `bd dolt pull` whose
 // own open could not fetch the remote (gastownhall/beads#8974): the refusal
 // reflects the last successful fetch, and the --json block says so in a field

@@ -241,20 +241,33 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		}
 	})
 
-	// gastownhall/beads#8974: under dolt.local-only the pull fetches nothing,
-	// so a notice naming it alone as the adopt would send the operator to a
-	// command that cannot adopt.
-	t.Run("local-only names turning remote sync back on before the adopting pull", func(t *testing.T) {
-		for name, refusal := range map[string]*schema.RemoteMigrateGateError{
-			"blunt":    {CurrentVersion: 65, LatestVersion: 66, Pending: 1, RemoteSyncDisabled: true},
-			"adopt-ff": {CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt-ff", PullFastForwards: true, RemoteSyncDisabled: true},
-		} {
-			out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(refusal) })
-			for _, want := range []string{"'bd dolt pull'", "'" + schema.RemoteSyncEnableCommand + "' first", "dolt.local-only=true"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("%s notice under dolt.local-only is missing %q:\n%s", name, want, out)
+	// gastownhall/beads#8974: under dolt.local-only a plain pull fetches
+	// nothing, so the adopting notice names the pull that syncs anyway, aimed
+	// at the global database under --global. Not `bd config unset`: it opens
+	// the store the refusal blocks.
+	t.Run("local-only names the pull that syncs anyway", func(t *testing.T) {
+		for _, global := range []bool{false, true} {
+			orig := globalFlag
+			globalFlag = global
+			want := "'" + schema.LocalOnlyPullCommand + "'"
+			if global {
+				want = "'" + schema.LocalOnlyPullCommand + " --global'"
+			}
+			for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+				"blunt":    {CurrentVersion: 65, LatestVersion: 66, Pending: 1, RemoteSyncDisabled: true},
+				"adopt-ff": {CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt-ff", PullFastForwards: true, RemoteSyncDisabled: true},
+			} {
+				out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(refusal) })
+				for _, w := range []string{want, "dolt.local-only=true"} {
+					if !strings.Contains(out, w) {
+						t.Errorf("%s notice under dolt.local-only (--global=%v) is missing %q:\n%s", name, global, w, out)
+					}
+				}
+				if strings.Contains(out, "bd config") {
+					t.Errorf("%s notice prescribes a bd config command, which opens the store the refusal blocks:\n%s", name, out)
 				}
 			}
+			globalFlag = orig
 		}
 		for name, refusal := range map[string]*schema.RemoteMigrateGateError{
 			"remote sync on":           {CurrentVersion: 65, LatestVersion: 66, Pending: 1},
@@ -467,6 +480,17 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 		printGlobalDatabaseConsentHint(&hint, refusal)
 		if !strings.Contains(hint.String(), globalPullCommand) {
 			t.Errorf("%s: the --global hint must name %q:\n%s", name, globalPullCommand, hint.String())
+		}
+	}
+	// Under dolt.local-only the adopting pull is the one that syncs anyway.
+	for name, refusal := range map[string]*schema.RemoteMigrateGateError{
+		"blunt":    {CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: "shared-store", Shared: true, RemoteSyncDisabled: true},
+		"adopt-ff": {CurrentVersion: 66, LatestVersion: 67, Pending: 1, Decision: "adopt-ff", PullFastForwards: true, Shared: true, RemoteSyncDisabled: true},
+	} {
+		var hint bytes.Buffer
+		printGlobalDatabaseConsentHint(&hint, refusal)
+		if !strings.Contains(hint.String(), globalLocalOnlyPullCommand) {
+			t.Errorf("%s under dolt.local-only: the --global hint must name %q:\n%s", name, globalLocalOnlyPullCommand, hint.String())
 		}
 	}
 	// The plain adopt still names bd bootstrap, which --global does not
