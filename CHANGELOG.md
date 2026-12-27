@@ -2118,6 +2118,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd hooks install --shared` no longer copies hooks from external Beads
+  storage into `.beads-hooks/`
+  ([#7023](https://github.com/gastownhall/beads/issues/7023)).** When
+  `BEADS_DIR` or `.beads/redirect` put the storage outside the repository,
+  switching from `--beads` to `--shared` copied the storage's hooks into the
+  committed directory. They now stay in the storage, as hooks in an
+  in-repository `.beads/hooks/` already did. A hook of your own that lives only
+  in the storage's `hooks/` therefore does not run after `--shared`.
+  `bd hooks install --beads` also reports the directory it set
+  `core.hooksPath` to, instead of `.beads/hooks`.
+
 - **The http backend re-applies metadata filters that a server ignored
   ([#8991](https://github.com/gastownhall/beads/issues/8991)).** Some servers
   ignore `metadata_field` and `has_metadata_key` and fail open. Against one of

@@ -1016,6 +1016,7 @@ go_test(
         "hooks_exec_composition_test.go",
         "hooks_export_staged_deletion_test.go",
         "hooks_export_worktree_test.go",
+        "hooks_external_storage_test.go",
         "hooks_guard_test.go",
         "hooks_husky_test.go",
         "hooks_marker_skip_test.go",

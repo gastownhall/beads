@@ -935,8 +935,11 @@ Installed hooks:
 			fmt.Println("✓ Git hooks installed successfully")
 			fmt.Println()
 			if beadsHooks {
-				fmt.Println("Hooks installed to: .beads/hooks/")
-				fmt.Println("Git config set: core.hooksPath=.beads/hooks")
+				// The storage can be outside the repository (GH#7023), so name
+				// the directory core.hooksPath was set to.
+				hooksDir := remedy.PrintedValue(doctor.BeadsManagedStorageHooksDir())
+				fmt.Printf("Hooks installed to: %s\n", hooksDir)
+				fmt.Printf("Git config set: core.hooksPath=%s\n", hooksDir)
 				fmt.Println()
 			} else if shared {
 				fmt.Println("Hooks installed to: .beads-hooks/")
@@ -1464,6 +1467,12 @@ func preservePreexistingHooksAt(targetDir, currentDir string, mainRoot func() st
 
 	// If the current dir is already our target, this is a re-install — skip.
 	if utils.PathsEqual(absTarget, absCurrent) {
+		return
+	}
+
+	// The selected storage's hooks/ is beads-managed wherever it is: BEADS_DIR
+	// and .beads/redirect can place it outside the repository (GH#7023).
+	if storageHooks := doctor.BeadsManagedStorageHooksDir(); storageHooks != "" && utils.PathsEqual(absCurrent, storageHooks) {
 		return
 	}
 
