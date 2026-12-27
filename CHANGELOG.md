@@ -53,8 +53,9 @@ Coming from 1.5.0-rc.1, only these items are new. Coming from 1.4.x, read the
   ([#8975](https://github.com/gastownhall/beads/issues/8975)): refusals,
   their `--json` options and the version-bump notice name
   `bd migrate schema --force` for the designated migrator and `bd dolt pull`
-  for a clone that adopts, so a command copied from bd's output works in
-  every topology.
+  for a clone that adopts, so those commands work in every topology. The
+  plain adopt stop still names `bd bootstrap` for a clone with unpushed or
+  uncommitted work (see **Known issues**, #8982).
 - **Orchestrators: set `BD_NO_PERSONAL_REMOTES=1` for every bd you start on
   your own workspaces.** With named remotes, `BD_REMOTE` or a directory's
   `bd connect NAME` connection sends a bd command to a user's personal
@@ -231,8 +232,9 @@ Coming from 1.5.0-rc.1, only these items are new. Coming from 1.4.x, read the
   `bd migrate schema --force` was typed, and the version-bump notice on a
   remote-backed store said to run `bd migrate`, which only refuses there. They
   now name `bd migrate schema --force`, and the notice names the
-  designated-migrator step directly. On a clone that is behind its remote in commits it has not
-  pulled, the notice names only `bd dolt pull`, never a forced migrate, which
+  designated-migrator step directly. On a clone that is behind its remote in
+  commits it has not pulled, the notice names only `bd dolt pull`, never a
+  forced migrate, which
   would wedge that clone (#6575). A read on a remote-backed store reached
   through `bd serve` no longer suggests the bare `bd migrate schema`, whose
   consent is not read when a remote is configured. `bd migrate --force` still
