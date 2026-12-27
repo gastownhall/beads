@@ -76,7 +76,7 @@ func TestNamedRemoteAccounts(t *testing.T) {
 	}))
 	defer srv.Close()
 	base := srv.URL + "/team"
-	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "BD_NO_UPDATE=1", "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_TOKEN_WORK=test-work-bearer", "BD_TOKEN_HOME=test-home-bearer", "BD_TOKEN_BAD=test-bad-bearer", "BD_TOKEN_DENIED=test-denied-bearer", "BD_TOKEN_DOWN=test-down-bearer"}
+	env := append(userConfigEnv(home), "BD_NO_UPDATE=1", "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_TOKEN_WORK=test-work-bearer", "BD_TOKEN_HOME=test-home-bearer", "BD_TOKEN_BAD=test-bad-bearer", "BD_TOKEN_DENIED=test-denied-bearer", "BD_TOKEN_DOWN=test-down-bearer")
 	check := func(success bool, want string, args ...string) {
 		t.Helper()
 		c := exec.CommandContext(t.Context(), bin, args...)
@@ -361,7 +361,7 @@ func TestRemoteContract(t *testing.T) {
 		t.Helper()
 		c := exec.CommandContext(t.Context(), bin, append(args, "--json")...)
 		c.Dir = dir
-		c.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_NO_UPDATE=1", "BD_TOKEN_FIXTURE=private-fixture")
+		c.Env = append(append(os.Environ(), userConfigEnv(home)...), "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_NO_UPDATE=1", "BD_TOKEN_FIXTURE=private-fixture")
 		out, err := c.Output()
 		var v any
 		if strings.Contains(string(out), "private-fixture") {
@@ -469,7 +469,7 @@ func TestNamedRemoteProtocolSelection(t *testing.T) {
 		t.Helper()
 		c := exec.CommandContext(t.Context(), bin, args...)
 		c.Dir = dir
-		c.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "BEADS_DIR=", "BD_REMOTE=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_NO_UPDATE=1", "BD_TOKEN_PROTOCOL=example")
+		c.Env = append(append(os.Environ(), userConfigEnv(home)...), "BEADS_DIR=", "BD_REMOTE=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BD_NO_UPDATE=1", "BD_TOKEN_PROTOCOL=example")
 		out, err := c.CombinedOutput()
 		if (err == nil) != ok {
 			t.Fatalf("%v: %v %s", args, err, out)
@@ -599,7 +599,7 @@ func TestQualifiedRemoteRouting(t *testing.T) {
 		t.Helper()
 		c := exec.CommandContext(t.Context(), bin, args...)
 		c.Dir = dir
-		c.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "BD_REMOTE="+ambient, "BD_NO_UPDATE=1", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=")
+		c.Env = append(append(os.Environ(), userConfigEnv(home)...), "BD_REMOTE="+ambient, "BD_NO_UPDATE=1", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=")
 		out, err := c.CombinedOutput()
 		if (err == nil) != ok {
 			t.Fatalf("%q: %v %s", args, err, out)

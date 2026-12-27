@@ -105,7 +105,7 @@ func TestRemoteLoginRefusesASidecarCAInsideTheWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "BD_NO_UPDATE=1", "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BEADS_HTTP_CA_FILE=", "BD_TOKEN_SIDECAR=" + token}
+	env := append(userConfigEnv(home), "BD_NO_UPDATE=1", "BD_REMOTE=", "BEADS_DIR=", "BEADS_DB=", "BD_DB=", "BEADS_HTTP_TOKEN=", "BEADS_HTTP_TOKEN_COMMAND=", "BEADS_HTTP_CA_FILE=", "BD_TOKEN_SIDECAR="+token)
 	login := func(extra ...string) (string, error) {
 		t.Helper()
 		requests.Store(0)
