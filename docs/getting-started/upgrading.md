@@ -157,6 +157,146 @@ bd migrate schema
 
 The migration can finish while the database opens. Even on the first run, you may see `✓ Schema already at v74`.
 
+### Upgrading from 1.4.x to 1.5
+
+Beads 1.4.0, 1.4.1 and 1.4.2 all use schema v74, and 1.5 uses v75. Every 1.4.x
+database therefore has one migration pending: 0075, followed by the
+clone-local migration 0032. Neither adds or changes a table or column. 0075
+records that the database owes a full recompute of its `is_blocked` flags (the
+[#7037](https://github.com/gastownhall/beads/issues/7037) repair described in
+[Repair blocked flags after migrating](#repair-blocked-flags-after-migrating)),
+and 0032 runs it.
+
+bd 1.5 does not apply the migration until you consent. Until then it refuses
+the database (in embedded mode, the default, read commands too):
+
+```
+This database is at schema v74; this bd release uses schema v75.
+bd no longer upgrades a database automatically (see the release notes).
+
+  To upgrade this database (one-way; older bd releases cannot read it):
+      bd migrate schema
+
+  To keep the current schema, keep using the bd release that created it.
+
+  Scripted/CI consent: BD_ALLOW_MIGRATE=1 bd <command>
+```
+
+[Back up with 1.4.x](#back-up-first-with-the-binary-you-have-now), install
+1.5, then consent once per database with the step for your setup.
+
+**Embedded (the default) or server mode:**
+
+```bash
+bd migrate schema
+```
+
+A server-mode database that also has a Dolt remote needs
+`bd migrate schema --force` instead, from exactly one machine, followed by
+`bd dolt push` (see [Shared servers](#shared-servers)).
+
+**Proxied-server workspace** (Gas City's default). bd 1.5 refuses the bare
+command there with `migrate schema is not supported in proxied-server mode
+without --force`: migrating "promotes the schema underneath every library
+client connected to this proxy's backend, and the proxy does not track
+them."
+
+1. Stop every client of the workspace (for a Gas City city, `gc stop`).
+2. If the database has a Dolt remote, run `bd list` first. If it prints a
+   stop (adopt, pull first, or forked schema), follow it instead of forcing.
+3. In the workspace, on one clone per remote, run:
+
+   ```bash
+   bd migrate schema --force
+   ```
+
+4. Restart the clients.
+
+**Team server or gateway server.** The server owns the schema, and bd never
+migrates it. The server's operator upgrades the database (`bts migrate` for a
+team server); there is no client-side step.
+
+Bare `bd migrate` is not consent. It reconciles metadata and leaves 0075
+pending. `--force` on `bd migrate` or `bd migrate schema` also consents. For
+scripts and CI, where nobody can answer, `BD_ALLOW_MIGRATE=1` on a command
+consents without either. `BD_ALLOW_REMOTE_MIGRATE=1` is accepted as an alias,
+and it is the one of the two that the shared-server and remote-migrate gates
+accept.
+
+#### Remote-backed databases
+
+Consent on one clone only, the designated migrator, and publish with
+`bd dolt push`. Every other clone takes the migrated database instead, as in
+[Remote-backed databases and multiple clones](#remote-backed-databases-and-multiple-clones):
+`bd dolt pull` with 1.4.x, then install 1.5 straight away. The pull brings
+schema v75 and the repaired flags, so nothing is pending and that clone needs
+no consent. On its first open under 1.5 it recomputes only its own wisps,
+which never replicate. In a proxied-server workspace the push and pull run on
+the server host. If the remote-migrate gate stops the designated migrator's
+`bd migrate schema` instead, follow the options it prints.
+
+If an embedded clone already runs 1.5 when the migrated database reaches the
+remote, bd fast-forwards it to that database by itself when its last fetch
+already saw it and nothing local would be lost. Otherwise it stops and
+directs you to adopt the remote's database.
+
+On a remote-backed clone that is level with its remote, a command other than
+`bd migrate schema` can print this line and then refuse with the consent
+message above
+([#8837](https://github.com/gastownhall/beads/issues/8837)):
+
+```
+Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration to a remote-backed database (v74, remote at same version — safe first-mover, concurrent migrators converge; #4516). Run `bd dolt push` after.
+```
+
+Nothing was applied, despite the first line. On the designated migrator, run
+`bd migrate schema`, then `bd dolt push`.
+
+#### The is_blocked recompute
+
+The recompute runs in the command that applies 0075, right after it. On a
+terminal, `bd migrate schema` prints:
+
+```
+Applying migration 0075: repair_is_blocked_after_0059…
+  done (0.0s)
+Recomputing is_blocked for every issue and wisp (gastownhall/beads#7037)…
+  flipped 0 is_blocked flag(s)
+Applying migration 0032: repair_is_blocked_after_0059…
+  done (0.0s)
+✓ Schema already at v75
+```
+
+It checks every issue and wisp against the dependency graph, so on a large
+database this one command takes noticeably longer than the ones after it.
+Rows keep their `updated_at`. bd commits `issues`, `dependencies` and
+`metadata` together as
+`schema: repair is_blocked flags left by 0059 (gastownhall/beads#7037)`. The
+recompute writes no mutation journal rows, so a consumer that reads readiness
+only from the journal must refresh its snapshot. If the command is
+interrupted, the next command that migrates the database (in embedded mode,
+any command) finishes the recompute without asking for consent again.
+
+#### Upgrade every bd that shares the database
+
+After the migration, bd 1.4.x refuses the database:
+
+```
+schema version mismatch: database is at v75, binary knows up to v74 (1 migration ahead)
+```
+
+So every bd that opens a shared database moves to 1.5 together: each machine
+and clone, any long-running `bd serve`, and Gas City. The override
+`BD_IGNORE_SCHEMA_SKEW=1` (or `bd --ignore-schema-skew <command>`) lets a
+1.4.x bd open it anyway. For this release that is safe, because 0075 changes
+no schema, but treat it as a bridge until that bd is upgraded.
+
+**Gas City.** Upgrade Gas City to 1.6.0 first, then run the bd command it
+names. Gas City prints the exact command for each scope, such as
+`cd <scope> && BEADS_DIR=<scope>/.beads bd migrate schema`, and honors
+`beads.migrate_command` if you set one. Run the command it prints for each
+scope rather than one from this page.
+
 ### Upgrading to 1.3.0
 
 A 1.2.2 or 1.1.x database sits at schema v53, and 1.3.0 knows v66. That is more
