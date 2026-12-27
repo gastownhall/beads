@@ -402,11 +402,14 @@ func noticeSharedMigrateRefusal(err error) {
 	// is read alongside the gate's marker because the dolt.NewFromConfig open
 	// that probe uses never sets gateErr.Proxied (only the uow provider does).
 	proxied := gateErr.Proxied || usesProxiedServer()
+	// The designated-migrator verb of the remote-backed arms: forced on every
+	// topology, since only --force reaches forceOrEnvConsent there.
+	forced := schema.SharedConsentCommandForced
+	if globalFlag {
+		forced = schema.SharedConsentCommandForcedGlobal
+	}
 	if proxied {
-		consent = schema.SharedConsentCommandForced
-		if globalFlag {
-			consent = schema.SharedConsentCommandForcedGlobal
-		}
+		consent = forced
 	}
 	var remedy string
 	switch gateErr.Decision {
@@ -426,8 +429,14 @@ func noticeSharedMigrateRefusal(err error) {
 		// The blunt remote-backed stop, including the shared-store
 		// first-mover suppression. Its full block names the designated-
 		// migrator and adopt paths with their preconditions, and picking one
-		// here would be guessing.
-		remedy = "This database has a remote — run 'bd migrate' to see the migrate-or-adopt options before choosing."
+		// here would be guessing, so the notice names both and the condition
+		// that picks between them. It names the forced two-word verb, not a
+		// command to run "to see the options": bare `bd migrate` only refuses
+		// here, the bare `bd migrate schema` consent is never read with a
+		// remote configured (and can migrate an unshared clone the smart gate
+		// calls a first-mover), and `bd migrate schema --force` is the one
+		// forced form every topology accepts (gastownhall/beads#8975).
+		remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database instead of migrating.", forced)
 	}
 	fmt.Fprintf(os.Stderr,
 		"bd upgraded to %s: %d schema migration(s) pending on this database — not auto-applying (#5920).\n%s\n",

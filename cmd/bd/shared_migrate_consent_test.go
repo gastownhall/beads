@@ -80,14 +80,23 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 
 	for _, tt := range []struct {
 		decision string
-		want     string
-		absent   string
+		want     []string
+		absent   []string
 	}{
-		{decision: "shared-no-remote", want: "bd migrate schema"},
-		{decision: "adopt", want: "bd bootstrap", absent: "bd migrate schema"},
-		{decision: "adopt-ff", want: "bd bootstrap", absent: "bd migrate schema"},
-		{decision: "fork-skew", want: "bd doctor", absent: "bd migrate schema"},
-		{decision: "", want: "bd migrate", absent: "bd migrate schema"},
+		{decision: "shared-no-remote", want: []string{"bd migrate schema"}},
+		{decision: "adopt", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema"}},
+		{decision: "adopt-ff", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema"}},
+		{decision: "fork-skew", want: []string{"bd doctor"}, absent: []string{"bd migrate schema"}},
+		// gastownhall/beads#8975: the blunt stop names the designated
+		// migrator's forced two-word verb and the push, with the condition
+		// that picks it. Not the bare `bd migrate`, which only refuses here,
+		// nor the bare two-word verb, whose consent is never read with a
+		// remote configured.
+		{
+			decision: "",
+			want:     []string{"designated migrator", "'" + schema.SharedConsentCommandForced + "'", "'bd dolt push'"},
+			absent:   []string{"'bd migrate'", "'" + schema.SharedConsentCommand + "'", "bd migrate --force"},
+		},
 	} {
 		name := tt.decision
 		if name == "" {
@@ -100,12 +109,16 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 					Decision: tt.decision,
 				})
 			})
-			if !strings.Contains(out, tt.want) {
-				t.Errorf("notice for %q missing %q:\n%s", tt.decision, tt.want, out)
+			for _, want := range tt.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("notice for %q missing %q:\n%s", tt.decision, want, out)
+				}
 			}
-			if tt.absent != "" && strings.Contains(out, tt.absent) {
-				t.Errorf("notice for %q must not prescribe %q (the verb does not unlock this arm):\n%s",
-					tt.decision, tt.absent, out)
+			for _, absent := range tt.absent {
+				if strings.Contains(out, absent) {
+					t.Errorf("notice for %q must not prescribe %q (the verb does not unlock this arm):\n%s",
+						tt.decision, absent, out)
+				}
 			}
 			// Coming from bd 1.3.x every issue read needs arrival_seq
 			// (0073), so no arm may promise reads keep working meanwhile.
@@ -142,6 +155,20 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		})
 		if !strings.Contains(out, schema.SharedConsentCommandGlobal) {
 			t.Errorf("notice under --global must name %q:\n%s", schema.SharedConsentCommandGlobal, out)
+		}
+	})
+
+	t.Run("global flag names the forced global verb on the blunt stop", func(t *testing.T) {
+		orig := globalFlag
+		globalFlag = true
+		defer func() { globalFlag = orig }()
+		out := captureNoticeStderr(t, func() {
+			noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
+				CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+			})
+		})
+		if !strings.Contains(out, "'"+schema.SharedConsentCommandForcedGlobal+"'") {
+			t.Errorf("blunt notice under --global must name %q:\n%s", schema.SharedConsentCommandForcedGlobal, out)
 		}
 	})
 
@@ -305,6 +332,18 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 		t.Errorf("the shared data-behind hint must name %q:\n%s",
 			schema.SharedConsentCommandForcedGlobal, behind.String())
 	}
+
+	// The blunt remote-backed stop's migrate step is the designated
+	// migrator's forced verb (gastownhall/beads#8975), for the same reason.
+	var blunt bytes.Buffer
+	printGlobalDatabaseConsentHint(&blunt, &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+	})
+	if !strings.Contains(blunt.String(), schema.SharedConsentCommandForcedGlobal) {
+		t.Errorf("the blunt remote-backed hint must name %q:\n%s",
+			schema.SharedConsentCommandForcedGlobal, blunt.String())
+	}
 }
 
 // expectRemoteBackedSharedProbe mocks the probe sequence a shared,
@@ -443,6 +482,36 @@ func TestDataBehindSharedConsentCommandUnlocks(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestBluntRemoteRefusalMigrateCommandUnlocks is the executing twin for the
+// blunt remote-backed stop's designated-migrator option
+// (gastownhall/beads#8975). That option used to name `bd migrate --force`,
+// which runs in server and embedded mode but which the proxied front door
+// refuses; it now names the two-word forced verb. The prescribed command is
+// taken from Options() and run through the same consent path the root
+// pre-run takes, so the option cannot name a command that leaves the
+// remote-backed shared store refused.
+func TestBluntRemoteRefusalMigrateCommandUnlocks(t *testing.T) {
+	blunt := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+	}
+	opts := blunt.Options()
+	if len(opts) != 2 || opts[0].ID != "migrate" || len(opts[0].Commands) != 2 {
+		t.Fatalf("Options() = %+v, want the migrate option (migrate, push) first", opts)
+	}
+	prescribed := opts[0].Commands[0]
+	if prescribed != schema.SharedConsentCommandForced {
+		t.Fatalf("the designated-migrator option names %q, want %q", prescribed, schema.SharedConsentCommandForced)
+	}
+	if err := runPrescribedConsent(t, prescribed); err != nil {
+		t.Fatalf("the gate prescribes %q to the designated migrator, but running its consent path still refuses: %v",
+			prescribed, err)
+	}
+	if !strings.Contains(blunt.UserMessage(), "\n        "+prescribed+"\n") {
+		t.Errorf("UserMessage does not name the prescribed command %q:\n%s", prescribed, blunt.UserMessage())
+	}
 }
 
 // pinProxiedServerGlobals makes usesProxiedServer() answer `on` from the

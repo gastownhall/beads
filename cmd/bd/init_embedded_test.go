@@ -921,7 +921,7 @@ func TestEmbeddedInitBRemoteSchemaAndCloneFailure(t *testing.T) {
 			}
 			for _, want := range []string{
 				"Re-running `bd init` will NOT fix this",
-				"bd migrate --force",
+				schema.SharedConsentCommandForced,
 				"bd dolt push",
 			} {
 				if !strings.Contains(string(out), want) {
@@ -938,13 +938,13 @@ func TestEmbeddedInitBRemoteSchemaAndCloneFailure(t *testing.T) {
 				}
 			}
 
-			// Recovery per the guidance: the designated migrator unlocks,
-			// migrates, and the workspace is usable.
-			cmd = exec.Command(bd, "migrate")
+			// Recovery per the guidance: the designated migrator runs the
+			// command it names, which migrates, and the workspace is usable.
+			cmd = exec.Command(bd, strings.Fields(strings.TrimPrefix(schema.SharedConsentCommandForced, "bd "))...)
 			cmd.Dir = cloneDir
-			cmd.Env = append(bdEnv(cloneDir), schema.AllowRemoteMigrateEnv+"=1")
+			cmd.Env = bdEnv(cloneDir)
 			if migOut, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s=1 bd migrate failed: %v\n%s", schema.AllowRemoteMigrateEnv, err, migOut)
+				t.Fatalf("%s failed: %v\n%s", schema.SharedConsentCommandForced, err, migOut)
 			}
 
 			cmd = exec.Command(bd, "list")

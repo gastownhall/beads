@@ -2021,6 +2021,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Migrate remedies name `bd migrate schema --force`, the forced verb every
+  topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
+  The remote-migrate refusal's designated-migrator step, its `--json` option,
+  the lenient-open warning and the bootstrap and init guidance named
+  `bd migrate --force`, which a proxied-server workspace refuses. The warning
+  a forced migration prints said `(bd migrate --force)` even when
+  `bd migrate schema --force` was typed, and the version-bump notice on a
+  remote-backed store said to run `bd migrate`, which only refuses there. They
+  now name `bd migrate schema --force` (`BD_ALLOW_REMOTE_MIGRATE=1 bd migrate
+  schema` in scripts), and the notice names the designated-migrator step
+  directly. A read on a remote-backed store reached through `bd serve` no
+  longer suggests the bare `bd migrate schema`, whose consent is not read when
+  a remote is configured. `bd migrate --force` still works where it did.
+
 - **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
   when the command prints a new token.** 1.4.2 made a 401 drop the command's
   cached token and run the command again (#8905), but every request in a
