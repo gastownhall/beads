@@ -123,10 +123,19 @@ func v0WireRows() []v0WireRow {
 			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{Assignee: "alice", Labels: []string{"b", "a"}, Priority: v0WirePtr(1), IssueType: "bug", Limit: v0WirePtr(5)})
 			return err
 		}},
-		// gastownhall/beads#8991: a metadata-filtered ready read goes out
-		// unbounded and without brief, and is re-filtered here.
+		// gastownhall/beads#8991: a metadata-filtered ready read goes out as
+		// it always has, bounded and with brief. Only a row the filter does not
+		// admit sends it to the unbounded fallback, and this empty answer has
+		// none.
 		{name: "listReadyWork.metadata", call: func(c v0WireCall) error {
 			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{MetadataFields: map[string]string{"team": "a"}, HasMetadataKey: "sprint", Brief: true, Limit: v0WirePtr(5)})
+			return err
+		}},
+		// ...and a row it does not admit (this one carries no metadata) proves
+		// the server ignored the filter, so the read is made again unbounded
+		// and without brief, and re-filtered here.
+		{name: "listReadyWork.metadata-fallback", answers: map[string]string{"listReadyWork": v0WireOneRow}, call: func(c v0WireCall) error {
+			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{MetadataFields: map[string]string{"team": "a"}, Brief: true, Limit: v0WirePtr(5)})
 			return err
 		}},
 		{name: "listReadyWork.store-ready-work", call: func(c v0WireCall) error {

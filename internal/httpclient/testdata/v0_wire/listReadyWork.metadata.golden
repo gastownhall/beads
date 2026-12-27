@@ -1,7 +1,8 @@
 === request 1 of 1: listReadyWork
 GET /v0/beads/ready
+  ?brief=true
   ?has_metadata_key=sprint
-  ?limit=10001
+  ?limit=5
   ?metadata_field=team%3Da
   ?sort=hybrid
 Accept: application/json, application/problem+json

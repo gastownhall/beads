@@ -3,12 +3,16 @@ POST /sys/packages/asbuilt/listReadyWork/-/call
 {
   "arguments": [
     {
+      "name": "brief",
+      "value": "true"
+    },
+    {
       "name": "has_metadata_key",
       "value": "sprint"
     },
     {
       "name": "limit",
-      "value": "10001"
+      "value": "5"
     },
     {
       "name": "metadata_field",

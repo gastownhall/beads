@@ -2125,14 +2125,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--has-metadata-key` showed rows that do not match, `bd count` counted them,
   and a metadata-filtered claim (`bd ready --claim`) could claim one. The http
   client now:
-  - re-checks every listed and ready row against the filter, with bd serve's
-    rules: a key counts as present even when its value is null, and a value
-    compares as its unquoted text, case-sensitively, with numbers compared
-    numerically and arrays and objects as JSON. `bd list` pages until the page
-    holds enough matching rows. A metadata-filtered ready read fetches the
-    whole ready front, up to `BEADS_HTTP_UNLIMITED_READ_CAP` (10000 rows by
-    default) and refused past it, then applies `--limit`. Both ask for full
-    rows rather than brief ones, since a brief row may lack metadata.
+  - re-checks every row a listing or ready read returns against the filter,
+    with bd serve's rules: a key counts as present even when its value is
+    null, and a value compares as its unquoted text, case-sensitively, with
+    numbers compared numerically and arrays and objects as JSON. The request
+    goes out as before. Only when a returned row fails the filter, which
+    means the server ignored it, does the client fall back: `bd list` walks
+    the listing page by page until it has enough matching rows, and a ready
+    read fetches the whole ready front, up to `BEADS_HTTP_UNLIMITED_READ_CAP`
+    (10000 rows by default) and refused past it, then applies `--limit`. The
+    fallback asks for full rows rather than brief ones, since a brief row may
+    lack metadata, and the ready total it reports is the number of matching
+    rows. When every returned row matches, the rows are the right ones,
+    though `has_more` and the ready total may still count rows a server
+    applying the filter would have left out.
   - trusts a metadata-filtered count (`bd count`, a grouped count, the ready
     count) only from a server that applies the filter. It first asks the same
     count with an impossible metadata filter, and when the answer is not 0 it
@@ -2146,7 +2152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and the claim, and under contention the claim reports lost races rather
     than an empty queue. Claims without a metadata filter are unchanged.
 
-  Against bd serve, which applies both filters, the answers are unchanged.
+  Against bd serve, which applies both filters, listings and ready reads send
+  the same requests and return the same answers as before. A
+  metadata-filtered count costs one or two extra count requests, and a
+  metadata-filtered claim takes the listing-and-claim path described above.
 
 - **`bd serve` no longer leaves its database proxy running after it exits
   ([#8985](https://github.com/gastownhall/beads/issues/8985)).** On a

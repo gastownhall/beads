@@ -124,8 +124,8 @@ func TestBDPCallGoldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 64 {
-		t.Fatalf("found %d v0 wire goldens, want 64", len(files))
+	if len(files) != 65 {
+		t.Fatalf("found %d v0 wire goldens, want 65", len(files))
 	}
 	want := map[string]bool{}
 	for _, f := range files {

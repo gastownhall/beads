@@ -87,6 +87,21 @@ func (f *metadataFilter) admits(issue *types.Issue) bool {
 	return true
 }
 
+// admitsAllRows reports whether every row matches. It is true for a nil filter
+// and for no rows, which is how a request without a metadata filter, or an
+// empty answer, never takes the fallback a mismatch does.
+func (f *metadataFilter) admitsAllRows(rows []*types.IssueWithCounts) bool {
+	if f == nil {
+		return true
+	}
+	for _, row := range rows {
+		if !f.admitsRow(row) {
+			return false
+		}
+	}
+	return true
+}
+
 // admitsRow is admits for a listing row.
 func (f *metadataFilter) admitsRow(row *types.IssueWithCounts) bool {
 	if f == nil {
@@ -139,29 +154,31 @@ func metadataValueEquals(raw json.RawMessage, want string) bool {
 // TestDefaultReadyLimitMatchesTheSharedDefault pins it against workapi's own.
 const defaultReadyLimit = 100
 
-// readyByMetadata answers a listReadyWork request carrying a metadata filter
-// (gastownhall/beads#8991).
+// readyByMetadata is the fallback of a listReadyWork request whose answer
+// carried a row its metadata filter does not admit: proof the server ignored
+// the filter (gastownhall/beads#8991). A request whose rows all match never
+// reaches it, so against bd serve it costs nothing.
 //
 // The operation has no cursor: one request, and its `limit` and has_more are
 // the whole page contract. A server that ignores the metadata filter but
-// honors the limit would answer with a page of rows that do not match and
-// leave the ones that do beyond it, where no second request can reach them. So
-// this request goes out unbounded, bounded instead by the client's
-// unlimited-read cap and refused past it, as any unlimited read is
-// (unlimited_read.go). The rows are filtered here in the order the server
-// sent them, and the caller's limit, 0 for every row, cuts the page and decides
-// has_more. Against a server that honors the filter the unbounded request
-// carries only matching rows, so the cost is the page it would have trimmed.
+// honors the limit answers with a page of rows that do not match and leaves
+// the ones that do beyond it, where no second request can reach them. So this
+// request goes out unbounded, bounded instead by the client's unlimited-read
+// cap and refused past it, as any unlimited read is (unlimited_read.go), and
+// without the brief projection (withoutBrief). The rows are filtered here in
+// the order the server sent them, and the caller's limit, 0 for every row,
+// cuts the page and decides has_more. total is how many rows matched in all,
+// which is the exact size of the filtered set this read crossed.
 //
 // params is the encoder's output; it is copied, not modified.
-func (s *Store) readyByMetadata(ctx context.Context, params url.Values, limit int, brief bool, metadata *metadataFilter) ([]*types.IssueWithCounts, bool, error) {
+func (s *Store) readyByMetadata(ctx context.Context, params url.Values, limit int, brief bool, metadata *metadataFilter) (rows []*types.IssueWithCounts, hasMore bool, total int, err error) {
 	page := url.Values{}
 	for key, values := range withoutBrief(params) {
 		page[key] = values
 	}
 	readCap, err := boundUnlimitedPage(page, true)
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	var body apigen.ReadyPage
 	if err := s.dispatch(ctx, wire.Request{
@@ -170,10 +187,10 @@ func (s *Store) readyByMetadata(ctx context.Context, params url.Values, limit in
 		Path:   wire.PathReady,
 		Query:  page,
 	}, &body); err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	if err := checkUnlimitedPage(wire.OpListReadyWork, readCap, len(body.Items), body.HasMore); err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	kept := []*types.IssueWithCounts{}
 	for _, row := range wireRows(body.Items, brief) {
@@ -181,10 +198,11 @@ func (s *Store) readyByMetadata(ctx context.Context, params url.Values, limit in
 			kept = append(kept, row)
 		}
 	}
+	total = len(kept)
 	if limit > 0 && len(kept) > limit {
-		return kept[:limit], true, nil
+		return kept[:limit], true, total, nil
 	}
-	return kept, false, nil
+	return kept, false, total, nil
 }
 
 // metadataProbeKey is a top-level metadata key no issue carries, for asking a

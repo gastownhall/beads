@@ -153,10 +153,44 @@ func metadataRowIDs(rows []*types.IssueWithCounts) string {
 // ignoringWire answers listIssues (paged by limit and cursor) and
 // listReadyWork (bounded by limit) from rows, applying neither metadata
 // filter, and records every request it dialed.
-func ignoringWire(rows []apigen.IssueWithCounts) *countingWire {
+func ignoringWire(rows []apigen.IssueWithCounts) *countingWire { return metadataWire(rows, false) }
+
+// appliesMetadata is the fake server's own metadata filter: every
+// metadata_field k=v (as a string) and has_metadata_key must hold.
+func appliesMetadata(q url.Values, row apigen.IssueWithCounts) bool {
+	var object map[string]any
+	if json.Unmarshal(row.Metadata, &object) != nil {
+		return false
+	}
+	if key := q.Get("has_metadata_key"); key != "" {
+		if _, ok := object[key]; !ok {
+			return false
+		}
+	}
+	for _, field := range q["metadata_field"] {
+		key, want, _ := strings.Cut(field, "=")
+		if got, ok := object[key].(string); !ok || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+// metadataWire is ignoringWire, except that when applies is set it filters the
+// rows by the request's metadata parameters first, as bd serve does.
+func metadataWire(all []apigen.IssueWithCounts, applies bool) *countingWire {
 	w := newCountingWire("")
 	w.do = func(_ context.Context, req wire.Request, out any) error {
 		w.dialed = append(w.dialed, req)
+		rows := all
+		if applies {
+			rows = nil
+			for _, row := range all {
+				if appliesMetadata(req.Query, row) {
+					rows = append(rows, row)
+				}
+			}
+		}
 		limit, _ := strconv.Atoi(req.Query.Get("limit"))
 		start, _ := strconv.Atoi(req.Query.Get("cursor"))
 		end := len(rows)
@@ -180,6 +214,36 @@ func ignoringWire(rows []apigen.IssueWithCounts) *countingWire {
 		return nil
 	}
 	return w
+}
+
+// TestListMetadataTrustsAServerThatAppliesIt: against a server that applies the
+// filter, as bd serve does, a metadata-filtered list is the one bounded request
+// it always was: the sort pushdown, with the caller's limit and brief.
+func TestListMetadataTrustsAServerThatAppliesIt(t *testing.T) {
+	w := metadataWire(ignoringRows(), true)
+	served := &apigen.ContextResponse{Capabilities: []string{"issues.list", wire.CapListSort}}
+	reader, err := New(testTarget(t), w, served).IssueReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := reader.List(context.Background(), issueops.ListRequest{
+		MetadataFields: map[string]string{"team": "a"},
+		Limit:          ptr(2),
+		Brief:          true,
+	})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(w.dialed) != 1 {
+		t.Fatalf("dialed %d requests, want the one bounded request", len(w.dialed))
+	}
+	q := w.dialed[0].Query
+	if q.Get("sort") == "" || q.Get("limit") != "2" || q.Get("brief") != "true" || q.Get("metadata_field") != "team=a" {
+		t.Errorf("the request is %v, want the pushdown with limit=2, brief and the filter", q)
+	}
+	if got := metadataRowIDs(page.Items); got != "bd-3,bd-6" || !page.HasMore {
+		t.Errorf("List = %s (has_more %v), want bd-3,bd-6 and more", got, page.HasMore)
+	}
 }
 
 func TestListReFiltersByMetadataAServerIgnored(t *testing.T) {
@@ -210,16 +274,63 @@ func TestListReFiltersByMetadataAServerIgnored(t *testing.T) {
 	if !page.HasMore {
 		t.Error("HasMore = false, but a third matching row exists")
 	}
-	for _, req := range w.dialed {
+	// The first request is the one bd serve gets; its non-matching rows send
+	// the listing to the walk.
+	if len(w.dialed) < 2 || w.dialed[0].Query.Get("sort") == "" {
+		t.Fatalf("requests = %v, want the pushdown and then the walk", w.dialed)
+	}
+	for _, req := range w.dialed[1:] {
 		if req.Query.Get("sort") != "" {
-			t.Errorf("a metadata-filtered list took the pushdown leg, whose server LIMIT a filter-ignoring server applies first: %v", req.Query)
+			t.Errorf("the fallback took the pushdown leg, whose server LIMIT a filter-ignoring server applies first: %v", req.Query)
 		}
 		if req.Query.Get("brief") != "" {
-			t.Errorf("a metadata-filtered list asked for brief rows, which may omit metadata: %v", req.Query)
+			t.Errorf("the fallback asked for brief rows, which may omit metadata: %v", req.Query)
 		}
+	}
+	for _, req := range w.dialed {
 		if req.Query.Get("metadata_field") != "team=a" {
 			t.Errorf("the filter itself was not sent: %v", req.Query)
 		}
+	}
+}
+
+// TestReadyMetadataTrustsAServerThatAppliesIt: against a server that applies
+// the filter, a metadata-filtered ready read is the one bounded request it
+// always was, on both doors.
+func TestReadyMetadataTrustsAServerThatAppliesIt(t *testing.T) {
+	w := metadataWire(ignoringRows(), true)
+	reader, err := New(testTarget(t), w, nil).IssueReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := reader.Ready(context.Background(), issueops.ReadyRequest{
+		MetadataFields: map[string]string{"team": "a"},
+		Limit:          ptr(2),
+		Brief:          true,
+	})
+	if err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	q := w.query(t)
+	if q.Get("limit") != "2" || q.Get("brief") != "true" {
+		t.Errorf("the request is %v, want the caller's limit and brief", q)
+	}
+	if got := metadataRowIDs(page.Items); got != "bd-3,bd-6" || !page.HasMore {
+		t.Errorf("Ready = %s (has_more %v), want bd-3,bd-6 and more", got, page.HasMore)
+	}
+
+	w = metadataWire(ignoringRows(), true)
+	rows, err := New(testTarget(t), w, nil).GetReadyWorkWithCounts(context.Background(), types.WorkFilter{
+		Status: types.StatusOpen, MetadataFields: map[string]string{"team": "a"}, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("GetReadyWorkWithCounts: %v", err)
+	}
+	if q := w.query(t); q.Get("limit") != "2" {
+		t.Errorf("the bridge request is %v, want limit=2", q)
+	}
+	if got := metadataRowIDs(rows); got != "bd-3,bd-6" {
+		t.Errorf("GetReadyWorkWithCounts = %s, want bd-3,bd-6", got)
 	}
 }
 
@@ -245,9 +356,14 @@ func TestReadyReFiltersByMetadataAServerIgnored(t *testing.T) {
 	if !page.HasMore {
 		t.Error("HasMore = false, but bd-9 matches too")
 	}
-	q := w.query(t)
-	if q.Get("limit") == "2" || q.Get("brief") != "" {
-		t.Errorf("Ready sent %v: a metadata-filtered ready read goes out unbounded and without brief", q)
+	if len(w.dialed) != 2 {
+		t.Fatalf("dialed %d requests, want the bounded one and the fallback", len(w.dialed))
+	}
+	if first := w.dialed[0].Query; first.Get("limit") != "2" || first.Get("brief") != "true" {
+		t.Errorf("the first request is %v, want the caller's bounded one", first)
+	}
+	if fallback := w.dialed[1].Query; fallback.Get("limit") == "2" || fallback.Get("brief") != "" {
+		t.Errorf("the fallback is %v, want it unbounded and without brief", fallback)
 	}
 
 	// The default page, and the end of the front.
@@ -278,6 +394,22 @@ func TestReadyBridgeReFiltersByMetadataAServerIgnored(t *testing.T) {
 	}
 	if got := strings.Join(ids, ","); got != "bd-3,bd-6" {
 		t.Fatalf("GetReadyWork rows = %s, want bd-3,bd-6", got)
+	}
+
+	// The total comes from the filtered rows the fallback read, never from a
+	// count the server would make without the filter: ignoringWire answers no
+	// countReadyWork, so asking for one fails the call.
+	w = ignoringWire(ignoringRows())
+	page, total, err := New(testTarget(t), w, nil).GetReadyWorkWithCountsAndTotal(context.Background(), types.WorkFilter{
+		Status:         types.StatusOpen,
+		MetadataFields: map[string]string{"team": "a"},
+		Limit:          2,
+	})
+	if err != nil {
+		t.Fatalf("GetReadyWorkWithCountsAndTotal: %v", err)
+	}
+	if got := metadataRowIDs(page); got != "bd-3,bd-6" || total != 3 {
+		t.Fatalf("GetReadyWorkWithCountsAndTotal = %s, total %d; want bd-3,bd-6 and total 3", got, total)
 	}
 }
 
