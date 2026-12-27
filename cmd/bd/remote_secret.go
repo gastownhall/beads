@@ -54,6 +54,10 @@ var (
 	errKeychainNotRemoved = errors.New("the OS keychain did not confirm the removal")
 )
 
+// errKeychainNotAsked reports a call that did not reach the keychain, because
+// an earlier call in the same command failed (layeredStore.ask).
+var errKeychainNotAsked = errors.New("bd did not ask the OS keychain again after it failed earlier in this command")
+
 // secretStore holds named logins' bearers at rest, keyed by (service,
 // account). Implementations never put a secret in an error.
 type secretStore interface {
@@ -378,13 +382,21 @@ func (l *layeredStore) Load(where, service, account string) (string, error) {
 	return l.Get(service, account)
 }
 
-// Delete removes the secret from both stores. It fails only when it cannot
-// tell that the secret is gone: the file store failed, or the keychain did not
-// answer or confirm the removal (now, or earlier in this process) and the file
-// store held no copy (the login may have been saved in the keychain from a
-// session that had one).
+// Delete removes the secret from both stores. It fails when it cannot tell
+// that the secret is gone:
+//   - the file store failed;
+//   - this call's keychain removal was not confirmed by its read back. The
+//     keychain may still hold the login, whether or not the file store held
+//     a copy too (both exist after a save whose read back failed, or after a
+//     keychain write that completed after its timeout). The file copy is
+//     removed even so.
+//   - the keychain did not answer, or was not asked because an earlier call
+//     in this command failed, and the file store held no copy: the login may
+//     have been saved in the keychain from a session that had one.
 func (l *layeredStore) Delete(service, account string) error {
+	asked := false
 	kerr := l.ask(func() error {
+		asked = true
 		if err := l.keychain.Delete(service, account); err != nil {
 			return err // errSecretNotFound: there was nothing to remove
 		}
@@ -400,12 +412,17 @@ func (l *layeredStore) Delete(service, account string) error {
 	if kerr == nil || errors.Is(kerr, errSecretNotFound) {
 		return nil
 	}
+	if asked && errors.Is(kerr, errKeychainNotRemoved) {
+		return fmt.Errorf("%s; run bd remote logout again, and accept the keychain's prompt if one appears", keychainProblem(kerr))
+	}
+	if !asked && (errors.Is(kerr, errKeychainNotRemoved) || errors.Is(kerr, errKeychainNotSaved)) {
+		// ask returned an earlier call's unconfirmed change, which was about
+		// another login: this one was not asked about at all.
+		kerr = errKeychainNotAsked
+	}
 	if ferr == nil {
 		l.noteFallback(kerr, true)
 		return nil
-	}
-	if errors.Is(kerr, errKeychainNotRemoved) {
-		return fmt.Errorf("%s; run bd remote logout again, and accept the keychain's prompt if one appears", keychainProblem(kerr))
 	}
 	return fmt.Errorf("%s; run bd remote logout where it is available to remove the saved login", keychainProblem(kerr))
 }
@@ -423,7 +440,7 @@ func keychainProblem(err error) string {
 		return "the OS keychain is unavailable (no D-Bus session bus)"
 	case errors.Is(err, errKeychainFailed):
 		return "the OS keychain failed"
-	case errors.Is(err, errKeychainNotSaved), errors.Is(err, errKeychainNotRemoved):
+	case errors.Is(err, errKeychainNotSaved), errors.Is(err, errKeychainNotRemoved), errors.Is(err, errKeychainNotAsked):
 		return err.Error()
 	case errors.Is(err, keyring.ErrUnsupportedPlatform):
 		return "the OS keychain is not supported here"

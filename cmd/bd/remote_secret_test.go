@@ -482,7 +482,9 @@ func (dismissingStore) Delete(string, string) error      { return nil }
 // TestLayeredStoreConfirmsKeychainChanges: a keychain save counts only when a
 // read returns the value, so a dismissed save goes to the file store; a
 // keychain removal counts only when a read finds nothing, so a dismissed
-// removal of a login the keychain holds is refused, not reported done.
+// removal of a login the keychain holds is refused, not reported done, even
+// when the file store held a copy too (it is removed). A failure an earlier
+// call left behind does not make a file-store login's removal refuse.
 func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
 	keychain := dismissingStore{mapStore: newMapStore()}
 	l, _, stderr := testLayered(t, keychain)
@@ -506,6 +508,46 @@ func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
 		t.Fatalf("Delete with a dismissed keychain removal = %v, want the refusal", err)
 	}
 	assertNoCanary(t, "the refusal", err.Error())
+
+	// The keychain holds the login and the file store a copy: the dismissed
+	// removal is still refused, and the file copy is gone.
+	both, _, bothStderr := testLayered(t, keychain)
+	if err := keychain.mapStore.Set("svc", "both", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	if err := both.file.Set("svc", "both", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	err = both.Delete("svc", "both")
+	if err == nil || !strings.Contains(err.Error(), "the OS keychain did not confirm the removal") {
+		t.Fatalf("Delete with a dismissed keychain removal and a file copy = %v, want the refusal", err)
+	}
+	if v, _ := keychain.mapStore.Get("svc", "both"); v != secretCanary {
+		t.Fatal("the keychain copy is gone; the test's keychain lost it")
+	}
+	if _, ferr := both.file.Get("svc", "both"); !errors.Is(ferr, errSecretNotFound) {
+		t.Fatalf("the file copy survived the refused removal: %v", ferr)
+	}
+	if bothStderr.Len() != 0 {
+		t.Fatalf("a refused removal printed the fallback note %q", bothStderr.String())
+	}
+
+	// After that refusal the keychain is not asked again in this command. A
+	// login kept in the file store is then removed with the note, and one
+	// with no file copy is refused, neither for the earlier login's reason.
+	if err := both.file.Set("svc", "file-login", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	if err := both.Delete("svc", "file-login"); err != nil {
+		t.Fatalf("Delete of a file-store login after an earlier refusal = %v", err)
+	}
+	if note := bothStderr.String(); !strings.Contains(note, "did not ask the OS keychain again") || strings.Contains(note, "did not confirm the removal") {
+		t.Fatalf("note = %q, want it to say the keychain was not asked again", note)
+	}
+	err = both.Delete("svc", "keychain-login")
+	if err == nil || !strings.Contains(err.Error(), "did not ask the OS keychain again") {
+		t.Fatalf("Delete with no file copy after an earlier refusal = %v, want the not-asked refusal", err)
+	}
 }
 
 // TestFileStoreLoginsNeverAskTheKeychain: publish records where the bearer
