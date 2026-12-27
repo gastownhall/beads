@@ -250,6 +250,14 @@ type providerOptions struct {
 	// proxy package default, the running executable: right for bd, wrong
 	// for a library host.
 	proxyExecutable func() (string, error)
+	// proxyHeldByOpener keeps a proxy this provider spawns up for as long as
+	// this process lives (proxy.OpenOpts.HeldByOpener,
+	// gastownhall/beads#8985). Only `bd serve`'s server-mode provider sets
+	// it: that proxy has serve as its only client and would otherwise idle
+	// out in every quiet period. A proxied workspace's proxy is shared by
+	// every bd process on the workspace and keeps its configured idle
+	// timeout.
+	proxyHeldByOpener bool
 }
 
 // WithPreview opens the provider for a non-mutating preview command.
@@ -305,6 +313,12 @@ func WithServerLogRotation() ProviderOption {
 // proxy.ErrNoProxyExecutable fails the open without waiting.
 func WithProxyExecutable(resolve func() (string, error)) ProviderOption {
 	return func(o *providerOptions) { o.proxyExecutable = resolve }
+}
+
+// WithProxyHeldByOpener keeps a proxy this provider spawns up for as long as
+// the calling process lives; see providerOptions.proxyHeldByOpener.
+func WithProxyHeldByOpener() ProviderOption {
+	return func(o *providerOptions) { o.proxyHeldByOpener = true }
 }
 
 func applyProviderOptions(opts []ProviderOption) providerOptions {

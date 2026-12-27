@@ -2118,6 +2118,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd serve` no longer leaves its database proxy running after it exits
+  ([#8985](https://github.com/gastownhall/beads/issues/8985)).** On a
+  server-mode workspace (`bd init --server`), serve reaches the Dolt server
+  through a `bd db-proxy-child` process of its own. The child runs in its own
+  session and was started with no idle timeout (`--idle-timeout -1ns`), so it
+  survived serve's SIGTERM and SIGKILL and the death of its Dolt server, and
+  every serve on a host left one behind (one host had 81, about 8 GiB). The
+  child now carries serve's process identity (`--owner-pid`,
+  `--owner-birth`) and a 5-second idle timeout. It does not idle out while
+  serve runs, so a quiet period still costs no proxy restart. Once serve is
+  gone, by any exit, it exits 5 seconds after its last connection closes. A
+  child whose record another bd has replaced in its root no longer counts on
+  serve, and idles out the same way. Where bd cannot check whether serve is
+  still running (an access-denied error on Windows, for example), the child
+  stays up rather than exit under a live serve. Proxied-server workspaces
+  are unchanged: their proxy carries no owner and keeps its configured idle
+  timeout. Proxies that an earlier serve left running are not stopped by
+  this change. Each one's command line has `--idle-timeout -1ns`, no
+  `--owner-pid`, and `--root` set to a server-mode workspace's proxy
+  directory: `<workspace>/.beads/dolt`, or for a shared server
+  `~/.beads/shared-server/dolt` (`$BEADS_SHARED_SERVER_DIR/dolt` when that
+  is set). List the candidates with `ps -eo pid,args | grep '[d]b-proxy-child'`
+  and stop them with `kill <pid>`. On Windows, list them with
+  `Get-CimInstance -ClassName Win32_Process | Where-Object { $_.CommandLine -like '*db-proxy-child*' } | Select-Object ProcessId, CommandLine`
+  and stop them with `Stop-Process -Id <pid>`. A proxied-server workspace
+  configured with `--proxied-server-idle-timeout 0` also runs its proxy with
+  `-1ns`; that proxy is not an orphan.
+
 - **`bd dolt pull` adopts a remote that another clone already migrated
   ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
   installed the new bd before pulling the designated migrator's push could not

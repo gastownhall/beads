@@ -79,6 +79,8 @@ go_test(
         "force_stop_linux_test.go",
         "root_password_exit_test.go",
         "server_epoch_internal_test.go",
+        "server_owner_internal_test.go",
+        "server_owner_process_unix_internal_test.go",
         "server_test.go",
         "upstream_error_test.go",
     ],
