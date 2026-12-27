@@ -141,9 +141,11 @@ This applies to every blocker kind: an open `blocks` or `conditional-blocks`
 target, or a blocking `waits-for` gate. Two cases do not propagate:
 
 - A parent that is blocked only by its own subtree. A "close gate" epic that
-  `waits-for` one of its own children stays blocked itself, but does not block
-  the issues under it, so they can still be worked and closed. (`bd dep add`
-  refuses a plain `blocks` edge from a parent to its own subtree.)
+  `waits-for` one of its own children stays blocked itself while that child has
+  open children (`waits-for` waits for the children of the issue it names, not
+  for that issue), but does not block the issues under it, so they can still be
+  worked and closed. (`bd dep add` refuses a plain `blocks` edge from a parent
+  to its own subtree.)
 - A parent that is closed or pinned.
 
 To record the order of two epics without freezing the children of the later
