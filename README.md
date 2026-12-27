@@ -240,11 +240,12 @@ Where a named login is kept:
   answers within 3 seconds (headless Linux without a Secret Service, CI,
   containers, an SSH session that cannot reach an unlocked keychain, a
   locked or non-interactive macOS keychain, a Windows session without the
-  Credential Manager), when the keychain does not keep it (a dismissed
-  prompt), or when the token is too large for the keychain (on macOS, over
-  2955 bytes; on Windows, over 2560 bytes). The FreeBSD release has no
-  keychain support and always uses the file store. Saving or removing a
-  login there prints a one-line note naming the directory.
+  Credential Manager), when the keychain did not confirm the save (a
+  dismissed prompt, or a read back that failed), or when the token is too
+  large for the keychain (on macOS, over 2955 bytes; on Windows, over 2560
+  bytes). The FreeBSD release has no keychain support and always uses the
+  file store. Saving or removing a login there prints a one-line note
+  naming the directory.
 - The login book records where each bearer was saved. A login kept in the
   file store is read without asking the keychain.
 - Asking a locked desktop keychain can open its unlock dialog. bd waits at
