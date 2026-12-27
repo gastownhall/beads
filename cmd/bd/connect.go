@@ -305,7 +305,9 @@ Examples:
 			}
 		}
 
-		checked := remoteProbe{target: httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: connectCAFile, AllowInsecureCredential: connectAllowPlaintext}}
+		// AllowInsecureCredential covers this connect's own handshake only:
+		// SaveTarget never records it (#8854).
+		checked := remoteProbe{beadsDir: beadsDir, target: httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: connectCAFile, AllowInsecureCredential: connectAllowPlaintext}}
 		if !protocolGiven {
 			protocolChoice = "auto"
 		}
@@ -743,7 +745,11 @@ func ensureConnectProjectGitignore(beadsDir string) error {
 // remoteProbe applies the same discovery and project checks to a workspace
 // attachment and a personal name. It never writes either destination.
 type remoteProbe struct {
-	login     bool
+	login bool
+	// beadsDir is the workspace a bd connect attaches, "" for a personal
+	// remote. A --ca-file recorded in a workspace's sidecar must lie outside
+	// it (httpclient.CheckSidecarCAFile, #8854).
+	beadsDir  string
 	target    httpclient.Target
 	report    connectProtocolReport
 	handshake httpclient.HandshakeResult
@@ -773,6 +779,11 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 			return fmt.Errorf("resolving --ca-file %q: %v", caFile, err)
 		}
 		caFile = abs
+		if result.beadsDir != "" {
+			if err := httpclient.CheckSidecarCAFile(result.beadsDir, caFile); err != nil {
+				return fmt.Errorf("--ca-file %q: %v", caFile, err)
+			}
+		}
 		// Verify against EXACTLY this file, bypassing BEADS_HTTP_CA_FILE
 		// entirely: a connect run with the env var set to a different CA
 		// must not verify against the env's CA while writing the flag's
@@ -857,7 +868,9 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 	return nil
 }
 
-// The same plaintext policy applies to workspace and personal connections.
+// The same plaintext policy applies to workspace and personal connections:
+// the http backend's strict loopback predicate (#8854), under which 0.0.0.0,
+// [::] and names with a trailing dot are not loopback.
 func requiresPlaintextConsent(u *url.URL) bool {
-	return u.Scheme == "http" && !configfile.IsLocalHostString(u.Hostname())
+	return u.Scheme == "http" && !httpclient.IsStrictLoopbackHost(u.Hostname())
 }
