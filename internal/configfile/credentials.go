@@ -118,6 +118,48 @@ func ReadCredentialsSection(host string, port int) (*CredentialsSection, error) 
 	return readCredentialsSection(credFile, CredentialsSectionKeys(host, port)...)
 }
 
+// ReadCredentialsSectionQuietly is ReadCredentialsSection without the
+// warning about a group- or world-readable file, for a re-read the user did
+// not ask for: the 401 path asks the file's method to drop a refused token
+// whichever rung supplied it, and a warning on every refused request, for a
+// user whose token comes from the environment, would bury the error.
+func ReadCredentialsSectionQuietly(host string, port int) (*CredentialsSection, error) {
+	credFile := CredentialsFilePath()
+	if credFile == "" {
+		return nil, nil
+	}
+	return scanCredentialsSection(credFile, false, CredentialsSectionKeys(host, port)...)
+}
+
+// CredentialsSectionPresent returns the first spelling of the server's
+// section that appears in the credentials file with at least one key, or ""
+// when none does. ReadCredentialsSection reports a section without a
+// password or method key as absent (today's reading); bd auth status uses
+// this to say the section is there but supplies nothing. afterBOM reports
+// that the section is the file's first, behind a UTF-8 byte-order mark,
+// which today's reading of a section without a method key never sees. It
+// does not warn about the file's permissions: status reads the section
+// first, and that read warns.
+func CredentialsSectionPresent(host string, port int) (name string, afterBOM bool) {
+	credFile := CredentialsFilePath()
+	if credFile == "" {
+		return "", false
+	}
+	keys := CredentialsSectionKeys(host, port)
+	blocks, ok, _ := scanCredentialsBlocks(credFile, false, keys...)
+	if !ok {
+		return "", false
+	}
+	for _, want := range keys {
+		for _, b := range blocks {
+			if b.name == want && len(b.keys) > 0 {
+				return b.name, b.afterBOM
+			}
+		}
+	}
+	return "", false
+}
+
 // CredentialsSectionKeys returns the [host:port] section names that hold the
 // password for the server at host and port, in the order
 // LookupCredentialsPassword tries them, most canonical first. An IPv6 literal
@@ -168,6 +210,12 @@ type credentialsBlock struct {
 // buffer), after which nothing more was read. The file is read, and its
 // permissions checked, once however many keys are given.
 func readCredentialsBlocks(path string, sectionKeys ...string) (blocks []credentialsBlock, ok bool, scanErr error) {
+	return scanCredentialsBlocks(path, true, sectionKeys...)
+}
+
+// scanCredentialsBlocks is readCredentialsBlocks, warning about a group- or
+// world-readable file only when warn is set.
+func scanCredentialsBlocks(path string, warn bool, sectionKeys ...string) (blocks []credentialsBlock, ok bool, scanErr error) {
 	f, err := os.Open(path) //nolint:gosec // path comes from env var or os.UserHomeDir, not user input
 	if err != nil {
 		return nil, false, nil
@@ -175,7 +223,9 @@ func readCredentialsBlocks(path string, sectionKeys ...string) (blocks []credent
 	defer f.Close()
 
 	// Warn if file has overly permissive permissions (unix only)
-	warnIfInsecurePermissions(path)
+	if warn {
+		warnIfInsecurePermissions(path)
+	}
 
 	wanted := make(map[string]bool, len(sectionKeys))
 	for _, key := range sectionKeys {
@@ -257,7 +307,13 @@ func legacySection(blocks []credentialsBlock, sectionKeys []string) (name string
 
 // readCredentialsSection is ReadCredentialsSection for one file.
 func readCredentialsSection(path string, sectionKeys ...string) (*CredentialsSection, error) {
-	blocks, ok, scanErr := readCredentialsBlocks(path, sectionKeys...)
+	return scanCredentialsSection(path, true, sectionKeys...)
+}
+
+// scanCredentialsSection is readCredentialsSection, warning about the file's
+// permissions only when warn is set.
+func scanCredentialsSection(path string, warn bool, sectionKeys ...string) (*CredentialsSection, error) {
+	blocks, ok, scanErr := scanCredentialsBlocks(path, warn, sectionKeys...)
 	if !ok {
 		return nil, nil
 	}

@@ -6,8 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 func TestTheDefaultLadderIsEnvThenCommandThenFile(t *testing.T) {
@@ -125,5 +129,52 @@ func TestALongMethodNameIsCutOnARuneBoundary(t *testing.T) {
 	label := methodLabel(strings.Repeat("a", 63) + "\u00e9" + strings.Repeat("b", 10))
 	if strings.Contains(label, `\x`) || !strings.HasSuffix(label, `..."`) {
 		t.Errorf("methodLabel = %s; want a clean cut and the ellipsis", label)
+	}
+}
+
+// cachingMethod is a registered method that caches what it resolves; it
+// counts the refusals it is asked to drop.
+type cachingMethod struct {
+	fakeMethod
+	asked *atomic.Int64
+}
+
+func (m cachingMethod) InvalidateIf(SectionRequest, string) { m.asked.Add(1) }
+
+// TestA401ReadsTheCredentialsFileQuietly: a 401 asks a caching
+// credentials-file method to drop the refused token whichever rung supplied
+// it, but that re-read never repeats the warning about a group- or
+// world-readable file, so a user whose token comes from the environment does
+// not see it on every refused request.
+func TestA401ReadsTheCredentialsFileQuietly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("credentials file permissions are not checked on Windows")
+	}
+	clearCredentialEnvironment(t)
+	path := writeSection(t, "[127.0.0.1:8080]\nmethod = fake-caching\nclient_id = svc\n")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const envToken = "canary-env-401"
+	t.Setenv(TokenEnv, "127.0.0.1="+envToken)
+	var asked atomic.Int64
+	withSectionMethod(t, "fake-caching", cachingMethod{asked: &asked})
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	if got := authorizeWith(t, p); got != "Bearer "+envToken {
+		t.Fatalf("Authorization = %q, want the environment token", got)
+	}
+	out := captureStderr(t, func() {
+		for range 3 {
+			_, _ = p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer " + envToken})
+		}
+	})
+	if strings.Contains(out, "permissive") {
+		t.Errorf("a 401 repeated the permission warning:\n%s", out)
+	}
+	if strings.Contains(out, envToken) {
+		t.Errorf("the token reached stderr:\n%s", out)
+	}
+	if n := asked.Load(); n != 3 {
+		t.Errorf("the caching method was asked to drop %d refusals, want 3", n)
 	}
 }
