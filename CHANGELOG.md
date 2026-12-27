@@ -33,9 +33,10 @@ asking before it adopts the Dolt history of a remote it derived from
 
 Coming from 1.4.x, read this section before installing: 1.5 is a one-way
 upgrade, and some commands change what they accept or print. Each item is
-described in full by its entry further down. Coming from 1.4.0 or 1.4.1, the notes of
-the 1.4.x releases after yours apply too ([1.4.1], [1.4.2]). Coming from 1.3.x or older, start with
-the [1.4.0] **Upgrade notes**, which apply to 1.5 too: bd 1.5 takes such a
+described in full by its entry further down. Coming from 1.4.0 or 1.4.1,
+the notes of the 1.4.x releases after yours apply too ([1.4.1], [1.4.2]).
+Coming from 1.3.x or older, start with the [1.4.0] **Upgrade notes**, which
+apply to 1.5 too: bd 1.5 takes such a
 database through 1.4.0's migrations and 0075 in one step, with the same
 consent, and needs Dolt 2.6.0 or newer on every server.
 
@@ -63,16 +64,19 @@ consent, and needs Dolt 2.6.0 or newer on every server.
   clone-local migration 0032.** 0075 records that the database owes a full
   recompute of its `is_blocked` flags, and 0032 runs it, in the same command.
   bd 1.5 refuses the database until you consent, in embedded mode for read
-  commands too, and says `This database is at schema v74; this bd release
-  uses schema v75.` Consent once per database with `bd migrate schema`. Bare
+  commands too. In embedded mode it says `This database is at schema v74;
+  this bd release uses schema v75.`; a server-mode store prints the
+  shared-server or remote-migrate gate instead. Consent once per database
+  with `bd migrate schema`. Bare
   `bd migrate` does not consent: while 0075 is pending it is refused like any
   other command, and the database stays at v74.
 - **Embedded (the default) or server mode:** run `bd migrate schema`. On a
   shared server, upgrade every client first, then run it once from one
   workspace (add `--global` for the shared global database).
 - **In embedded or server mode, a database with a Dolt remote is migrated
-  on one clone only**, the designated migrator. Run `bd migrate schema` there first: in server mode a
-  read command such as `bd list` does not show the remote-migrate gate's
+  on one clone only**, the designated migrator. Run `bd migrate schema`
+  there first: in server mode a read command such as `bd list` does not
+  show the remote-migrate gate's
   stops. If it prints an adopt, pull-first or forked-schema stop, follow that
   stop instead of forcing. If it refuses and names `--force` for the
   designated migrator, as it does on a shared server, run
@@ -663,7 +667,7 @@ consent, and needs Dolt 2.6.0 or newer on every server.
   an embedded workspace with no database yet (a fresh clone) with a
   `bd bootstrap` hint instead of creating one. It inspects the workspace bd
   selected (`BEADS_DIR`, `--db` or the current directory) and refuses a path
-  argument that names another one. It runs in embedded mode; bare
+  argument that names another one. It also runs in embedded mode; bare
   `bd doctor` and `--check=artifacts` do not run it.
   ([#6955](https://github.com/gastownhall/beads/issues/6955))
 
@@ -917,7 +921,7 @@ consent, and needs Dolt 2.6.0 or newer on every server.
 - **`bd list` and `bd ready` refuse an empty `--label-pattern` or
   `--label-regex`, and `bd migrate issues` refuses a `--label` that holds
   no label** ([#6636](https://github.com/gastownhall/beads/issues/6636);
-  co-authored by Jim Wordelman, with a check ported from #6632).
+  co-authored by @quad341, with a check ported from #6632).
   `--label-pattern ""` and `--label-regex ""` dropped the label filter, so
   the listing, or the issue `bd ready --claim` claimed, was chosen as if the
   flag were absent, and a `--label-pattern` of only whitespace matched no
@@ -2070,10 +2074,20 @@ consent, and needs Dolt 2.6.0 or newer on every server.
   regular issue. Which beads `bd promote` accepts, and its refusal, are
   unchanged.
 
+- **A migration pass again refuses before an ignored migration can change
+  a table with uncommitted changes**
+  ([#5168](https://github.com/gastownhall/beads/issues/5168), #8394). 1.4.0
+  dropped the mid-pass check: if a sentinel table such as `wisps` went
+  missing during a pass, an ignored migration already counted as applied
+  became pending again and could rewrite a dirty committable table.
+  `MigrateUp` now repeats the dirty-table check right before the ignored
+  series and refuses with an error naming the tables; `bd dolt commit`
+  clears it, as before.
+
 ### Known issues
 
-The [1.4.0] **Known issues** still apply, with their workarounds, except two
-that this release fixes:
+The [1.4.0] **Known issues** still apply, with their workarounds, except
+these, which this release fixes or narrows:
 
 - **Stores that crossed migration 0059 under 1.3.x no longer hide ready
   work** ([#7037](https://github.com/gastownhall/beads/issues/7037)):
@@ -2084,6 +2098,11 @@ that this release fixes:
   label edits on one issue now serialize, and `bd set-state` leaves one value
   per dimension. Adds and removes of named labels stay literal, and a bd older
   than 1.5 can still merge its label edits with a 1.5 bd's.
+- **The embedded default-database fallback is narrowed**
+  ([#4381](https://github.com/gastownhall/beads/issues/4381)): an embedded
+  workspace without `metadata.json` now opens the one database it holds, and
+  with several it refuses instead of creating an empty `beads` database
+  (#4135, under **Fixed**).
 
 One of those that still apply matters more for this upgrade: **on a
 proxied-server workspace no bd command adopts a remote that another clone has
@@ -2098,14 +2117,18 @@ New in this release:
   ([#8837](https://github.com/gastownhall/beads/issues/8837)). Nothing was
   applied.
 - **With 1.5 alone, a clone that already runs it cannot take a remote that
-  another clone has migrated.** While 0075 is pending, its `bd dolt pull`
+  another clone has migrated**
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)). While 0075 is
+  pending, its `bd dolt pull`
   stops at the gate, and the `bd bootstrap` the gate suggests fails on a
   shared server with `Error 1007: can't create database … database exists`.
   Pull once with 1.4.x (such as 1.4.2), then use 1.5 again; do not consent on
   that clone.
 - **`bd migrate schema --force` attributes its consent warning to
-  `(bd migrate --force)`.** The wording is cosmetic: on every topology the
-  command to run is `bd migrate schema --force`.
+  `(bd migrate --force)`**
+  ([#8975](https://github.com/gastownhall/beads/issues/8975)). The wording
+  is cosmetic: wherever a forced migration is meant, run
+  `bd migrate schema --force`, which works in every mode.
 - **BDP is EXPERIMENTAL** and has known gaps, listed in
   `engdocs/design/bdp.md`.
 
