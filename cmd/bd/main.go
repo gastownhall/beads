@@ -1450,9 +1450,14 @@ var rootCmd = &cobra.Command{
 			return nil
 		}
 
-		// Start root span for this command. rootCtx now carries the span, so
-		// all downstream DB and AI calls become child spans automatically.
-		rootCtx, commandSpan = startCommandSpan(rootCtx, cmd, Version)
+		// Start root span for this command. The root context now carries the
+		// span, so all downstream DB and AI calls become child spans
+		// automatically. Publish it through setRootContext, as above:
+		// skipsStoreInit commands return before syncCommandContext, so a bare
+		// assignment would leave getRootContext() without the span.
+		spanCtx, span := startCommandSpan(rootCtx, cmd, Version)
+		commandSpan = span
+		setRootContext(spanCtx, rootCancel)
 
 		// Apply verbosity flags early (before any output)
 		debug.SetVerbose(verboseFlag)
