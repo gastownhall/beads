@@ -75,12 +75,14 @@ func loadLoginBook(file string) (loginBook, error) {
 		return b, nil
 	}
 	if err != nil {
-		return b, err
+		// Every connection to a URL with a saved login reads this file, so
+		// say which file is wrong and what it must be.
+		return b, remoteProblem("untrusted", "the login book %s must be a regular file you own with mode 0600 (no symlink, nothing for group or other)", file)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return b, errTrust
+		return b, remoteProblem("untrusted", "cannot read the login book %s", file)
 	}
 	var saved loginBook
 	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Scopes == nil {

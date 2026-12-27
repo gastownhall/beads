@@ -262,3 +262,42 @@ func TestSavePinAfterAConcurrentRegistryChange(t *testing.T) {
 		t.Fatalf("savePin over a changed registration = %v", err)
 	}
 }
+
+// TestAnUntrustedLoginBookNamesItself: every connection to a URL reads the
+// login book, so one bd will not trust is refused with its path and the mode
+// it must have, not the provider catalog's generic trust error.
+func TestAnUntrustedLoginBookNamesItself(t *testing.T) {
+	if !ownerChecked {
+		t.Skip("this build does not check who owns a file or its mode")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"scopes":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLoginBook(path); err != nil {
+		t.Fatalf("a private login book: %v", err)
+	}
+	refused := func(what, file string) {
+		t.Helper()
+		_, err := loadLoginBook(file)
+		if err == nil {
+			t.Fatalf("%s was trusted", what)
+		}
+		if failure := classifyRemote(err); failure.Code != "untrusted" || !strings.Contains(failure.Message, file) || !strings.Contains(failure.Message, "mode 0600") {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	refused("a group-readable login book", path)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "linked.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	refused("a symlinked login book", link)
+}
