@@ -702,15 +702,21 @@ var selectedRemoteContext *remoteContext
 
 // ambientRemote returns an empty name for ordinary workspace discovery.
 // Never inherit a parent directory choice across a nested workspace or repository.
+//
+// A workspace the environment names (BEADS_DIR, BEADS_DB, BD_DB) wins over
+// BD_REMOTE: an orchestrator that runs bd for one workspace (setting
+// BEADS_DIR for every bd it starts) passes the rest of its user's
+// environment through, and an exported BD_REMOTE must never send that
+// workspace's reads and writes to another service. -R still wins over both.
 func ambientRemote(r *config.PersonalRemotes) (string, string, error) {
+	if os.Getenv("BEADS_DIR") != "" || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
+		return "", "", nil
+	}
 	if name := config.PrivateGetenv("BD_REMOTE"); name != "" {
 		if _, ok := r.Remotes[name]; !ok {
 			return "", "", fmt.Errorf("BD_REMOTE selects unknown remote %q, run bd remote list or unset BD_REMOTE", name)
 		}
 		return name, "BD_REMOTE", nil
-	}
-	if os.Getenv("BEADS_DIR") != "" || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
-		return "", "", nil
 	}
 	if len(r.Directories) > 0 {
 		dir, err := remoteDirectory()
