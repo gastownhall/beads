@@ -60,7 +60,7 @@ Exempt:
 - **Databases already at the binary's latest version.** They need no
   consent.
 - **The clone-local (ignored) series on its own.** It only maintains clone-local
-  (never committed) tables. While the main series is pending and unconsented,
+  tables. While the main series is pending and unconsented,
   `MigrateUp` refuses before any write, ignored steps included.
 
 One continuation commits tracked tables without fresh consent: the
@@ -76,7 +76,7 @@ migration.
 Consent is any of:
 
 - `bd migrate schema`, the verb that names the migration. The root command
-  records it before the store opens; `--dry-run` and `--inspect` withhold it.
+  records it before the store opens.
 - `--force` on `bd migrate` or `bd migrate schema`. This is also the
   remote-migrate gate's designated-migrator override.
 - `BD_ALLOW_MIGRATE=1`, the scripted and CI form. `BD_ALLOW_REMOTE_MIGRATE=1`
@@ -124,17 +124,19 @@ replace them.
 - The shared-store gate
   ([#5920](https://github.com/gastownhall/beads/issues/5920), landed in
   [#6048](https://github.com/gastownhall/beads/pull/6048)) refuses a
-  version-bump migration of a shared server database that has no remote unless the
-  operator ran `bd migrate schema`, passed `--force` or set
+  version-bump migration of a shared server database that has no remote
+  unless the operator ran `bd migrate schema`, passed `--force` or set
   `BD_ALLOW_REMOTE_MIGRATE=1`.
 - Proxied-server workspaces refuse bare `bd migrate schema` and accept
   `bd migrate schema --force`
   ([#8387](https://github.com/gastownhall/beads/pull/8387)).
 - The two gates can disagree in one case
   ([#8837](https://github.com/gastownhall/beads/issues/8837)). On an embedded
-  clone level with its remote, the smart gate decides the migration is a safe
-  first-mover and prints that it is auto-applying it, and then this gate
-  refuses it for lack of consent. Nothing is applied; the first line is wrong.
+  clone level with its remote, or on a write to a server-mode clone whose
+  server bd started for that workspace alone, the smart gate decides the
+  migration is a safe first-mover and prints that it is auto-applying it, and
+  then this gate refuses it for lack of consent. Nothing is applied; the first
+  line is wrong.
 
 ### Downgrade side: the schema-skew guard
 
@@ -146,15 +148,20 @@ ahead of the one it knows, with
 `BD_IGNORE_SCHEMA_SKEW=1`, or `--ignore-schema-skew`, which sets it.
 
 Together the two make a migration a deliberate, one-way step. A new binary
-does not move a database forward on its own, and an old binary does not open
-a database that moved past it unless the operator overrides the guard.
+does not migrate a database on its own, and an old binary does not open a
+database that moved past it unless the operator overrides the guard. The one
+forward move a new binary makes unasked is the remote-migrate gate's lossless
+fast-forward of a clone to a remote database that another clone already
+migrated; that never runs on a shared store.
 
 ## Consequences
 
-- **Upgrading the binary changes nothing in the database.** Until the operator
+- **Upgrading the binary does not migrate the database.** Until the operator
   consents, the new binary refuses the old database. In embedded mode that
   includes read commands, so an upgrade with a pending migration is not
-  finished until someone runs the consent command.
+  finished until someone runs the consent command. (A clone can still move
+  forward by the lossless fast-forward described above, to a database another
+  clone migrated with consent.)
 - **Every bd that shares a store moves together.** Once one operator consents,
   every older bd that opens the store refuses it through the skew guard. All
   machines, clones, long-running `bd serve` processes and orchestrators that
