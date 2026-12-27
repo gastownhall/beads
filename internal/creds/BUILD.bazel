@@ -17,6 +17,7 @@ go_test(
         "credhelper_fixtures_test.go",
         "creds_test.go",
         "invalidate_test.go",
+        "run_cancel_test.go",
         "testmain_test.go",
     ],
     data = glob(["testdata/**"]),
