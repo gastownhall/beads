@@ -550,15 +550,18 @@ go_library(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:freebsd": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:illumos": [
@@ -568,12 +571,15 @@ go_library(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:openbsd": [
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:solaris": [
@@ -1320,6 +1326,7 @@ go_test(
         "remote_orphans_test.go",
         "remote_precedence_test.go",
         "remote_provider_test.go",
+        "remote_secret_dbus_test.go",
         "remote_secret_fakebus_test.go",
         "remote_secret_realstack_test.go",
         "remote_secret_test.go",
