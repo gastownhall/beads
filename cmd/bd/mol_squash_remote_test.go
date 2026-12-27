@@ -836,6 +836,7 @@ func TestRemoteWriteRefused(t *testing.T) {
 		{"gateway 503", gatewayAnswer(http.StatusServiceUnavailable), false},
 		{"gateway 503 unavailable, nothing to say it was not sent", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Err: wire.ErrBusy}, false},
 		{"gateway 503 not_forwarded", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Reason: wire.ReasonNotForwarded, Err: wire.ErrBusy}, true},
+		{"not_forwarded from a BDP service", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Reason: wire.ReasonNotForwarded, Err: wire.ErrBusy, Server: "BDP service"}, false},
 		{"gateway 504", gatewayAnswer(http.StatusGatewayTimeout), false},
 		{"gateway 401", &wire.ProblemError{Op: "deleteIssues", Status: http.StatusUnauthorized, Err: wire.ErrUnauthenticated}, false},
 		{"transport", errors.New("read tcp: connection reset by peer"), false},

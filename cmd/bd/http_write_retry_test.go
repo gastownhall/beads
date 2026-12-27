@@ -223,8 +223,8 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 	t.Run("a claim the gateway did not forward is sent again and lands", func(t *testing.T) {
 		disarm(t)
 		id := create(t, "claimed after a refusal")
-		// The gateway's own Retry-After, honored: the resend waits a second.
-		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody, "1")
+		// The gateway's own Retry-After (2s, the contract's), honored.
+		gateway.arm(1, http.StatusServiceUnavailable, gatewayNotForwardedBody, "2")
 		start := time.Now()
 		_, stderr, err := run("update", id, "--claim", "--json")
 		refused, writes, same := gateway.seen()
@@ -234,8 +234,8 @@ func TestHTTPWriteResendsOnlyWhatTheGatewayNeverForwarded(t *testing.T) {
 		if refused != 1 || len(writes) != 2 || !same {
 			t.Errorf("refused %d, sent %v (same body %v); want 1 refusal, then the same claim once more", refused, writes, same)
 		}
-		if waited := time.Since(start); waited < time.Second {
-			t.Errorf("the claim landed %v after its refusal, want the gateway's 1s Retry-After honored", waited)
+		if waited := time.Since(start); waited < 2*time.Second {
+			t.Errorf("the claim landed %v after its refusal, want the gateway's 2s Retry-After honored", waited)
 		}
 		if got := status(t, id); got != "in_progress" {
 			t.Errorf("after the claim: status %q, want in_progress", got)

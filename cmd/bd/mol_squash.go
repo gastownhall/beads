@@ -617,9 +617,11 @@ func remoteWriteRefused(err error) bool {
 	switch {
 	case problem.Code == "":
 		return false
-	case problem.NotForwarded():
+	case problem.NotForwarded() && problem.Server == "":
 		// A hosted gateway's refusal of a request it never sent on: nothing
-		// reached the server (wire.ProblemError.NotForwarded).
+		// reached the server (wire.ProblemError.NotForwarded). Only on the v0
+		// wire: over BDP the marker proves nothing, so the wire does not
+		// resend on it there either (wire.Client.Do).
 		return true
 	case problem.Status < http.StatusInternalServerError:
 		return true

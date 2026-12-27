@@ -220,7 +220,8 @@ func createRequest() Request {
 // after the gateway's Retry-After, and the resend's answer is the write's.
 func TestDoResendsAWriteTheGatewayDidNotForward(t *testing.T) {
 	slept := stubReadRetry(t, noJitter)
-	c, rec := newTestClient(t, Options{}, nil, refuseFirst(2, http.StatusServiceUnavailable, gatewayNotForwarded))
+	// A pinned project and a bearer, so the identity and auth headers are real.
+	c, rec := newTestClient(t, Options{ExpectProjectID: "proj-1"}, &staticToken{tokens: []string{"tok-1"}}, refuseFirst(2, http.StatusServiceUnavailable, gatewayNotForwarded))
 	if err := c.Do(ctx(t), createRequest(), nil); err != nil {
 		t.Fatalf("Do = %v, want the third send's success", err)
 	}
@@ -233,8 +234,8 @@ func TestDoResendsAWriteTheGatewayDidNotForward(t *testing.T) {
 		if got.method != first.method || got.rawPath != first.rawPath || got.rawQuery != first.rawQuery || !bytes.Equal(got.body, first.body) {
 			t.Errorf("send %d was %s %s?%s %q, want the first send's %s %s?%s %q", i, got.method, got.rawPath, got.rawQuery, got.body, first.method, first.rawPath, first.rawQuery, first.body)
 		}
-		for _, h := range []string{"Content-Type", "Accept", ProjectIDHeader, WireRevisionHeader} {
-			if got.header.Get(h) != first.header.Get(h) {
+		for _, h := range []string{"Content-Type", "Accept", "Authorization", ProjectIDHeader, WireRevisionHeader} {
+			if got.header.Get(h) == "" || got.header.Get(h) != first.header.Get(h) {
 				t.Errorf("send %d's %s is %q, want the first send's %q", i, h, got.header.Get(h), first.header.Get(h))
 			}
 		}

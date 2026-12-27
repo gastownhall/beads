@@ -271,9 +271,9 @@ an early EOF, because the check matches the Unix reset error (`ECONNRESET`),
 which a Windows reset (`WSAECONNRESET`) is not. A write gets no
 header timer (the server answers a write only after it commits, so a large
 one can be slow and healthy) and is not retried after a stall or a reset; if
-the 60s bound expires
-after it was sent but before its headers, it fails with an error naming the
-server's host, because it may or may not have been applied. A batch apply of
+the 60s bound expires after it was sent but before its headers, it fails with
+an error naming the server's host, because it may or may not have been
+applied. A batch apply of
 more than 100 items (a large `bd create --graph` plan, say) gets 6 minutes
 instead of 60s, because `bd serve` gives such a request its
 `--large-apply-ceiling` (5 minutes by default) and finishes it even after the
@@ -289,8 +289,9 @@ reported as above.
 A read the server answers with a 503 (`busy`, `db_unavailable`) or a 429
 (rate limited, as a gateway in front of the server answers) is sent again,
 including the context read, and so is the idempotent lease heartbeat; a
-write is not, with the one exception below. One read makes at most 3 attempts. Between them it waits the
-server's `Retry-After` (bounded at 30s), or, when the server named none, a
+write is not, with the one exception below. One read makes at most 3
+attempts. Between them it waits the server's `Retry-After` (bounded at 30s),
+or, when the server named none, a
 backoff from 200ms doubling to at most 5s, plus up to half that again as
 jitter, capped at 1s. The waits before jitter may add up to at most 10s: a
 `Retry-After` that would carry them past it is not waited out, and the
@@ -306,7 +307,8 @@ Such a write is sent again unchanged, within the same bounds as a read: at
 most 3 attempts, and the same waits and 10s cap. Every other refusal of a
 write is reported as it came: the gateway's other 503s, `bd serve`'s own, a
 429, and the gateway's 502 `outcome_unknown`, which means the write may have
-been applied. Over BDP (`--protocol bdp`) no write is resent.
+been applied. Over BDP (`--protocol bdp`) the `not_forwarded` refusal is not
+resent.
 
 ### External dependency policy
 
