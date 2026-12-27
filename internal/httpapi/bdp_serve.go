@@ -167,8 +167,7 @@ func (s *Server) bdpRoute(op string, h http.HandlerFunc) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), requestDeadline)
 		defer cancel()
 		r = r.WithContext(ctx)
-		if s.auth != nil && !s.credentialAccepted(r, rec) {
-			s.failBDP(w, r, "unauthenticated", "")
+		if s.authenticating() && !s.bdpAuthorize(w, r, rec) {
 			return
 		}
 		h(w, r)
@@ -179,6 +178,20 @@ func (s *Server) bdpRoute(op string, h http.HandlerFunc) http.Handler {
 // Host has already passed checkHost.
 func bdpBase(r *http.Request) string {
 	return "http://" + r.Host + BDPMountPath
+}
+
+// bdpAuthorize runs the authenticator chain for a BDP mount, answering a
+// refusal as a Core Problem and reporting whether the handler may run.
+func (s *Server) bdpAuthorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
+	switch res := s.credentialAccepted(r, rec); res.verdict {
+	case authAccepted:
+		return true
+	case authAmbiguous:
+		s.failBDP(w, r, "malformed-request", string(ReasonAmbiguousCredential)+" ("+res.header+"): "+ambiguousCredentialDetail)
+	default:
+		s.failBDP(w, r, "unauthenticated", "")
+	}
+	return false
 }
 
 // bdpDiscoveryDoc is core.lumen#ServiceDescriptor.
