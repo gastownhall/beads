@@ -170,7 +170,7 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 			if rerr != nil {
 				// Fail closed, exactly as Do does: a credential source that errored
 				// is not a license to send the stale one again.
-				return nil, fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", OpWatchEvents, c.base.Redacted(), rerr)
+				return nil, &CredentialError{Err: fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", OpWatchEvents, c.base.Redacted(), rerr)}
 			}
 			if retry {
 				stream, err = c.dialStream(ctx, hc, u)

@@ -136,7 +136,7 @@ func (c *Client) get(ctx context.Context, ref Ref, sel json.RawMessage) (*GetRes
 	if res.status == http.StatusUnauthorized && c.creds != nil {
 		retry, err := c.creds.Refresh(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("get %s: refreshing the credential for the %s at %s: %w", ref, bdpServer, c.base.Redacted(), err)
+			return nil, &CredentialError{Err: fmt.Errorf("get %s: refreshing the credential for the %s at %s: %w", ref, bdpServer, c.base.Redacted(), err)}
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, nil); err != nil {

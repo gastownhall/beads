@@ -24,6 +24,9 @@ func TestParseCredential(t *testing.T) {
 		{"bare token (JWT-shaped)", "eyJhbGciOiJSUzI1NiJ9.eyJvIjoib18xIn0.sig\n", "eyJhbGciOiJSUzI1NiJ9.eyJvIjoib18xIn0.sig", "", false, false},
 		{"execcredential token+exp", `{"token":"abc","expirationTimestamp":"2099-01-02T15:04:05Z"}`, "abc", "", true, false},
 		{"OAuth access_token+expires_in", `{"access_token":"xyz","expires_in":90,"token_type":"Bearer"}`, "xyz", "", true, false},
+		{"expires_in too large for a Duration", `{"access_token":"xyz","expires_in":9223372036854775807}`, "xyz", "", false, false},
+		{"expires_in just past the Duration limit", `{"access_token":"xyz","expires_in":9223372037}`, "xyz", "", false, false},
+		{"expires_in at the Duration limit", `{"access_token":"xyz","expires_in":9223372036}`, "xyz", "", true, false},
 		{"vault dynamic user+pass pair", `{"username":"v-app-beads-xyz","password":"s3cr3t","expires_in":3600}`, "", "", true, true}, // token/access_token absent -> error
 		{"pair via access_token+username", `{"access_token":"pw","username":"dynuser","expires_in":900}`, "pw", "dynuser", true, false},
 		{"json without token", `{"foo":"bar"}`, "", "", false, true},
@@ -256,5 +259,97 @@ func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 				t.Errorf("AllowedProjectEnvKey(%q) = (%v, %q), want (%v, %q)", tc.key, ok, reason, tc.ok, tc.reason)
 			}
 		})
+	}
+}
+
+// Invalidate drops a cached result only while it still holds the refused token,
+// so the next Resolve re-runs the helper; a cache entry another caller already
+// replaced is kept.
+func TestCommandSourceInvalidateEvictsOnlyTheRefusedToken(t *testing.T) {
+	resetCache(t)
+
+	var calls int
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		calls++
+		return []byte(fmt.Sprintf(`{"token":"tok-%d","expires_in":3600}`, calls)), nil
+	}
+	src := CommandSource{Command: "helper --invalidate", Kind: KindIdentity}
+	resolve := func() string {
+		t.Helper()
+		cred, ok, err := src.Resolve(context.Background())
+		if err != nil || !ok {
+			t.Fatalf("Resolve: ok=%v err=%v", ok, err)
+		}
+		return cred.Value
+	}
+
+	if got := resolve(); got != "tok-1" {
+		t.Fatalf("first resolve = %q, want tok-1", got)
+	}
+	src.Invalidate("some-other-token")
+	if got := resolve(); got != "tok-1" || calls != 1 {
+		t.Fatalf("after invalidating a token not cached: got %q calls=%d, want the cached tok-1 and no helper run", got, calls)
+	}
+	src.Invalidate("tok-1")
+	if got := resolve(); got != "tok-2" || calls != 2 {
+		t.Fatalf("after invalidating the cached token: got %q calls=%d, want a fresh helper run", got, calls)
+	}
+}
+
+func TestCredentialNeedsRefresh(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name   string
+		expiry time.Time
+		want   bool
+	}{
+		{"static credential", time.Time{}, false},
+		{"well before expiry", now.Add(ExpirySkew + time.Minute), false},
+		{"inside the skew", now.Add(ExpirySkew / 2), true},
+		{"already expired", now.Add(-time.Second), true},
+	}
+	for _, c := range cases {
+		if got := (Credential{Expiry: c.expiry}).NeedsRefresh(now); got != c.want {
+			t.Errorf("%s: NeedsRefresh = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A helper that reports no expiry is cached for the default window, but the
+// expiry handed back stays zero: the default is the cache's, not a lifetime the
+// helper reported, so a holder must not schedule a refresh from it.
+func TestResolveCredentialTokenReportsOnlyTheHelpersExpiry(t *testing.T) {
+	resetCache(t)
+
+	var calls int
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		calls++
+		return []byte(fmt.Sprintf("bare-%d", calls)), nil
+	}
+	for i := 0; i < 2; i++ {
+		tok, _, exp, err := resolveCredentialToken(context.Background(), "helper --bare")
+		if err != nil {
+			t.Fatalf("resolve %d: %v", i, err)
+		}
+		if tok != "bare-1" || !exp.IsZero() {
+			t.Fatalf("resolve %d = %q, expiry %v; want the cached bare-1 with no expiry", i, tok, exp)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("helper ran %d times, want 1 (cached for the default window)", calls)
+	}
+
+	reported := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	credRunner = func(_ context.Context, _ string) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"token":"t","expirationTimestamp":%q}`, reported.Format(time.RFC3339))), nil
+	}
+	for i := 0; i < 2; i++ {
+		_, _, exp, err := resolveCredentialToken(context.Background(), "helper --exp")
+		if err != nil {
+			t.Fatalf("resolve with expiry %d: %v", i, err)
+		}
+		if !exp.Equal(reported) {
+			t.Fatalf("resolve with expiry %d: expiry %v, want the reported %v", i, exp, reported)
+		}
 	}
 }
