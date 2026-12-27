@@ -35,6 +35,30 @@ Repository: https://github.com/gastownhall/bdp
 License: MIT License (text in third_party/bdp/spec/LICENSE)
 Copyright: Copyright (c) 2026 Gas City Inc.
 
+--------------------------------------------------------------------------------
+zalando/go-keyring
+--------------------------------------------------------------------------------
+
+Repository: https://github.com/zalando/go-keyring
+License: MIT License
+Copyright: Copyright (c) 2016 Zalando SE
+
+--------------------------------------------------------------------------------
+danieljoos/wincred
+--------------------------------------------------------------------------------
+
+Repository: https://github.com/danieljoos/wincred
+License: MIT License
+Copyright: Copyright (c) 2014 Daniel Joos
+
+--------------------------------------------------------------------------------
+godbus/dbus
+--------------------------------------------------------------------------------
+
+Repository: https://github.com/godbus/dbus
+License: BSD 2-Clause License
+Copyright: Copyright (c) 2013, Georg Reinke (<guelfey at gmail dot com>), Google
+
 ================================================================================
 Apache License 2.0
 ================================================================================
