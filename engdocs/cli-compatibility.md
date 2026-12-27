@@ -85,7 +85,11 @@ overrides, the rest of the dolt-owned `DOLT_*` namespace (such as
 each. Any `BEADS_*` or `BD_*` key named as a command or executable (ending in
 `_COMMAND`, `_BIN` or `_BINARY`) is ignored the same way, as are the http
 backend's bearer token `BEADS_HTTP_TOKEN` and plaintext grant
-`BEADS_HTTP_ALLOW_INSECURE`, the token file `bd serve` accepts bearers from
+`BEADS_HTTP_ALLOW_INSECURE`, the credential helper protocol's own variables
+(any key starting `BEADS_CREDENTIAL_`), any `BEADS_*` or `BD_*` key ending in
+`_SECRET` (except the documented `BD_LINEAR_OAUTH_CLIENT_SECRET`; a cloned
+repository must not supply a secret a credentials-file section might name),
+the token file `bd serve` accepts bearers from
 (`BEADS_SERVE_TOKEN_FILE`), and the files bd writes to: the heap profile and
 MemStats summary (`BEADS_MEM_PROFILE`, `BEADS_MEM_STATS`) and the proxied Dolt
 server's log (`BEADS_PROXIED_SERVER_LOG`). Values in `.beads/.env` are taken
@@ -257,6 +261,69 @@ the command refuses with the fixes (`bd connect <url> --ca-file <file>`,
 `BEADS_HTTP_CA_FILE` in the shell environment, or `bd connect --clear`).
 On `main`, as in 1.4.0, `--allow-plaintext` is still recorded in the
 sidecar for every later command against that server.
+
+On `main`, a credentials-file section can also run a credential helper
+instead of holding a token: `method = helper` with `helper = <name>` runs
+`bd-credential-<name>` from `PATH` (an absolute `helper = /path` binds one
+file), and every `helper.<key> = value` goes to the helper as configuration.
+The helper speaks `beads.credential/v1`
+([credential-helper-v1.md](design/credential-helper-v1.md)): bd passes the
+request in `BEADS_CREDENTIAL_REQUEST`, strips `BEADS_*`, `BD_*`,
+`.beads/.env` and `client_secret_env` variables from its environment, gives
+it 30s, kills its process group on a timeout or Ctrl-C, reuses its token in
+the process until it expires, and after a 401 asks it once for a new one.
+Such a section may hold only `method`, `helper`, lower-case `helper.<key>`
+keys and `password` (ignored, kept for older bd); any other key is an error.
+
+On `main`, `bd auth status` shows which of those rungs would supply the
+credential for the workspace's server (or a `<url>`), without printing it or
+sending anything; `bd auth status --check` also asks the server whether it
+accepts it. `bd auth token <url>` prints the token for scripts.
+`bd auth login [<url>]` runs the section's method's login step: a helper's
+`login` action (interactive, in bd's foreground process group), or one
+`client_credentials` mint to prove the client id and secret (the token is
+kept for later commands only with the disk token cache; with
+`token_cache = process` it ends with the command). An interrupted login
+sends the helper SIGINT, kills it 0.5s later if it is still running, and
+restores the terminal settings; since the helper shares bd's process group,
+only the helper process is stopped, and a helper must stop anything it
+started itself. `bd auth logout
+[<url>]` runs a helper's `logout` action (in its own process group, killed if
+bd is interrupted), or deletes bd's cached `client_credentials` tokens for the
+section, including those a rotated secret left. Neither prints a token or a
+secret, and logout deletes only files bd owns. A token from
+`BEADS_HTTP_TOKEN` or `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has
+nothing to log in to or out of: both say how it is configured and exit 3;
+a section such a variable hides keeps its cached tokens until the variable
+is unset and `bd auth logout` is run again. A logout that cannot trust or
+fully clear bd's token cache warns and exits 1.
+With no section for the server, login exits 1 and shows one to add. Both
+take `--json` (schema_version 1).
+
+On `main`, a credentials-file `[host:port]` section with only `password =` is
+still a static bearer. A section with `method = client_credentials` makes bd
+mint the token itself with the OAuth 2.0 client credentials grant, which
+replaces a `curl` recipe in `BEADS_HTTP_TOKEN_COMMAND`:
+
+```ini
+[api.example.com:443]
+method             = client_credentials
+token_endpoint     = https://auth.example.com/oauth2/token
+client_id          = svc-ci-7
+client_secret_file = /home/ci/.config/beads/svc-ci-7.secret
+scope              = beads:read beads:write
+```
+
+The secret file must be owner-only (`chmod 600`); `client_secret_env =
+NAME` reads it from a variable a project `.beads/.env` can never set
+instead. The token goes only to that section's server, the secret only to
+the token endpoint (https, or plain http to a loopback address), and a token
+is reused until shortly before it expires. bd processes that use the same
+credentials file share one token through an owner-only cache in `auth/cc/`
+beside it, so many short bd processes mint about once per token lifetime;
+`token_cache = process` keeps tokens in memory only. `bd auth status` shows
+the section's configuration and the cache without reading the secret or
+minting. See `engdocs/design/oauth-client-credentials.md`.
 
 ### Retries and timeouts
 

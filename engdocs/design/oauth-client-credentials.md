@@ -1,7 +1,8 @@
 # OAuth `client_credentials` in bd
 
-Status: proposed for bd 1.5. Nothing on this page is implemented yet. It is
-the spec the token-endpoint client, the `client_credentials` method and its
+Status: bd 1.5 implements `method = client_credentials` (#8851) and its
+shared disk cache (#8861); issuer discovery comes later. This page is the
+spec the token-endpoint client, the `client_credentials` method and its
 disk cache are built and reviewed against; a change to any of them that
 departs from this page updates the page in the same PR.
 
@@ -114,8 +115,10 @@ refused, and so is a key set twice.
 - bd opens the file and then checks the opened file (`fstat` on the
   descriptor), so the file checked is the file read. It MUST be a regular file
   owned by the user bd runs as, and its mode MUST grant nothing to group or
-  other (`mode & 0o077 == 0`). Otherwise bd refuses it. On Windows this is a
-  warning until an ACL check exists.
+  other (`mode & 0o077 == 0`). Otherwise bd refuses it. Windows has no such
+  mode bits and bd has no ACL check yet: a file inside the user's profile
+  (`%USERPROFILE%`), whose ACL keeps it private, is read without a warning,
+  and one outside it draws one warning per process.
 - One trailing line ending (`LF` or `CRLF`) is removed.
 - The content rules below apply.
 
@@ -136,9 +139,10 @@ refused, and so is a key set twice.
 - One trailing line ending is removed, and the content rules below apply.
 
 **Content rules (both sources).** Empty content, or content with internal
-whitespace or control characters, is refused. Content starting
-`Authorization:` is refused with a targeted hint: that is a curl header file,
-and the source must hold only the bare secret.
+whitespace or control characters, is refused, and so is content that starts
+with a UTF-8 byte-order mark. Content starting `Authorization:` is refused
+with a targeted hint: that is a curl header file, and the source must hold
+only the bare secret.
 
 ## The token request
 
@@ -236,10 +240,16 @@ With `issuer =` instead of `token_endpoint =`:
 | `error_description` present | Shown on one line, at most 256 characters, control and Unicode format characters removed. |
 | 400, 401 or 403 | Final. Not retried. |
 | 429, or 503, with `Retry-After` of 5 s or less | Retried once, after that delay (RFC 9110 §10.2.3; seconds or an HTTP-date). |
-| 429 or 503 otherwise | Fails at once: "rate limited by `<endpoint>`; retry after `<n>`s". bd never spends a rate budget retrying in a loop. |
+| 429 or 503 otherwise | Fails at once: "rate limited by `<endpoint>`", with "; retry after `<n>`s" when the response carried a `Retry-After`. bd never spends a rate budget retrying in a loop. |
 | Any other 5xx | Final, with the endpoint and the status. |
 | Transport error or timeout | Final, with the endpoint and the error. |
 | Body that is not JSON, or over 64 KiB | The endpoint and the HTTP status only. |
+
+A final failure also answers for the configuration's next mint in the same
+process: for 5 s, or for the response's longer `Retry-After` up to 5 minutes.
+A long-lived process re-resolves a lapsed token on its next request, so
+without this it would ask a failing or rate-limited endpoint once per
+request. A mint the caller cancelled is not held.
 
 The request body, the secret and any token are never part of an error, a log
 line or `String()` output.
@@ -289,7 +299,7 @@ first. There are no background goroutines and no timers.
   an absolute `BEADS_CREDENTIALS_FILE`, and works for processes run by a
   service manager with a different `HOME`. A relative
   `BEADS_CREDENTIALS_FILE` turns the disk cache off (process cache only, one
-  warning). When bd creates `auth/` it writes `auth/.gitignore` containing
+  warning). Whenever `auth/.gitignore` is missing bd writes it, containing
   `*`, so a private dir kept in a dotfiles repository never commits tokens.
 - **Entry:** `access_token`, `issued_at`, `expires_in` (the lifetime as
   received, or the 60 s default), `expires_at`, `issuer`, `token_endpoint`,
@@ -298,18 +308,23 @@ first. There are no background goroutines and no timers.
   it is a miss.
 - **Creation:** bd creates `auth/` and `auth/cc/` as `0700` and entries as
   `0600`, writing atomically (temporary file in the same directory, then
-  rename).
-- **Read-side trust.** Before using the disk cache, bd checks that `auth/`,
-  `auth/cc/`, `hmac.key` and each entry are owned by the user bd runs as and
-  grant nothing to group or other. It opens each file with `O_NOFOLLOW` and
-  checks the opened descriptor, so a symlink or a swapped file is never
-  read. If any check fails, bd warns once per process and uses the in-process
-  cache only. It never fails the command, and never changes the mode or owner
-  of something it does not own.
+  rename). A temporary file a crash left behind is deleted once it is an
+  hour old.
+- **Read-side trust.** bd checks that `auth/`, `auth/cc/`, `hmac.key` and
+  each entry are owned by the user bd runs as and grant nothing to group or
+  other. `auth/` and `auth/cc/` are checked once per process, when the cache
+  is first opened; `hmac.key` and each entry on every read. It opens each
+  with `O_NOFOLLOW` and checks the opened descriptor, so a symlink or a
+  swapped file is never read. If any check fails, bd warns once per process
+  and uses the in-process cache only. It never fails the command, and never
+  changes the mode or owner of something it does not own.
 - **Windows.** These mode bits do not exist there, and bd has no ACL check
-  yet. bd uses the disk cache only when the private dir is inside the user's
-  profile directory, whose default ACL is per-user. Otherwise it uses the
-  in-process cache only, and `bd auth status` shows why.
+  yet. bd uses the disk cache only when the private dir is the user's
+  profile directory (`%USERPROFILE%`) or inside it, whose default ACL is
+  per-user. Otherwise it uses the in-process cache only, and `bd auth status`
+  shows why. In place of `O_NOFOLLOW`, bd checks each path with `Lstat`
+  before opening it and refuses a symbolic link, a junction or any other
+  reparse point.
 - **Read-only or unwritable directory.** If the credentials file sits in a
   directory where `auth/` cannot be created or written (a read-only mount, a
   file provisioned by an administrator), bd warns once per process and uses
@@ -351,7 +366,11 @@ first. There are no background goroutines and no timers.
   changed. A second 401 is final.
 - On disk the compare-and-invalidate runs under the entry's lock, then the
   mint follows the [mint lock](#on-disk-token_cache--disk-the-default)
-  sequence, so concurrent processes that saw the same 401 mint once.
+  sequence, so concurrent processes that saw the same 401 mint once. The wait
+  for that lock ends with the request: a request that gives up leaves the
+  entry for the lock's holder to settle. The process marks the refused token
+  stale before it waits, and never loads it from disk again, also when the
+  entry could not be deleted.
 - Comparing against the refused value, not against "the current token", makes
   a burst of concurrent 401s for one token mint once: the first refresh
   replaces the cached token, and every later compare is a no-op.
@@ -386,7 +405,7 @@ first. There are no background goroutines and no timers.
 
 | Verb | Behaviour |
 |---|---|
-| `bd auth status [<url>] [--check] [--json]` | Shows that the section uses `client_credentials`, the token endpoint (and issuer, if configured), the client id, the secret source (the file path or the variable name, never the value), the cache mode (and, if the disk cache was refused, why), and the expiry of a cached token if there is one. Warns about an ignored `password`. `--check` mints if needed and makes one authenticated request, then reports accepted or refused with the server's parsed challenge. Never prints a token or a secret. |
+| `bd auth status [<url>] [--check] [--json]` | Shows that the section uses `client_credentials`, the token endpoint (and issuer, if configured), the client id, the secret source (the file path or the variable name, never the value), the cache mode (and, if the disk cache was refused, why), and, as `expires`, the end of the reuse window of the freshest cached token for the section's configuration. It never reads the secret, so it matches entries on the configuration, not on the secret's HMAC. Warns about an ignored `password`. `--check` mints if needed and makes one authenticated request, then reports accepted or refused with the server's parsed challenge. Never prints a token or a secret. |
 | `bd auth token [<url>] [--json]` | Prints a valid access token for the origin on stdout, minting if needed, and the resolved origin on stderr. A terminal stdout is refused unless `--force` is given (a token on screen ends up in scrollback). Without `<url>` it uses the workspace's server, which a project file can influence, so that form prints only to a terminal, and therefore only with `--force`. |
 | `bd auth login [<url>]` | Non-interactive. Mints once to prove the configuration works and prints the expiry. With no matching section, prints a section to add. |
 | `bd auth logout [<url>]` | Drops the in-process token and deletes every disk-cache entry for the section: every entry whose issuer, token endpoint, client id, scope, audience and resource match, whatever its secret HMAC, so entries minted with a secret that has since been rotated go too. It does not touch the secret, and does not call the token endpoint (there is nothing to revoke for this grant). |

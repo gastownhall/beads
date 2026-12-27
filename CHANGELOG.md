@@ -40,6 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
 
+- **`BEADS_HTTP_TOKEN_COMMAND` refuses a DPoP-bound token, and
+  `.beads/.env` refuses `BEADS_CREDENTIAL_*` and `*_SECRET` keys.** A token
+  command whose JSON says `"token_type": "DPoP"` (any case, surrounding
+  space trimmed; a type with anything but printable ASCII is refused too)
+  now fails with an error naming the command's variable, since bd cannot
+  sign DPoP proofs; `Bearer`, `N_A` and an absent type are accepted, and a
+  non-string `token_type` is ignored. The Dolt credential command is unaffected. A
+  project `.beads/.env` can no longer set a `BEADS_CREDENTIAL_*` variable or
+  a `BEADS_*`/`BD_*` key ending in `_SECRET` (the documented
+  `BD_LINEAR_OAUTH_CLIENT_SECRET` stays admitted), so a cloned repository
+  cannot supply a credential a credentials-file section might name.
+
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
   an `https://` proxy's HTTP/2 connection could be pooled under the target's
@@ -372,28 +384,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Library embedders can reach a bd db-proxy's data port again.** Since the
-  data port began requiring a `BDPROXY1` handshake before any MySQL byte
-  (#7885), only bd's own unexported dialer could speak it, so a program that
-  links beads and connects to a bd-managed proxy stalled until the proxy
-  dropped it. The SDK gains `beads.DialProxyData(ctx, proxyRoot, host,
-  port)`, which completes the handshake under the secret in the proxy's root
-  directory (bd reads `proxy.secret`; the caller never does) and returns the
-  connection only once the proxy has proven it holds that secret, and
-  `beads.ErrProxyDataAuth`, which the error wraps when the listener does not
-  (another workspace's root, a rotated secret, or another process on the
-  port). A server-mode open dials its server as a proxy data port when
-  `BEADS_DOLT_SERVER_PROXY_ROOT` names the proxy root (the Dolt store's
-  `Config.ServerProxyRoot`). Every connection of such a store authenticates
-  under that root's secret, so in a process that opens several roots, a
-  store whose proxy exits fails with `ErrProxyDataAuth` rather than follow
-  its port to another root's proxy. Such an open never auto-starts a server
-  and refuses a Unix socket beside the proxy root. It does not read the
-  root's `root_password` (#8899): for a proxy root that has one, the caller
-  supplies that password (`BEADS_DOLT_PASSWORD`, or the store's
-  `Config.ServerPassword`); without it the server refuses the connection
-  with `Error 1045`. Like the other settings that choose which credential bd
-  presents, `.beads/.env` cannot set `BEADS_DOLT_SERVER_PROXY_ROOT`.
+- **`client_credentials` tokens are shared across bd processes.** A token
+  minted for a `method = client_credentials` section is cached in
+  `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
+  directory, else `~/.config/beads`), so a city's many short bd processes
+  mint about once per token lifetime instead of once each, which keeps a
+  machine key inside its token endpoint's mint budget. On a miss bd takes the
+  entry's lock, re-reads it and mints only if still needed; the wait is
+  bounded at 65 s (one full mint, its retry included), after which bd mints
+  anyway. A 401 drops the shared entry only if it still holds the refused
+  token, under the same lock, so a burst of 401s across processes mints
+  once; a request that gives up stops waiting for that lock. The directories
+  are `0700`, the entries `0600`, written atomically; the client secret is
+  never written, only its HMAC under a per-directory random key
+  (`auth/cc/hmac.key`, published whole through a hard link, so a failed or
+  interrupted first write never leaves a short key behind), so a rotated
+  secret never reuses an old token.
+  `auth/` gets a `.gitignore` of `*`. bd uses the cache only if `auth/`,
+  `auth/cc/`, `hmac.key` and each entry are owned by you, grant nothing to
+  group or other and are not symbolic links; otherwise, or when the directory
+  cannot be written, it warns once and keeps tokens in the process, never
+  failing the command or changing a mode. Entries that expired more than an
+  hour ago are deleted, each under its own lock, as are temporary files a
+  crash left behind. On Windows the cache is used only inside the user
+  profile. `token_cache = process` opts out.
+  `bd auth status` reports the cache mode, its directory and the freshest
+  matching entry's expiry; it matches entries on the section's configuration,
+  since it never reads the secret.
+
+- **`method = client_credentials` in the credentials file: bd mints its own
+  OAuth access token for a `bd connect` server.** A `[host:port]` section with
+  `method = client_credentials`, `token_endpoint`, `client_id` and
+  `client_secret_file` (an absolute path to an owner-only file) or
+  `client_secret_env` (the name of a variable a project `.beads/.env` can never
+  set) makes bd request a token with the RFC 6749 §4.4 client credentials
+  grant and send it as a Bearer to that server only. `scope`, `audience`,
+  `resource` and `token_endpoint_auth_method` (`client_secret_basic`, the
+  default, or `client_secret_post`) are optional. Tokens are reused until
+  shortly before they expire, shared across bd processes (above); a 401 drops
+  the refused token and mints once more, however many requests saw it. A failed
+  mint answers for the next one in the same process for 5 s, or for the
+  token endpoint's longer `Retry-After` up to 5 minutes. An inline
+  `client_secret`, an unknown, repeated or mixed-case key, plain http to a
+  non-loopback token endpoint and a DPoP token type are refused; errors name
+  the file and section, never a value. This replaces the `curl` recipe in
+  `BEADS_HTTP_TOKEN_COMMAND`. Sections without `method`, the environment
+  rungs and the Dolt password lookup are unchanged. The spec is
+  `engdocs/design/oauth-client-credentials.md`; issuer discovery comes later.
+
+- **`bd auth login [<url>]` and `bd auth logout [<url>]`.** They act on the
+  workspace's server (or `<url>`) through the credentials-file section's
+  method. For `method = helper`, login runs the helper's `login` action in
+  bd's foreground process group with the terminal, so it can prompt and
+  receives Ctrl-C, and logout runs its `logout` action in a process group of
+  its own. An interrupted bd kills either; a login helper gets SIGINT first
+  and 0.5s to clean up, and bd restores the terminal settings it had before
+  the helper started, so a helper killed at a passphrase prompt cannot leave
+  echo off. For `method = client_credentials`, login mints one token to prove
+  the client id and secret (kept for the next command when the disk token
+  cache is in use), and logout deletes the section's entries in bd's token
+  cache, including those a rotated secret left, without reading the secret or
+  calling the token endpoint; a cache bd cannot trust is left alone with a
+  warning and exit 1. A token from `BEADS_HTTP_TOKEN` or
+  `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has nothing to log in to
+  or out of: bd says how it is configured and exits 3. With no section for the
+  server, login exits 1 and shows a section to add. `--json` prints a stable
+  object (schema_version 1). Neither verb prints a token or a secret, and
+  logout deletes only files bd owns. A helper's `interaction_required` error
+  now points at `bd auth login <origin>` alone.
+
+- **`method = helper` in the credentials file runs a
+  `bd-credential-<name>` helper.** A `[host:port]` section with
+  `method = helper` and `helper = <name>` (looked up on `PATH`; a result
+  relative to the working directory is refused) or `helper = /absolute/path`
+  runs a `beads.credential/v1` helper (engdocs/design/credential-helper-v1.md)
+  with argv `[<helper>, get]` and the request in `BEADS_CREDENTIAL_REQUEST`.
+  bd removes every `BEADS_*`/`BD_*` variable, every variable a `.beads/.env`
+  may set or did set, and every `client_secret_env` variable from the
+  helper's environment; kills the helper's process group after 30s; caps
+  stdout at 64 KiB and keeps 4 KiB of stderr; refuses a response that breaks
+  the protocol's framing, carries a reserved `token`/`username` member or is
+  not the kind the action expects; negotiates the protocol version once per
+  helper; and caches the token per helper, server, resource and
+  `helper.<key>` configuration for the process. After a 401 bd asks the
+  helper for a new token with `refresh: true`, the refused token's SHA-256
+  and the server's filtered challenge, at most once per refused token.
+  `bd auth status` names the helper, its path and its `helper.<key>` keys
+  without running it. A section selecting the helper refuses unknown,
+  repeated and mixed-case keys.
 
 - **A refused credential on a `bd connect` workspace says what was refused.**
   The http client now parses the `WWW-Authenticate` challenge on every 401
@@ -403,6 +481,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's `error` and `realm`, quoted and capped. Credential providers can
   implement the new optional `RefreshChallenge`, which is told the exact
   `Authorization` value the server refused.
+
+- **`bd auth status` and `bd auth token` show the credential bd sends to an
+  HTTP server.** `bd auth status [<url>] [--check] [--json]` walks the
+  credential ladder for the workspace's server (or `<url>`) without sending
+  anything or running the token command, and reports the rung that would be
+  used: `BEADS_HTTP_TOKEN`, `BEADS_HTTP_TOKEN_COMMAND`, or the credentials
+  file (which file, which section spelling, and whether it holds a password
+  or a `method`), each rung's state, and what is known about a cached token.
+  An unsupported `method`, or a `password` a method makes bd ignore, is a
+  warning. It never prints a token or a secret. `--check` makes one
+  authenticated handshake and reports accepted, or the refusal with the
+  server's challenge; the exit status is 0, 1 (a broken rung, a check that
+  could not complete, or a 403) or 2 (refused). `--json` has a versioned
+  schema.
+  `bd auth token [<url>]` prints the token the ladder resolves, for scripts;
+  it refuses a terminal unless `--force`, and without `<url>` (the workspace
+  target, which a cloned repository can supply) it prints only to a
+  terminal. A 401's hint now points at `bd auth status --check`. For every
+  command on an http workspace, an `http_target.json` url that does not
+  parse is no longer repeated in the error when it contains `@` (which may
+  carry a credential), and one that names no host is refused, unrepeated,
+  when the workspace is opened.
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
@@ -1165,6 +1265,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not advertise a token the HTTP client refuses a library close that
   sets `AutoCloseMolecule`, or an advance, before dialing, with a typed
   capability error; it never runs a client-side copy of either rule.
+- **Library embedders can reach a bd db-proxy's data port again.** Since the
+  data port began requiring a `BDPROXY1` handshake before any MySQL byte
+  (#7885), only bd's own unexported dialer could speak it, so a program that
+  links beads and connects to a bd-managed proxy stalled until the proxy
+  dropped it. The SDK gains `beads.DialProxyData(ctx, proxyRoot, host,
+  port)`, which completes the handshake under the secret in the proxy's root
+  directory (bd reads `proxy.secret`; the caller never does) and returns the
+  connection only once the proxy has proven it holds that secret, and
+  `beads.ErrProxyDataAuth`, which the error wraps when the listener does not
+  (another workspace's root, a rotated secret, or another process on the
+  port). A server-mode open dials its server as a proxy data port when
+  `BEADS_DOLT_SERVER_PROXY_ROOT` names the proxy root (the Dolt store's
+  `Config.ServerProxyRoot`). Every connection of such a store authenticates
+  under that root's secret, so in a process that opens several roots, a
+  store whose proxy exits fails with `ErrProxyDataAuth` rather than follow
+  its port to another root's proxy. Such an open never auto-starts a server
+  and refuses a Unix socket beside the proxy root. It does not read the
+  root's `root_password` (#8899): for a proxy root that has one, the caller
+  supplies that password (`BEADS_DOLT_PASSWORD`, or the store's
+  `Config.ServerPassword`); without it the server refuses the connection
+  with `Error 1045`. Like the other settings that choose which credential bd
+  presents, `.beads/.env` cannot set `BEADS_DOLT_SERVER_PROXY_ROOT`.
 - `bd close --json` reports the molecule auto-close. The entry of a close
   that completed a molecule carries the root it closed as
   `auto_closed_molecule`, or why the root stayed open as
@@ -1175,6 +1297,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--claim-next`).
 
 ### Changed
+
+- **A credentials-file section with a `method` key is no longer read as "no
+  credential" by an http workspace.** bd now reads the whole `[host:port]`
+  section of the credentials file (`BEADS_CREDENTIALS_FILE`, or the default
+  path) for a `bd connect` server. A section whose `method` this bd does not support, with no
+  `password`, fails every request to that server with an error naming the
+  file, the section and the method, where it used to send the request with
+  no credential. With a `password` beside the method, bd sends the password
+  and warns once per process, so one file can serve older and newer bd. A
+  method section whose keys are split across IPv6 spellings or repeated
+  headers is an error; put them in one section. A section without `method`
+  reads exactly as before, and the Dolt server's credentials lookup is
+  unchanged.
 
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
@@ -2046,6 +2181,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd update` of one is. An embedded or direct server-mode workspace still
   writes it, and a proxied-server workspace already refuses to edit one.
   (#8919, #7972)
+
+- **A credential command nobody waits for any more is killed, and a child it
+  leaves holding its output no longer holds the run.** When every caller
+  waiting on a shared run of `BEADS_HTTP_TOKEN_COMMAND` or
+  `BEADS_DOLT_CREDENTIAL_COMMAND` gives up (bd interrupted by a signal, a
+  request deadline), the process bd started for it, the shell (`sh -c`; on
+  Windows `cmd.exe /C`), is killed (SIGKILL) before the last caller returns,
+  even if it ignores SIGTERM, and the next resolve starts a fresh run. The
+  helper dies with it only if the shell replaced itself with the helper:
+  bash and zsh do that for a single simple command, but dash (`/bin/sh` on
+  Debian and Ubuntu) and `cmd.exe` start every command as a child, as every
+  shell does for a compound command or a pipeline, and such a helper can
+  outlive a bd that exits right after. Start the command with `exec` to make
+  the helper the process bd signals. A helper that exits but leaves a
+  background child holding stdout or stderr is now released 2 s after it
+  exits, keeping what it printed, instead of when the child exits. When a
+  run hangs past the 30 s timeout, the process bd started gets SIGTERM on
+  POSIX, so a helper it runs directly can restore the terminal, and is
+  killed 2 s later if it ignores it. Only that one process is signalled, not
+  its process group, so a helper that prompts on the terminal keeps working
+  (on an interactive Ctrl-C the terminal already sends it SIGINT).
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

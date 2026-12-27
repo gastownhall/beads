@@ -1,6 +1,8 @@
 # Credential helper protocol `beads.credential/v1`
 
-Status: proposed for bd 1.5. Nothing on this page is implemented yet. The
+Status: bd 1.5 implements `method = helper` (`internal/httpclient/credhelper`)
+and the `login` and `logout` actions through `bd auth login` and
+`bd auth logout`. The
 conformance fixtures in `internal/creds/testdata/credhelper/` and the test that
 reads them (`internal/creds/credhelper_fixtures_test.go`) are the executable
 part of the contract; where this page and the fixtures disagree, fix one of
@@ -181,6 +183,7 @@ ships no later than the `method = helper` implementation.
 |---|---|
 | `get` and `logout` run time | 30 s. bd runs the helper in its own process group (a Job Object on Windows). On expiry, and also when bd itself is interrupted or terminated, bd kills that whole group, not only the helper, then waits at most 5 s more for the output pipes to close (`exec.Cmd.WaitDelay`) before giving up on them, so a grandchild holding a pipe cannot stall bd. |
 | `login` run time | No bd timeout. The helper MUST bound its own flow (for example, the device code's `expires_in`). The helper stays in bd's foreground process group, so it can read the terminal and receives the user's Ctrl-C directly. |
+| `login` interrupted | When bd is interrupted (or its context is cancelled) during `login`, it sends the helper an interrupt and kills it 0.5 s later; a second interrupt kills it at once; on Windows it is killed at once. Only the helper's own process is signalled. A terminal Ctrl-C can therefore reach the helper as two interrupts (the terminal's and bd's). bd saves its stdin's terminal state before the run and restores it afterwards, so a helper killed at a passphrase prompt cannot leave echo off. |
 | Request (`BEADS_CREDENTIAL_REQUEST`) | 8 KiB encoded. |
 | stdout | 64 KiB. Longer output is an error. |
 | stderr kept (`get`, `logout`) | 4 KiB; the rest is drained and discarded. |
@@ -397,7 +400,14 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 
 - bd caches a helper's token in process, per (helper executable, origin,
   resource, digest of `config`), single-flight, until its expiry minus 10 s.
-  Without an expiry it uses 60 s, as the command rung does.
+  Without an expiry it uses 60 s, as the command rung does. A token whose
+  window has already ended when it arrives (one reported with less than
+  about 15 s left) is still sent for 5 s rather than asked for again on every
+  request, so it can go out after its reported expiry: a helper should hand
+  out tokens with comfortably more than 15 s left.
+- A failed `get` is not cached: the next request runs the helper again. A
+  short-lived bd stops at the first error; a long-lived client (an embedder's
+  in-process ladder) runs a failing helper once per request.
 - bd never writes a helper's token to disk. The helper owns persistence,
   refresh tokens and their rotation.
 - When the server answers 401 with token T:
@@ -448,6 +458,11 @@ A helper:
   any part of it through a shell;
 - MUST NOT prompt during `get` or `logout`, and MUST NOT write prompts to
   stdout during `login`;
+- MUST, when interrupted during `login`, stop every process it started that
+  is still running (a loopback redirect listener, a poller; not a browser
+  window it asked the desktop to open) within 0.5 s (bd signals only the
+  helper's own process, then kills it), and MUST NOT treat a second
+  interrupt as different from the first;
 - SHOULD refuse a `resource` it does not serve;
 - SHOULD store anything persistent with owner-only permissions, under a path
   the user configured (`helper.state`) rather than one derived from `HOME`, so
