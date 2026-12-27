@@ -254,11 +254,12 @@ func TestReleaseTargetCrossCompilationMatrixMatchesGoreleaser(t *testing.T) {
 }
 
 type goreleaserBuild struct {
-	ID     string   `yaml:"id"`
-	GOOS   []string `yaml:"goos"`
-	GOARCH []string `yaml:"goarch"`
-	Env    []string `yaml:"env"`
-	Tags   []string `yaml:"tags"`
+	ID      string   `yaml:"id"`
+	GOOS    []string `yaml:"goos"`
+	GOARCH  []string `yaml:"goarch"`
+	GOAMD64 []string `yaml:"goamd64"`
+	Env     []string `yaml:"env"`
+	Tags    []string `yaml:"tags"`
 	// Hooks decodes the string form, the only one .goreleaser.yml uses: a
 	// switch to the object form fails the parse instead of reading as no hooks.
 	Hooks struct {
@@ -341,6 +342,51 @@ func TestGoreleaserAndroidArm64BuildsWithNDKCGO(t *testing.T) {
 	// netgo would drop the cgo resolver Go needs on Android (golang/go#10714).
 	if !reflect.DeepEqual(build.Tags, []string{"gms_pure_go"}) {
 		t.Errorf("%s tags = %q, want exactly [gms_pure_go]", build.ID, build.Tags)
+	}
+	if !reflect.DeepEqual(build.Hooks.Post, wantHooks) {
+		t.Errorf("%s post hooks = %q, want %q", build.ID, build.Hooks.Post, wantHooks)
+	}
+}
+
+// TestGoreleaserLinuxAmd64BuildsForBaselineX8664 pins #8779: the 1.4.0
+// linux_amd64 release, built on ubuntu-latest once that became Ubuntu 26.04,
+// linked the amd64v3 variant's crt1.o (an x86-64-v3 ISA note, so glibc
+// refuses to start bd on older CPUs) and compiled its cgo C code for
+// x86-64-v3, while GOAMD64 stayed v1. The goreleaser job builds bd-linux-amd64
+// with the runner's own gcc, so it stays on a pinned baseline image, the
+// build stays at GOAMD64 v1, and the post hooks run verify-amd64-isa.sh,
+// which fails the release if v3 code or the ISA note leaks back in.
+func TestGoreleaserLinuxAmd64BuildsForBaselineX8664(t *testing.T) {
+	job := readCIWorkflow(t, "release.yml").job(t, "goreleaser")
+	if job.RunsOn != "ubuntu-24.04" {
+		t.Errorf("release.yml goreleaser runs-on = %q, want ubuntu-24.04 (not ubuntu-latest: the ubuntu-26.04 image's amd64v3 gcc and crt1.o build an x86-64-v3 bd, #8779)", job.RunsOn)
+	}
+
+	wantHooks := []string{
+		`./scripts/verify-cgo.sh "{{ .Path }}"`,
+		`./scripts/verify-amd64-isa.sh "{{ .Path }}"`,
+	}
+	var amd64 []goreleaserBuild
+	for _, build := range readGoreleaserBuilds(t) {
+		if contains(build.GOOS, "linux") && contains(build.GOARCH, "amd64") {
+			amd64 = append(amd64, build)
+		}
+	}
+	if len(amd64) != 1 {
+		t.Fatalf(".goreleaser.yml has %d linux/amd64 builds, want exactly one (bd-linux-amd64)", len(amd64))
+	}
+	build := amd64[0]
+	if build.ID != "bd-linux-amd64" || !reflect.DeepEqual(build.GOOS, []string{"linux"}) || !reflect.DeepEqual(build.GOARCH, []string{"amd64"}) {
+		t.Fatalf(".goreleaser.yml linux/amd64 build is %s for %q/%q, want bd-linux-amd64 for [linux]/[amd64]", build.ID, build.GOOS, build.GOARCH)
+	}
+	// goreleaser's default goamd64 is [v1]; anything else ships a v2+ Go build.
+	if len(build.GOAMD64) != 0 && !reflect.DeepEqual(build.GOAMD64, []string{"v1"}) {
+		t.Errorf("%s goamd64 = %q, want unset or [v1]", build.ID, build.GOAMD64)
+	}
+	for _, entry := range build.Env {
+		if strings.HasPrefix(entry, "GOAMD64=") && entry != "GOAMD64=v1" {
+			t.Errorf("%s env sets %s, want GOAMD64 v1", build.ID, entry)
+		}
 	}
 	if !reflect.DeepEqual(build.Hooks.Post, wantHooks) {
 		t.Errorf("%s post hooks = %q, want %q", build.ID, build.Hooks.Post, wantHooks)
