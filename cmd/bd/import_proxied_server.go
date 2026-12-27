@@ -207,7 +207,7 @@ func (l uowImportLookup) GetIssuesByIDs(ctx context.Context, ids []string) ([]*t
 			stored = append(stored, issue.ID)
 		}
 	}
-	labels, err := l.uw.LabelUseCase().GetLabelsForIssues(ctx, stored)
+	labels, err := l.uw.LabelUseCase().GetLabelsForIssues(ctx, stored) //nolint:forbidigo // bulk relation load; no role answers labels-for-N-ids
 	if err != nil {
 		return nil, err
 	}
