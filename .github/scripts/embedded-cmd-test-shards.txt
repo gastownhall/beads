@@ -83,6 +83,7 @@
 
 100 18 TestEmbeddedLabelPropagateRename
 100 18 TestEmbeddedPrune_protectsBeadCitedByCustomStatusBead
+100 18 TestEmbeddedUnusableHomeCreateWritesNothing
 
 100 19 TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles
 100 19 TestEmbeddedLabelConcurrent
@@ -121,10 +122,12 @@
 100 25 TestEmbeddedDoltRemoteAdd_LocalOnly_FiresBeforeGuard
 100 25 TestEmbeddedMaxRowsListBasic
 100 25 TestEmbeddedRemovedBackendHealRejectionPerBackend
+100 25 TestEmbeddedUnusableHomeReadOnlyPathsNameHome
 
 100 26 TestEmbeddedDoltRemoteAdd_JSON_AllowGitOrigin_WarningOnStderr
 100 26 TestEmbeddedExternalMutationPolicy
 100 26 TestEmbeddedPersistentPreRunLogsAndSkipsIdentityCheckForFreshEmbeddedWorkspace
+100 26 TestEmbeddedUnusableHomeListJSONNamesHome
 
 100 27 TestEmbeddedDoctorExportCheckRefreshedFileIsClean
 100 27 TestEmbeddedDoltRemoteAdd_GitOriginCollision_RefusalMessageCopy
@@ -187,6 +190,7 @@
 100 37 TestEmbeddedSpawnMolecule_SubstitutesTemplatedStepFields
 
 100 38 TestEmbeddedGraphConcurrent
+100 38 TestEmbeddedMissingHomeUnderWritableParentIsNotCreated
 100 38 TestEmbeddedRoutedCreateJournalsIntoTheTargetWorkspace
 100 38 TestEmbeddedUnclaimIfAssigneeFlagValidation
 
@@ -334,6 +338,7 @@
 100 64 TestEmbeddedGateWaiterCheckLifecycle
 100 64 TestEmbeddedPromoteMovesAWispParent
 100 64 TestEmbeddedSpawnMolecule_PreservesStepLabels
+100 64 TestEmbeddedUsableDoltRootControlsStillOpen
 
 100 65 TestEmbeddedIfRevisionPreflightGoneIsPreconditionFailedOnEveryVerb
 100 65 TestEmbeddedRemovedBackendHealRoundTrip
@@ -400,6 +405,7 @@
 
 100 71 TestEmbeddedCloseJSONReportsMoleculeAutoClose
 100 71 TestEmbeddedInitRoleRoutingExplicitDefault
+100 71 TestEmbeddedInitUnusableHomeDoesNotPanic
 100 71 TestEmbeddedPrimeChangeDirRedirectNoticeFollowsTarget
 100 71 TestEmbeddedRoutedCreateHonorsTheEnvOverrideOverTheTargetsConfig
 100 71 TestEmbeddedSearchRoutesAgree

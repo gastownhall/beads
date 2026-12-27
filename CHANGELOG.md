@@ -6548,6 +6548,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (non-readonly) `bd show` keeps recording last-touched exactly as before, so
   only consumers driving `bd --readonly … --json` see the change.
 
+- **An unusable `HOME` no longer reads as a missing database in embedded
+  mode (#8819).** When Dolt could not use `HOME` (or `DOLT_ROOT_PATH`) for its
+  global configuration, every command on a healthy embedded store failed with
+  `Error 1049: database not found`, and `bd init` panicked. bd now refuses
+  before opening, naming the variable and the path (`--json` adds
+  `dolt_root_source` and `dolt_root`), leaves the store unchanged, and does
+  not create the directory; `bd doctor --check=export` reports it the same
+  way.
+
 - **Markdown bodies now honor the terminal's actual background instead of
   always rendering dark**
   ([#5776](https://github.com/gastownhall/beads/pull/5776)).
