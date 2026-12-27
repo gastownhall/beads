@@ -99,13 +99,30 @@ func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refu
 }
 
 // annotate401 attaches the client-side facts to a final 401: the rung the
-// refused credential came from, or that no credential was sent at all.
+// refused credential came from, or that no credential is configured.
 func (c *Client) annotate401(prob *ProblemError, sentAuth string) {
 	prob.CredentialSource = credentialSource(c.creds)
-	prob.NoCredential = sentAuth == ""
+	prob.NoCredential = noCredential(c.creds, sentAuth)
 	if h, ok := c.creds.(unauthenticatedHinter); ok {
 		prob.Hint = stripControlRunes(h.UnauthenticatedHint())
 	}
+}
+
+// noCredential reports whether a refused request can be said to have had no
+// credential configured: it carried no Authorization header, and there is no
+// provider, or the provider reports where its credential comes from
+// (credentialSourceReporter) and names nothing. A provider that cannot say is
+// never claimed to have none: a CredentialProvider may authorize a request
+// with a header of its own.
+func noCredential(cp CredentialProvider, sentAuth string) bool {
+	if sentAuth != "" {
+		return false
+	}
+	if cp == nil {
+		return true
+	}
+	r, ok := cp.(credentialSourceReporter)
+	return ok && r.Source() == ""
 }
 
 // unauthenticatedHinter is the optional half of a CredentialProvider that

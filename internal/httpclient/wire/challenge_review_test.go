@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -167,6 +168,34 @@ func TestABDP401InsideA200StillKnowsWhatWasSent(t *testing.T) {
 	}
 }
 
+// TestDiscoveryAndCapabilities401sSayWhatWasRefused: the BDP discovery and
+// capabilities reads, which take no refresh, still name the rung the refused
+// credential came from on their 401.
+func TestDiscoveryAndCapabilities401sSayWhatWasRefused(t *testing.T) {
+	for name, call := range map[string]func(c *Client) error{
+		"Discover":         func(c *Client) error { _, err := c.Discover(context.Background()); return err },
+		"CoreCapabilities": func(c *Client) error { _, err := c.CoreCapabilities(context.Background()); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &challengeToken{tokens: []string{doorCanary}, source: "BEADS_HTTP_TOKEN"}
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, p, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="beads", error="invalid_token"`)
+				problemJSON(w, http.StatusUnauthorized, `{"type":"x","title":"u","status":401,"code":"unauthenticated","retry":"never"}`)
+			})
+			err := call(c)
+			if !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("err = %v, want ErrUnauthenticated", err)
+			}
+			if !strings.Contains(err.Error(), "credential from BEADS_HTTP_TOKEN") {
+				t.Errorf("the 401 does not name the rung: %s", err)
+			}
+			if strings.Contains(err.Error(), doorCanary) {
+				t.Errorf("the credential leaked into the error: %s", err)
+			}
+		})
+	}
+}
+
 // TestChallengeEchoEscapesWhatItCannotStrip: the echo is safe for any
 // Challenge, including one an embedder built by hand: bidi overrides,
 // zero-width characters and raw high bytes are escaped, quotes are quoted,
@@ -203,25 +232,34 @@ func TestChallengeEchoEscapesWhatItCannotStrip(t *testing.T) {
 	}
 }
 
-// TestParsedChallengeValuesAreSanitized: bidi and other format characters,
-// control runes and invalid UTF-8 never survive into a parsed Challenge.
-func TestParsedChallengeValuesAreSanitized(t *testing.T) {
-	cs := ParseChallenges([]string{"Bearer realm=\"a\u202eb\u200bc\x9bd\xffe\", error=\"x\u2028y\""})
+// TestAChallengeValueIsKeptExactlyOrNotAtAll: a value that is not clean text
+// (a zero-width space, a tab, a soft hyphen, a bidi override, a raw high byte,
+// invalid UTF-8, a line separator) is dropped, never cleaned, so no consumer
+// reads text the server did not send: cleaning would have turned these into
+// realm "admin", scope "readwrite" and error "invalid_token". Clean values
+// beside them are kept byte for byte, and a dropped param still counts
+// against the duplicate and param-count bounds.
+func TestAChallengeValueIsKeptExactlyOrNotAtAll(t *testing.T) {
+	cs := ParseChallenges([]string{"Bearer realm=\"ad\u200bmin\", scope=\"read\twrite\", error=\"inv\u00adalid_token\", " +
+		"error_description=\"a\u202eb\x9bc\xffd\", resource_metadata=\"x\u2028y\", title=\"caf\u00e9, kept as sent\""})
 	if len(cs) != 1 {
 		t.Fatalf("ParseChallenges = %+v, want one challenge", cs)
 	}
-	for _, v := range []string{cs[0].Realm, cs[0].Error, cs[0].Params["realm"], cs[0].Params["error"]} {
-		if !utf8.ValidString(v) {
-			t.Errorf("value %q is not valid UTF-8", v)
-		}
-		for _, r := range v {
-			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
-				t.Errorf("value %q keeps %U", v, r)
-			}
-		}
+	c := cs[0]
+	if c.Realm != "" || c.Scope != "" || c.Error != "" || c.ResourceMetadata != "" {
+		t.Errorf("an unclean value survived: realm %q, scope %q, error %q, resource_metadata %q", c.Realm, c.Scope, c.Error, c.ResourceMetadata)
 	}
-	if cs[0].Error != "xy" {
-		t.Errorf("Error = %q, want the separator stripped", cs[0].Error)
+	if want := "caf\u00e9, kept as sent"; len(c.Params) != 1 || c.Params["title"] != want {
+		t.Errorf("Params = %q, want only title = %q, byte for byte", c.Params, want)
+	}
+	if got := ParseChallenges([]string{"Bearer realm=\"a\u200bb\", REALM=\"admin\""}); got != nil {
+		t.Errorf("a duplicate of a dropped param parsed: %+v", got)
+	}
+	if got := ParseChallenges([]string{"Bearer x=\"\u200b\", " + manyParams(maxChallengeParams)}); got != nil {
+		t.Errorf("a dropped param did not count against the param limit: %+v", got)
+	}
+	if got := ParseChallenges([]string{"Bearer x=\"\u200b\", " + manyParams(maxChallengeParams-1)}); len(got) != 1 || len(got[0].Params) != maxChallengeParams-1 {
+		t.Errorf("exactly maxChallengeParams params, one dropped, = %+v", got)
 	}
 }
 

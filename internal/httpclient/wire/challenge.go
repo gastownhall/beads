@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Challenge is one challenge parsed from a 401's WWW-Authenticate field
@@ -14,13 +15,16 @@ import (
 //
 // Every value is server-controlled and untrusted: it may name a scope or point
 // at metadata, but nothing here acts on it. A provider that reads a Challenge
-// must treat it as a hint, never as configuration.
+// must treat it as a hint, never as configuration. Each value is byte for byte
+// what the server sent: one that is not clean text (invalid UTF-8, a control
+// or format rune, a line or paragraph separator) is dropped, never cleaned.
 type Challenge struct {
 	// Scheme is the auth-scheme as the server spelled it; compare it with
 	// strings.EqualFold.
 	Scheme, Realm, Error, Scope, ResourceMetadata string
-	// Params holds every auth-param, names lowercased, bounded by
-	// maxChallengeParams. A token68 challenge has none.
+	// Params holds every auth-param with a clean value, names lowercased. A
+	// dropped param still counts toward maxChallengeParams and the duplicate
+	// check. A token68 challenge has none.
 	Params map[string]string
 }
 
@@ -155,8 +159,12 @@ func parseChallengeField(v string) ([]Challenge, bool) {
 // comma-separated list of auth-params that ends where the next challenge's
 // scheme begins.
 func (p *challengeScanner) challengeBody(c *Challenge) bool {
+	// seen holds every param name of this challenge, kept or dropped, so a
+	// dropped value still counts against the duplicate and param-count
+	// bounds.
+	seen := map[string]struct{}{}
 	save := p.i
-	if !p.authParam(c) {
+	if !p.authParam(c, seen) {
 		// Not an auth-param: it must be a token68, alone up to the next comma.
 		p.i = save
 		clear(c.Params)
@@ -185,14 +193,15 @@ func (p *challengeScanner) challengeBody(c *Challenge) bool {
 			return true
 		}
 		p.i = look
-		if !p.authParam(c) {
+		if !p.authParam(c, seen) {
 			return false
 		}
 	}
 }
 
-// authParam parses token BWS "=" BWS ( token / quoted-string ).
-func (p *challengeScanner) authParam(c *Challenge) bool {
+// authParam parses token BWS "=" BWS ( token / quoted-string ). seen holds
+// the names already parsed in this challenge.
+func (p *challengeScanner) authParam(c *Challenge, seen map[string]struct{}) bool {
 	name := p.token()
 	if name == "" {
 		return false
@@ -216,20 +225,27 @@ func (p *challengeScanner) authParam(c *Challenge) bool {
 			return false
 		}
 	}
-	// The bound applies to the value as it is kept: cleaning can grow it (an
-	// invalid byte becomes a 3-byte U+FFFD).
-	value = sanitizeChallengeValue(value)
 	if len(value) > maxChallengeValueBytes {
 		return false
 	}
 	key := strings.ToLower(name)
-	if _, dup := c.Params[key]; dup {
+	if _, dup := seen[key]; dup {
 		return false
 	}
-	if len(c.Params) >= maxChallengeParams {
+	if len(seen) >= maxChallengeParams {
 		return false
 	}
-	c.Params[key] = value
+	seen[key] = struct{}{}
+	// A value is kept exactly as the server sent it, or not at all. One that
+	// is not clean text is dropped, never cleaned: cleaning would hand
+	// consumers text the server did not send (removing a soft hyphen from the
+	// middle of a non-code can make it invalid_token; removing a tab between
+	// "read" and "write" merges two scope tokens into a third), and the
+	// credential helper protocol's rule that a value is dropped, never
+	// altered, is built on these values.
+	if cleanChallengeValue(value) {
+		c.Params[key] = value
+	}
 	return true
 }
 
@@ -288,18 +304,20 @@ func (p *challengeScanner) quotedString() (string, bool) {
 	return "", false
 }
 
-// sanitizeChallengeValue makes a server-controlled value safe to hold and
-// render: invalid UTF-8 becomes U+FFFD, and control runes, format runes
-// (bidi overrides, zero-width characters) and the line and paragraph
-// separators are removed.
-func sanitizeChallengeValue(s string) string {
-	s = strings.ToValidUTF8(s, "\uFFFD")
-	return strings.Map(func(r rune) rune {
+// cleanChallengeValue reports whether a server-controlled value is safe to
+// hold and render as it is: valid UTF-8 with no control runes, no format runes
+// (bidi overrides, zero-width characters, the soft hyphen) and no line or
+// paragraph separators.
+func cleanChallengeValue(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
 		if isControlRune(r) || unicode.Is(unicode.Cf, r) {
-			return -1
+			return false
 		}
-		return r
-	}, s)
+	}
+	return true
 }
 
 // isTchar is RFC 9110 §5.6.2 tchar.

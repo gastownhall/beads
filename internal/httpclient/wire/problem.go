@@ -161,8 +161,11 @@ type ProblemError struct {
 	Hint string
 
 	// NoCredential reports a 401 to a request that carried no Authorization
-	// header at all: nothing is configured for this server, which is a
-	// different fix from a credential it refused.
+	// header from a client with no credential provider, or with one that
+	// reports its credential's source and names none: nothing is configured
+	// for this server, which is a different fix from a credential it refused.
+	// A provider that authorizes some other way and cannot name a source
+	// leaves it false.
 	NoCredential bool
 
 	// RetryAfter is the server's Retry-After header, already bounded (see

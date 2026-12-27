@@ -267,3 +267,39 @@ func TestAn401WithNoCredentialSaysNoneWasConfiguredForTheOrigin(t *testing.T) {
 		})
 	}
 }
+
+// apiKeyProvider authorizes with a header of its own and cannot name where its
+// credential comes from: a CredentialProvider may authorize a request any way
+// it likes.
+type apiKeyProvider struct{}
+
+func (apiKeyProvider) Authorize(_ context.Context, req *http.Request) error {
+	req.Header.Set("X-Api-Key", canaryToken)
+	return nil
+}
+
+func (apiKeyProvider) Refresh(context.Context) (bool, error) { return false, nil }
+
+// TestAn401ToAProviderThatCannotNameItsSourceDoesNotClaimNone: a request with
+// no Authorization header from a provider that cannot report its source is not
+// said to have had no credential configured; it may have sent one some other
+// way.
+func TestAn401ToAProviderThatCannotNameItsSourceDoesNotClaimNone(t *testing.T) {
+	c, rec := newTestClient(t, Options{}, apiKeyProvider{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="beads"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	err := c.Do(ctx(t), listIssues(), &struct{}{})
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("err = %v, want ErrUnauthenticated", err)
+	}
+	if got := rec.at(t, 0).header.Get("X-Api-Key"); got != canaryToken {
+		t.Fatalf("the provider's own header was not sent: %q", got)
+	}
+	if strings.Contains(err.Error(), "no credential configured") {
+		t.Errorf("a provider that sent its own credential was said to have none: %s", err)
+	}
+	if strings.Contains(err.Error(), canaryToken) {
+		t.Errorf("the credential leaked into the error: %s", err)
+	}
+}
