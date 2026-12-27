@@ -53,7 +53,7 @@ Coming from 1.5.0-rc.1, only these items are new. Coming from 1.4.x, read the
   ([#8975](https://github.com/gastownhall/beads/issues/8975)): refusals,
   their `--json` options and the version-bump notice name
   `bd migrate schema --force` for the designated migrator and `bd dolt pull`
-  for a clone that adopts, so those commands work in every topology. The
+  for a clone that adopts, so each works where bd says to run it. The
   plain adopt stop still names `bd bootstrap` for a clone with unpushed or
   uncommitted work (see **Known issues**, #8982).
 - **Orchestrators: set `BD_NO_PERSONAL_REMOTES=1` for every bd you start on
