@@ -164,8 +164,12 @@ func TestReaderAcceptsEveryValidResponseFixture(t *testing.T) {
 			continue
 		}
 		raw, _ := os.ReadFile(path)
-		if _, err := parseResponse(raw, APIVersion, time.Now()); err != nil {
+		resp, err := parseResponse(raw, APIVersion, time.Now())
+		if err != nil {
 			t.Errorf("%s: refused: %v", name, err)
+		}
+		if (name == "credential-full.json" || name == "status-login.json") && (resp.provider.ID != "com.example.sso" || resp.provider.Name != "Example SSO") {
+			t.Errorf("%s lost display metadata", name)
 		}
 	}
 }
@@ -301,6 +305,7 @@ func TestEnvironmentScrub(t *testing.T) {
 	t.Setenv("PLANTED_FROM_DOTENV", "canary-dotenv")
 	config.MarkDotenvValue("PLANTED_FROM_DOTENV", "canary-dotenv")
 	t.Setenv("VAULT_TOKEN", "vault-passes")
+	t.Setenv("AWS_PROFILE", "fixture-profile")
 	prev := secretEnvNames
 	secretEnvNames = func() []string { return []string{"ci_client_secret_x"} }
 	t.Cleanup(func() { secretEnvNames = prev })
@@ -312,9 +317,12 @@ func TestEnvironmentScrub(t *testing.T) {
 	if len(cs) != 1 {
 		t.Fatalf("%d calls", len(cs))
 	}
-	var sawVault bool
+	var sawVault, sawProfile bool
 	requests := 0
 	for _, kv := range cs[0].Env {
+		if kv == "AWS_PROFILE=fixture-profile" {
+			sawProfile = true
+		}
 		if strings.HasPrefix(kv, "VAULT_TOKEN=") {
 			sawVault = true
 		}
@@ -322,6 +330,9 @@ func TestEnvironmentScrub(t *testing.T) {
 			requests++
 		}
 		noCanary(t, "helper environment", kv)
+	}
+	if !sawProfile {
+		t.Fatal("profile dropped")
 	}
 	if !sawVault {
 		t.Fatal("VAULT_TOKEN did not pass through")
@@ -1150,4 +1161,126 @@ func TestKillAllDoesNotWaitOnAHungStart(t *testing.T) {
 	}
 	waitFor(t, func() bool { return !processAlive(pid) })
 	waitFor(t, func() bool { return liveCount() == 0 })
+}
+
+func TestCacheSeparatesAccountsAndMounts(t *testing.T) {
+	cfg, dir := setup(t, map[string]string{"mode": "counter"})
+	seen := map[string]string{}
+	for pass := 0; pass < 2; pass++ {
+		for _, mount := range []string{"/one", "/two"} {
+			for _, account := range []string{"alice", "bob"} {
+				cfg.Keys["account"] = account
+				resource := target
+				resource.Resource = resource.Origin + mount
+				tok, err := Resolve(t.Context(), cfg, resource)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := mount + account
+				if pass == 0 {
+					for _, prior := range seen {
+						if prior == tok.Value {
+							t.Fatal("shared cache entry")
+						}
+					}
+					seen[key] = tok.Value
+				} else if tok.Value != seen[key] {
+					t.Fatal("lost account or resource isolation")
+				}
+			}
+		}
+	}
+	if len(calls(t, dir)) != 4 {
+		t.Fatal("expected one get per account and mount")
+	}
+}
+
+func TestMalformedHelperErrors(t *testing.T) {
+	for _, fields := range []string{
+		`"error":"unsupported_action","supported":null`,
+		`"error":"unsupported_action","error_description":null`,
+		`"error":"unsupported_version","supported":["beads.credential/v1"],"error_description":null`,
+		`"error":"unsupported_action","access_token":"x"`,
+		`"error":"unsupported_version"`,
+		`"error":"unsupported_version","supported":null`,
+		`"error":"unsupported_version","supported":[]`,
+		`"error":"unsupported_version","supported":["bad"]`,
+		`"error":"unsupported_version","supported":["beads.credential/v2"]`,
+	} {
+		if _, err := parseResponse([]byte(`{"apiVersion":"beads.credential/v1","kind":"CredentialError",`+fields+"}"), APIVersion, time.Now()); err == nil {
+			t.Errorf("accepted %s", fields)
+		}
+	}
+}
+
+func TestProviderDisplayRejectsSecrets(t *testing.T) {
+	for _, provider := range []string{`null`, `42`, `{"id":"../bad","name":"Demo"}`, `{"id":"canary","name":"Demo"}`, `{"id":"good","name":"a canary"}`, `{"id":"good","name":"a can\u200bary"}`} {
+		for _, subject := range []string{"canary", `can\u200bary`, `name: can\nary`} {
+			raw := []byte(`{"apiVersion":"beads.credential/v1","kind":"Credential","access_token":"canary","subject":"` + subject + `","provider":` + provider + `}`)
+			r, err := parseResponse(raw, APIVersion, time.Now())
+			if err != nil || r.token != "canary" || r.subject != "" || r.provider != (ProviderInfo{}) {
+				t.Fatal("unsafe metadata was accepted or changed authentication")
+			}
+		}
+	}
+}
+
+// TestOnboardingExtension: a request with Config.Onboarding carries the
+// onboarding member and nothing of bd's in config, and every success reply
+// to it, logout's included, must echo the request's resource and onboarding
+// account exactly. A reply that does not, or a resource echo alone (which a
+// helper may send to any request), is refused before bd uses it.
+func TestOnboardingExtension(t *testing.T) {
+	account := "bd-" + strings.Repeat("ab", 32)
+	run := func(t *testing.T, fault string, call func(Config) error) ([]callRecord, error) {
+		t.Helper()
+		cfg, dir := setup(t, map[string]string{"mode": "onboard", "alpha": account})
+		cfg.Onboarding = &Onboarding{Account: account}
+		if fault != "" {
+			if err := os.WriteFile(filepath.Join(dir, "fault"), []byte(fault), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := call(cfg)
+		return calls(t, dir), err
+	}
+	resolve := func(cfg Config) error { _, err := Resolve(context.Background(), cfg, target); return err }
+	login := func(cfg Config) error { _, err := Login(context.Background(), cfg, target); return err }
+	logout := func(cfg Config) error { _, err := Logout(context.Background(), cfg, target); return err }
+
+	cs, err := run(t, "", resolve)
+	if err != nil {
+		t.Fatalf("an acknowledged get: %v", err)
+	}
+	var req map[string]any
+	if err := json.Unmarshal(cs[0].Request, &req); err != nil {
+		t.Fatal(err)
+	}
+	if onboarding, _ := req["onboarding"].(map[string]any); len(onboarding) != 1 || onboarding["account"] != account {
+		t.Fatalf("request onboarding = %v, want exactly {account: %s}", req["onboarding"], account)
+	}
+	if config, _ := req["config"].(map[string]any); config["account"] != nil || config["onboarding"] != nil || config["newLogin"] != nil {
+		t.Fatalf("bd put its own keys in config: %v", req["config"])
+	}
+	for _, call := range []func(Config) error{login, logout} {
+		if _, err := run(t, "", call); err != nil {
+			t.Fatalf("an acknowledged login or logout: %v", err)
+		}
+	}
+	for _, c := range []struct {
+		fault string
+		call  func(Config) error
+	}{
+		{"get-missing", resolve}, {"get-wrong", resolve}, {"get-noack", resolve}, {"get-wrongack", resolve},
+		{"login-missing", login}, {"login-noack", login}, {"login-wrongack", login},
+		{"logout-missing", logout}, {"logout-wrong", logout}, {"logout-noack", logout}, {"logout-wrongack", logout},
+	} {
+		t.Run(c.fault, func(t *testing.T) {
+			_, err := run(t, c.fault, c.call)
+			if err == nil || !errors.Is(err, errProtocol) || !strings.Contains(err.Error(), "onboarding acknowledgement") {
+				t.Fatalf("a reply without the acknowledgement = %v, want the protocol refusal", err)
+			}
+			noCanary(t, "the refusal", err.Error())
+		})
+	}
 }

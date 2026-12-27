@@ -234,7 +234,18 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_ACTOR", ok: true},
 		{key: "BEADS_HTTP_RESPONSE_HEADER_TIMEOUT", ok: true},
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
-		{key: "BD_TOKEN_BUDGET", ok: true},
+		// A named remote's selection and its BD_TOKEN_* bearers come from
+		// the caller's environment alone; a name merely holding TOKEN or
+		// REMOTE is admitted.
+		{key: "BD_REMOTE", reason: targetReason},
+		{key: " bd_remote ", reason: targetReason},
+		{key: "BD_NO_PERSONAL_REMOTES", reason: targetReason},
+		{key: "bd_no_personal_remotes", reason: targetReason},
+		{key: "BD_TOKEN_BUDGET", reason: credentialReason},
+		{key: "bd_token_work", reason: credentialReason},
+		{key: "BEADS_TOKEN_BUDGET", ok: true},
+		{key: "BD_TOKENS", ok: true},
+		{key: "BD_REMOTES", ok: true},
 		{key: "BEADS_DOLT_SECURE_FILE_PRIV", reason: "security opt-outs must come from your shell environment"},
 		{key: "BEADS_SHARED_SERVER_DIR", reason: "server data directories must come from your shell environment"},
 		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", reason: "server data directories must come from your shell environment"},

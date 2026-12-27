@@ -870,3 +870,58 @@ func TestClientCredentialsLogoutClearsAHeldFailure(t *testing.T) {
 		t.Fatalf("after logout: %s, %v; want a mint at once", redact(got), err)
 	}
 }
+
+// All three users share every OAuth field. Only the named mount differs.
+func TestNamedCredentialMountCacheAndLogout(t *testing.T) {
+	f := newCCFixture(t, nil)
+	p := f.provider(t)
+	legacy := mustAuthorize(t, f)
+	named := func(mount string) NamedSection {
+		t.Helper()
+		sec, err := configfile.ReadCredentialsSection(p.host, p.port)
+		if err != nil || sec == nil {
+			t.Fatal("missing fixture section")
+		}
+		sec.NamedMount = f.data.srv.URL + mount
+		n, err := NewNamedSection(sec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a, b := named("/team"), named("/team/")
+	get := func(n NamedSection) string {
+		t.Helper()
+		token, err := n.Resolve(t.Context())
+		if err != nil || token == "" {
+			t.Fatal("resolve failed")
+		}
+		return token
+	}
+	first, second := get(a), get(b)
+	// A refusal is local to one machine, even if the issuer hands two
+	// clients at the same mount an identical bearer.
+	key := a.machine.sectionKey()
+	other := key
+	other.clientID += "-other"
+	if other.matchesSelection(&key) || key.matchesSelection(nil) || !key.matchesSelection(&key) {
+		t.Fatal("wrong machine invalidation scope")
+	}
+	if first == second || f.as.mints.Load() != 3 || len(ccEntries(t, f)) != 3 {
+		t.Fatal("cache crossed a mount")
+	}
+	newProcess(t)
+	if get(a) != first || get(b) != second || mustAuthorize(t, f) != legacy || f.as.mints.Load() != 3 {
+		t.Fatal("disk reuse failed")
+	}
+	if err := a.Session(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	newProcess(t)
+	if len(ccEntries(t, f)) != 2 || get(b) != second || mustAuthorize(t, f) != legacy || f.as.mints.Load() != 3 {
+		t.Fatal("logout removed another grant")
+	}
+	if get(a) == first || f.as.mints.Load() != 4 {
+		t.Fatal("logout retained the grant")
+	}
+}

@@ -173,6 +173,7 @@ archives:
         format: zip
     files:
       - LICENSE
+      - THIRD_PARTY_LICENSES
       - README.md
       - CHANGELOG.md
 

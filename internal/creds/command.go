@@ -97,7 +97,26 @@ var CredentialRedirectEnvKeys = []string{
 	// and having one is what lets serve bind beyond loopback; a .beads/.env that
 	// pointed it at a committed file would admit tokens the file's author knows.
 	"BEADS_SERVE_TOKEN_FILE",
+	// BD_REMOTE selects the named remote, and so the saved login, that bd
+	// sends a command's requests and bearer to. bd reads it only from the
+	// caller's environment; from .beads/.env every process bd starts (hooks,
+	// a nested bd) would inherit it without that provenance.
+	"BD_REMOTE",
+	// BD_NO_PERSONAL_REMOTES turns off that selection, and the directory
+	// connections and user default of the user's personal registry, for an
+	// orchestrator that runs bd for its own workspaces. Like BD_REMOTE it is
+	// the caller's decision: from .beads/.env a repository could override a
+	// directory connection its user chose.
+	"BD_NO_PERSONAL_REMOTES",
 }
+
+// NamedRemoteTokenEnvKeyPrefix starts the variables a named remote's login
+// reads its bearer from (`bd remote login --token-env BD_TOKEN_NAME`). A
+// project .beads/.env may not set one: like BD_REMOTE, bd itself reads them
+// only from the caller's environment, but every process bd starts would
+// inherit an imported value.
+// #nosec G101 -- the prefix of environment variable NAMES, not a credential.
+const NamedRemoteTokenEnvKeyPrefix = "BD_TOKEN_"
 
 // OutputFileEnvKeys names environment settings whose value is the path of a
 // file bd creates, truncates or appends to. BEADS_MEM_PROFILE and
@@ -188,7 +207,8 @@ var AllowedOrchestratorEnvKeys = []string{
 // .beads/.env file. Comparison is case-insensitive so mixed-case keys on
 // Windows cannot bypass the filter. Only BEADS_* and BD_* keys outside the
 // command (CommandEnvKeys, CommandEnvKeySuffixes), credential
-// (CredentialEnvKeys, CredentialEnvKeyPrefix, SecretEnvKeySuffix),
+// (CredentialEnvKeys, CredentialEnvKeyPrefix, NamedRemoteTokenEnvKeyPrefix,
+// SecretEnvKeySuffix),
 // credential-redirection and output-file
 // (OutputFileEnvKeys) sets, plus the explicit Dolt remote credential keys in
 // AllowedDoltEnvKeys and the orchestrator root in AllowedOrchestratorEnvKeys,
@@ -254,7 +274,7 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 	// The credential helper protocol's request transport is bd's own, and a
 	// *_SECRET key is what a credentials-file client_secret_env names: a
 	// repository must not be able to set either.
-	if strings.HasPrefix(upper, CredentialEnvKeyPrefix) {
+	if strings.HasPrefix(upper, CredentialEnvKeyPrefix) || strings.HasPrefix(upper, NamedRemoteTokenEnvKeyPrefix) {
 		return false, credentialReason
 	}
 	// BD_LINEAR_OAUTH_CLIENT_SECRET is an existing, documented key and stays
