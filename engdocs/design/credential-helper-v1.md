@@ -1,7 +1,8 @@
 # Credential helper protocol `beads.credential/v1`
 
-Status: bd 1.5 implements `method = helper` (`internal/httpclient/credhelper`;
-`bd auth login` and `bd auth logout` are still to come). The
+Status: bd 1.5 implements `method = helper` (`internal/httpclient/credhelper`)
+and the `login` and `logout` actions through `bd auth login` and
+`bd auth logout`. The
 conformance fixtures in `internal/creds/testdata/credhelper/` and the test that
 reads them (`internal/creds/credhelper_fixtures_test.go`) are the executable
 part of the contract; where this page and the fixtures disagree, fix one of
@@ -182,6 +183,7 @@ ships no later than the `method = helper` implementation.
 |---|---|
 | `get` and `logout` run time | 30 s. bd runs the helper in its own process group (a Job Object on Windows). On expiry, and also when bd itself is interrupted or terminated, bd kills that whole group, not only the helper, then waits at most 5 s more for the output pipes to close (`exec.Cmd.WaitDelay`) before giving up on them, so a grandchild holding a pipe cannot stall bd. |
 | `login` run time | No bd timeout. The helper MUST bound its own flow (for example, the device code's `expires_in`). The helper stays in bd's foreground process group, so it can read the terminal and receives the user's Ctrl-C directly. |
+| `login` interrupted | When bd is interrupted (or its context is cancelled) during `login`, it sends the helper an interrupt and kills it 0.5 s later; a second interrupt kills it at once; on Windows it is killed at once. Only the helper's own process is signalled. A terminal Ctrl-C can therefore reach the helper as two interrupts (the terminal's and bd's). bd saves its stdin's terminal state before the run and restores it afterwards, so a helper killed at a passphrase prompt cannot leave echo off. |
 | Request (`BEADS_CREDENTIAL_REQUEST`) | 8 KiB encoded. |
 | stdout | 64 KiB. Longer output is an error. |
 | stderr kept (`get`, `logout`) | 4 KiB; the rest is drained and discarded. |
@@ -456,6 +458,11 @@ A helper:
   any part of it through a shell;
 - MUST NOT prompt during `get` or `logout`, and MUST NOT write prompts to
   stdout during `login`;
+- MUST, when interrupted during `login`, stop every process it started that
+  is still running (a loopback redirect listener, a poller; not a browser
+  window it asked the desktop to open) within 0.5 s (bd signals only the
+  helper's own process, then kills it), and MUST NOT treat a second
+  interrupt as different from the first;
 - SHOULD refuse a `resource` it does not serve;
 - SHOULD store anything persistent with owner-only permissions, under a path
   the user configured (`helper.state`) rather than one derived from `HOME`, so

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "action": "logout",
+  "url": "https://api.example.com",
+  "origin": "https://api.example.com:443",
+  "target_source": "argument",
+  "rung": "credentials_file",
+  "file": "@CREDENTIALS_FILE@",
+  "section": "api.example.com:443",
+  "method": "helper",
+  "outcome": "logged_out",
+  "helper": "bd-credential-fake",
+  "subject": "user@example.com"
+}

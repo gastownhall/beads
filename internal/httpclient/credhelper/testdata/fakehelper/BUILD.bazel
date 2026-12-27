@@ -10,6 +10,7 @@ go_library(
     ],
     importpath = "github.com/steveyegge/beads/internal/httpclient/credhelper/testdata/fakehelper",
     visibility = ["//visibility:private"],
+    deps = ["@org_golang_x_term//:term"],
 )
 
 # A beads.credential/v1 test double, run by the credhelper, httpclient and

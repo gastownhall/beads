@@ -235,9 +235,8 @@ func (e *Error) Error() string {
 	var msg string
 	switch e.Code {
 	case CodeInteractionRequired:
-		// bd auth login <url> runs the helper's login (PR-G); until a bd
-		// has it, the helper's own login command does the same.
-		msg = fmt.Sprintf("not logged in to %s: run `bd auth login %s`, or your credential helper's own login", e.Origin, e.Origin)
+		// bd auth login <origin> runs the helper's login action.
+		msg = fmt.Sprintf("not logged in to %s: run `bd auth login %s`", e.Origin, e.Origin)
 		if e.Description != "" {
 			msg += " (helper " + e.Helper + ": " + e.Description + ")"
 		}

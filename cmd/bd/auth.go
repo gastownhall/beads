@@ -16,9 +16,9 @@ import (
 var authCmd = &cobra.Command{
 	Use:     "auth",
 	GroupID: "setup",
-	Short:   "Inspect the credential bd sends to an HTTP server",
-	Long: `Inspect the credential bd sends to an HTTP server (bd serve, or a hosted
-beads service).
+	Short:   "Inspect and manage the credential bd sends to an HTTP server",
+	Long: `Inspect and manage the credential bd sends to an HTTP server (bd serve, or a
+hosted beads service).
 
 Every http request takes its bearer from one ladder, highest rung first,
 and the first rung that is configured for the server wins:
@@ -31,8 +31,10 @@ and the first rung that is configured for the server wins:
 
 bd auth status shows which rung would be used, and why the others are not.
 bd auth token prints the token itself, for scripts and debugging.
+bd auth login and bd auth logout run the credentials-file method's login
+and logout (a credential helper's, or a client_credentials mint and cache).
 
-Both act on the server this workspace is connected to (.beads/http_target.json,
+All four act on the server this workspace is connected to (.beads/http_target.json,
 written by bd connect), or on the <url> given.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,

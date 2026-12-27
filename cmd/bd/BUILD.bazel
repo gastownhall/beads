@@ -40,6 +40,7 @@ go_library(
         "audit.go",
         "audit_field_changes.go",
         "auth.go",
+        "auth_login.go",
         "auth_status.go",
         "auth_token.go",
         "auto_import_upgrade.go",
@@ -600,6 +601,7 @@ go_test(
         "assignee_normalization_test.go",
         "audit_field_changes_test.go",
         "audit_help_test.go",
+        "auth_login_test.go",
         "auth_review2_test.go",
         "auth_review_test.go",
         "auth_test.go",
@@ -976,6 +978,9 @@ go_test(
         "hooks_symlinked_hooks_dir_repro_test.go",
         "hooks_timeout_process_test.go",
         "hooks_worktree_test.go",
+        "http_auth_login_test.go",
+        "http_auth_login_tty_linux_test.go",
+        "http_auth_login_unix_test.go",
         "http_client_credentials_test.go",
         "http_defer_note_test.go",
         "http_holder_guard_test.go",
@@ -1536,6 +1541,7 @@ go_test(
         "//:go_srcs",
         "//cmd/bd/doctor:go_srcs",
         "//cmd/bd/doctor/fix:go_srcs",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "//internal/proxiedopen:go_srcs",
         "//internal/storage/embeddeddolt/cmd:go_srcs",
         "@go_sdk//:bin/gofmt",
@@ -1546,6 +1552,7 @@ go_test(
         "BEADS_TEST_GOFMT": "$(rlocationpath @go_sdk//:bin/gofmt)",
         "BEADS_TEST_COMPACT_GC_FIXTURE": "$(rlocationpath :compact_gc_fixture)",
         "BEADS_TEST_PREFLIGHT_GO": "$(rlocationpath :preflight_go_fixture)",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 16,
     deps = [
@@ -1651,6 +1658,8 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//internal/tracker/conformance",
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//internal/tracker/conformance",
@@ -1669,6 +1678,8 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//internal/tracker/conformance",
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
             "//internal/tracker/conformance",
@@ -1965,6 +1976,7 @@ sh_test(
         ":compact_gc_fixture",
         ":dolt_server_pinned_shards.txt",
         ":preflight_go_fixture",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "@go_sdk//:bin/gofmt",
     ],
     env = {
@@ -1989,6 +2001,7 @@ sh_test(
         # defaults to GOMAXPROCS, and every parallel test opens stores
         # against the one shared server.
         "GOMAXPROCS": "4",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 32,
     tags = ["dolt-server-cmd"],
