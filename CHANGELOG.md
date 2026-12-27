@@ -1165,6 +1165,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A credentials-file section with a `method` key is no longer read as "no
+  credential" by an http workspace.** bd now reads the whole `[host:port]`
+  section of the credentials file (`BEADS_CREDENTIALS_FILE`, or the default
+  path) for a `bd connect` server. A section whose `method` this bd does not support, with no
+  `password`, fails every request to that server with an error naming the
+  file, the section and the method, where it used to send the request with
+  no credential. With a `password` beside the method, bd sends the password
+  and warns once per process, so one file can serve older and newer bd. A
+  method section whose keys are split across IPv6 spellings or repeated
+  headers is an error; put them in one section. A section without `method`
+  reads exactly as before, and the Dolt server's credentials lookup is
+  unchanged.
+
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
   the bead's status, so a bead created with `bd create -a agent-x` (or given
