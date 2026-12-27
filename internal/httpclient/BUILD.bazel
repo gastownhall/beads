@@ -142,6 +142,7 @@ go_test(
         "memo_retry_test.go",
         "metadatacas_test.go",
         "molecule_test.go",
+        "not_forwarded_dispatch_test.go",
         "open_with_test.go",
         "plaintext_hardening_test.go",
         "policy_cache_test.go",

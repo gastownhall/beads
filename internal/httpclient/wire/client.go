@@ -323,7 +323,8 @@ type Request struct {
 // usable answer: the safe methods, or a read carried on POST that says so
 // (Idempotent). It is the one predicate both retries consult: the wire's
 // retry of a stalled or reset attempt on another connection, and the store's
-// bounded retry of a 503.
+// bounded retry of a 503. A v0 request that is not replayable is sent again
+// only after the hosted gateway said it never sent it on (Do, NotForwarded).
 func (r Request) Replayable() bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -344,7 +345,37 @@ func (r Request) Replayable() bool {
 // separation is deliberate: the refusal taxonomy has to refuse a post-baseline
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
+//
+// On the v0 wire, a request that is not Replayable (a write) is sent again,
+// apart from the one resend after a refreshed credential (a 401, inside
+// doOnce), in one case only: after the hosted gateway's refusal of a request it
+// never sent on (ProblemError.NotForwarded). Nothing reached the server, so the
+// resend is the write's first delivery; RetryNotForwarded bounds it. Doing it
+// here covers the v0 writes the operation methods send (their
+// preflight-then-Do dispatch) and the ones the store's dispatch sends.
+//
+// Over BDP the not_forwarded refusal is not resent. A BDP answer's status is
+// the problem body's, lifted from a failure or fault outcome of a call the
+// service ran as well as from a bare problem, so the HTTP-level guarantee
+// behind NotForwarded does not hold there; and a resend would mint a second
+// idempotency key (doBDP), where the design resends a call only with the key
+// it first carried. BDP's own writes and `bd call` go through roundTrip
+// directly, and do not reach this resend either.
+//
+// A Replayable request is sent once per Do. Where a caller retries one, it
+// wraps RetryRead around Do (the store's dispatch, the handshake), so a loop
+// here would multiply that one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if r.Replayable() || c.protocol == ProtocolBDP {
+		return c.doOnce(ctx, r, out)
+	}
+	return RetryNotForwarded(ctx, func() error { return c.doOnce(ctx, r, out) })
+}
+
+// doOnce is one Do of r: a single exchange, apart from the transport-level
+// resends inside it (a replayable request whose attempt stalled or was reset,
+// and the one 401 retry after a credential refresh).
+func (c *Client) doOnce(ctx context.Context, r Request, out any) error {
 	if c.protocol == ProtocolBDP {
 		return c.doBDP(ctx, r, out)
 	}

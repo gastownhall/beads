@@ -17,7 +17,10 @@ import (
 // first attempt stalls or has its connection reset is resent once with the
 // same headers, up to the client's overall timeout later. A provider whose
 // credentials are single-use or short-lived should expect that resend to draw
-// a 401, which reaches Refresh like any other.
+// a 401, which reaches Refresh like any other. The exception is a write a
+// hosted gateway refused without sending it on (a 503 whose reason is
+// not_forwarded): it is sent again as a new request, which calls Authorize
+// again, up to twice more.
 type CredentialProvider = httpclient.CredentialProvider
 
 const (

@@ -881,13 +881,15 @@ func paramMember(param string) string {
 // caller's process for as long as it likes. A value past the bound is clamped
 // rather than dropped, because the server still meant "not immediately".
 //
-// Honoring it means bounding it and handing it to the caller — this layer never
-// sleeps and never resends. Half of this surface is non-idempotent custom-method
-// POSTs (claim, close, sweep, delete, the dependency writes), and a transport
-// that slept and resent one of those on a 503 would double-apply a write whose
-// first attempt may well have committed before the server ran out of slots.
-// Which 503s are safe to come back to is the dispatch layer's question, and it
-// is the layer that knows the answer.
+// Honoring it means bounding it and handing it to the caller — decoding a
+// problem never sleeps and never resends. Half of this surface is
+// non-idempotent custom-method POSTs (claim, close, sweep, delete, the
+// dependency writes), and a transport that slept and resent one of those on a
+// 503 would double-apply a write whose first attempt may well have committed
+// before the server ran out of slots. Which answers are safe to come back to is
+// decided where requests are sent: Client.Do resends a v0 write only after the
+// hosted gateway's not_forwarded refusal (NotForwarded), and the store's
+// dispatch and the handshake retry a replayable request (RetryRead).
 func retryAfter(header http.Header, max time.Duration) time.Duration {
 	raw := strings.TrimSpace(header.Get("Retry-After"))
 	if raw == "" {
