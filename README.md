@@ -211,18 +211,35 @@ Where a named login is kept:
   or the Windows Credential Manager), under service `bd.http.<sha256 of the
   service URL>` and an opaque account handle. `--token-file` forgets the path
   after the import.
-- When no keychain answers (headless Linux without a Secret Service, CI,
+- bd keeps the bearer in its private file store instead when no keychain
+  answers within 3 seconds (headless Linux without a Secret Service, CI,
   containers, SSH sessions, a locked or non-interactive macOS keychain, a
-  Windows session without the Credential Manager), bd keeps the bearer in an
-  owner-only file (`0600`, in a `0700` directory) under `secrets/` beside the
-  login book in bd's user config directory, and says so once. Each keychain
-  call has 3 seconds to answer, so bd never hangs or waits on a prompt.
-- `--token-env NAME` stores nothing: bd reads the variable on each request.
+  Windows session without the Credential Manager), or when the token is too
+  large for the keychain (on macOS, from about 2.9 KB; on Windows, over 2560
+  bytes). Saving or removing a login there prints a one-line note naming the
+  directory. After a keychain call fails, bd does not ask the keychain again
+  for the rest of the command, so bd never hangs or waits on a prompt.
+- The file store is `secrets/` beside your user `config.yaml`:
+  `~/.config/bd/secrets`, or `$XDG_CONFIG_HOME/bd/secrets` when your
+  `config.yaml` is there and not in `~/.config/bd`. On Windows it is
+  `%USERPROFILE%\.config\bd\secrets` (or `%APPDATA%\bd\secrets` under the
+  same rule). Each login is one file named by a hash. On Linux, macOS and
+  other Unix systems the files are `0600` in a `0700` directory you own, and
+  bd refuses any other; on Windows they inherit your user profile's ACL, and
+  bd sets no mode bits.
+- `--token-env NAME` stores nothing: bd reads the variable when it uses the
+  login.
 - A helper (`--provider ID`) keeps its own credentials; bd stores none.
 - `bd remote logout` removes the saved bearer from the keychain and the file
   store. If the keychain cannot be reached and the file store holds no copy,
   it refuses rather than report a removal it could not make.
 - No bearer is ever written to a log, an error message or the login book.
+- The registry (`remotes:` in your user `config.yaml`), the login book
+  (`auth.json`), `secrets/` and the provider catalog (`authn.json`) all live
+  in the user configuration directory that `HOME` and `XDG_CONFIG_HOME`
+  (`USERPROFILE` and `APPDATA` on Windows) name, so a process with a
+  different `HOME` sees none of them. `BEADS_CREDENTIALS_FILE` moves only the
+  credentials file.
 
 ```sh
 bd remote add work https://example.org/issues --protocol v0
@@ -295,12 +312,13 @@ operation if capabilities are otherwise unavailable. Public discovery
 alone cannot confirm a credential. A successful login does not guarantee
 permission for every operation.
 
-Login prompts for a bearer token and saves it in the OS keyring. Use
-`--with-token` for standard input. On Linux, macOS and other Unix systems,
+Login prompts for a bearer token and saves it as described above, in the OS
+keychain or bd's private file store. Use `--with-token` for standard input.
+On Linux, macOS and other Unix systems,
 `bd remote login docs --token-file PATH` imports one token from a private
 regular file you own (mode 0600 or 0400, no symlinks). The token may be up
-to 65536 bytes plus one optional LF or CRLF. Only the OS keyring stores the
-imported token. The client forgets the path and leaves your file unchanged.
+to 65536 bytes plus one optional LF or CRLF. bd saves the imported token
+the same way, forgets the path and leaves your file unchanged.
 Use `--token-env BD_TOKEN_DOCS` to save only the variable name. A newly registered name starts anonymous, even
 if another name or a direct URL connection already has a login at the same
 address. Sign in to each name separately. Replacing one login leaves other
