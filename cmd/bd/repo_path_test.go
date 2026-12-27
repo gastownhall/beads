@@ -333,10 +333,16 @@ type repoRemoveRecordingStore struct {
 	storage.DoltStorage
 	deleted []string
 	cleared []string
+	// ownsNoIssues makes the delete report 0 issues, as for an entry whose
+	// issues another entry hydrated last.
+	ownsNoIssues bool
 }
 
 func (s *repoRemoveRecordingStore) DeleteIssuesBySourceRepo(_ context.Context, sourceRepo string) (int, error) {
 	s.deleted = append(s.deleted, sourceRepo)
+	if s.ownsNoIssues {
+		return 0, nil
+	}
 	return 2, nil
 }
 
@@ -710,6 +716,28 @@ func TestRepoPathTwinEntriesMatchTheArgumentSpelling(t *testing.T) {
 			}
 			if got := w.additional(t); len(got) != 1 || got[0] != twin {
 				t.Fatalf("repos.additional after remove = %q, want only the twin [%q]", got, twin)
+			}
+			// The twin stays configured and its issues.jsonl is unchanged,
+			// so its cached time goes too, or the next sync would skip it.
+			if len(fake.cleared) != 2 || fake.cleared[0] != want || fake.cleared[1] != twin {
+				t.Fatalf("cleared mtime keys %q, want [%q %q]", fake.cleared, want, twin)
+			}
+		})
+		t.Run(tc.name+"/remove that deletes nothing", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			fake.ownsNoIssues = true
+			want, twin := tc.want(real, link), tc.twin(real, link)
+			w.writeAdditional(t, twin, want)
+
+			t.Chdir(tc.from(real, link))
+			if _, err := runRepoRemove(t, "../b"); err != nil {
+				t.Fatalf("repo remove ../b: %v", err)
+			}
+			// The twin still holds the issues, so its cached time is kept:
+			// a sync that imported them again would write over local edits.
+			if len(fake.cleared) != 1 || fake.cleared[0] != want {
+				t.Fatalf("cleared mtime keys %q, want only [%q]", fake.cleared, want)
 			}
 		})
 		t.Run(tc.name+"/add refusal", func(t *testing.T) {

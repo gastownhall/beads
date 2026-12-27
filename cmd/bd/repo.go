@@ -191,6 +191,20 @@ that came from the removed repository.`,
 		if err := store.ClearRepoMtime(ctx, repoPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache: %v\n", err)
 		}
+		// Another entry may name the same directory, through a symlink for
+		// one. It stays configured, and the issues just deleted are the ones
+		// it would hydrate, so its cached time is cleared too: the next bd
+		// repo sync then imports them under that entry, where it would
+		// otherwise skip a file that has not changed. When nothing was
+		// deleted the twin already holds the issues, and its cached time is
+		// kept, so that sync does not import over them a second time.
+		if deletedCount > 0 {
+			for _, twin := range repoTwinEntries(repos.Additional, repoPath) {
+				if err := store.ClearRepoMtime(ctx, twin); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache for %s: %v\n", twin, err)
+				}
+			}
+		}
 
 		if err := config.RemoveRepo(configPath, repoPath); err != nil {
 			return HandleError("failed to remove repository: %v", err)
@@ -557,6 +571,26 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("repository not found: %s", arg)
+}
+
+// repoTwinEntries returns the other repos.additional entries that name the
+// directory entry names: those with its canonical key (repoMembershipKey). A
+// relative entry has no key, so none is found for it and it is never returned.
+func repoTwinEntries(additional []string, entry string) []string {
+	key, ok := repoMembershipKey(entry)
+	if !ok {
+		return nil
+	}
+	var twins []string
+	for _, existing := range additional {
+		if existing == entry {
+			continue
+		}
+		if k, ok := repoMembershipKey(existing); ok && k == key {
+			twins = append(twins, existing)
+		}
+	}
+	return twins
 }
 
 // parseIssuesFromJSONL reads and parses issues from a JSONL file.

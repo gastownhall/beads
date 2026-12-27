@@ -7041,6 +7041,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relative path still matches only the spelling it was stored under. Where
   two entries already name one directory, both commands take the one spelled
   the way `bd repo add` would store the argument, not the first in the list.
+  When such a `bd repo remove` deletes issues, it also clears the cached
+  file time of the other entry, so the next `bd repo sync` hydrates them
+  again under the entry that stays and does not skip a file that has not
+  changed. An entry stored as a relative path is not matched this way.
   The help of `bd repo add` now says that an absolute path names a directory
   on this machine: in a clone without that directory `bd repo sync` skips the
   entry, exits 0 and says so only with `--verbose`.
