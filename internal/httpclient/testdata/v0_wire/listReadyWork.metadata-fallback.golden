@@ -1,0 +1,24 @@
+=== request 1 of 2: listReadyWork
+GET /v0/beads/ready
+  ?brief=true
+  ?limit=5
+  ?metadata_field=team%3Da
+  ?sort=hybrid
+Accept: application/json, application/problem+json
+Accept-Encoding: gzip
+Authorization: Bearer <BEADS_HTTP_TOKEN>
+Bd-Project-Id: proj-v0-wire-golden
+Bd-Wire-Revision: 2
+User-Agent: bd-http-backend/v0
+
+=== request 2 of 2: listReadyWork
+GET /v0/beads/ready
+  ?limit=10001
+  ?metadata_field=team%3Da
+  ?sort=hybrid
+Accept: application/json, application/problem+json
+Accept-Encoding: gzip
+Authorization: Bearer <BEADS_HTTP_TOKEN>
+Bd-Project-Id: proj-v0-wire-golden
+Bd-Wire-Revision: 2
+User-Agent: bd-http-backend/v0
