@@ -191,11 +191,15 @@ bd no longer upgrades a database automatically (see the release notes).
 bd migrate schema
 ```
 
-A server-mode database that also has a Dolt remote needs
-`bd migrate schema --force` instead, from exactly one machine, followed by
-`bd dolt push` (see [Shared servers](#shared-servers)). If another clone
-already migrated, or this clone is behind its remote, follow
-[Shared servers](#shared-servers) instead of forcing.
+On a shared server, upgrade every client first, then run it once from one
+workspace (add `--global` for the shared global database). A server-mode
+database that also has a Dolt remote is migrated from exactly one machine:
+run `bd migrate schema` there first, because in server mode a read command
+such as `bd list` does not show the remote-migrate gate's stops. If it prints
+an adopt, pull-first or forked-schema stop, follow that stop instead of
+forcing. If it refuses and names `--force` for the designated migrator, as it
+does on a shared server, run `bd migrate schema --force`. Then publish with
+`bd dolt push` (see [Shared servers](#shared-servers)).
 
 **Proxied-server workspace** (Gas City's default). bd 1.5 refuses the bare
 command there with `migrate schema is not supported in proxied-server mode
@@ -206,7 +210,7 @@ them."
 1. Stop every client of the workspace (for a Gas City city, `gc stop`).
 2. If the database has a Dolt remote, run `bd list` first. If it prints a
    stop (adopt, pull first, or forked schema), follow it instead of forcing.
-3. In the workspace, on one clone per remote, run:
+3. In the workspace (with a Dolt remote, on one clone of that remote only), run:
 
    ```bash
    bd migrate schema --force
@@ -228,8 +232,8 @@ local database. Consent happens in the workspace of the host that runs
 `bd serve`, with the step for its setup above. A 1.5 `bd serve` refuses to
 start on a database with 0075 pending.
 
-Bare `bd migrate` is not consent: while 0075 is pending it is refused like
-any other command, and the database stays at v74. `--force` on `bd migrate`
+Bare `bd migrate` is not consent: while 0075 is pending it is refused, and
+the database stays at v74. `--force` on `bd migrate`
 or `bd migrate schema` also consents. For scripts and CI, where nobody can
 answer, `BD_ALLOW_MIGRATE=1` on a command consents without either.
 `BD_ALLOW_REMOTE_MIGRATE=1` is accepted as an alias, and it is the one of the
@@ -258,13 +262,16 @@ when something would be. bd 1.5 cannot fetch for it, because it refuses
 `bd dolt pull` too while 0075 is pending. So if the clone's last fetch came
 before the migrator's push, it still looks level with its remote: it prints
 the line below and refuses with the consent message. Do not consent on that
-clone. Run `bd dolt pull` there with 1.4.x, then use 1.5 again.
+clone. Run `bd dolt pull` there with 1.4.x, then use 1.5 again. Without a
+1.4.x binary, follow
+[upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
 
 On an embedded clone that is level with its remote, a command other than
 `bd migrate schema` can print this line and then refuse with the consent
 message above
-([#8837](https://github.com/gastownhall/beads/issues/8837)). Shared and
-proxied stores never print it:
+([#8837](https://github.com/gastownhall/beads/issues/8837)). So can a write
+on a server-mode clone whose server bd started for that workspace alone.
+Shared and proxied stores never print it:
 
 ```
 Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration to a remote-backed database (v74, remote at same version — safe first-mover, concurrent migrators converge; #4516). Run `bd dolt push` after.
@@ -276,21 +283,14 @@ Nothing was applied, despite the first line. On the designated migrator, run
 #### The is_blocked recompute
 
 The recompute runs in the command that applies 0075, right after it. On a
-terminal, `bd migrate schema` on a database that holds at least one issue
-prints:
-
-```
-Applying migration 0075: repair_is_blocked_after_0059…
-  done (0.0s)
-Recomputing is_blocked for every issue and wisp (…)…
-  flipped 0 is_blocked flag(s)
-Applying migration 0032: repair_is_blocked_after_0059…
-  done (0.0s)
-✓ Schema already at v75
-```
-
-On a database with no issues, those two lines do not appear: bd recomputes
-only this clone's wisps, and prints a line only if it changes a flag.
+terminal, `bd migrate schema` prints a progress line for each migration,
+`Applying migration 0075: repair_is_blocked_after_0059…` and then the same
+line for 0032, and ends with `✓ Schema already at v75`. On a database that
+holds at least one issue, it prints
+`Recomputing is_blocked for every issue and wisp` between the two progress
+lines, followed by `flipped N is_blocked flag(s)`. On a database with no
+issues, those lines do not appear: bd recomputes only this clone's wisps, and
+prints a line only if it changes a flag.
 
 The recompute checks every issue and wisp against the dependency graph, so on
 a large database this one command takes noticeably longer than the ones after
@@ -300,7 +300,8 @@ it. Rows keep their `updated_at`. bd commits `issues`, `dependencies` and
 mutation journal rows, so a consumer that reads readiness only from the
 journal must refresh its snapshot. If the command is interrupted, the next
 command that migrates the database (in embedded mode, any command) finishes
-the recompute without asking for consent again.
+the recompute without asking for consent again. (Interrupted before 0075 was
+recorded, the database still needs consent.)
 
 #### Upgrade every bd that shares the database
 
