@@ -33,6 +33,10 @@ type issueSQLRepositoryImpl struct {
 
 var _ domain.IssueSQLRepository = (*issueSQLRepositoryImpl)(nil)
 
+func (r *issueSQLRepositoryImpl) TouchLifecycleGuard(ctx context.Context, id string) error {
+	return issueops.TouchLifecycleGuardInTx(ctx, r.runner, id)
+}
+
 // issueSelectColumns aliases the shared canonical column list; the scan side
 // delegates to issueops.ScanIssueFrom, which scans it positionally.
 const issueSelectColumns = sqlbuild.IssueSelectColumns
@@ -422,7 +426,7 @@ func (r *issueSQLRepositoryImpl) Update(ctx context.Context, id string, updates 
 	}
 	// Snapshot only after all derived blocked-state maintenance has completed.
 	// The no-op early returns above wrote nothing and journal nothing.
-	if err := issueops.RecordEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
+	if err := issueops.RecordLifecycleEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
 		return err
 	}
 	return issueops.RecordVersionInTx(ctx, r.runner, id, actor)
@@ -643,7 +647,7 @@ func (r *issueSQLRepositoryImpl) Claim(ctx context.Context, id, actor string, op
 	// A claim changes assignee and status; the lost-CAS path returns above
 	// without writing and journals nothing — nor mints anything. A claim that
 	// rewrote the row is versioned, as issueops.ClaimIssueInTx is.
-	if err := issueops.RecordEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
+	if err := issueops.RecordLifecycleEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
 		return domain.ClaimRowResult{}, err
 	}
 	if err := issueops.RecordVersionInTx(ctx, r.runner, id, actor); err != nil {

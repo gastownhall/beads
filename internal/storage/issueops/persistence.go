@@ -112,7 +112,7 @@ func moveIssuePersistenceInTx(ctx context.Context, tx DBTX, current *types.Issue
 		result.ChangedTables[table] = true
 		// The flags are part of the bead snapshot, so a normalize journals as
 		// an update. The no-change early return above emits nothing.
-		if err := RecordEventInTx(ctx, tx, EventUpdate, current.ID, actor); err != nil {
+		if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, current.ID, actor); err != nil {
 			return PersistenceMoveResult{}, err
 		}
 		// Versioned only on the issues plane; a wisp-plane normalize keeps
@@ -207,7 +207,7 @@ func moveIssuePersistenceInTx(ctx context.Context, tx DBTX, current *types.Issue
 	// the update-shaped entry would fence it as legacy. A row whose
 	// participation the move restored mints update-shaped, as any write to it
 	// on the issues plane would: a legacy row stays legacy (R2.3).
-	if err := RecordEventInTx(ctx, tx, EventUpdate, current.ID, actor); err != nil {
+	if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, current.ID, actor); err != nil {
 		return PersistenceMoveResult{}, err
 	}
 	result.EnteredIssuesPlane = !targetWisp

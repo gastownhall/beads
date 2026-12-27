@@ -64,6 +64,9 @@ func TestReopenIssueInTxRetriesConditionalUpdateWhenLatestStatusIsCustomDone(t *
 		WillReturnRows(sqlmock.NewRows([]string{"i", "w", "dangling"}).AddRow(0, 0, 0))
 	mock.ExpectExec(`(?s)UPDATE issues i SET`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`(?s)UPDATE issues i SET`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`REPLACE INTO local_metadata`).
+		WithArgs(lifecycleGuardKey(id), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectRollback()
 
 	result, err := ReopenIssueInTx(context.Background(), tx, id, "", "tester")

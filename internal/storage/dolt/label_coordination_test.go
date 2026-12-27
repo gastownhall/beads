@@ -501,3 +501,68 @@ func seedLabelCoordinationSentinel(t *testing.T, ctx context.Context, store *Dol
 		t.Fatalf("seed %s coordination sentinel: %d rows, want the one cell", tier, touched)
 	}
 }
+
+// Hold the label transaction open after it has checked the guard and staged
+// the edit. A lifecycle write that commits first must force a replay, even
+// without a journal or version history to cause incidental write conflicts.
+func TestGuardedLabelPatchConflictsWithLifecycleWrite(t *testing.T) {
+	skipIfNoServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	store := newMultiConnectionEpochStore(t, ctx, "guarded_label_race")
+	store.SetVersionedHistoryEnabled(false)
+	if err := store.SetConfig(ctx, "issue_prefix", "lr"); err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{"status", "assignee", "revision"} {
+		t.Run(guard, func(t *testing.T) {
+			id := "lr-" + guard
+			createPerm(t, ctx, store, id)
+			before, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := publicops.UpdateRequest{Actor: "worker", IssueID: id, Patch: publicops.IssuePatch{
+				Labels: publicops.LabelPatch{Add: []string{"reviewed"}},
+			}}
+			var mismatch error
+			switch guard {
+			case "status":
+				req.ExpectedStatus, mismatch = &before.Status, publicops.ErrStatusMismatch
+			case "assignee":
+				req.ExpectedAssignee, mismatch = &before.Assignee, publicops.ErrAssigneeMismatch
+			case "revision":
+				req.ExpectedVersion, mismatch = &before.RowVersion, publicops.ErrVersionMismatch
+			}
+			tx, err := store.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if result, _, err := issueops.ExecuteUpdate(ctx, tx, req); err != nil || !result.Changed {
+				t.Fatalf("stage guarded label: changed=%v, err=%v", result.Changed, err)
+			}
+			if guard == "assignee" {
+				err = store.UpdateIssue(ctx, id, map[string]any{"assignee": "bob"}, "bob")
+			} else {
+				err = store.CloseIssue(ctx, id, "done", "bob", "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); !isSerializationError(err) {
+				t.Fatalf("guarded label commit = %v, want retryable conflict", err)
+			}
+			if _, err := lifecycle.Update(ctx, req); !errors.Is(err, mismatch) {
+				t.Fatalf("replay = %v, want %v", err, mismatch)
+			}
+			if got, err := store.GetLabels(ctx, id); err != nil || len(got) != 0 {
+				t.Fatalf("labels after refusal = %v, %v; want none", got, err)
+			}
+		})
+	}
+}

@@ -272,7 +272,7 @@ func claimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, mintV
 	// idempotent re-claim path returns above without writing and journals
 	// nothing — and mints nothing: the version row below is for a claim that
 	// actually rewrote the row.
-	if err := RecordEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
+	if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
 		return nil, err
 	}
 	if mintVersion {

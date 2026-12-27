@@ -50,6 +50,9 @@ type ClaimRowResult struct {
 }
 
 type IssueSQLRepository interface {
+	// TouchLifecycleGuard makes a guarded label patch conflict with a
+	// concurrent lifecycle write without advancing the issue revision.
+	TouchLifecycleGuard(ctx context.Context, id string) error
 	Insert(ctx context.Context, issue *types.Issue, actor string, opts InsertIssueOpts) error
 	InsertBatch(ctx context.Context, issues []*types.Issue, actor string, opts InsertIssueOpts) error
 	MovePersistence(ctx context.Context, id string, mode types.PersistenceMode, actor string) (changed bool, err error)
@@ -390,7 +393,7 @@ type UpdateSpec struct {
 	// storage.ErrAssigneeMismatch/ErrStatusMismatch and nothing is written. A
 	// non-nil pointer to "" means "expected unassigned". The guard read shares
 	// the unit of work's transaction; a writer that commits mid-flight
-	// collides on the row_lock rewrite at commit time and the caller's
+	// collides on row_lock or the lifecycle guard cell and the caller's
 	// whole-attempt retry re-checks the guards on the redo.
 	ExpectedAssignee *string
 	ExpectedStatus   *string
@@ -960,6 +963,13 @@ func (u *issueUseCaseImpl) ApplyUpdate(ctx context.Context, id string, spec Upda
 		if spec.ExpectedStatus != nil && string(current.Status) != *spec.ExpectedStatus {
 			return nil, fmt.Errorf("%w: %s has status %q, expected %q",
 				storage.ErrStatusMismatch, id, current.Status, *spec.ExpectedStatus)
+		}
+		// Even with fields present, a no-op field patch can leave only
+		// the label changes. They do not rewrite row_lock.
+		if spec.SetLabels != nil || len(spec.AddLabels)+len(spec.RemoveLabels)+len(spec.RemoveLabelPrefixes) > 0 {
+			if err := u.issueRepo.TouchLifecycleGuard(ctx, id); err != nil {
+				return nil, fmt.Errorf("ApplyUpdate: %w", err)
+			}
 		}
 	}
 

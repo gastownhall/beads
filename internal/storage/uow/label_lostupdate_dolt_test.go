@@ -14,23 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/testutil"
 	"github.com/steveyegge/beads/internal/types"
 )
 
-// TestUOW_ConcurrentSetLabels_LastWriterWins reproduces GH#5657 on the
-// proxied-server (uow) route: two writers replacing the SAME issue's full
-// label set must serialize, leaving exactly one writer's set. A barrier
-// between ApplyUpdate and Commit on the FIRST attempts only forces both to
-// read the same snapshot before either commits, the interleaving the report's
-// racing `bd update --set-labels` calls hit; the loser's replay then runs
-// within RunTx's existing retry budget, with no caller-side retry loop.
-func TestUOW_ConcurrentSetLabels_LastWriterWins(t *testing.T) {
-	if testing.Short() {
-		t.Skip("starts a Dolt container and a dbproxy subprocess; skipped in -short")
-	}
+func labelRaceFixture(t *testing.T) (context.Context, UnitOfWorkProvider, string) {
+	t.Helper()
 	port := testutil.StartIsolatedDoltContainer(t)
 	portInt, err := strconv.Atoi(port)
 	require.NoError(t, err)
@@ -48,7 +40,7 @@ func TestUOW_ConcurrentSetLabels_LastWriterWins(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "server.log")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	provider, err := NewExternalDoltServerUOWProvider(
 		ctx, storeRootDir, "beads_labelrace_test", logPath,
@@ -75,6 +67,54 @@ func TestUOW_ConcurrentSetLabels_LastWriterWins(t *testing.T) {
 		require.NoError(t, uw.Commit(ctx, "seed label race target"))
 	}()
 
+	return ctx, provider, issueID
+}
+
+// A second unit of work takes the issue after the first has checked its
+// owner. RunTx must replay the whole guarded edit, not just its label SQL.
+func TestUOW_GuardedLabelsRefuseConcurrentAssignment(t *testing.T) {
+	ctx, provider, id := labelRaceFixture(t)
+	attempts := 0
+	err := RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+		attempts++
+		unassigned := ""
+		set := []string{"reviewed"}
+		_, err := uw.IssueUseCase().ApplyUpdate(ctx, id, domain.UpdateSpec{
+			ExpectedAssignee: &unassigned, SetLabels: &set,
+		}, "worker")
+		if err != nil {
+			return "", err
+		}
+		if attempts == 1 {
+			err = RunTx(ctx, provider, func(ctx context.Context, other UnitOfWork) (string, error) {
+				return "assign", other.IssueUseCase().UpdateIssue(ctx, id, map[string]any{"assignee": "bob"}, "bob")
+			})
+			require.NoError(t, err)
+		}
+		return "replace labels", nil
+	})
+	require.ErrorIs(t, err, storage.ErrAssigneeMismatch)
+	require.GreaterOrEqual(t, attempts, 2)
+	uw, err := provider.NewUOW(ctx)
+	require.NoError(t, err)
+	defer uw.Close(ctx)
+	got, err := uw.LabelUseCase().GetLabels(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, []string{"state:a"}, got)
+}
+
+// TestUOW_ConcurrentSetLabels_LastWriterWins reproduces GH#5657 on the
+// proxied-server (uow) route: two writers replacing the SAME issue's full
+// label set must serialize, leaving exactly one writer's set. A barrier
+// between ApplyUpdate and Commit on the FIRST attempts only forces both to
+// read the same snapshot before either commits, the interleaving the report's
+// racing `bd update --set-labels` calls hit; the loser's replay then runs
+// within RunTx's existing retry budget, with no caller-side retry loop.
+func TestUOW_ConcurrentSetLabels_LastWriterWins(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a Dolt container and a dbproxy subprocess; skipped in -short")
+	}
+	ctx, provider, issueID := labelRaceFixture(t)
 	var applied, done sync.WaitGroup
 	applied.Add(2)
 	done.Add(2)

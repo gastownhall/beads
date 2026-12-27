@@ -120,7 +120,7 @@ func reopenIssueInTx(ctx context.Context, tx DBTX, id, reason, actor string, ret
 	// A reopen is a status change, so it journals as an update and mints a
 	// version; the already-open early returns above write nothing and mint
 	// nothing.
-	if err := RecordEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
+	if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
 		return nil, err
 	}
 	if err := RecordVersionInTx(ctx, tx, id, actor); err != nil {

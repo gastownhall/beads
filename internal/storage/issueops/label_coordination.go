@@ -68,6 +68,31 @@ func TouchLabelCoordinationInTx(ctx context.Context, tx DBTX, issueID, table str
 	return nil
 }
 
+// TouchLifecycleGuardInTx makes guarded label edits conflict with writes
+// that remint row_lock. The labels must not remint it themselves: a label
+// edit leaves the caller's issue revision valid. Use a separate clone-local
+// cell so unguarded replacements still merge with lifecycle changes. Both
+// issue planes share an ID space; the same 4096-shard scheme bounds this
+// namespace, and a shard collision only causes a retry.
+func TouchLifecycleGuardInTx(ctx context.Context, tx DBTX, issueID string) error {
+	return SetLocalMetadataInTx(ctx, tx, lifecycleGuardKey(issueID), strconv.FormatInt(FreshRowLock(), 10))
+}
+
+func lifecycleGuardKey(issueID string) string {
+	return fmt.Sprintf("lifecycle-guard/v1/%03x", labelCoordinationShard(issueID))
+}
+
+// RecordLifecycleEventInTx replaces RecordEventInTx for changes to an
+// existing issue's row_lock. Coordinate even when journaling is disabled:
+// otherwise a label writer that read the old row can commit after this
+// transaction without replaying its guards.
+func RecordLifecycleEventInTx(ctx context.Context, tx DBTX, op EventOp, id, actor string) error {
+	if err := TouchLifecycleGuardInTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return RecordEventInTx(ctx, tx, op, id, actor)
+}
+
 // labelCoordinationKey names the cell for issueID's labels in table. A tier
 // has 4096 shard rows, bounding the clone-local state at 8192 rows; the same
 // issue always resolves to the same shard. A hash collision between two issues
