@@ -29,8 +29,10 @@ type NamedRemote struct {
 	Protocol           string `yaml:"protocol,omitempty" json:"protocol,omitempty"`
 	Project            string `yaml:"project-id,omitempty" json:"project_id,omitempty"`
 	Native             bool   `yaml:"native-bdp,omitempty" json:"native_bdp,omitempty"`
-	CAFile             string `yaml:"ca-file,omitempty" json:"ca_file,omitempty"`
-	Plaintext          bool   `yaml:"allow-plaintext,omitempty" json:"allow_plaintext,omitempty"`
+	// CAFile, an absolute path in clean form, becomes the remote's whole TLS
+	// trust root. Only the user's own config sets it; no command writes it.
+	// There is no plaintext grant: a named remote is HTTPS outside loopback.
+	CAFile string `yaml:"ca-file,omitempty" json:"ca_file,omitempty"`
 }
 
 type PersonalRemotes struct {

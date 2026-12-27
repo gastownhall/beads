@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
@@ -139,5 +141,45 @@ func TestProvidersUnavailableWithoutOwnerChecks(t *testing.T) {
 	}
 	if _, err := readTokenFile(token); err == nil {
 		t.Error("--token-file was read without an owner check")
+	}
+}
+
+// TestNamedRemoteEndpointGrantsNoPlaintext: a named remote is HTTPS outside
+// loopback, and nothing in the registry grants plaintext
+// (BEADS_HTTP_ALLOW_INSECURE is the CLI's only persistent grant, #8854): an
+// allow-plaintext key written by hand is ignored. A personal ca-file must be
+// an absolute path in clean form, and becomes the target's CA.
+func TestNamedRemoteEndpointGrantsNoPlaintext(t *testing.T) {
+	_, err := remoteEndpoint(config.NamedRemote{URL: "http://beads.example.org/team"})
+	if err == nil || !strings.Contains(err.Error(), "use HTTPS outside loopback") || strings.Contains(err.Error(), "allow-plaintext") {
+		t.Fatalf("plain http outside loopback = %v", err)
+	}
+	if target, err := remoteEndpoint(config.NamedRemote{URL: "http://127.0.0.1:8080/team"}); err != nil || target.AllowInsecureCredential {
+		t.Fatalf("loopback http = %+v, %v", target, err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	dir := filepath.Join(home, ".config", "bd")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("remotes:\n  legacy:\n    url: http://beads.example.org/team\n    allow-plaintext: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.LoadPersonalRemotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteEndpoint(r.Remotes["legacy"]); err == nil {
+		t.Fatal("an allow-plaintext key in the registry granted plain http")
+	}
+	for _, ca := range []string{"relative/ca.pem", "/certs/./ca.pem", "/certs//ca.pem", "/certs/../ca.pem"} {
+		if _, err := remoteEndpoint(config.NamedRemote{URL: "https://beads.example.org/team", CAFile: ca}); err == nil {
+			t.Errorf("ca-file %q accepted", ca)
+		}
+	}
+	if target, err := remoteEndpoint(config.NamedRemote{URL: "https://beads.example.org/team", CAFile: "/certs/ca.pem"}); err != nil || target.CAFile != "/certs/ca.pem" {
+		t.Fatalf("ca-file /certs/ca.pem = %+v, %v", target, err)
 	}
 }

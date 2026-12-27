@@ -289,6 +289,11 @@ positionally, without `--from-file`. To retire a BDP resource instead,
 preview with `bd bdp delete //docs/notes/a --dry-run` and use `--force`
 to request deletion. Services may support only one of these operations.
 
+A named remote must use HTTPS outside loopback; nothing grants it plain
+http. To trust a private CA for one, add `ca-file: /absolute/path/ca.pem`
+under its entry in `remotes:` in your user `config.yaml` (no command writes
+it yet): bd then trusts only that CA for the remote.
+
 Registration works offline. Both `bd remote add NAME URL` and `bd connect URL`
 accept `--protocol auto` (the default), `--protocol bdp` or `--protocol v0`.
 Auto tries v0 first for Beads compatibility. It can try BDP if the v0 route,

@@ -152,8 +152,10 @@ func remoteEndpoint(r config.NamedRemote) (httpclient.Target, error) {
 	if _, err := httpclient.LoginScope(u); err != nil {
 		return httpclient.Target{}, remoteProblem("invalid", "%v", err)
 	}
-	if requiresPlaintextConsent(u) && !r.Plaintext {
-		return httpclient.Target{}, remoteProblem("untrusted", "use HTTPS outside loopback or explicitly connect with --allow-plaintext")
+	// No plaintext grant: BEADS_HTTP_ALLOW_INSECURE is the CLI's only
+	// persistent one (#8854), and a named login refuses plaintext anyway.
+	if requiresPlaintextConsent(u) {
+		return httpclient.Target{}, remoteProblem("untrusted", "use HTTPS outside loopback")
 	}
 	if pref := r.ProtocolPreference; pref != "" && pref != "auto" && (pref != r.Protocol || (pref != "bdp" && pref != "v0")) {
 		return httpclient.Target{}, remoteProblem("invalid", "protocol preference conflicts with registration")
@@ -166,10 +168,11 @@ func remoteEndpoint(r config.NamedRemote) (httpclient.Target, error) {
 			return httpclient.Target{}, remoteProblem("invalid", "%v", err)
 		}
 	}
-	if r.CAFile != "" && !filepath.IsAbs(r.CAFile) {
-		return httpclient.Target{}, remoteProblem("invalid", "expected an absolute CA file path")
+	// Clean form, as for a sidecar ca_file: the -R path writes it into one.
+	if r.CAFile != "" && (!filepath.IsAbs(r.CAFile) || filepath.Clean(r.CAFile) != r.CAFile) {
+		return httpclient.Target{}, remoteProblem("invalid", "expected an absolute CA file path in clean form")
 	}
-	return httpclient.Target{BaseURL: u, Protocol: r.Protocol, ExpectProjectID: r.Project, V0NotOffered: r.Native, CAFile: r.CAFile, AllowInsecureCredential: r.Plaintext}, nil
+	return httpclient.Target{BaseURL: u, Protocol: r.Protocol, ExpectProjectID: r.Project, V0NotOffered: r.Native, CAFile: r.CAFile}, nil
 }
 
 func isRemoteName(name string) bool {
