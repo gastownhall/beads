@@ -183,6 +183,40 @@ func UnwrapStore(s DoltStorage) DoltStorage {
 	}
 }
 
+// MemoryImporter is the optional store operation an import writes a memory
+// line by: one transaction that writes the row and its events-journal record,
+// or neither when the row already holds the value. The embedded and the
+// server store implement it. A decorator that does work around a store call
+// carries it as well and forwards it (telemetry, for its span), so reach it
+// by FindMemoryImporter: a type assertion on UnwrapStore's result would pass
+// that decorator by and lose its work.
+type MemoryImporter interface {
+	ImportMemory(ctx context.Context, key, content, actor string) (written bool, err error)
+}
+
+// FindMemoryImporter returns the outermost layer of s that carries
+// ImportMemory, and only when the store beneath every decorator implements
+// it: a decorator's ImportMemory stores nothing itself, so it is no answer
+// over a store without the operation. ok is false for such a store (the HTTP
+// store of a `bd connect` workspace, a store registered through
+// backend.Register with no store of ours beneath it), whatever its
+// decorators carry.
+func FindMemoryImporter(s DoltStorage) (importer MemoryImporter, ok bool) {
+	if _, implemented := UnwrapStore(s).(MemoryImporter); !implemented {
+		return nil, false
+	}
+	for {
+		if importer, ok := s.(MemoryImporter); ok {
+			return importer, true
+		}
+		u, ok := s.(Unwrapper)
+		if !ok {
+			return nil, false
+		}
+		s = u.Unwrap()
+	}
+}
+
 // ── Issue mutations ─────────────────────────────────────────────────
 
 // CreateIssue creates an issue and fires on_create plus synthetic on_update

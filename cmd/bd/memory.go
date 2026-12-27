@@ -594,7 +594,7 @@ Examples:
 			budgetLine = line
 		}
 
-		result, err := memories.Remember(rootCtx, memoryops.RememberRequest{Key: memoryKeyFlag, Content: insight})
+		result, err := memories.Remember(rootCtx, memoryops.RememberRequest{Key: memoryKeyFlag, Content: insight, Actor: getActor()})
 		if err != nil {
 			// The role's two refusals ARE this command's shipped sentences —
 			// "memory content cannot be empty" and "could not generate key from
@@ -712,7 +712,7 @@ Examples:
 		// No pre-read here, deliberately: the value printed below is the one
 		// the role's transaction actually deleted, not the one an earlier read
 		// happened to see.
-		result, err := memories.Forget(rootCtx, memoryops.ForgetRequest{Key: args[0]})
+		result, err := memories.Forget(rootCtx, memoryops.ForgetRequest{Key: args[0], Actor: getActor()})
 		if err != nil {
 			return HandleErrorRespectJSON("forgetting memory: %v", err)
 		}

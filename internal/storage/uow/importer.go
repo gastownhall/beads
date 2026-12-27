@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/domain"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
+	storagememoryops "github.com/steveyegge/beads/internal/storage/memoryops"
 	publicops "github.com/steveyegge/beads/issueops"
 )
 
@@ -149,10 +151,51 @@ func (o *importer) ImportBatch(ctx context.Context, request publicops.ImportBatc
 			result.Created = len(request.Issues) - len(staleRejected) - retiredRows
 		}
 
+		// An imported memory is journaled as the remember it is: `bd import`
+		// documents a memory line as equivalent to `bd remember`, so a
+		// consumer following the journal must see it. The record is written
+		// in this unit of work, beside the row, with the payload
+		// memories.Remember builds: the previous value when the key existed.
+		// The probe is one GetAllConfig for the batch, kept current as the
+		// loop writes, so a key the batch carries twice records its second
+		// write as a replacement of its first. A memory whose row already
+		// holds the line's value writes nothing and records nothing: the same
+		// file is imported again on every merge, and a record per unchanged
+		// line would be all the journal gained from it. A key the batch
+		// carries twice with two values is the exception, and records both
+		// lines every time. The line is still counted, so a re-import reports
+		// what it always has. A key outside the memory plane (the request's
+		// keys are full config keys) is written every time and records
+		// nothing, as any other config write records nothing.
+		var memoryRows map[string]string
+		if len(request.Memories) > 0 {
+			all, err := uw.ConfigUseCase().GetAllConfig(ctx)
+			if err != nil {
+				return publicops.ImportBatchResult{}, "", fmt.Errorf("import memories: %w", err)
+			}
+			memoryRows = all
+		}
 		for _, memory := range request.Memories {
+			userKey, isMemory := storagememoryops.UserKey(memory.Key)
+			previous, replaced := memoryRows[memory.Key]
+			if isMemory && replaced && previous == memory.Value {
+				result.MemoriesImported++
+				continue
+			}
 			if err := uw.ConfigUseCase().SetConfig(ctx, memory.Key, memory.Value); err != nil {
 				return publicops.ImportBatchResult{}, "", fmt.Errorf("import memory %q: %w", memory.Key, err)
 			}
+			if isMemory {
+				content := memory.Value
+				entry := domain.MemoryJournalEntry{Key: userKey, Content: &content, Actor: request.Actor}
+				if replaced {
+					entry.Previous = &previous
+				}
+				if err := uw.EventsJournalUseCase().RecordMemoryEvent(ctx, entry); err != nil {
+					return publicops.ImportBatchResult{}, "", fmt.Errorf("import memory %q: %w", memory.Key, err)
+				}
+			}
+			memoryRows[memory.Key] = memory.Value
 			result.MemoriesImported++
 		}
 

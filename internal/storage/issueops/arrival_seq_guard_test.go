@@ -303,8 +303,8 @@ func TestOnlyRecordEventInTxRecordsCreates(t *testing.T) {
 				return true
 			}
 			calls++
-			if len(call.Args) != 9 {
-				t.Fatalf("%s: insertEventRow takes 9 arguments here, got %d — update this guard with the signature", fset.Position(call.Pos()), len(call.Args))
+			if len(call.Args) != 10 {
+				t.Fatalf("%s: insertEventRow takes 10 arguments here, got %d — update this guard with the signature", fset.Position(call.Pos()), len(call.Args))
 			}
 			if fn.Name.Name == "recordIssueEventInTx" {
 				return true
@@ -312,7 +312,7 @@ func TestOnlyRecordEventInTxRecordsCreates(t *testing.T) {
 			if op, ok := call.Args[2].(*ast.Ident); ok && op.Name == "EventCreate" {
 				t.Errorf("%s: %s records a create; only recordIssueEventInTx may", fset.Position(call.Pos()), fn.Name.Name)
 			}
-			if stamp, ok := call.Args[8].(*ast.Ident); !ok || stamp.Name != "false" {
+			if stamp, ok := call.Args[9].(*ast.Ident); !ok || stamp.Name != "false" {
 				t.Errorf("%s: %s asks insertEventRow for a stamp; only recordIssueEventInTx may", fset.Position(call.Pos()), fn.Name.Name)
 			}
 			return true

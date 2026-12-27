@@ -15,11 +15,17 @@ import (
 // reads the same durable events journal v0's listEvents pages and
 // watchEvents streams: the page transport runs the listEvents row, the sse
 // transport runs the watchEvents row, each under its own posture, and every
-// journal record comes back as a core.lumen#ChangeEvent.
+// journal record that names an issue comes back as a core.lumen#ChangeEvent.
 //
 // A record maps to a resource arm by its op: `create` is Created, `delete`
-// is Deleted, and every other op (update, close, dep_add, dep_remove,
-// comment, and any op v0 adds later) is Updated with the full post-image.
+// is Deleted, and every other op on an issue (update, close, dep_add,
+// dep_remove, comment, and any such op v0 adds later) is Updated with the
+// full post-image.
+//
+// The two memory ops (memory_remember, memory_forget) name no issue, and a
+// ChangeEvent needs a subject, so they are the one place this feed and v0
+// differ: no event is sent for them and the cursor moves past them
+// (bdpIssueless). A client that needs memory writes reads v0's events routes.
 // The subject is the issue, its rev the record's seq, and the record itself
 // rides verbatim in a `v0` member, as a fault carries its v0 problem, so a
 // v0 client rebuilds exactly the record v0 would have sent.
@@ -268,7 +274,11 @@ func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
 			bdpWriteChangesFault(w, rec, http.StatusInternalServerError, nil, raw)
 			return
 		}
-		out.Items = append(out.Items, ev)
+		// A record the feed does not carry (bdpChangeEvent) still moves the
+		// cursor, so the next read resumes after it.
+		if ev != nil {
+			out.Items = append(out.Items, ev)
+		}
 		last = seq
 	}
 	// A live source always carries a cursor: where the next read resumes.
@@ -293,11 +303,25 @@ type bdpJournalRecord struct {
 	Issue   json.RawMessage `json:"issue"`
 }
 
-// bdpChangeEvent is the ChangeEvent for one journal record, and its seq.
+// bdpIssueless reports whether op is a journal op that names no issue: a
+// memory write (bd remember, bd forget). Every subject of this feed is an
+// issue, so such a record has no ChangeEvent here; mapped like the rest it
+// would read as an update of an issue with an empty id. The v0 events
+// routes carry it whole.
+func bdpIssueless(op string) bool {
+	return op == "memory_remember" || op == "memory_forget"
+}
+
+// bdpChangeEvent is the ChangeEvent for one journal record, and its seq. The
+// event is nil for a record the feed does not carry (bdpIssueless); its seq
+// still comes back, so a reader's cursor moves past it.
 func bdpChangeEvent(raw json.RawMessage) (json.RawMessage, int64, error) {
 	var jr bdpJournalRecord
 	if err := json.Unmarshal(raw, &jr); err != nil {
 		return nil, 0, err
+	}
+	if bdpIssueless(jr.Op) {
+		return nil, jr.Seq, nil
 	}
 	rev := strconv.FormatInt(jr.Seq, 10)
 	ev := map[string]any{
@@ -506,6 +530,21 @@ func bdpTranslateFrame(frame []byte) []byte {
 		ev, _, err := bdpChangeEvent(payload)
 		if err != nil {
 			return frame
+		}
+		if ev == nil {
+			// No event for this record: keep the frame's other lines and
+			// drop its data. A frame with an id and no data dispatches
+			// nothing and still sets the client's last event id, so a
+			// reconnect resumes after the record.
+			var b strings.Builder
+			for _, l := range lines {
+				if !strings.HasPrefix(l, "data:") {
+					b.WriteString(l)
+					b.WriteByte('\n')
+				}
+			}
+			b.WriteByte('\n')
+			return []byte(b.String())
 		}
 		out = ev
 	case "truncated":

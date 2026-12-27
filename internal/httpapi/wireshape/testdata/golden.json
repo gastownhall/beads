@@ -2416,6 +2416,12 @@
     },
     {
       "schema": "EventRecord",
+      "member": "memory",
+      "type": "object",
+      "required": false
+    },
+    {
+      "schema": "EventRecord",
       "member": "op",
       "type": "string",
       "required": true
@@ -7284,6 +7290,7 @@
     "EventRecord.comment": "response",
     "EventRecord.dep": "response",
     "EventRecord.issue": "response",
+    "EventRecord.memory": "response",
     "EventsPage": "response",
     "Health": "response",
     "HeartbeatIssueRequest": "request",

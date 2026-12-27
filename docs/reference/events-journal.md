@@ -132,8 +132,12 @@ same [record contract](#the-record-contract) — so an HTTP mirror and a
 Publishing the journal publishes the workspace's **history**, not its current
 state: every retained record carries the full issue snapshot as it was at that
 mutation, including titles and descriptions since edited and issues since
-deleted. Pruning and the retention floors are the only thing that removes a
-record — editing or deleting a bead does not redact it from the journal. And
+deleted. It publishes memories too: a `memory_remember` record carries the full
+text of the memory, and a `memory_forget` record carries the text that was
+forgotten, which `bd export` leaves out unless asked because a memory may hold
+sensitive agent context. Pruning and the retention floors are the only thing
+that removes a record — editing or deleting a bead, or forgetting a memory,
+does not redact it from the journal. And
 because this is an HTTP read, any process that can reach the address gets that
 history without the filesystem permissions on `.beads/` that `bd events tail`
 requires. Weigh both before binding a journal-enabled workspace with
@@ -250,12 +254,13 @@ build, and says nothing about whether this workspace has a journal.
 |---|---|---|
 | `seq` | integer | Assigned inside the mutation's transaction. Gapless, strictly increasing in commit order, never reused and never reset. A rolled-back write burns no sequence number. |
 | `ts` | string | UTC insert time, stamped inside the committing transaction. |
-| `op` | string | One of the seven operations below. |
-| `issue_id` | string | The mutated issue. |
+| `op` | string | One of the nine operations below. |
+| `issue_id` | string | The mutated issue. Empty on the two `memory_*` operations: a memory is not a bead, and its key is in `memory.key`. |
 | `actor` | string | The acting identity that performed the mutation, as resolved for the audit-events table; on a `comment` row, the comment's author. A `delete` and the `dep_remove` records a cascading delete produces carry the identity that *requested* the delete, not the beads the cascade reached. A derived `update` (an `is_blocked` recompute on the mutated bead itself or on a dependent or descendant) carries the actor of the request whose mutation caused it, the same value that mutation's own record carries. Absent when no actor is behind the row: a row with no request behind it — system maintenance (a pull's or merge's recompute, `bd recompute-blocked`, `bd doctor --fix`) or system cleanup (the Decay-phase deletes of `bd gc` outside proxied-server mode, `bd repo remove`); a row a request caused that named no actor, such as a served `delete` or `sweep` sent without `actor`; a delete made through a storage delete call that takes no actor (a local `bd mol burn` or `bd mol squash`, or `bd cook`'s proto delete), and the `dep_remove` and derived `update` rows it causes; a derived `update` from the post-commit blocked recheck when the writes it settles in one transaction were made by different actors, since no one of them caused it alone; and rows written before the journal recorded actors. An absent `actor` is never user attribution: read it as "system/unknown", not as a conflicting writer. |
-| `issue` | object or null | The issue's full state *after* the mutation; `null` on a delete. |
+| `issue` | object or null | The issue's full state *after* the mutation; `null` on a delete and on the two `memory_*` operations. |
 | `dep` | object | `{"kind","target","metadata"}` on `dep_add` and `dep_remove`; absent otherwise. |
 | `comment` | object | `{"id","author","text","created_at","source"}` on `comment`; absent otherwise. |
+| `memory` | object | `{"key","content","previous"}` on `memory_remember` and `memory_forget`; absent otherwise. Absent on a `memory_*` record too when the journal table had no `memory_json` column at the write (see below). |
 
 Six operations are the public vocabulary — the only kinds a downstream event
 feed built on the journal may carry:
@@ -285,6 +290,56 @@ audit-trail entry.
 Anything projecting the journal outward as a public event feed *skips* a
 `comment` record rather than faulting on it — the write is already visible in
 the issue snapshot beside it.
+
+The eighth and ninth, `memory_remember` and `memory_forget`, record the memory
+plane — `bd remember`, `bd forget`, and each memory line an import writes,
+which is a `memory_remember`. An import is `bd import`, the load of a
+workspace's own JSONL file by `bd init --from-jsonl` or `bd bootstrap`, and
+the automatic import a command runs when it finds an empty database beside
+that file. An imported line whose value is already stored writes nothing and
+records nothing; `bd remember` of the stored value does record, because
+someone asked for it. Two cases record again when the same file is imported
+again. `bd import` of a file that carries a key twice with two values writes
+and records both lines on every run, because each line replaces what the other
+stored; the three loads of a workspace's own file keep only the last line of
+such a key. And a store plugged in through `backend.Register`, without the
+built-in stores' import operation beneath it, is imported through its
+`Memories().Remember`, which compares nothing: every line is written again,
+and recorded as that store records a remember. A registered
+store that serves no Memories role has no door that records, and every line is
+written there by the plain config write, with no record. An
+imported line `bd remember` itself would refuse (a key or a value of only
+whitespace) is written, as it always has been, and recorded like any other;
+on a registered store a line its `Remember` refuses as invalid is written by
+the plain config write, with no record.
+A memory is a configuration row, not a
+bead, so these records name no issue: `issue_id` is the empty string and
+`issue` is `null`. The `memory` member carries the user key *verbatim* (it may
+hold spaces, dots or anything else the caller typed, and is never safe to use
+as an id), the `content` after a remember, and the `previous` value when one
+existed — on a remember that replaced a row, and on every forget. A first
+remember has no `previous`; a forget has no `content`. A forget that found
+nothing to remove records nothing, like a `dep_remove` of an edge already gone.
+
+```json
+{"key":"dolt phantoms","content":"Dolt phantom DBs hide in FOUR places","previous":"Dolt phantom DBs hide in three places"}
+```
+
+A public event feed skips these two as it skips `comment`. They let a consumer
+follow the memory plane from the journal, which recorded no memory write
+before.
+
+A `memory_*` record can arrive with no `memory` member. The member is stored in
+a column, `memory_json`, that migration 0076 adds, and a write made while the
+journal table lacks that column still succeeds and still records its operation,
+without the payload. That happens when a newer `bd` writes to a store whose
+schema it does not migrate (a store opened through a credential gateway that is
+still below 0076). Such a record says that a memory changed and not which one,
+and migrating the store later does not fill it in: on meeting one, read the
+memories again (`bd memories`, or `bd export --include-memories`).
+
+Not every write to the memory plane is one of these operations. See
+[what the journal does not cover](#what-the-journal-does-not-cover).
 
 ### The issue snapshot
 
@@ -556,6 +611,13 @@ assumes otherwise.
   workspace re-baselines after a sync.
 - **Raw SQL is not journaled.** DML run through `bd sql` bypasses the write
   paths that record, and is a known non-coverage.
+- **A memory written as a config key is not journaled.** A memory is stored
+  under the config key `kv.memory.<key>`, and only the memory operations record
+  it: `bd remember`, `bd forget` and an import. A write of that key by another
+  door changes the memory and records nothing: `bd config set`,
+  `bd config set-many`, `bd config unset`, and a write of that key through the
+  served config API. (`bd kv` refuses a `memory.` key, so it is not such a
+  door.) A consumer that mirrors memories re-reads them after any of these.
 - **Store-open writes are not journaled.** Schema migrations and the version
   reconciliation that runs before the workspace's configuration reaches the
   store touch schema and clone-local metadata, never a bead, so a replaying

@@ -3,13 +3,16 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
@@ -289,5 +292,89 @@ func TestStorageSpansCarryNoIssueContent(t *testing.T) {
 				t.Errorf("%s attribute %s = %q, want %q (all: %v)", span, key, attrs[span][key], value, attrs[span])
 			}
 		}
+	}
+}
+
+// importerStore is a store with the import's memory operation.
+type importerStore struct {
+	storage.DoltStorage
+	lines   []string
+	spanned bool  // the last call's context carried a span
+	err     error // when set, the operation fails with it and writes nothing
+}
+
+func (s *importerStore) ImportMemory(ctx context.Context, key, content, actor string) (bool, error) {
+	s.spanned = trace.SpanContextFromContext(ctx).IsValid()
+	if s.err != nil {
+		return false, s.err
+	}
+	s.lines = append(s.lines, key+"="+content+" by "+actor)
+	return true, nil
+}
+
+// TestImportMemoryIsTracedBehindDecorators pins that an imported memory keeps
+// a span with telemetry on: storage.FindMemoryImporter stops at this layer
+// and this layer hands the line on, once, to the store's operation. Over a
+// store without the operation this layer is not an importer, and opens no
+// span for the refusal.
+func TestImportMemoryIsTracedBehindDecorators(t *testing.T) {
+	clearTelemetryEnv(t)
+	t.Setenv("BD_OTEL_STDOUT", "true")
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	inner := &importerStore{}
+	wrapped := WrapStorage(outerDecorator{inner}).(*InstrumentedStorage)
+	wrapped.tracer = provider.Tracer(storageScopeName)
+	importer, ok := storage.FindMemoryImporter(outerDecorator{wrapped})
+	if !ok || importer != storage.MemoryImporter(wrapped) {
+		t.Fatalf("FindMemoryImporter = %T, %v; want the telemetry layer", importer, ok)
+	}
+	written, err := importer.ImportMemory(context.Background(), "key", "value", "importer")
+	if err != nil || !written {
+		t.Fatalf("ImportMemory = %v, %v; want the store's written true", written, err)
+	}
+	if !slices.Equal(inner.lines, []string{"key=value by importer"}) {
+		t.Fatalf("the store wrote %q, want the one line once", inner.lines)
+	}
+	if !inner.spanned {
+		t.Fatal("the store's operation ran outside the span: this layer did not pass its context on")
+	}
+	names := make([]string, 0, 1)
+	for _, span := range recorder.Ended() {
+		names = append(names, span.Name())
+	}
+	if !slices.Equal(names, []string{"storage.ImportMemory"}) {
+		t.Fatalf("ended spans = %v, want exactly one storage.ImportMemory", names)
+	}
+
+	bare := WrapStorage(&fakeDoltStore{}).(*InstrumentedStorage)
+	bare.tracer = provider.Tracer(storageScopeName)
+	if importer, ok := storage.FindMemoryImporter(outerDecorator{bare}); ok {
+		t.Fatalf("FindMemoryImporter over a store without the operation = %T, want none", importer)
+	}
+	var unsupported *storage.ErrUnsupported
+	if _, err := bare.ImportMemory(context.Background(), "key", "value", "importer"); !errors.As(err, &unsupported) || unsupported.Op != "ImportMemory" {
+		t.Fatalf("ImportMemory over a store without the operation = %v, want ErrUnsupported for ImportMemory", err)
+	}
+	if n := len(recorder.Ended()); n != 1 {
+		t.Fatalf("%d spans ended after the refusal, want the 1 from before", n)
+	}
+
+	// A failed import is a failed span, and the store's answer comes back as
+	// it was given: not written, with the store's error.
+	broken := errors.New("the disk is full")
+	failing := WrapStorage(&importerStore{err: broken}).(*InstrumentedStorage)
+	failing.tracer = provider.Tracer(storageScopeName)
+	if written, err := failing.ImportMemory(context.Background(), "key", "value", "importer"); written || !errors.Is(err, broken) {
+		t.Fatalf("a failed ImportMemory = %v, %v; want false and the store's error", written, err)
+	}
+	ended := recorder.Ended()
+	if len(ended) != 2 {
+		t.Fatalf("%d spans ended after the failed import, want 2", len(ended))
+	}
+	if failed := ended[1]; failed.Name() != "storage.ImportMemory" || failed.Status().Code != codes.Error {
+		t.Fatalf("the failed import's span is %s with status %v, want storage.ImportMemory with an error status", failed.Name(), failed.Status().Code)
 	}
 }

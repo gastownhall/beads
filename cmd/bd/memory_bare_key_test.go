@@ -82,6 +82,9 @@ type bareKeyRun struct {
 	commits        int
 }
 
+// bareKeyActor is the actor runRememberCmd runs bd remember as.
+const bareKeyActor = "bare-key-actor"
+
 // runRememberCmd runs `bd remember <insight> [--key key]` against mem with the
 // budget off, the way TestMemoryCommandsWarnAndSucceedWhenTheCommitIsRefused
 // does, and restores every global it sets.
@@ -98,6 +101,12 @@ func runRememberCmd(t *testing.T, mem *bareKeyMemories, insight, key string, asJ
 	t.Cleanup(func() { memoryKeyFlag, jsonOutput, memoryConfigInt = savedKey, savedJSON, savedConfigInt })
 	memoryKeyFlag, jsonOutput = key, asJSON
 	memoryConfigInt = func(string) int { return 0 }
+	// bd remember hands the role its actor, so the request holds one. Pin
+	// it: the process's actor is whatever the environment or an earlier
+	// test left.
+	savedActor, savedPending := actor, actorGitFallbackPending
+	t.Cleanup(func() { actor, actorGitFallbackPending = savedActor, savedPending })
+	actor, actorGitFallbackPending = bareKeyActor, false
 
 	var run bareKeyRun
 	run.stdout, run.stderr = captureStdio(t, func() { run.err = rememberCmd.RunE(rememberCmd, []string{insight}) })
@@ -443,7 +452,7 @@ func TestRememberExplicitKeyStoresVerbatim(t *testing.T) {
 					others := maps.Clone(mem.stored)
 
 					run := runRememberCmd(t, mem, content, key, asJSON)
-					assertRememberWrote(t, run, mem, asJSON, memoryops.RememberRequest{Key: key, Content: content}, key, content)
+					assertRememberWrote(t, run, mem, asJSON, memoryops.RememberRequest{Key: key, Content: content, Actor: bareKeyActor}, key, content)
 					for k, v := range others {
 						if mem.stored[k] != v {
 							t.Errorf("stored[%q] = %q, want it untouched (%q)", k, mem.stored[k], v)
@@ -472,7 +481,7 @@ func TestRememberNonKeyContentTakesContentPath(t *testing.T) {
 				mem := &bareKeyMemories{allowWrites: true, stored: map[string]string{}}
 				run := runRememberCmd(t, mem, content, "", asJSON)
 				derived := memoryapi.DeriveKey(content)
-				assertRememberWrote(t, run, mem, asJSON, memoryops.RememberRequest{Content: content}, derived, content)
+				assertRememberWrote(t, run, mem, asJSON, memoryops.RememberRequest{Content: content, Actor: bareKeyActor}, derived, content)
 			})
 		}
 	}

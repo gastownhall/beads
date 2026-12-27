@@ -9,6 +9,7 @@ import (
 	"github.com/steveyegge/beads/backend/conformance"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // TestJournalContract runs the Journal contract against the embedded store,
@@ -137,6 +138,22 @@ func newEmbeddedJournalFixture(t *testing.T, te *testEnv, prefix string) conform
 			},
 			Comment: func(ctx context.Context, id, text string) error {
 				return store.AddComment(ctx, id, actor, text)
+			},
+			Remember: func(ctx context.Context, req memoryops.RememberRequest) error {
+				memories, err := store.Memories()
+				if err != nil {
+					return err
+				}
+				_, err = memories.Remember(ctx, req)
+				return err
+			},
+			Forget: func(ctx context.Context, req memoryops.ForgetRequest) error {
+				memories, err := store.Memories()
+				if err != nil {
+					return err
+				}
+				_, err = memories.Forget(ctx, req)
+				return err
 			},
 			AddParentChild: func(ctx context.Context, child, parent string) error {
 				return store.AddDependency(ctx, &types.Dependency{

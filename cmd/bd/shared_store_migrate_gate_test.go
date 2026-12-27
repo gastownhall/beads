@@ -278,6 +278,7 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 		"ALTER TABLE wisps DROP COLUMN arrival_seq",
 		"DROP TABLE id_tombstones",
 		"DROP TABLE wisp_id_tombstones",
+		"ALTER TABLE bd_events_journal DROP COLUMN memory_json",
 		"DELETE FROM schema_migrations WHERE version >= 73",
 		"CALL DOLT_COMMIT('-Am', 'test: the schema a v72 release leaves')",
 	} {
@@ -285,8 +286,8 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if schema.LatestVersion() != 75 {
-		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select), 0074 (the id tombstone tables) and 0075 (an inert repair marker); LatestVersion() = %d, retarget it", schema.LatestVersion())
+	if schema.LatestVersion() != 76 {
+		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select), 0074 (the id tombstone tables), 0075 (an inert repair marker) and 0076 (the journal's memory_json column); LatestVersion() = %d, retarget it", schema.LatestVersion())
 	}
 
 	bd := buildBDForInitTests(t)
@@ -323,7 +324,7 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("bd %v succeeded on a schema its reads cannot query\nstdout:\n%s\nstderr:\n%s", args, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "schema version mismatch: database is at v72, binary expects v75") ||
+		if !strings.Contains(stderr, "schema version mismatch: database is at v72, binary expects v76") ||
 			!strings.Contains(stderr, "bd migrate schema") {
 			t.Errorf("bd %v refusal does not name the behind schema and its remedy:\n%s", args, stderr)
 		}

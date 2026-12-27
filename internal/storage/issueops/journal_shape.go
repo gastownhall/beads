@@ -36,11 +36,12 @@ import (
 //     (eventsjournal.Apply decides which opens that is). A probe that could
 //     not run at all is not a shape verdict: JournalActivationError degrades
 //     it to the canonical shape with a warning instead of refusing.
-//   - OPTIONAL columns {actor, issue_json, dep_json, comment_json} may be
-//     missing on an old-lineage table. The writer drops whichever of them the
+//   - OPTIONAL columns {actor, issue_json, dep_json, comment_json,
+//     memory_json} may be missing on an old-lineage table. The writer drops whichever of them the
 //     probe did not find; the reader returns "" for them. One warning is
 //     logged per probe (i.e. once per store instance, not once per write),
-//     and ignored/0028 (PR A2) is what actually converges the shape — this
+//     and the ignored migration that adds each column (ignored/0033 for
+//     memory_json) is what actually converges the shape — this
 //     file only keeps a drifted table WRITABLE and READABLE in the meantime.
 //
 // A store instance probes exactly once, when storage.EventsJournalConfigurer
@@ -64,7 +65,7 @@ var requiredJournalColumns = []string{"seq", "ts", "op", "issue_id"}
 // optionalJournalColumns are the columns a pre-merge lineage may lack. Order
 // matches the canonical INSERT column order a healthy table has carried since
 // migration 0066/ignored 0025 added actor.
-var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "comment_json"}
+var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "comment_json", "memory_json"}
 
 // JournalShape records which OPTIONAL bd_events_journal columns exist on one
 // store's table. A nil *JournalShape is never handed to a caller; probing a
@@ -75,6 +76,7 @@ type JournalShape struct {
 	HasIssueJSON   bool
 	HasDepJSON     bool
 	HasCommentJSON bool
+	HasMemoryJSON  bool
 }
 
 // missingOptional names the optional columns this shape does not have, in
@@ -97,6 +99,9 @@ func (s *JournalShape) missingOptional() []string {
 	if !s.HasCommentJSON {
 		missing = append(missing, "comment_json")
 	}
+	if !s.HasMemoryJSON {
+		missing = append(missing, "memory_json")
+	}
 	return missing
 }
 
@@ -112,6 +117,7 @@ var canonicalJournalShape = &JournalShape{
 	HasIssueJSON:   true,
 	HasDepJSON:     true,
 	HasCommentJSON: true,
+	HasMemoryJSON:  true,
 }
 
 // ErrJournalShapeUnsupported is the sentinel errors.Is matches against any
@@ -203,6 +209,7 @@ func ProbeJournalShape(ctx context.Context, q DBTX) (*JournalShape, error) {
 		HasIssueJSON:   present["issue_json"],
 		HasDepJSON:     present["dep_json"],
 		HasCommentJSON: present["comment_json"],
+		HasMemoryJSON:  present["memory_json"],
 	}
 	warnJournalShapeDegraded(shape)
 	return shape, nil
@@ -281,7 +288,7 @@ var journalShapes sync.Map // map[DBTX]*JournalShape
 // never a fresh probe.
 //
 // A nil tx or nil shape is a no-op; journalShapeFor then returns
-// canonicalJournalShape, today's fixed eight-column behavior.
+// canonicalJournalShape, today's fixed nine-column behavior.
 func ScopeEventsJournalShape(tx DBTX, shape *JournalShape) func() {
 	if tx == nil || shape == nil {
 		return func() {}

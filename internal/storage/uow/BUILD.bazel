@@ -240,6 +240,7 @@ go_test(
         "//internal/workapi",
         "//internal/workapi/storereader",
         "//issueops",
+        "//memoryops",
         "@com_github_cenkalti_backoff_v4//:backoff",
         "@com_github_data_dog_go_sqlmock//:go-sqlmock",
         "@com_github_go_sql_driver_mysql//:mysql",

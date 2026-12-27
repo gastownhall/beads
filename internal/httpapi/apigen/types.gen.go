@@ -1599,11 +1599,11 @@ type EdgeCounts struct {
 	Anchors []AnchorEdgeCount `json:"anchors"`
 }
 
-// EventRecord One record of the durable events journal: a single committed issue mutation, as a replaying consumer receives it.
+// EventRecord One record of the durable events journal: a single committed issue mutation — or, on the two `memory_*` ops, a memory-plane write — as a replaying consumer receives it.
 //
 // THIS IS THE CLI'S RECORD. It is pinned to the same Go struct `bd events tail` and `bd events export` marshal one per line, so the JSONL a consumer reads from stdout and the elements of an `EventsPage.records` array are the same bytes for the same row. A committed golden fixture pins that encoding field by field.
 //
-// `issue` is the full issue state AFTER the mutation and is ALWAYS PRESENT, carrying the literal `null` on a delete — where there is no surviving row to describe. That is the one place this document's general "treat null as absent" rule does not apply to a member's meaning: a consumer must be able to tell a delete from a payload the server failed to record, so the member is emitted rather than omitted. `dep` and `comment` are the opposite: they are ABSENT on the ops that have no such half, because their absence says the op has none, not that one was empty.
+// `issue` is the full issue state AFTER the mutation and is ALWAYS PRESENT, carrying the literal `null` on a delete — where there is no surviving row to describe. That is the one place this document's general "treat null as absent" rule does not apply to a member's meaning: a consumer must be able to tell a delete from a payload the server failed to record, so the member is emitted rather than omitted. `dep` and `comment` are the opposite: they are ABSENT on the ops that have no such half, because their absence says the op has none, not that one was empty. `memory` follows the same rule: present on `memory_remember` and `memory_forget`, absent on every other op; on those two ops `issue_id` is the empty string and `issue` is `null`, because a memory is not a bead.
 type EventRecord = eventsjournal.Record
 
 // EventsPage One page of the journal plus the position of its end.

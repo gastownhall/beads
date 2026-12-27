@@ -218,6 +218,17 @@ var schemaAdditions = []schemaAddition{{
 		"schema_migrations":         {"75"},
 		"ignored_schema_migrations": {"32"},
 	},
+}, {
+	By: "the events journal's memory_json column (memory-plane journaling)",
+	// Migration 0076 and ignored/0033 add it to bd_events_journal. Only a
+	// bd remember or bd forget made while the workspace journals writes it.
+	Columns: map[string][]string{
+		"bd_events_journal": {"memory_json"},
+	},
+	Migrations: map[string][]string{
+		"schema_migrations":         {"76"},
+		"ignored_schema_migrations": {"33"},
+	},
 }}
 
 // runWindow widens the span of the run on each side to bound the wall-clock

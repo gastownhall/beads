@@ -192,7 +192,7 @@ are inventoried here rather than repeated.
 There are two families.
 
 **Direct storage operations** — `storage.<Method>`, one per storage method
-(77 spans):
+(78 spans):
 
 ```
 AddDependency AddIssueComment AddLabel CloseIssue CloseIssueChecked
@@ -204,7 +204,7 @@ GetDependentsWithMetadata GetEpicsEligibleForClosure GetEvents GetIssue
 GetIssueByExternalRef GetIssueComments GetIssueCommentsPage GetIssuesByIDs
 GetIssuesByLabel GetLabels GetLocalMetadata GetProvenanceByRef
 GetProvenanceEvents GetReadyWork GetReadyWorkWithCounts
-GetReadyWorkWithCountsAndTotal GetStatistics IterAllEventsSince
+GetReadyWorkWithCountsAndTotal GetStatistics ImportMemory IterAllEventsSince
 IterBlockedIssues IterDependenciesWithMetadata IterDependentsWithMetadata
 IterEvents IterIssueComments IterIssues IterReadyWork IterWisps ListWisps
 MergeMetadata MergeSlotAcquire MergeSlotCheck MergeSlotCreate MergeSlotRelease
@@ -216,7 +216,7 @@ SlotClear SlotGet SlotSet UnclaimIssue UnclaimIssueIfAssignee UpdateIssue
 UpdateIssueChecked UpdateIssueType
 ```
 
-`AddDependencyWithOptions` and `RemoveDependencyWithOptions` reuse the `AddDependency` / `RemoveDependency` names, so 79 methods emit the 77 direct names.
+`AddDependencyWithOptions` and `RemoveDependencyWithOptions` reuse the `AddDependency` / `RemoveDependency` names, so 80 methods emit the 78 direct names.
 
 **Issueops role operations** — `storage.<Role>.<Method>`, emitted when a caller
 goes through the guarded issueops surface instead of calling storage directly

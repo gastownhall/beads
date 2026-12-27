@@ -17,8 +17,7 @@ const ignoredMigration0031Up = "0031_restore_preflip_events.up.sql"
 // TestIgnoredMigration0031CarriesItsRepair pins that the ignored slot the
 // pre-upgrade events restore claims (gastownhall/beads#7039), directly above
 // wisp_id_tombstones' (ignored 0030), carries its repair. The latest-version
-// pin it used to hold moved to TestLatestIgnoredVersionIncludesMigration0032
-// when ignored 0032 claimed the next slot.
+// pin it used to hold has since moved on with each new ignored slot.
 func TestIgnoredMigration0031CarriesItsRepair(t *testing.T) {
 	const wantIgnored = 31
 	if _, ok := preMigrationRepairs[repairKey{ignoredSource.cursorTable, wantIgnored}]; !ok {

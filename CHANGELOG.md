@@ -467,6 +467,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `protocol_preference`**: the protocol choice the connection was made with
   (`auto`, `bdp` or `v0`), beside the verified `protocol`.
 
+- The durable events journal (`bd events tail`, `GET /v0/beads/events`) now
+  records memory-plane writes: `bd remember`, and each memory line an import
+  writes (`bd import`, `bd init --from-jsonl`, `bd bootstrap` and the automatic
+  import into an empty database), journals a `memory_remember` record and
+  `bd forget` a `memory_forget` record, each carrying a new
+  `memory` member — `{"key","content","previous"}`: the user key verbatim, the
+  value after a remember, the value before a replace or a forget. Both ops are
+  engine-only, like `comment` (a projector skips them; no wire event names a
+  memory), `issue_id` is empty and `issue` is `null` on them, and the
+  `bd_events_journal` table gains a nullable `memory_json` column (migration
+  0076 with its clone-local twin ignored/0033). Before this the journal
+  recorded no memory write. An imported memory line whose value is already
+  stored now writes nothing and records nothing. Two cases record on every
+  import of a file: `bd import` of a file that carries a key twice with two
+  values records both lines (the three loads of a workspace's own file keep
+  the last line), and a store from `backend.Register`, without the built-in
+  stores' import operation beneath it, is imported through its
+  `Memories().Remember`, which records every line (a line Remember refuses
+  as invalid, and every line on a store with no Memories role, is written by
+  `SetConfig`, unrecorded). Not recorded: a memory written as
+  its config key
+  (`bd config set` / `set-many` / `unset` of `kv.memory.<key>`, or the same
+  key through the served config API). A write made by a `bd` that does not
+  migrate a store still below 0076 (a credential-gateway open) records its op
+  with no `memory` member. `bd import` on a workspace connected over HTTP
+  still refuses a memory line before it writes anything.
+  The journal now holds memory text, a forgotten memory's included,
+  until the record is pruned; weigh that before serving it.
+  `memoryops.RememberRequest` and `ForgetRequest` gain an optional `Actor`,
+  which `bd remember` and `bd forget` fill with the CLI actor, and an import's
+  records carry the import's actor; on
+  a workspace connected over HTTP (`bd connect`) the actor is not sent, and
+  the HTTP memory routes leave it empty (system/unknown). `backend/conformance`
+  gains two required hooks, `Remember` and `Forget`, which an out-of-tree
+  backend must now supply. The BDP changefeed (`changes/pull`)
+  carries no event for a memory record, because its subjects are issues: a
+  page omits the record and its cursor moves past it, and the sse transport
+  sends the record's `id` with no data.
+
 - **`client_credentials` tokens are shared across bd processes.** A token
   minted for a `method = client_credentials` section is cached in
   `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s

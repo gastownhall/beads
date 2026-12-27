@@ -55,6 +55,15 @@ func StorageKey(userKey string) string {
 	return kvkeys.MemoryConfigKeyPrefix + userKey
 }
 
+// UserKey decodes a config-table key back to the user key a memory was stored
+// under, and reports whether the key is in the memory plane at all. It is the
+// strip MemoriesFromConfig applies, exported for a caller that holds one full
+// config key rather than a map: an import, whose memory lines arrive as config
+// keys and are journaled under their user keys.
+func UserKey(storageKey string) (string, bool) {
+	return strings.CutPrefix(storageKey, kvkeys.MemoryConfigKeyPrefix)
+}
+
 // MemoriesFromConfig narrows a whole config map to the memory plane, stripping
 // the prefix so the keys are the ones the caller named.
 //
@@ -67,7 +76,7 @@ func StorageKey(userKey string) string {
 func MemoriesFromConfig(all map[string]string) map[string]string {
 	memories := make(map[string]string)
 	for key, value := range all {
-		if userKey, ok := strings.CutPrefix(key, kvkeys.MemoryConfigKeyPrefix); ok {
+		if userKey, ok := UserKey(key); ok {
 			memories[userKey] = value
 		}
 	}
@@ -75,7 +84,7 @@ func MemoriesFromConfig(all map[string]string) map[string]string {
 }
 
 // RememberInTx stores one memory and reports whether it replaced one, both in
-// the caller's transaction.
+// the caller's transaction, and journals the write in that same transaction.
 //
 // The probe is not tolerant: a read that fails fails the write. That is
 // strictly better than the shipped `existing, _ :=`, because a database that
@@ -85,16 +94,66 @@ func MemoriesFromConfig(all map[string]string) map[string]string {
 //
 // replaced is about the ROW, not the value: a memory stored as the empty string
 // reports true, just as Recall reports it found.
-func RememberInTx(ctx context.Context, tx *sql.Tx, key, content string) (replaced bool, err error) {
-	storageKey := StorageKey(key)
-	replaced, err = configRowExistsInTx(ctx, tx, storageKey)
+//
+// The probe is RecallInTx, which reads the row's VALUE, because the journal
+// record carries the value being replaced (issueops.EventMemory.Previous). The
+// journal row is written by issueops.RecordMemoryEventInTx AFTER the config
+// write, in the same tx, so it commits or rolls back with it; a disabled journal
+// makes that a no-op. actor is the acting identity, "" when the caller has none
+// (see RememberRequest.Actor).
+func RememberInTx(ctx context.Context, tx *sql.Tx, key, content, actor string) (replaced bool, err error) {
+	previous, replaced, err := RecallInTx(ctx, tx, key)
 	if err != nil {
 		return false, err
 	}
-	if err := issueops.SetConfigInTx(ctx, tx, storageKey, content); err != nil {
+	if err := writeMemoryInTx(ctx, tx, key, content, actor, previous, replaced); err != nil {
 		return false, err
 	}
 	return replaced, nil
+}
+
+// ImportInTx stores one memory line of an import and reports whether it wrote
+// anything, both in the caller's transaction.
+//
+// It differs from RememberInTx in one thing: a line whose value the row
+// already holds writes nothing and records nothing. An import restates a whole
+// file, and the same file is imported again on every merge by the post-merge
+// hook, so a record per unchanged line would fill the journal with records
+// whose previous value equals their content, and retention would pay for them
+// with issue records. `bd remember` of the stored value keeps its record,
+// because that is a command someone gave. A caller that passes both lines of
+// a key its file carries twice with two values, as `bd import` does, still
+// records both on every import: each line differs from what the other stored.
+//
+// Like RememberInTx it validates nothing: a key or a value `bd remember` would
+// refuse is written and recorded as any other line, so that every row an
+// import puts in the memory plane has its record.
+func ImportInTx(ctx context.Context, tx *sql.Tx, key, content, actor string) (written bool, err error) {
+	previous, found, err := RecallInTx(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	if found && previous == content {
+		return false, nil
+	}
+	if err := writeMemoryInTx(ctx, tx, key, content, actor, previous, found); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// writeMemoryInTx is the write half RememberInTx and ImportInTx share: the
+// config row, then its journal record, which carries previous when the row
+// existed.
+func writeMemoryInTx(ctx context.Context, tx *sql.Tx, key, content, actor, previous string, replaced bool) error {
+	if err := issueops.SetConfigInTx(ctx, tx, StorageKey(key), content); err != nil {
+		return err
+	}
+	memory := &issueops.EventMemory{Key: key, Content: &content}
+	if replaced {
+		memory.Previous = &previous
+	}
+	return issueops.RecordMemoryEventInTx(ctx, tx, issueops.EventMemoryRemember, memory, actor)
 }
 
 // RecallInTx reads one memory in the caller's transaction and reports whether
@@ -113,11 +172,16 @@ func RecallInTx(ctx context.Context, tx *sql.Tx, key string) (value string, foun
 
 // ForgetInTx removes one memory and returns what it held, both in the caller's
 // transaction — which is what makes the returned value the one that was
-// actually deleted rather than the one an earlier read happened to see.
+// actually deleted rather than the one an earlier read happened to see — and
+// journals the removal in that same transaction.
+//
+// A forget that deletes nothing journals nothing, exactly as a dep_remove
+// naming an edge already gone records nothing: the journal is a record of
+// mutations, and there was none.
 //
 // The delete names the one encoded key. There is no LIKE and no prefix sweep in
 // it, so forgetting "a" cannot take "a-b" with it.
-func ForgetInTx(ctx context.Context, tx *sql.Tx, key string) (previous string, found bool, err error) {
+func ForgetInTx(ctx context.Context, tx *sql.Tx, key, actor string) (previous string, found bool, err error) {
 	storageKey := StorageKey(key)
 	previous, found, err = RecallInTx(ctx, tx, key)
 	if err != nil {
@@ -127,6 +191,10 @@ func ForgetInTx(ctx context.Context, tx *sql.Tx, key string) (previous string, f
 		return "", false, nil
 	}
 	if err := issueops.DeleteConfigInTx(ctx, tx, storageKey); err != nil {
+		return "", false, err
+	}
+	memory := &issueops.EventMemory{Key: key, Previous: &previous}
+	if err := issueops.RecordMemoryEventInTx(ctx, tx, issueops.EventMemoryForget, memory, actor); err != nil {
 		return "", false, err
 	}
 	return previous, true, nil
@@ -146,24 +214,4 @@ func ListInTx(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		return nil, err
 	}
 	return MemoriesFromConfig(all), nil
-}
-
-// configRowExistsInTx reports whether the row is there, regardless of what it
-// holds.
-//
-// issueops.GetConfigInTx cannot answer this: it maps a missing row to "" and is
-// right to, because every other caller wants a value. Replaced is a statement
-// about the ROW, so this role needs the distinction that helper deliberately
-// drops — hence the one query in this package that is not composed from the
-// shared config helpers.
-func configRowExistsInTx(ctx context.Context, tx *sql.Tx, storageKey string) (bool, error) {
-	var one int
-	err := tx.QueryRowContext(ctx, "SELECT 1 FROM config WHERE `key` = ?", storageKey).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("probe memory row %s: %w", storageKey, err)
-	}
-	return true, nil
 }

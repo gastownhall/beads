@@ -137,6 +137,7 @@
 40 1 TestLifecycleCloseReopenContract
 
 40 2 TestBatchApplyContract
+40 2 TestImportMemoryReportsWhatItWrote
 
 40 3 TestActiveDatabaseSizeFailsForMissingEmbeddedDatabase
 40 3 TestActiveDatabaseSizeScopesToActiveEmbeddedDatabase
@@ -667,6 +668,7 @@
 40 34 TestQuerierContract
 40 34 TestReadyWorkStatementBudget
 
+40 35 TestAdaptiveMemoryWrite_NoMemoryColumn
 40 35 TestCreateBatchFastPathsMatchPerRowSettled_Embedded
 40 35 TestEmbeddedBatchCloserAllIdempotentBatchLandsNothing
 40 35 TestEmbeddedClaimIssueWrapperClaimsTheWispPlane
