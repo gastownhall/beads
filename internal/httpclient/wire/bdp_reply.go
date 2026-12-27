@@ -132,7 +132,7 @@ func problemResponse(res *response, problem json.RawMessage) *response {
 		// A problem answered with a non-error status: still an error.
 		status = http.StatusInternalServerError
 	}
-	return &response{status: status, header: res.header, body: problem}
+	return &response{status: status, header: res.header, body: problem, sentAuth: res.sentAuth}
 }
 
 func isJSONNull(b []byte) bool {

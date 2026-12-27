@@ -287,11 +287,11 @@ func TestCommandSourceInvalidateEvictsOnlyTheRefusedToken(t *testing.T) {
 	if got := resolve(); got != "tok-1" {
 		t.Fatalf("first resolve = %q, want tok-1", got)
 	}
-	src.Invalidate("some-other-token")
+	src.InvalidateIf("some-other-token")
 	if got := resolve(); got != "tok-1" || calls != 1 {
 		t.Fatalf("after invalidating a token not cached: got %q calls=%d, want the cached tok-1 and no helper run", got, calls)
 	}
-	src.Invalidate("tok-1")
+	src.InvalidateIf("tok-1")
 	if got := resolve(); got != "tok-2" || calls != 2 {
 		t.Fatalf("after invalidating the cached token: got %q calls=%d, want a fresh helper run", got, calls)
 	}

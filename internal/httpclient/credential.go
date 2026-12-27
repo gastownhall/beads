@@ -181,7 +181,7 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	defer p.mu.Unlock()
 
 	if p.resolved && p.source == TokenCommandEnv {
-		commandTokenSource{Var: TokenCommandEnv, Base: p.base}.invalidate(p.token)
+		commandTokenSource{Var: TokenCommandEnv, Base: p.base}.InvalidateIf(p.token)
 	}
 	fresh, source, expiry, err := p.resolve(ctx)
 	if err != nil {
@@ -194,6 +194,55 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	// an unauthenticated retry against a server that just answered 401 is a
 	// round trip whose answer is already known.
 	return changed && fresh != "", nil
+}
+
+// RefreshChallenge is Refresh told which credential the server refused
+// (wire.ChallengeRefresher, preferred by the wire client over Refresh).
+//
+// When the refused value is a bearer, the token command's cache entry is
+// dropped only if it still holds that token (commandTokenSource.InvalidateIf),
+// then the ladder is re-walked. The refused value comes from the wire because
+// once one request of a burst has refreshed, p.token is already the new token:
+// dropping p.token, as plain Refresh does, would re-run the command for every
+// 401 in the burst. For the same reason the retry decision compares the fresh
+// token with the refused one, so every request of the burst retries once with
+// the token the first one minted. A re-walk that fails drops the held token
+// if it is the refused one, so the next request walks the ladder again rather
+// than resending what the server refused; a held token the server did not
+// refuse is kept.
+//
+// "Once per refused token" holds when the command prints a new token. One
+// that prints the refused token again, or fails, is run again by each further
+// 401 of the burst, one at a time, as in 1.4.2.
+func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	refused, ok := strings.CutPrefix(info.Refused, "Bearer ")
+	if !ok || refused == "" {
+		// Nothing was sent, or not a bearer this provider would have set:
+		// there is no cached token to compare, so this is plain Refresh.
+		return p.Refresh(ctx)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// The rung list is still built inline (resolve), so the command rung is
+	// reached directly here.
+	var inv creds.Invalidator = commandTokenSource{Var: TokenCommandEnv, Base: p.base}
+	inv.InvalidateIf(refused)
+
+	fresh, source, expiry, err := p.resolve(ctx)
+	if err != nil {
+		// The refused token is not sent again. A held token the server did
+		// not refuse (a late 401 for an older one, after another request
+		// already re-minted) stays, as #8910's proactive refresh keeps one.
+		if p.token == refused {
+			p.token, p.source, p.expiry, p.resolved = "", "", time.Time{}, false
+		}
+		return false, err
+	}
+	p.token, p.source, p.expiry, p.resolved = fresh, source, expiry, true
+	p.resolvedAt = p.clock()
+	return fresh != "" && fresh != refused, nil
 }
 
 // minReresolveInterval is the least time between two proactive re-resolves of a
@@ -239,6 +288,11 @@ func (p *BearerProvider) clock() time.Time {
 	}
 	return p.now()
 }
+
+// UnauthenticatedHint is the next step a final 401 suggests for a credential
+// from this ladder: which of its settings to check. The wire client shows it
+// only for a provider that gives one.
+func (p *BearerProvider) UnauthenticatedHint() string { return wire.UnauthenticatedHint }
 
 // Source names the ladder rung the current credential came from, in the terms an
 // operator configured it (design D7): the env var, the token-command env var, or
@@ -351,15 +405,16 @@ func (s commandTokenSource) Resolve(ctx context.Context) (creds.Credential, bool
 	return creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
 }
 
-// invalidate drops refused from the token command's cache, so the next Resolve
-// runs the helper. A variable that no longer names this server, or no longer
-// parses, has nothing cached under it to drop.
-func (s commandTokenSource) invalidate(refused string) {
+// InvalidateIf drops refused from the token command's cache if the cache still
+// holds it, so the next Resolve runs the helper (creds.Invalidator). A variable
+// that no longer names this server, or no longer parses, has nothing cached
+// under it to drop.
+func (s commandTokenSource) InvalidateIf(refused string) {
 	command, ok, err := scopedEnvValue(s.Var, "command", s.Base)
 	if err != nil || !ok {
 		return
 	}
-	creds.CommandSource{Command: command}.Invalidate(refused)
+	creds.CommandSource{Command: command}.InvalidateIf(refused)
 }
 
 // scopedEnvValue reads one of the env rungs, which take CAFileEnv's host-scoped

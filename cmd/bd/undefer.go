@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var undeferCmd = &cobra.Command{
@@ -59,10 +61,18 @@ Examples:
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
+		// One id's failure does not stop the others, and it does make the
+		// command fail: see bd defer.
+		hasError := false
+		var written []string
+		// A bd connect workspace does not serve the store's UpdateIssue: the
+		// write goes to the server's updateIssue instead (#8919).
+		remote := storeIsRemoteBackend(store)
 		for _, fullID := range resolvedIDs {
 			issue, err := store.GetIssue(ctx, fullID)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error getting %s: %v\n", fullID, err)
+				hasError = true
 				continue
 			}
 
@@ -76,6 +86,7 @@ Examples:
 			wasDeferred := issue.Status == types.StatusDeferred
 			if !wasDeferred && issue.DeferUntil == nil {
 				fmt.Fprintf(os.Stderr, "%s is not deferred (status: %s)\n", fullID, string(issue.Status))
+				hasError = true
 				continue
 			}
 
@@ -86,11 +97,19 @@ Examples:
 				updates["status"] = string(types.StatusOpen)
 			}
 
-			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
+			if remote {
+				if err := updateOnRemoteBackend(ctx, store, issueops.UpdateRequest{IssueID: fullID, Patch: undeferPatch(wasDeferred)}); err != nil {
+					printRemoteUpdateFailure("undeferring", fullID, err)
+					hasError = true
+					continue
+				}
+			} else if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error undeferring %s: %v\n", fullID, err)
+				hasError = true
 				continue
 			}
 
+			written = append(written, fullID)
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
 				if issue != nil {
@@ -107,12 +126,38 @@ Examples:
 			commandDidWrite.Store(true)
 		}
 
-		if jsonOutput && len(undeferredIssues) > 0 {
-			return outputJSON(undeferredIssues)
+		// Commit what a partial failure wrote, before the --json report: see
+		// bd defer.
+		if hasError && len(written) > 0 {
+			if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+				Command:  "undefer",
+				IssueIDs: written,
+			}); err != nil {
+				return HandleErrorRespectJSON("failed to commit: %v", err)
+			}
 		}
 
+		if jsonOutput && len(undeferredIssues) > 0 {
+			if err := outputJSON(undeferredIssues); err != nil {
+				return err
+			}
+		}
+
+		if hasError {
+			return SilentExit()
+		}
 		return nil
 	},
+}
+
+// undeferPatch is bd undefer's write as one patch, for a remote backend: it
+// clears defer_until, and opens the issue only when it was deferred.
+func undeferPatch(wasDeferred bool) issueops.IssuePatch {
+	patch := issueops.IssuePatch{DeferUntil: setField[*time.Time](nil)}
+	if wasDeferred {
+		patch.Status = setField(types.StatusOpen)
+	}
+	return patch
 }
 
 func init() {

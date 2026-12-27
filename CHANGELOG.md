@@ -390,6 +390,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its port to another root's proxy. Such an open never auto-starts a server
   and refuses a Unix socket beside the proxy root. Like the other settings that
   choose which credential bd presents, `.beads/.env` cannot set it.
+
+- **A refused credential on a `bd connect` workspace says what was refused.**
+  The http client now parses the `WWW-Authenticate` challenge on every 401
+  (RFC 9110 §11.6.1, bounded; a value that is not clean text is dropped, never
+  altered). The final error names the rung the refused credential came from,
+  or says no credential was configured for the server's origin, and adds the
+  server's `error` and `realm`, quoted and capped. Credential providers can
+  implement the new optional `RefreshChallenge`, which is told the exact
+  `Authorization` value the server refused.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
@@ -1894,6 +1904,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
+  when the command prints a new token.** 1.4.2 made a 401 drop the command's
+  cached token and run the command again (#8905), but every request in a
+  burst dropped whatever token was cached by the time it refreshed, so the
+  command ran once per refused request. The wire client now hands the
+  provider the exact token the server refused, and the cache entry is dropped
+  only while it still holds that token; resolves that miss together share one
+  run of the command, also across clients in one process. Every request in
+  the burst retries once with the new token. A command that prints the
+  refused token again is not retried, and one that fails stops the refused
+  token from being sent again; in either case each further 401 of the burst
+  runs the command again, as in 1.4.2. With the default credential ladder,
+  the final 401 also says which settings to check.
 - **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
   re-runs the command when a token nears expiry or is refused.** When the
   server refused a token the command's cache still considered valid (revoked,
@@ -1934,9 +1957,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at all. A read (a GET, the
   POST batch get, the context read) and the idempotent lease heartbeat are now
   retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
-  was, and the context read is retried after either. Writes are still never
-  resent: the v0 wire carries no idempotency key a server could deduplicate a
-  resend by. The retry budget changes for 503s too: one read makes at most 3
+  was, and the context read is retried after either. A write is still not
+  resent after a 429, or after any 503 but a hosted gateway's `not_forwarded`
+  refusal (see the entry on that refusal): the v0 wire carries no
+  idempotency key a server could deduplicate a resend by. The retry budget
+  changes for 503s too: one read makes at most 3
   attempts, as before, but the waits the server asked for (each
   `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
   none) may add up to at most 10s, where before each of the 2 retries honored
@@ -1990,6 +2015,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries that check's challenge too.
   Response bodies are unchanged, and bd's client still maps the 401 to
   "bd serve refused the credential".
+
+- **`bd defer`, `bd undefer`, `bd note`, `bd priority` and `bd edit` work on a
+  `bd connect` workspace, and a failed `bd defer` or `bd undefer` exits 1.**
+  All five failed there with `operation "UpdateIssue" not supported by the
+  http backend`, and `bd defer` and `bd undefer` still exited 0, so a script
+  or an agent read the issue as deferred or reopened when nothing was
+  written. Over `bd connect` each now sends the server's `updateIssue`, the
+  operation `bd update` already sends:
+  - `bd defer` sets the status, the `--until` date and the `--reason` in one
+    request. The server appends the reason to the notes, as
+    `bd update --append-notes` does.
+  - `bd undefer` clears the date and reopens a deferred issue.
+  - `bd note` appends.
+  - `bd priority` sets the priority.
+  - `bd edit` writes the field the editor changed. It replaces notes whole,
+    as on a local workspace.
+
+  On every workspace, `bd defer` and `bd undefer` now exit 1 when any id
+  fails. That includes `bd undefer` of an issue that is not deferred, so a
+  script that runs `bd undefer` defensively should check the issue's status
+  first or tolerate exit 1. The other ids still run, `--json` still prints the
+  ones that landed, and on an embedded workspace they are committed before the
+  exit. Local workspaces write as before. One difference remains: over
+  `bd connect`, deferring, undeferring or editing a template is refused, as a
+  `bd update` of one is. An embedded or direct server-mode workspace still
+  writes it, and a proxied-server workspace already refuses to edit one.
+  (#8919, #7972)
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
@@ -6556,6 +6608,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--format` now wins over the config default; an explicit `--json` still wins
   over `--format`.
 
+- **A store whose `dependencies` table is keyed on columns other than `id`
+  opens when its foreign keys have no recorded index.** The repair that runs
+  before migration 0053 on such a table (#4690) ran a bare
+  `ALTER TABLE dependencies DROP PRIMARY KEY`. Dolt refuses that while
+  `fk_dep_issue` or `fk_dep_issue_target` has no backing index recorded, which
+  is the state of a key added with `FOREIGN_KEY_CHECKS` off, as migration 0043
+  adds them, until a later write records one. The open then failed with
+  `Error 1553 ... can't drop index 'PRIMARY': needed in foreign key constraint
+  fk_dep_issue`. On the 2.6.0 engine that is a store with no write since the
+  keys were added, or one that only gained issues. The repair now drops the
+  two keys around its primary-key swap and re-adds them, checked, in the same
+  statement. First it deletes the edges the keys refuse, those whose
+  `issue_id` or `depends_on_issue_id` names an issue that does not exist, as
+  the keys' `ON DELETE CASCADE` does when the issue is deleted, and logs how
+  many it deleted. Before, the repair kept such edges. (#8931)
+
 - **Strict readonly no longer records last-touched state**
   ([#5785](https://github.com/gastownhall/beads/issues/5785)). Under strict
   readonly (`--readonly`, or `readonly` in config), `bd show` wrote the issue
@@ -6565,6 +6633,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mode, so a readonly workspace leaves the marker untouched. Ordinary
   (non-readonly) `bd show` keeps recording last-touched exactly as before, so
   only consumers driving `bd --readonly … --json` see the change.
+
+- **An unusable `HOME` no longer reads as a missing database in embedded
+  mode (#8819).** When Dolt could not use `HOME` (or `DOLT_ROOT_PATH`) for its
+  global configuration, every command on a healthy embedded store failed with
+  `Error 1049: database not found`, and `bd init` panicked. bd now refuses
+  before opening, naming the variable and the path (`--json` adds
+  `dolt_root_source` and `dolt_root`), leaves the store unchanged, and does
+  not create the directory; `bd doctor --check=export` reports it the same
+  way.
 
 - **Markdown bodies now honor the terminal's actual background instead of
   always rendering dark**
@@ -6579,6 +6656,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ACCEPTANCE CRITERIA, and comment bodies, direct and proxied alike — not
   just `bd show`'s DESCRIPTION field. An explicit `GLAMOUR_STYLE` override
   still takes priority over the detected background.
+
+- **`bd repo add` and `bd repo remove` agree on which directory a path
+  names (#8189, bd-59llyl).** `bd repo add` stores a relative target as the
+  absolute path it names, so the entry means the same directory from any
+  working directory. `bd repo remove` refuses a path that is not configured
+  before it deletes any issue, and removes the hydrated issues of the entry it
+  matched. `bd doctor` compares `repos.additional` entries by the directory
+  each names, so a relative routing target still matches the stored absolute
+  path. `bd repo remove` and the "already configured" refusal of `bd repo add`
+  match a configured repository by the directory it names, so a working
+  directory reached through a symlink no longer makes remove report
+  "repository not found" or add store a second entry for the same directory.
+  A `~` entry and the absolute path of the directory it names are one
+  repository to both commands as well. An entry an older version stored as a
+  relative path still matches only the spelling it was stored under.
 
 - **Claims now reach the `.beads/interactions.jsonl` audit sidecar**
   ([#6146](https://github.com/gastownhall/beads/issues/6146)). With
@@ -6596,6 +6688,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claims. The sidecar stays best-effort and partial (`bd create` and
   `bd comment` still append nothing); `bd audit --help` points replay
   consumers at the events journal (`bd events tail`).
+
+- **A `bd connect` workspace sends a write again when a hosted gateway turned
+  it away before sending it on.** Beads Cloud's gateway answers 503 when the
+  project's in-flight slots are full, and it refuses the request before it
+  reaches the project's service. The CLI never resends a write after a 503,
+  so each such refusal failed the command, and claims, creates, updates and
+  closes were lost whenever a busy project filled its slots: two cities on
+  one project, or one client polling hard. The gateway marks this refusal
+  with `code` `unavailable` and `reason` `not_forwarded`, with a
+  `Retry-After`. A write that gets it is now sent again, unchanged, within
+  the read retry's bounds: at most 3 attempts, the gateway's `Retry-After`
+  (or a backoff from 200ms when it names none), up to 1s of jitter, and no
+  more than 10s of waits before jitter. Every other refusal of a write is
+  still reported and never resent: the gateway's 503 without that marker,
+  `bd serve`'s own 503s, a 429, and the gateway's 502 `outcome_unknown`, a
+  write that may have been applied. Against a gateway that does not send the
+  marker, and over BDP, writes behave as before.
+
+- **On a `bd connect` workspace, a server's 501 Not Implemented is an
+  unsupported operation, not a server failure.** `bd update`, `bd close`,
+  `bd reopen`, `bd assign` and `bd delete` with `--if-revision` reported a 501
+  as an ordinary failure with no machine code. They now report
+  `conditional_write_unsupported` (exit 1), the code `--if-revision` already
+  uses for a local backend that cannot honor the guard, so a caller such as
+  Gas City can stop sending it. A Beads Cloud cell answers 501 to such a write,
+  because its backend cannot honor bd's revision token; behind the hosted
+  gateway the change takes effect once the gateway relays the cell's 501,
+  which today it answers as 502 `outcome_unknown`. For library callers, a 501
+  whose code bd does not know (or that has none) now matches
+  `*beads.ErrUnsupported` instead of `bdhttp.ErrServerFault`.
 
 ### Added
 
