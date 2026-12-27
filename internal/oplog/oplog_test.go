@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -83,9 +84,12 @@ func TestBeginEnd_WritesIntentThenOutcome(t *testing.T) {
 	if out.RC == nil || *out.RC != 3 {
 		t.Fatalf("outcome rc %v", out.RC)
 	}
-	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v", info.Mode().Perm())
+	// Windows has no owner-only mode bits: Go reports 0666 for any writable file there.
+	if runtime.GOOS != "windows" {
+		info, _ := os.Stat(path)
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v", info.Mode().Perm())
+		}
 	}
 }
 
