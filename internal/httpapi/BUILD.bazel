@@ -75,6 +75,8 @@ go_test(
     srcs = [
         "advance_molecule_test.go",
         "arrival_seq_test.go",
+        "auth_chain_test.go",
+        "auth_challenge_test.go",
         "auth_test.go",
         "batch_apply_test.go",
         "batch_close_test.go",

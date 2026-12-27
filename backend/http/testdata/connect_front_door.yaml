@@ -851,6 +851,9 @@ commands:
         exit: 1
         words: 'operation "ListRemotes" not supported by the http backend'
         skip_embedded: true
+  - command: bd dolt secure-root
+    class: local-only
+    reason: sets the root password of the local proxied-server Dolt server (privileges file and root_password); never opens the issue store; never run by the matrix
   - command: bd dolt set
     cases:
       - id: dolt-set
@@ -890,11 +893,10 @@ commands:
   - command: bd duplicate
     cases:
       - id: duplicate
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [duplicate, e2e-tdup, '--of', e2e-tdupof, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tdup, '--json'], [show, e2e-tdupof, '--json']]
   - command: bd duplicates
     cases:
       - id: duplicates
@@ -1896,10 +1898,10 @@ commands:
     cases:
       - id: repo-add
         class: refuses
-        note: 'bd connect writes no config.yaml, where repos.additional lives; whether multi-repo sync applies over connect is unruled'
+        note: 'multi-repo hydration needs a local database; bd connect now records issue-prefix in config.yaml (gascity#10101 bd3), so the repo commands refuse a connected workspace by name rather than by the missing file'
         args: [repo, add, '.', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo add is not supported on a connected workspace
   - command: bd repo list
     cases:
       - id: repo-list
@@ -1907,7 +1909,7 @@ commands:
         note: see repo-add
         args: [repo, list, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo list is not supported on a connected workspace
   - command: bd repo remove
     cases:
       - id: repo-remove
@@ -1915,7 +1917,7 @@ commands:
         note: 'see repo-add; bd repo remove reads repos.additional before it deletes any issue'
         args: [repo, remove, '{file:other-repo}', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo remove is not supported on a connected workspace
         embedded_exit: 1
   - command: bd repo sync
     cases:
@@ -1924,7 +1926,7 @@ commands:
         note: see repo-add
         args: [repo, sync, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo sync is not supported on a connected workspace
   - command: bd restore
     cases:
       - id: restore
@@ -2079,11 +2081,10 @@ commands:
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
@@ -2170,11 +2171,10 @@ commands:
   - command: bd unclaim
     cases:
       - id: unclaim
-        class: refuses
+        class: works
         native_fix: [B9]
         args: [unclaim, e2e-tunclaim, '--json']
-        exit: 1
-        words: 'operation "UnclaimIssue" not supported by the http backend'
+        verify: [[show, e2e-tunclaim, '--json']]
   - command: bd undefer
     cases:
       - id: undefer

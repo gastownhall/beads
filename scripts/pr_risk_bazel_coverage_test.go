@@ -1010,6 +1010,12 @@ func TestBazelRetiredLanesCannotBeNarrowed(t *testing.T) {
 		// No legacy job's: the server storage tier's one target that PR Risk
 		// never ran, the whole versioncontrolops_test binary on a required
 		// local dolt sql-server (its Compact tests skip everywhere else).
+		// No legacy job's either: doltserver_test's integration-tagged
+		// lifecycle tests on the pinned dolt (they skip everywhere else).
+		"//internal/doltserver:doltserver_dolt_test": {
+			[]string{"$(rootpath :doltserver_test)"},
+			map[string]string{},
+		},
 		"//internal/storage/versioncontrolops:versioncontrolops_dolt_test": {
 			[]string{"$(rootpath :versioncontrolops_test)"},
 			map[string]string{"BEADS_TEST_DOLT_SERVER": "local", "BEADS_TEST_REQUIRE_DOLT_CONTAINER": "1"},

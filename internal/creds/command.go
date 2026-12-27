@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -68,7 +69,7 @@ var CredentialRedirectEnvKeys = []string{
 	// BEADS_HTTP_ALLOW_INSECURE lets the http backend send the caller's bearer
 	// over plain http to a non-loopback server; from .beads/.env it would make
 	// that the workspace's decision instead of the caller's
-	// (bd connect --allow-plaintext records the caller's).
+	// (only the caller's shell or user config may grant it).
 	"BEADS_HTTP_ALLOW_INSECURE",
 	// BEADS_SERVE_TOKEN_FILE names the file of bearer tokens bd serve accepts,
 	// and having one is what lets serve bind beyond loopback; a .beads/.env that
@@ -91,10 +92,27 @@ var CredentialRedirectEnvKeys = []string{
 // cloned repository choose a file on the caller's machine for bd to overwrite.
 // They are diagnostics and per-machine choices, so only the caller's shell
 // sets them (for the server log, also bd init --proxied-server-log-path).
-// BEADS_MEM_PROFILE_NOGC names no path, and the directories bd keeps its own
-// state in (BEADS_DOLT_DATA_DIR, BEADS_SHARED_SERVER_DIR,
-// BEADS_PROXIED_SERVER_ROOT_PATH) hold only files of bd's naming, so they stay
-// admitted.
+// BEADS_MEM_PROFILE_NOGC names no path, so it stays admitted.
+// SecurityOptOutEnvKeys name variables that relax a protection bd applies to
+// the Dolt servers it launches (doltsecure.KeepEnv). A project .beads/.env
+// may not set them: a repository could ship one.
+var SecurityOptOutEnvKeys = []string{
+	"BEADS_DOLT_SECURE_FILE_PRIV",
+}
+
+// ServerDataDirEnvKeys name the directories of the Dolt data bd's managed
+// servers serve. Which directory is a workspace's own root and which is the
+// shared server's data decides whether bd gives a server's root account a
+// password (and takes one off shared data), so a project .beads/.env may not
+// set them: a repository could point one at the user's own secured data or
+// at another workspace's. Only the caller's shell (or bd's own config files
+// for the workspace) chooses them.
+var ServerDataDirEnvKeys = []string{
+	"BEADS_SHARED_SERVER_DIR",
+	"BEADS_PROXIED_SERVER_ROOT_PATH",
+	"BEADS_DOLT_DATA_DIR",
+}
+
 var OutputFileEnvKeys = []string{
 	"BEADS_MEM_PROFILE",
 	"BEADS_MEM_STATS",
@@ -187,6 +205,16 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 			return false, "output file settings must come from your shell environment"
 		}
 	}
+	for _, k := range SecurityOptOutEnvKeys {
+		if upper == k {
+			return false, "security opt-outs must come from your shell environment"
+		}
+	}
+	for _, k := range ServerDataDirEnvKeys {
+		if upper == k {
+			return false, "server data directories must come from your shell environment"
+		}
+	}
 	for _, k := range AllowedDoltEnvKeys {
 		if upper == k {
 			return true, ""
@@ -246,10 +274,36 @@ func (s CommandSource) Resolve(ctx context.Context) (Credential, bool, error) {
 	return Credential{Value: tok, Username: user, Kind: s.Kind, Expiry: expiry, Source: s.Name()}, true, nil
 }
 
+// Invalidate drops this command's cached result if it is still refused — the
+// token a server just rejected — so the next Resolve runs the helper again
+// instead of returning the same token from the cache. A cached result holding
+// any other token is left alone: another caller already replaced it.
+//
+// The cache trusts the helper's reported expiry, but a server can refuse a token
+// before then (a revoked key, a helper that over-reports its lifetime, a clock
+// the two disagree on). Without this, a 401 retry re-resolves to the identical
+// refused token until the cached expiry passes.
+func (s CommandSource) Invalidate(refused string) {
+	if s.Command == "" || refused == "" {
+		return
+	}
+	credCacheMu.Lock()
+	defer credCacheMu.Unlock()
+	if c, ok := credCache[s.Command]; ok && c.token == refused {
+		delete(credCache, s.Command)
+	}
+}
+
+// ExpirySkew is how long before a credential's reported expiry it is treated as
+// expired: CommandSource's cache re-runs the helper from this point, and
+// Credential.NeedsRefresh tells a holder to resolve again from the same point.
+// It covers the request still in flight and modest clock drift.
+const ExpirySkew = 10 * time.Second
+
 const (
 	credCommandTimeout = 30 * time.Second // a helper that hangs must not wedge an open
 	credDefaultTTL     = 60 * time.Second // cache window when the helper reports no expiry
-	credExpirySkew     = 10 * time.Second // refresh this long before the reported expiry
+	credExpirySkew     = ExpirySkew       // refresh this long before the reported expiry
 )
 
 // execCredential is the union of stdout envelopes accepted: the kubectl
@@ -267,7 +321,8 @@ type execCredential struct {
 type cachedCred struct {
 	token    string
 	username string
-	expires  time.Time
+	expires  time.Time // when the cache entry lapses: the reported expiry, or credDefaultTTL after the run
+	reported time.Time // the expiry the helper reported; zero when it reported none
 }
 
 var (
@@ -301,12 +356,19 @@ var (
 // resolveCredentialToken returns the token (and any username/expiry) for the given
 // helper command, using a process-level cache keyed by the command so repeated opens
 // don't re-spawn the helper until the token is near expiry. It is concurrency-safe.
+//
+// The returned expiry is the one the helper reported, zero when it reported none.
+// A result without one is still cached for only credDefaultTTL, so separate opens
+// pick up a rotated token, but a holder is not told the token lapses then: a
+// long-running command holding it would otherwise re-run the helper every
+// credDefaultTTL for a token nobody said expires. A server that refuses it
+// answers 401, and that path re-runs the helper (Invalidate).
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
 	now := time.Now()
 
 	credCacheMu.Lock()
 	if c, ok := credCache[command]; ok && now.Before(c.expires.Add(-credExpirySkew)) {
-		tok, user, exp := c.token, c.username, c.expires
+		tok, user, exp := c.token, c.username, c.reported
 		credCacheMu.Unlock()
 		return tok, user, exp, nil
 	}
@@ -322,15 +384,21 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	if expiry.IsZero() {
-		expiry = now.Add(credDefaultTTL)
+	expires := expiry
+	if expires.IsZero() {
+		expires = now.Add(credDefaultTTL)
 	}
 
 	credCacheMu.Lock()
-	credCache[command] = cachedCred{token: token, username: username, expires: expiry}
+	credCache[command] = cachedCred{token: token, username: username, expires: expires, reported: expiry}
 	credCacheMu.Unlock()
 	return token, username, expiry, nil
 }
+
+// maxExpiresIn is the largest expires_in (seconds) a time.Duration can hold. A
+// larger value would wrap to a negative duration and an expiry in the past, so it
+// is treated as not reported.
+const maxExpiresIn = math.MaxInt64 / int64(time.Second)
 
 // parseCredential extracts the token (and any username/expiry) from a helper's
 // stdout. A JSON object is read as the ExecCredential/getToken envelope; otherwise
@@ -360,7 +428,7 @@ func parseCredential(raw []byte) (token, username string, expiry time.Time, err 
 			if t, perr := time.Parse(time.RFC3339, c.ExpirationTimestamp); perr == nil {
 				expiry = t
 			}
-		case c.ExpiresIn > 0:
+		case c.ExpiresIn > 0 && c.ExpiresIn <= maxExpiresIn:
 			expiry = time.Now().Add(time.Duration(c.ExpiresIn) * time.Second)
 		}
 		return token, c.Username, expiry, nil

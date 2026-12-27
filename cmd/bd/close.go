@@ -66,7 +66,7 @@ Closing a molecule's last open step also closes the molecule's root, with
 the reason "all steps complete", when the root is a poured molecule, a wisp,
 or an epic labeled "template"; any other epic stays open as close-eligible
 work. A root that would refuse its own close (an open blocker, a pin, another
-assignee) stays open with a warning, and the step's close stands. Under
+actor's claim) stays open with a warning, and the step's close stands. Under
 --json, the step's entry names the closed root (auto_closed_molecule) or the
 refusal (molecule_auto_close_refusal). --continue claims the next ready step
 in the molecule for you; add --no-auto to only show it.`,

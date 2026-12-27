@@ -159,6 +159,7 @@ go_test(
         "update_nix_vendorhash_test.go",
         "update_nix_vendorhash_unix_test.go",
         "upgrade_smoke_loop_test.go",
+        "verify_amd64_isa_test.go",
         "verify_android_elf_test.go",
     ],
     data = [
@@ -337,6 +338,21 @@ go_test(
         "//:RELEASING.md",
         "//:docs/getting-started/installation.md",
         "//cmd/bd:store_factory_server_mode.go",
+    ],
+    deps = ["//internal/testutil/bazeltest"],
+)
+
+# The upgrade notes for the is_blocked repair of migration 0075 (#7037).
+go_test(
+    name = "is_blocked_repair_docs_test",
+    srcs = [
+        "is_blocked_repair_docs_test.go",
+        "repo_helpers_test.go",
+    ],
+    data = [
+        "//:CHANGELOG.md",
+        "//:docs/getting-started/upgrading.md",
+        "//:engdocs/cli-compatibility.md",
     ],
     deps = ["//internal/testutil/bazeltest"],
 )

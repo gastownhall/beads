@@ -114,7 +114,14 @@ jobs:
     needs:
       - release-package-mcp
       - release-package-npm
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest (#8779). The ubuntu-26.04 image installs
+    # Ubuntu's amd64v3 package variant (actions/runner-images#15409): its gcc
+    # defaults to -march=x86-64-v3 and its crt1.o marks every cgo binary as
+    # needing x86-64-v3, so bd 1.4.0's linux_amd64 binary would not start on
+    # older CPUs. The bd-linux-amd64 post hook (scripts/verify-amd64-isa.sh)
+    # fails the release if that leaks back in; move this job only to an image
+    # that passes it.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6

@@ -272,6 +272,25 @@ func TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem(t *testing.T) {
 		}
 	})
 
+	// The server protects live dependents when the member is absent, so a
+	// request for the unprotected sweep is only honored if the false is sent.
+	t.Run("protect_live_dependents false is sent, not omitted", func(t *testing.T) {
+		w := &stubWire{}
+		sweeper, err := New(testTarget(t), w, served).Sweeper()
+		if err != nil {
+			t.Fatalf("Sweeper(): %v", err)
+		}
+		if _, err := sweeper.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepDurable, IDPattern: "*"}); err != nil {
+			t.Fatalf("Sweep(): %v", err)
+		}
+		if w.lastSweep.ProtectLiveDependents == nil {
+			t.Fatal("protect_live_dependents is absent, want an explicit false: the server reads an absent member as true")
+		}
+		if *w.lastSweep.ProtectLiveDependents {
+			t.Error("protect_live_dependents = true, want the false the caller asked for")
+		}
+	})
+
 	t.Run("limit", func(t *testing.T) {
 		w := &stubWire{}
 		sweeper, err := New(testTarget(t), w, served).Sweeper()
@@ -317,6 +336,49 @@ func TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem(t *testing.T) {
 			t.Errorf("retain_ids = %v on a plain sweep, want the member absent", *w.lastSweep.RetainIds)
 		}
 	})
+}
+
+// TestSweepOmitsLiveDependentsForAServerThatPredatesTheMember is the skew half
+// of the explicit false: a server that does not advertise
+// issues.sweep.liveDependents refuses the member by name, whatever its value,
+// and protects nothing, so the unprotected sweep the caller asked for is the
+// one it runs with the member left off the wire.
+func TestSweepOmitsLiveDependentsForAServerThatPredatesTheMember(t *testing.T) {
+	older := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainedTypes}}
+	w := &stubWire{}
+	sweeper, err := New(testTarget(t), w, older).Sweeper()
+	if err != nil {
+		t.Fatalf("Sweeper(): %v", err)
+	}
+	if _, err := sweeper.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepDurable, IDPattern: "*"}); err != nil {
+		t.Fatalf("Sweep(): %v", err)
+	}
+	if w.lastSweep.ProtectLiveDependents != nil {
+		t.Errorf("protect_live_dependents = %v on the wire, want it absent: this server answers the name with unknown_parameter",
+			*w.lastSweep.ProtectLiveDependents)
+	}
+}
+
+// TestSweepSendsAFalseLiveDependentsPastThePlainSweepGuard covers the server
+// between the two: it advertises issues.sweep.liveDependents and not
+// issues.sweep.retainedTypes, so a plain sweep reads the types.retained setting
+// first. The false still goes on the wire after that read.
+func TestSweepSendsAFalseLiveDependentsPastThePlainSweepGuard(t *testing.T) {
+	between := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepLiveDependents}}
+	w := &stubWire{settings: map[string]string{}}
+	sweeper, err := New(testTarget(t), w, between).Sweeper()
+	if err != nil {
+		t.Fatalf("Sweeper(): %v", err)
+	}
+	if _, err := sweeper.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepDurable, IDPattern: "*"}); err != nil {
+		t.Fatalf("Sweep(): %v", err)
+	}
+	if len(w.calls) != 2 || w.calls[0] != wire.OpGetSetting {
+		t.Fatalf("calls = %v, want the setting read and then the sweep", w.calls)
+	}
+	if w.lastSweep.ProtectLiveDependents == nil || *w.lastSweep.ProtectLiveDependents {
+		t.Errorf("protect_live_dependents = %v, want an explicit false", w.lastSweep.ProtectLiveDependents)
+	}
 }
 
 // TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability is the skew half:
