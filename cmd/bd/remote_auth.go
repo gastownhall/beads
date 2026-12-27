@@ -69,7 +69,7 @@ func loginFile() (string, error) {
 func loadLoginBook(file string) (loginBook, error) {
 	b := loginBook{Version: 1, Scopes: map[string]*remoteLogins{}}
 	f, err := openPersonalFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	if config.IsAbsentPath(err) {
 		return b, nil
 	}
 	if err != nil {

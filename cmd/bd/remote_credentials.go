@@ -1,10 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,7 +23,7 @@ func credentialProviders(scope string) ([]providerSpec, error) {
 		return nil, errTrust
 	}
 	f, err := openPersonalFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if config.IsAbsentPath(err) {
 		return nil, nil
 	}
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/steveyegge/beads/internal/atomicfile"
+	"github.com/steveyegge/beads/internal/config"
 )
 
 // A named login's bearer (bd remote login --provider bearer, --with-token,
@@ -158,7 +159,7 @@ func (f fileStore) Get(service, account string) (string, error) {
 		return "", err
 	}
 	fh, err := openPersonalFile(p)
-	if errors.Is(err, os.ErrNotExist) {
+	if config.IsAbsentPath(err) {
 		return "", errSecretNotFound
 	}
 	if err != nil {
@@ -200,7 +201,7 @@ func (f fileStore) Delete(service, account string) error {
 		return err
 	}
 	if err := os.Remove(p); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if config.IsAbsentPath(err) {
 			return errSecretNotFound
 		}
 		return fmt.Errorf("removing the saved login in %s: %w", filepath.Dir(p), err)

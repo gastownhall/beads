@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/steveyegge/beads/internal/atomicfile"
 	"github.com/steveyegge/beads/internal/lockfile"
@@ -51,7 +52,7 @@ func LoadPersonalRemotes() (*PersonalRemotes, error) {
 	}
 	r := &PersonalRemotes{path: path}
 	data, err := os.ReadFile(path) //nolint:gosec // user configuration path
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !IsAbsentPath(err) {
 		return nil, err
 	}
 	r.original = data
@@ -134,7 +135,7 @@ func (r *PersonalRemotes) LockRemoteAccount(key [32]byte) (func(), error) {
 
 func (r *PersonalRemotes) checkSnapshot() error {
 	current, err := os.ReadFile(r.path) //nolint:gosec // user configuration path
-	missing := errors.Is(err, os.ErrNotExist)
+	missing := IsAbsentPath(err)
 	if err != nil && !missing {
 		return err
 	}
@@ -183,4 +184,13 @@ func (r *PersonalRemotes) saveLocked() error {
 		return atomicfile.WriteFile(r.path, out.Bytes(), 0600)
 	}
 	return replaceConfigYaml(r.path, out.Bytes())
+}
+
+// IsAbsentPath reports whether err says nothing is at a path: it does not
+// exist, or a directory on the way to it is a file, as under a HOME that is
+// not a directory. bd reports an unusable HOME itself, with its own advice;
+// a personal file under one holds nothing, as a missing file holds nothing,
+// so a command that needs none of it still runs.
+func IsAbsentPath(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }

@@ -112,7 +112,7 @@ func providerCatalog() ([]providerSpec, error) {
 			continue
 		}
 		st, statErr := os.Lstat(candidate)
-		if errors.Is(statErr, os.ErrNotExist) {
+		if config.IsAbsentPath(statErr) {
 			continue
 		}
 		if statErr != nil {
