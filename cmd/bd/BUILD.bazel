@@ -1319,6 +1319,7 @@ go_test(
         "remote_migrate_gate_test.go",
         "remote_precedence_test.go",
         "remote_provider_test.go",
+        "remote_secret_fakebus_test.go",
         "remote_secret_realstack_test.go",
         "remote_secret_test.go",
         "remote_sync_open_test.go",
@@ -1706,6 +1707,7 @@ go_test(
         "@rules_go//go/platform:android": [
             "//internal/tracker/conformance",
             "@com_github_creack_pty//:pty",
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
@@ -1726,6 +1728,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//internal/tracker/conformance",
             "@com_github_creack_pty//:pty",
+            "@com_github_godbus_dbus_v5//:dbus",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [

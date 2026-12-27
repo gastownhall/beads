@@ -40,6 +40,10 @@ var errKeychainTimeout = errors.New("the OS keychain did not answer in time")
 // launching one, so the Secret Service is not asked (keychainReachable).
 var errNoSessionBus = errors.New("no D-Bus session bus")
 
+// errKeychainFailed reports a keychain call that panicked inside go-keyring or
+// its D-Bus library, on data or an event from the session bus.
+var errKeychainFailed = errors.New("the OS keychain call failed")
+
 // secretStore holds named logins' bearers at rest, keyed by (service,
 // account). Implementations never put a secret in an error.
 type secretStore interface {
@@ -107,6 +111,18 @@ type secretResult struct {
 func (b boundedStore) call(fn func() (string, error)) (string, error) {
 	done := make(chan secretResult, 1)
 	go func() {
+		// go-keyring v0.2.9 panics on what the session bus sends: a
+		// Collections property of the wrong type, and a connection that
+		// closes while an unlock prompt is up (handlePrompt reads a nil
+		// signal). The prompt case can come long after bd stopped waiting,
+		// in a call left running past keychainTimeout. A panic is a failed
+		// keychain call, never a crash of bd; done has room for its one
+		// result either way.
+		defer func() {
+			if recover() != nil {
+				done <- secretResult{err: errKeychainFailed}
+			}
+		}()
 		v, err := fn()
 		done <- secretResult{v, err}
 	}()
@@ -335,6 +351,8 @@ func keychainProblem(err error) string {
 		return "the OS keychain did not answer in time"
 	case errors.Is(err, errNoSessionBus):
 		return "the OS keychain is unavailable (no D-Bus session bus)"
+	case errors.Is(err, errKeychainFailed):
+		return "the OS keychain failed"
 	case errors.Is(err, keyring.ErrUnsupportedPlatform):
 		return "the OS keychain is not supported here"
 	default:
