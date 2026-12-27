@@ -104,7 +104,7 @@ func (s *Store) SearchIssues(ctx context.Context, query string, filter types.Iss
 	case encode.SearchExactIDs:
 		return s.getIssuesByExactID(ctx, plan.IDs)
 	case encode.SearchParentWalk:
-		return s.walkDescendants(ctx, plan)
+		return s.walkDescendants(ctx, plan, newMetadataFilter(filter.HasMetadataKey, filter.MetadataFields))
 	}
 	return nil, s.unsupported("SearchIssues")
 }
@@ -173,10 +173,18 @@ func (s *Store) getIssuesByExactID(ctx context.Context, ids []string) ([]*types.
 // the caller — storage.WalkDescendants, findAllDescendants' walk for a store
 // without storage.DescendantSearcher, re-parents the filter at every level —
 // so this answers one level.
-func (s *Store) walkDescendants(ctx context.Context, plan encode.SearchPlan) ([]*types.Issue, error) {
+//
+// metadata re-applies the filter's metadata members to every row
+// (gastownhall/beads#8991); nil when the filter has none.
+func (s *Store) walkDescendants(ctx context.Context, plan encode.SearchPlan, metadata *metadataFilter) ([]*types.Issue, error) {
+	var keep func(*types.IssueWithCounts) bool
+	params := plan.Params
+	if metadata != nil {
+		keep, params = metadata.admitsRow, withoutBrief(params)
+	}
 	// Not projected: a descendant walk hands its rows back as whole issues, and
 	// a caller of the hierarchy has no way to learn a body was withheld.
-	rows, err := s.fetchIssuePages(ctx, plan.Params, false, 0, 0, "", nil)
+	rows, err := s.fetchIssuePages(ctx, params, false, 0, 0, "", keep)
 	if err != nil {
 		return nil, err
 	}

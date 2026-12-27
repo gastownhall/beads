@@ -117,6 +117,27 @@ func (s *Store) readyBridgePage(ctx context.Context, op string, filter types.Wor
 	if err != nil {
 		return nil, false, s.inexpressible(op, err)
 	}
+	if metadata := newMetadataFilter(filter.HasMetadataKey, filter.MetadataFields); metadata != nil {
+		// A legacy filter spells unlimited as Limit <= 0 (see below).
+		limit := filter.Limit
+		if limit < 0 {
+			limit = 0
+		}
+		rows, hasMore, err := s.readyByMetadata(ctx, params, limit, filter.Lite, metadata)
+		if err != nil {
+			return nil, false, err
+		}
+		// MaxRows bounds the rows the caller is handed, which are the rows that
+		// match, as it bounds the matching rows a local read returns.
+		if filter.MaxRows > 0 && len(rows) > filter.MaxRows {
+			return nil, false, &storageops.ErrTooManyRows{
+				Found:  len(rows),
+				Cap:    filter.MaxRows,
+				Source: filter.MaxRowsSource,
+			}
+		}
+		return rows, hasMore, nil
+	}
 	// A legacy filter spells unlimited as Limit <= 0, and the encoder therefore
 	// emits no `limit` for it — which the server reads as ITS default of 100,
 	// not as unlimited. That was a silent cap on every `bd ready --limit 0`

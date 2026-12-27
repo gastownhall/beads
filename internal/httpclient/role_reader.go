@@ -43,6 +43,17 @@ func (r httpReader) Ready(ctx context.Context, req issueops.ReadyRequest) (issue
 	if err != nil {
 		return issueops.IssuePage{}, r.store.inexpressible("Reader.Ready", err)
 	}
+	if metadata := newMetadataFilter(req.HasMetadataKey, req.MetadataFields); metadata != nil {
+		limit := defaultReadyLimit
+		if req.Limit != nil {
+			limit = *req.Limit
+		}
+		rows, hasMore, err := r.store.readyByMetadata(ctx, params, limit, req.Brief, metadata)
+		if err != nil {
+			return issueops.IssuePage{}, err
+		}
+		return issueops.IssuePage{Items: rows, HasMore: hasMore}, nil
+	}
 	readCap, err := boundUnlimitedPage(params, req.Limit != nil && *req.Limit == 0)
 	if err != nil {
 		return issueops.IssuePage{}, err

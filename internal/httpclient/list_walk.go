@@ -113,6 +113,16 @@ func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.
 	}
 
 	keep := keysetFilter(req)
+	// A metadata filter is re-applied to every row the walk fetches
+	// (gastownhall/beads#8991): a server that ignores it would otherwise widen
+	// the answer. Folding it into keep also keeps such a request off the
+	// pushdown leg below, whose server-side LIMIT would be applied before the
+	// filter such a server never ran, and it makes the walk page on until the
+	// caller's page is full of rows that do match.
+	if metadata := newMetadataFilter(req.HasMetadataKey, req.MetadataFields); metadata != nil {
+		keep = bothRowFilters(keep, metadata.admitsRow)
+		params = withoutBrief(params)
+	}
 	// The walk can stop early only when the rows arrive in the order the caller
 	// asked for; anything else has to see every row before it knows which ones
 	// the page keeps.
@@ -138,13 +148,13 @@ func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.
 	//                 would buy nothing but a larger skew surface, so the one
 	//                 request family that predates the parameter keeps sending
 	//                 no parameter.
-	//   keep == nil — no caller-supplied keyset position. keysetFilter returns
-	//                 nil for exactly that, so asking IT rather than restating
-	//                 its condition is what keeps the two from drifting. The
-	//                 filter discards from what the walk FETCHED, and run
-	//                 against a page some other order truncated it drops rows
-	//                 whose replacements were never fetched — a wrong answer,
-	//                 not a slow one.
+	//   keep == nil — no caller-supplied keyset position and no metadata
+	//                 filter. keysetFilter returns nil for exactly the first,
+	//                 so asking IT rather than restating its condition is what
+	//                 keeps the two from drifting. The filter discards from
+	//                 what the walk FETCHED, and run against a page some other
+	//                 order truncated it drops rows whose replacements were
+	//                 never fetched — a wrong answer, not a slow one.
 	//   sort + cap  — a --max-rows cap over an order SQL cannot express. This
 	//                 leg's whole cap story is that min(limit, MaxRows+1) IS
 	//                 the local expression, and for a GO-SIDE sort it is not:
@@ -398,6 +408,38 @@ func (s *Store) fetchIssuePages(
 		kept = []*types.IssueWithCounts{}
 	}
 	return kept, nil
+}
+
+// bothRowFilters admits the rows both a and b admit, where a nil filter admits
+// every row.
+func bothRowFilters(a, b func(*types.IssueWithCounts) bool) func(*types.IssueWithCounts) bool {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return func(row *types.IssueWithCounts) bool { return a(row) && b(row) }
+}
+
+// withoutBrief returns params without the `brief` projection, for a read whose
+// rows this client re-filters by metadata (gastownhall/beads#8991). bd serve's
+// brief rows carry metadata, but a server that ignores the metadata filter may
+// also project it away, and a row without metadata matches nothing: the
+// re-filter would then empty an answer it was only meant to narrow. The rows
+// keep the caller's brief marking, so a caller is never told it got more than
+// it asked for.
+func withoutBrief(params url.Values) url.Values {
+	if params.Get("brief") == "" {
+		return params
+	}
+	out := url.Values{}
+	for key, values := range params {
+		if key != "brief" {
+			out[key] = values
+		}
+	}
+	return out
 }
 
 func listRequest(query url.Values) wire.Request {
