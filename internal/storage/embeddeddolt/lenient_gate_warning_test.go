@@ -56,7 +56,7 @@ func TestLenientGateWarningBody_ShapedDecisions(t *testing.T) {
 			// is the shaped arm least likely to be exercised by hand in
 			// embedded mode, which is exactly why the helper's predicate
 			// needs it pinned: its recovery is the consent command, not the
-			// blunt bullets' `bd migrate --force`.
+			// blunt bullets' forced migrate.
 			name:     "shared no remote",
 			decision: "shared-no-remote",
 			shared:   true,
@@ -240,8 +240,10 @@ func TestLenientGateWarning_ComposedOutput(t *testing.T) {
 					// stop exists to prevent — which the data-behind body
 					// itself mentions, so routing the body through here
 					// would regress it silently.
-					if strings.Contains(got, "bd migrate --force") {
-						t.Errorf("remote-sync confirmation names `bd migrate --force`; got:\n%s", got)
+					for _, forced := range []string{schema.SharedConsentCommandForced, "bd migrate --force"} {
+						if strings.Contains(got, forced) {
+							t.Errorf("remote-sync confirmation names `%s`; got:\n%s", forced, got)
+						}
 					}
 					return
 				}

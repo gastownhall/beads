@@ -636,7 +636,7 @@ func checkProxiedForwardDrift(ctx context.Context, conn *sql.Conn) error {
 // data-behind check needs on this path. Without it localDataBehind short-
 // circuits on a nil adopter, so a proxied store that is level on schema and
 // BEHIND the remote in data could never route to smartDataBehind: it reported
-// the blunt shared-store refusal instead, whose body names `bd migrate --force`
+// the blunt shared-store refusal instead, whose body names a forced migrate
 // and `bd dolt push` — the designated-migrator recipe, which in this state is
 // the #6368 wedge the stop exists to prevent. The refusal itself was always
 // safe here (the shared arm suppresses the first-mover auto-migrate whatever
@@ -766,7 +766,7 @@ func readThroughRefusedMigration(ctx context.Context, conn *sql.Conn, database s
 // refusal names anyway. The blunt fallback is left out too. It is none of
 // the stops (adopt, pull first, forked schema) that the forced verb's caveat
 // sends the operator to look for, and its UserMessage body prescribes the
-// bare `bd migrate --force` and `bd dolt push`, which a proxied front door
+// designated-migrator recipe, whose `bd dolt push` a proxied front door
 // refuses.
 func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
 	if gateErr.IsDataBehind() {
@@ -779,15 +779,21 @@ func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
 // reconcile the schema the gate would not migrate. The blunt stop is
 // remote-backed by construction (with no remote the shared gate decides
 // shared-no-remote instead), so its choice is adopt or migrate as the single
-// designated migrator. On a proxied workspace the front door refuses the bare
-// `bd migrate schema` and `bd dolt push` (gastownhall/beads#6656), so the
-// migrate route there is the forced verb, with the library clients of the
-// proxy's backend stopped around it, and the push runs from a workspace with
-// direct access to the database.
+// designated migrator. That migrate route is the forced verb on every
+// topology (gastownhall/beads#8975): with a remote configured the bare
+// `bd migrate schema` consent is never read (schema.SharedConsentCommandForced).
+// On a proxied workspace the front door also refuses `bd dolt push`
+// (gastownhall/beads#6656), so there the library clients of the proxy's
+// backend are stopped around the migration, and the push runs from a
+// workspace with direct access to the database.
 func bluntReadThroughRemedy(gateErr *schema.RemoteMigrateGateError) string {
 	if !gateErr.Proxied {
-		return "  Writes are blocked until the schema is reconciled. Run '" + schema.SharedConsentCommand + "'\n" +
-			"  once every client of this server is upgraded.\n"
+		return "" +
+			"  Writes are blocked until the schema is reconciled. If another clone has\n" +
+			"  already migrated and pushed, adopt its database instead of migrating here.\n" +
+			"  Otherwise, and only as the single designated migrator, once every client\n" +
+			"  of this server is upgraded: run '" + schema.SharedConsentCommandForced + "', then publish\n" +
+			"  the result with 'bd dolt push'.\n"
 	}
 	return "" +
 		"  Writes are blocked until the schema is reconciled. If another clone has\n" +
