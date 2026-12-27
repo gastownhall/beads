@@ -1449,6 +1449,9 @@ var recognizedConfigKeys = map[string]bool{
 	// deleting records.
 	"events-journal": true, "events-journal-auto-prune": true,
 	"events-journal-retain-days": true, "events-journal-retain-rows": true,
+	// The op log's two keys (yaml-only): where it is written, and whether
+	// each record is fsynced.
+	"oplog.dir": true, "oplog.sync": true,
 }
 
 func isRecognizedConfigKey(key string) bool {

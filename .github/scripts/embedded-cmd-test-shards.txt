@@ -333,6 +333,7 @@
 100 63 TestEmbeddedGateCheckLimitCountsOnlyLiveGates
 100 63 TestEmbeddedIfRevisionDeletePreflightGoneParentIsPreconditionFailed
 100 63 TestEmbeddedListPageEdges
+100 63 TestEmbeddedOplog
 
 100 64 TestEmbeddedAutoExportExcludeOwner_config
 100 64 TestEmbeddedDoltRemoteAdd_NoGitOrigin_ProceedsNormally

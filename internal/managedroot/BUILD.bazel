@@ -22,6 +22,7 @@ go_library(
         "//internal/configfile",
         "//internal/doltsecure",
         "//internal/lockfile",
+        "//internal/storage/sqltap",
         "//internal/ui",
         "@com_github_go_sql_driver_mysql//:mysql",
     ],

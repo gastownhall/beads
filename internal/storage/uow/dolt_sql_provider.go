@@ -28,6 +28,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
@@ -1274,11 +1275,10 @@ func openPool(dsn string, resolver *proxyEndpointResolver, prove func(*sql.DB) e
 			return nil, fmt.Errorf("uow: open db: %w", err)
 		}
 	}
-	connector, err := mysql.NewConnector(cfg)
+	conn, err := sqltap.OpenConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("uow: open db: %w", err)
 	}
-	conn := sql.OpenDB(connector)
 	if err := prove(conn); err != nil {
 		return nil, errors.Join(fmt.Errorf("uow: ping db: %w", err), conn.Close())
 	}

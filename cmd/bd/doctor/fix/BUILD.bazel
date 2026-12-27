@@ -46,6 +46,7 @@ go_library(
         "//internal/storage/doltutil",
         "//internal/storage/embeddeddolt",
         "//internal/storage/issueops",
+        "//internal/storage/sqltap",
         "//internal/types",
         "//internal/utils",
         "//internal/versionedhistory",

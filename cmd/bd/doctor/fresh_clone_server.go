@@ -12,6 +12,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 )
 
 // freshCloneDBCheck holds the result of checking whether a database exists on
@@ -40,7 +41,7 @@ func checkFreshCloneDB(host string, port int, socket, user, password, dbName str
 		TLS:      tls,
 	}.String()
 
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return freshCloneDBCheck{Reachable: false, Err: err}
 	}

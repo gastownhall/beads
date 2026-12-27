@@ -15,6 +15,8 @@ import (
 	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
+
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 )
 
 // RootUser is the account a managed server's root password belongs to.
@@ -120,7 +122,7 @@ func CloseEmpty(ctx context.Context, dsnFor func(password string) string, passwo
 		return false, errors.New("root password: refusing to apply a malformed password")
 	}
 	empty := emptyDSN(dsnFor, password)
-	db, err := sql.Open("mysql", empty)
+	db, err := sql.Open(sqltap.MySQLDriverName, empty)
 	if err != nil {
 		return false, fmt.Errorf("root password: open: %w", err)
 	}
@@ -186,7 +188,7 @@ func NativeHash(password string) string {
 }
 
 func pingDSN(ctx context.Context, dsn string) error {
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return err
 	}
@@ -315,7 +317,7 @@ func WarnUnexpectedAccountsAt(ctx context.Context, dsn, dataDir string, w io.Wri
 	}
 	ctx, cancel := context.WithTimeout(ctx, ApplyTimeout)
 	defer cancel()
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return
 	}

@@ -1473,6 +1473,7 @@ var rootCmd = &cobra.Command{
 
 		// Reset per-command write tracking (used by Dolt auto-commit).
 		commandDidWrite.Store(false)
+		stashCommandOplog(cmd, args)
 		commandMayEmptyJSONLExport.Store(false)
 		commandSkipsPostRunMaintenance.Store(false)
 		commandDeletedIssueIDs.reset()
@@ -3037,6 +3038,8 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 			<-sigCh
 			credhelper.KillAll()
 			credhelper.RestoreTerminals()
+			// No op-log outcome here: bd has not seen the command finish,
+			// and an intent with no outcome is how the log says so.
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)
@@ -3259,6 +3262,15 @@ func main() {
 	// guards (CheckReadonly and the pre-run gates) so every exit path flushes the
 	// same way instead of only the clean RunE/ExecuteC return.
 	metrics.CloseAndFlush()
+
+	rc := 0
+	if err != nil {
+		rc = 1
+		if code, ok := exitCodeFromError(err); ok {
+			rc = code
+		}
+	}
+	endCommandOplog(rc)
 
 	if err != nil {
 		if code, ok := exitCodeFromError(err); ok {

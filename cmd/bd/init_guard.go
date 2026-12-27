@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 )
 
 // initGuardDBCheck holds the result of checking whether a database exists on a
@@ -38,7 +39,7 @@ func checkDatabaseOnServer(host string, port int, user, password, dbName string,
 		TLS:      tls,
 	}.String()
 
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return initGuardDBCheck{Reachable: false, Err: err}
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 	"github.com/steveyegge/beads/internal/ui"
 )
 
@@ -175,7 +176,7 @@ func FlushPendingAudit(dataDir string, w io.Writer) {
 func UnexpectedAccountsWarningAt(ctx context.Context, dsn, dataDir string) string {
 	ctx, cancel := context.WithTimeout(ctx, ApplyTimeout)
 	defer cancel()
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return ""
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 )
 
 type serverDatabaseMetadata struct {
@@ -574,7 +575,7 @@ func openServerCatalogDB(ep doltserver.Endpoint) (*sql.DB, error) {
 		Password: password,
 		TLS:      ep.TLS,
 	}.String()
-	return sql.Open("mysql", connStr)
+	return sql.Open(sqltap.MySQLDriverName, connStr)
 }
 
 // dataDirHoldsDatabase reports whether dir, a Dolt server's data directory,

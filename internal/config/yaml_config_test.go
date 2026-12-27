@@ -2269,3 +2269,14 @@ func TestManageKeysAreYamlOnlyAndValidated(t *testing.T) {
 		t.Fatalf("hooks.manage written by SetYamlConfigInDir is not read back:\n%s", data)
 	}
 }
+
+// The op log's keys are read through viper when a command first writes, never
+// from the store, so bd config set must route them to config.yaml: a value
+// written to the database would be silently unread.
+func TestOplogKeysAreYamlOnly(t *testing.T) {
+	for _, key := range []string{"oplog.dir", "oplog.sync"} {
+		if !IsYamlOnlyKey(key) {
+			t.Errorf("IsYamlOnlyKey(%q) = false, want true", key)
+		}
+	}
+}
