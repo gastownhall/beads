@@ -76,7 +76,11 @@ func loadLoginBook(file string) (loginBook, error) {
 	}
 	if err != nil {
 		// Every connection to a URL with a saved login reads this file, so
-		// say which file is wrong and what it must be.
+		// say which file is wrong and what it must be. Mode bits mean
+		// nothing where bd cannot check who owns a file (Windows).
+		if !ownerChecked {
+			return b, remoteProblem("untrusted", "the login book %s must be a regular file bd can open", file)
+		}
 		return b, remoteProblem("untrusted", "the login book %s must be a regular file you own with mode 0600 (no symlink, nothing for group or other)", file)
 	}
 	defer f.Close()
@@ -117,7 +121,10 @@ func keyringService(scope string) string {
 func readTokenFile(path string) (string, error) {
 	invalid := remoteProblem("invalid", "expected a private regular token file with one bearer token (up to 65536 bytes)")
 	// Only a build that can check who owns the file reads one (ownerChecked).
-	if path == "" || path == "-" || !ownerChecked {
+	if !ownerChecked {
+		return "", remoteProblem("unsupported", "--token-file is not available on this platform, where bd cannot check who owns a file; use --with-token to give the bearer on standard input")
+	}
+	if path == "" || path == "-" {
 		return "", invalid
 	}
 	f, err := openPersonalFile(path)
@@ -1021,9 +1028,15 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 // given to bd remote logout or whoami. It reads no sidecar and dials nothing.
 // It never repeats raw, which may carry a credential.
 func unnamedLoginTarget(raw string) (httpclient.Target, error) {
+	// Never repeat raw, which may carry a credential.
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	switch {
+	case err != nil:
+		return httpclient.Target{}, remoteProblem("invalid", "expected an HTTP(S) service URL; this one does not parse")
+	case u.User != nil:
 		return httpclient.Target{}, remoteProblem("invalid", "expected an HTTP(S) service URL without user information")
+	case (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "":
+		return httpclient.Target{}, remoteProblem("invalid", "expected an HTTP(S) service URL with a host name")
 	}
 	if _, err := httpclient.LoginScope(u); err != nil {
 		return httpclient.Target{}, remoteProblem("invalid", "%v", err)

@@ -137,8 +137,8 @@ func TestProvidersUnavailableWithoutOwnerChecks(t *testing.T) {
 	if err := os.WriteFile(token, []byte("canary-token-file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readTokenFile(token); err == nil {
-		t.Error("--token-file was read without an owner check")
+	if _, err := readTokenFile(token); err == nil || !strings.Contains(err.Error(), "cannot check who owns a file") || !strings.Contains(err.Error(), "--with-token") {
+		t.Errorf("--token-file without owner checks = %v, want the refusal that points to --with-token", err)
 	}
 }
 
@@ -296,4 +296,31 @@ func TestAnUntrustedLoginBookNamesItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a symlinked login book", link)
+
+	// Where bd cannot check who owns a file, the refusal names no mode.
+	prev := ownerChecked
+	ownerChecked = false
+	t.Cleanup(func() { ownerChecked = prev })
+	if _, err := loadLoginBook(link); err == nil || !strings.Contains(err.Error(), link) || strings.Contains(err.Error(), "0600") {
+		t.Fatalf("without owner checks: %v", err)
+	}
+}
+
+// TestUnnamedLoginTargetRefusals: a URL given to bd remote logout or whoami
+// is refused for what is wrong with it, and never repeated.
+func TestUnnamedLoginTargetRefusals(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://user:canary-pass@example.org/team": "without user information",
+		"https://exa\x01mple.org/canary-ctl":        "does not parse",
+		"ftp://example.org/canary-ftp":              "with a host name",
+		"https:///canary-no-host":                   "with a host name",
+	} {
+		_, err := unnamedLoginTarget(raw)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "canary") {
+			t.Errorf("unnamedLoginTarget(%q) = %v, want %q and no part of the URL", raw, err, want)
+		}
+		if want != "without user information" && err != nil && strings.Contains(err.Error(), "user information") {
+			t.Errorf("unnamedLoginTarget(%q) blames user information: %v", raw, err)
+		}
+	}
 }
