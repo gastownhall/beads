@@ -252,7 +252,7 @@ func prepareCreateIssueInTx(ctx context.Context, tx DBTX, bc *BatchContext, issu
 			}
 			return "", "", prepareWrite, idempotencyExpired(retired)
 		}
-	} else if err := CoordinateGeneratedIDInTx(ctx, tx, issue.ID, issueTable == "wisps"); err != nil {
+	} else if err := TouchLifecycleGuardInTx(ctx, tx, issue.ID); err != nil {
 		return "", "", prepareWrite, err
 	}
 

@@ -110,7 +110,7 @@ type IssueSQLRepository interface {
 	CoordinateCreates(ctx context.Context, ids []string) error
 	// CoordinateGeneratedID orders a newly minted ID against guarded label
 	// edits on a previous occupant, without another occupancy probe.
-	CoordinateGeneratedID(ctx context.Context, id string, useWisp bool) error
+	CoordinateGeneratedID(ctx context.Context, id string) error
 	CountForPrefix(ctx context.Context, prefix string, opts IssueTableOpts) (int, error)
 	NextCounterID(ctx context.Context, prefix string) (int, error)
 	// AdvanceCounterPastHeld moves prefix's issue counter over the run of held
@@ -1258,7 +1258,7 @@ func (u *issueUseCaseImpl) create(ctx context.Context, params CreateIssueParams,
 	// Strict inserts and explicit upserts already take the ID cell in
 	// Insert. A generated ID can be reused after a non-retaining delete.
 	if !params.CreateOnly && !explicitID {
-		if err := u.issueRepo.CoordinateGeneratedID(ctx, issue.ID, useWisp); err != nil {
+		if err := u.issueRepo.CoordinateGeneratedID(ctx, issue.ID); err != nil {
 			return CreateIssueResult{}, fmt.Errorf("create: coordinate generated ID: %w", err)
 		}
 	}

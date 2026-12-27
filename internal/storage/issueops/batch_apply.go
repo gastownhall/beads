@@ -191,12 +191,17 @@ type appliedEdge struct {
 	edge  publicops.DependencyEdge
 }
 
+// batchCreatedRowsKey carries this transaction's ID-to-plane map so
+// lifecycle writes can recognize rows already protected by ExecuteCreate.
+type batchCreatedRowsKey struct{}
+
 // apply runs the three phases in order: the items, the metadata splice, the end
 // gate.
 func (r *applyBatchRun) apply(ctx context.Context, tx *sql.Tx) error {
 	if err := coordinateApplyBatchCreatesInTx(ctx, tx, r.plan); err != nil {
 		return err
 	}
+	ctx = context.WithValue(ctx, batchCreatedRowsKey{}, r.planes)
 	for i := range r.plan.Items {
 		if err := r.applyItem(ctx, tx, i); err != nil {
 			return err

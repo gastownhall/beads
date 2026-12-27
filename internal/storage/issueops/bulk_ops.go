@@ -200,6 +200,9 @@ func DeleteIssuesBySourceRepoInTx(ctx context.Context, tx *sql.Tx, sourceRepo st
 		return 0, fmt.Errorf("affected by source-repo delete: %w", aerr)
 	}
 
+	if err := ClearLifecycleGuardsInTx(ctx, tx, issueIDs); err != nil {
+		return 0, err
+	}
 	// Deleted issues hold no leases: clear them while the id set is still
 	// joinable (before the issues rows go away).
 	if _, err := tx.ExecContext(ctx,
@@ -274,6 +277,9 @@ func UpdateIssueIDInTx(ctx context.Context, tx *sql.Tx, oldID, newID string, iss
 		if err != nil {
 			return fmt.Errorf("capture dependency edges for rename %s -> %s: %w", oldID, newID, err)
 		}
+	}
+	if err := ClearLifecycleGuardsInTx(ctx, tx, []string{oldID}); err != nil {
+		return err
 	}
 	if IsActiveWispInTx(ctx, tx, oldID) {
 		if err := updateWispIDInTx(ctx, tx, oldID, newID, issue, actor); err != nil {

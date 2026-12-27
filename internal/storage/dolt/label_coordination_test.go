@@ -819,6 +819,50 @@ func TestGuardedLabelPatchGeneratedIDReuse(t *testing.T) {
 			Status:    types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
 		}
 	}
+	t.Run("parallel-shard", func(t *testing.T) {
+		ctx, store := guardedLabelFixture(t, "parallel_generated")
+		// These distinct IDs share shard 346. Commit the second create
+		// while the first is staged, as two direct batch commands can.
+		// RunInTransaction cannot replay either callback.
+		first, second := newRow("issue29", "alice", false), newRow("issue94", "bob", false)
+		err := store.RunInTransaction(ctx, "first batch", func(tx storage.Transaction) error {
+			if err := tx.CreateIssue(ctx, first, "creator"); err != nil {
+				return err
+			}
+			return store.RunInTransaction(ctx, "second batch", func(other storage.Transaction) error {
+				return other.CreateIssue(ctx, second, "creator")
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.ID != "lr-j69" || second.ID != "lr-3h9" {
+			t.Fatalf("shard collision fixture changed: %s, %s", first.ID, second.ID)
+		}
+		for _, row := range []*types.Issue{first, second} {
+			got, err := store.GetIssue(ctx, row.ID)
+			if err != nil || got.Title != row.Title {
+				t.Fatalf("read %s: got %v, %v", row.ID, got, err)
+			}
+		}
+		// Burning two unrelated molecules must not move the same
+		// conflict to the deletes that release their IDs.
+		err = store.RunInTransaction(ctx, "first delete", func(tx storage.Transaction) error {
+			if err := tx.DeleteIssue(ctx, first.ID); err != nil {
+				return err
+			}
+			return store.RunInTransaction(ctx, "second delete", func(other storage.Transaction) error {
+				return other.DeleteIssue(ctx, second.ID)
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var remaining int
+		if err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM local_metadata WHERE `key` LIKE 'lifecycle-guard/%'").Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("lifecycle cells after delete = %d, %v; want none", remaining, err)
+		}
+	})
 	t.Run("mixed-shard", func(t *testing.T) {
 		// The two generated IDs share shard 346. RunInTransaction may
 		// commit the two planes on separate sessions. Don't make a
@@ -868,6 +912,10 @@ func TestGuardedLabelPatchGeneratedIDReuse(t *testing.T) {
 			tx := stageGuardedLabelEdit(t, ctx, store, req)
 			if mode == "rename" {
 				if err := store.UpdateIssueID(ctx, before.ID, "lr-moved", before, "creator"); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "batch" {
+				if _, err := store.DeleteIssues(ctx, []string{before.ID}, false, true, false); err != nil {
 					t.Fatal(err)
 				}
 			} else if err := store.DeleteIssue(ctx, before.ID); err != nil {

@@ -785,8 +785,8 @@ func (r *issueSQLRepositoryImpl) CoordinateCreates(ctx context.Context, ids []st
 	return issueops.CoordinateIDCreatesInTx(ctx, r.runner, ids)
 }
 
-func (r *issueSQLRepositoryImpl) CoordinateGeneratedID(ctx context.Context, id string, useWisp bool) error {
-	return issueops.CoordinateGeneratedIDInTx(ctx, r.runner, id, useWisp)
+func (r *issueSQLRepositoryImpl) CoordinateGeneratedID(ctx context.Context, id string) error {
+	return issueops.TouchLifecycleGuardInTx(ctx, r.runner, id)
 }
 
 func (r *issueSQLRepositoryImpl) CountForPrefix(ctx context.Context, prefix string, opts domain.IssueTableOpts) (int, error) {
@@ -1165,6 +1165,9 @@ func (r *issueSQLRepositoryImpl) Delete(ctx context.Context, id string, opts dom
 	if err := issueops.RecordDependencyRemovalsForIssuesInTx(ctx, r.runner, []string{id}, actor); err != nil {
 		return fmt.Errorf("db: IssueSQLRepository.Delete %s: journal dependency removals: %w", id, err)
 	}
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, r.runner, []string{id}); err != nil {
+		return err
+	}
 	if err := reserveRemovedChildSuffixes(ctx, r.runner, []string{id}); err != nil {
 		return fmt.Errorf("db: IssueSQLRepository.Delete %s: %w", id, err)
 	}
@@ -1208,6 +1211,9 @@ func (r *issueSQLRepositoryImpl) DeleteByIDs(ctx context.Context, ids []string, 
 	// still be read.
 	if err := issueops.RecordDependencyRemovalsForIssuesInTx(ctx, r.runner, actualIDs, actor); err != nil {
 		return 0, fmt.Errorf("db: IssueSQLRepository.DeleteByIDs journal dependency removals: %w", err)
+	}
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, r.runner, actualIDs); err != nil {
+		return 0, err
 	}
 	if err := reserveRemovedChildSuffixes(ctx, r.runner, actualIDs); err != nil {
 		return 0, fmt.Errorf("db: IssueSQLRepository.DeleteByIDs: %w", err)
