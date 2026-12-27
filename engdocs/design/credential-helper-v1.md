@@ -2,7 +2,8 @@
 
 Status: bd 1.5 implements `method = helper` (`internal/httpclient/credhelper`)
 and the `login` and `logout` actions through `bd auth login` and
-`bd auth logout`. The
+`bd auth logout`, and, for named remotes, through `bd remote login` and
+`bd remote logout` (see [Named remotes](#named-remotes)). The
 conformance fixtures in `internal/creds/testdata/credhelper/` and the test that
 reads them (`internal/creds/credhelper_fixtures_test.go`) are the executable
 part of the contract; where this page and the fixtures disagree, fix one of
@@ -26,8 +27,9 @@ bd's HTTP credential ladder is unchanged. It still tries, in order,
 `BEADS_HTTP_TOKEN`, then `BEADS_HTTP_TOKEN_COMMAND`, then the user's
 credentials file (`BEADS_CREDENTIALS_FILE`, else `~/.config/beads/credentials`,
 `%APPDATA%\beads\credentials` on Windows), then no credential. A helper is
-selected only inside the credentials file, by the `[host:port]` section of the
-server being called:
+selected only by the user's own configuration: in the credentials file, by the
+`[host:port]` section of the server being called, or, for a named remote, by
+an explicit login (see [Named remotes](#named-remotes)):
 
 ```ini
 # Runs bd-credential-example from PATH for api.example.com:443.
@@ -44,7 +46,8 @@ so no value, `helper.<key>` values included, can contain `#`. There is no
 quoting or escaping.
 
 **A `method = helper` section rejects unknown keys.** It may hold only
-`method`, `helper`, `helper.<key>` entries and `password`. A `password` is
+`method`, `helper`, `helper.<key>` entries and `password` (and, in a named
+remote's `[remote "ID"]` section, `endpoint`). A `password` is
 ignored by this bd and kept for older bd, which reads only `password`;
 `bd auth status` warns about it. Any other key is a hard error naming the
 file, the section and the key, never a value. This is the same policy as every
@@ -56,7 +59,7 @@ Rules that follow from that placement:
 
 - **Only the matching section runs.** bd never runs a helper because a rung
   above was empty, and never runs one for a server whose section does not name
-  it.
+  it. For a named remote, only the provider its saved login names runs.
 - **The environment rungs still win.** A `BEADS_HTTP_TOKEN` or
   `BEADS_HTTP_TOKEN_COMMAND` entry for the same host is used before the file is
   read, as today.
@@ -65,6 +68,46 @@ Rules that follow from that placement:
   a `helper.<key>` value. The credentials file is user-global.
 - **A server cannot select a helper.** Nothing a server returns names an
   executable or changes a helper's configuration.
+
+### Named remotes
+
+`bd remote add NAME URL` registers a service URL under a personal name in
+the user's own `config.yaml`; `-R NAME`, `BD_REMOTE` or `bd connect NAME`
+selects it. A named remote's login can use a helper from one of three local
+sources, each naming a provider ID:
+
+- a `[remote "ID"]` section of the credentials file. Its `endpoint` key names
+  the service URL it serves; its other keys are a method's, as in a
+  `[host:port]` section, and a `method = helper` section also needs
+  `helper.account`. The IDs `credentials` and `linked-bearer` are reserved.
+- an entry of the personal provider catalog, `authn.json` in bd's user
+  configuration directory, owner-only like the credentials file. An entry has
+  `id`, `helper`, `resources` (the service URLs it serves) and `config`, which
+  needs `account`; an entry with `"newLogin": true` has an absolute `helper`
+  and no `resources` (see
+  [New endpoint login](#new-endpoint-login-the-onboarding-extension)).
+- the reserved ID `credentials`: the `[host:port]` section of the remote's
+  URL.
+
+Only `bd remote login NAME --provider ID` binds a helper to a name (later
+logins of the name reuse it). bd never picks one because it is the only one
+configured, and a project, a server, a default or a directory connection
+cannot pick one. The login saves the binding (the provider ID, a digest of
+its section or catalog entry and the resolved helper path) in the user's
+login book, and later commands for that name use only that binding; one
+whose section, entry or helper path changed stops working until the next
+explicit login. For such a binding:
+
+- `resource` is the remote's registered service URL and `origin` its scheme,
+  host and port, rendered as for a section. Both come from the user's own
+  registry, not from a project.
+- `config` is the section's `helper.<key>` entries, or the catalog entry's
+  `config` object.
+- `login` runs for an account no other name has bound; an account another
+  name already bound is checked with `get` alone. `bd remote logout NAME`
+  runs `logout` and signs out every name bound to that account.
+- bd attaches the token only to requests under the registered service URL:
+  the same origin and the same path prefix.
 
 ## Resolving the executable
 
@@ -93,8 +136,8 @@ through a shell, so nothing secret or user-controlled is on the command line.
 | Action | Required | When bd runs it |
 |---|---|---|
 | `get` | yes | Whenever bd needs a token for the section's origin and has no cached one, and once more after a 401 (see [Caching and refresh](#caching-and-refresh)). |
-| `login` | no | From `bd auth login <url>` or explicit named remote login. |
-| `logout` | no | Only from `bd auth logout <url>`. |
+| `login` | no | From `bd auth login <url>`, or `bd remote login NAME --provider ID` for an account not yet bound (see [Named remotes](#named-remotes)). |
+| `logout` | no | From `bd auth logout <url>` or `bd remote logout NAME`. |
 
 A helper answers `unsupported_action` (see [Errors](#errors)) for any action
 it does not implement: `login` or `logout`, and any action a later v1
@@ -212,13 +255,13 @@ ships no later than the `method = helper` implementation.
 | `apiVersion` | always | The version bd is speaking. `beads.credential/v1` for this page. |
 | `kind` | always | `CredentialRequest`. |
 | `action` | always | `get`, `login` or `logout`, the same as argv. |
-| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. **Project-controlled input:** the path comes from the workspace's `http_target.json`, which a cloned repository can supply; only its origin is bound by the user's credentials-file section. A helper MUST NOT treat the path as trusted (see the `access_denied` advice below). |
-| `origin` | always | The scheme, host and port the credentials-file section matched, normalised: lowercase, IDNA, the port always spelled out. |
+| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. **Project-controlled input:** the path comes from the workspace's `http_target.json`, which a cloned repository can supply; only its origin is bound by the user's credentials-file section. A helper MUST NOT treat the path as trusted (see the `access_denied` advice below). For a named remote it is instead the registered service URL from the user's own registry, which no project controls. |
+| `origin` | always | The scheme, host and port the credentials-file section matched (for a named remote, those of its registered URL), normalised: lowercase, IDNA, the port always spelled out. |
 | `interactive` | always | `true` exactly when `action` is `login`. |
 | `refresh` | always | `true` only on the single `get` bd sends after the server refused a token. The helper MUST NOT answer from a cache entry holding that token. |
 | `refused_token_sha256` | exactly when `refresh` is true | Lowercase hex SHA-256 of the refused `access_token`. A helper that keeps its own cache can compare it: if its current token is already a different one, it may return that without minting. |
 | `challenge` | only with `refresh: true`, when the 401 carried a usable challenge | See [The challenge](#the-challenge). |
-| `config` | when the section has `helper.<key>` entries | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, all strings. These values are not treated as secret: the credentials file is readable configuration, and bd may show `config` in diagnostics. Never put a secret there. |
+| `config` | when the section has `helper.<key>` entries, or a catalog entry has `config` | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, or the catalog entry's `config` object; all strings. These values are not treated as secret: the credentials file is readable configuration, and bd may show `config` in diagnostics. Never put a secret there. |
 | `onboarding` | only for a new-endpoint login | The `onboarding` extension, `{"account": "bd-<hex>"}`, which every success reply acknowledges by echoing `resource` and the account. See [New endpoint login](#new-endpoint-login-the-onboarding-extension). bd never puts its own values in `config`. |
 | `client` | always | `name` and `version` of the program sending the request. For display and diagnostics only. |
 
@@ -386,7 +429,7 @@ stdout; without one, bd reports the exit status and the captured stderr.
 
 | `error` | Meaning | What bd does |
 |---|---|---|
-| `interaction_required` | The helper needs the user (no session, session expired). | "not logged in to `<origin>`: run `bd auth login <origin>`". |
+| `interaction_required` | The helper needs the user (no session, session expired). | "not logged in to `<origin>`: run `bd auth login <origin>`"; for a named remote, it says to run `bd remote login NAME --provider ID`. |
 | `access_denied` | The helper will not issue a token for this resource. | Shows `error_description`. |
 | `invalid_request` | The request was malformed, missing, or `config` is wrong. | Shows `error_description`. |
 | `temporarily_unavailable` | The helper's backend is down. | Shows `error_description`. Never retried automatically. |
@@ -441,8 +484,8 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
   variants refused, as for every name this page defines. A helper MUST spell
   every member exactly and MUST NOT send case variants of any name.
 - `config` belongs to the user: it holds only the section's `helper.<key>`
-  entries, and bd never adds keys of its own there. Anything bd adds to a
-  request is a new top-level field.
+  entries (or a catalog entry's `config`), and bd never adds keys of its own
+  there. Anything bd adds to a request is a new top-level field.
 - A v1 revision may add an opt-in extension: a request field older helpers
   ignore, together with a response field a helper returns to acknowledge it
   honoured the field. bd fails closed when it sent the field and the
@@ -452,12 +495,13 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 ## Caching and refresh
 
 - bd caches a helper's token in process, per (helper executable, origin,
-  resource, digest of `config`), single-flight, until its expiry minus 10 s.
-  Without an expiry it uses 60 s, as the command rung does. A token whose
-  window has already ended when it arrives (one reported with less than
-  about 15 s left) is still sent for 5 s rather than asked for again on every
-  request, so it can go out after its reported expiry: a helper should hand
-  out tokens with comfortably more than 15 s left.
+  resource, digest of `config` and of the `onboarding` account, if any),
+  single-flight, until its expiry minus 10 s. Without an expiry it uses 60 s,
+  as the command rung does. A token whose window has already ended when it
+  arrives (one reported with less than about 15 s left) is still sent for 5 s
+  rather than asked for again on every request, so it can go out after its
+  reported expiry: a helper should hand out tokens with comfortably more than
+  15 s left.
 - A failed `get` is not cached: the next request runs the helper again. A
   short-lived bd stops at the first error; a long-lived client (an embedder's
   in-process ladder) runs a failing helper once per request.
@@ -488,6 +532,9 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
   `origin` is that origin rendered lowercase and IDNA.
 - A token from a helper is attached only to requests to that origin. bd
   refuses every HTTP redirect, so a token never follows one to another host.
+- A named remote's login binds a helper to the remote's registered service
+  URL instead: bd attaches the token only to requests under that URL (see
+  [Named remotes](#named-remotes)).
 - bd refuses to send any credential over plain `http://` to a non-loopback
   host unless the user has explicitly accepted that risk with
   `BEADS_HTTP_ALLOW_INSECURE` (`=<host[:port]>` for one server, or `=1`) in
