@@ -302,7 +302,9 @@ from every directory connected to it, including a cloned repository whose
 anywhere else or weaken TLS for it (a `ca_file` it names must lie outside
 the workspace and its repository), as with the credentials file's
 `[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
-show and remove it from any directory, connected or not.
+show and remove it from any directory, connected or not. `bd remote logout
+URL` also removes any login at that URL that no registered name uses, such
+as one `bd remote remove` had to keep.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
@@ -372,10 +374,14 @@ if another name or a direct URL connection already has a login at the same
 address. Sign in to each name separately. Replacing one login leaves other
 names on their existing credentials. `whoami` shows the remote, provider
 and any helper-reported subject. It cannot verify the principal. Logout forgets the local credential without revoking it on the server.
-`bd remote remove NAME` also removes the login the name was bound to, unless
-another name or a URL's own login still uses it (`--json` reports
-`loginRemoved`). A helper's or a credentials-file section's own session is
-left to it: run `bd remote logout NAME` first to end that too. Use
+`bd remote remove NAME` always removes the name. It also removes the login
+the name was bound to, unless another name or a URL's own login still uses
+it (`--json` reports `loginRemoved`). If that login's saved bearer cannot be
+removed (the keychain holding it does not answer or confirm the removal),
+bd keeps the login, prints a note with the reason, and `--json` reports it
+in `loginKeptReason`; `bd remote logout URL` removes it later. A helper's or
+a credentials-file section's own session is left to it: run
+`bd remote logout NAME` first to end that too. Use
 `bd remote remove NAME --force` to clear all defaults pointing to that name.
 
 ### Named logins from the credentials file

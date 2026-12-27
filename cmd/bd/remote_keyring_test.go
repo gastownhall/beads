@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -319,4 +321,147 @@ func testRegistryConflict(t *testing.T, removal *config.PersonalRemotes) {
 	if _, ok := fresh.Remotes["one"]; ok {
 		t.Fatal("removed registration resurrected")
 	}
+}
+
+// TestRemoveKeepsALoginItCannotOrMustNotRetire: bd remote remove always
+// removes the name, and retires the login only that name used, even when
+// the registration's URL no longer makes a valid endpoint (it finds the
+// login by its handle). It keeps a login the URL's own login shares, with
+// its bearer, and says nothing. It keeps the record of a login whose saved
+// bearer it cannot remove (the keychain holding it is unreachable, and the
+// file store holds no copy), and a note gives the reason and the bd remote
+// logout URL that removes it later. That login then belongs to no name, and
+// bd remote logout URL removes it once the keychain answers.
+func TestRemoveKeepsALoginItCannotOrMustNotRetire(t *testing.T) {
+	const (
+		url     = "https://example.org/team"
+		scope   = "https://example.org:443/team"
+		account = "ACCTRETIREACCTRETIREACCTRE"
+	)
+	prevSecrets := remoteSecrets
+	t.Cleanup(func() { remoteSecrets = prevSecrets })
+	setup := func(t *testing.T, login remoteAccount, urlDefault bool, registered ...string) string {
+		t.Helper()
+		isolateUserConfigDirs(t, t.TempDir())
+		r, err := config.LoadPersonalRemotes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := config.NamedRemote{URL: url, Account: account, Protocol: "v0", Registration: "reg"}
+		if len(registered) > 0 {
+			entry.URL = registered[0]
+		}
+		r.Remotes["work"] = entry
+		if err := r.Save(); err != nil {
+			t.Fatal(err)
+		}
+		file, err := loginFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := &remoteLogins{Accounts: map[string]remoteAccount{account: login}}
+		if urlDefault {
+			row.Default = account
+		}
+		if err := (loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: row}}).save(file); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	remove := func(t *testing.T) string {
+		t.Helper()
+		cmd := &cobra.Command{Use: "remove"}
+		cmd.Flags().Bool("force", false, "")
+		var stderr bytes.Buffer
+		cmd.SetErr(&stderr)
+		if err := runRemoteManagement(cmd, []string{"work"}); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+		r, err := config.LoadPersonalRemotes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := r.Remotes["work"]; ok {
+			t.Fatal("remove kept the name")
+		}
+		return stderr.String()
+	}
+	recorded := func(t *testing.T, file string) bool {
+		t.Helper()
+		book, err := loadLoginBook(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := book.row(scope).Accounts[account]
+		return ok
+	}
+
+	t.Run("registration no longer a valid endpoint", func(t *testing.T) {
+		// A registry edited by hand: a query makes the URL no endpoint.
+		file := setup(t, remoteAccount{Store: inFileStore}, false, url+"?edited=1")
+		files := fileStore{dir: remoteSecretDir}
+		if err := files.Set(keyringService(scope), account, secretCanary); err != nil {
+			t.Fatal(err)
+		}
+		remoteSecrets = &layeredStore{keychain: newMapStore(), file: files, stderr: io.Discard}
+		if note := remove(t); note != "" {
+			t.Fatalf("remove printed %q", note)
+		}
+		if recorded(t, file) {
+			t.Fatal("remove kept a login only the removed name used")
+		}
+		if _, err := files.Get(keyringService(scope), account); !errors.Is(err, errSecretNotFound) {
+			t.Fatalf("remove left the bearer at rest: %v", err)
+		}
+	})
+
+	t.Run("shared with the URL's own login", func(t *testing.T) {
+		file := setup(t, remoteAccount{Store: inFileStore}, true)
+		files := fileStore{dir: remoteSecretDir}
+		if err := files.Set(keyringService(scope), account, secretCanary); err != nil {
+			t.Fatal(err)
+		}
+		remoteSecrets = &layeredStore{keychain: newMapStore(), file: files, stderr: io.Discard}
+		if note := remove(t); note != "" {
+			t.Fatalf("remove printed %q for a login it must keep", note)
+		}
+		if !recorded(t, file) {
+			t.Fatal("remove retired the URL's own login")
+		}
+		if v, err := files.Get(keyringService(scope), account); err != nil || v != secretCanary {
+			t.Fatalf("remove removed the URL's own bearer: %v", err)
+		}
+	})
+
+	t.Run("bearer cannot be removed", func(t *testing.T) {
+		file := setup(t, remoteAccount{Store: inKeychain}, false)
+		remoteSecrets = &layeredStore{keychain: failingStore{err: errNoSessionBus}, file: fileStore{dir: remoteSecretDir}, stderr: io.Discard}
+		note := remove(t)
+		if !strings.Contains(note, "the saved login of remote work was not removed: cannot remove the saved login") || !strings.Contains(note, "bd remote logout "+url) {
+			t.Fatalf("note = %q", note)
+		}
+		if !recorded(t, file) {
+			t.Fatal("remove dropped the record of a login whose bearer it could not remove")
+		}
+
+		// The keychain answers now, and holds the bearer.
+		keychain := newMapStore()
+		if err := keychain.Set(keyringService(scope), account, secretCanary); err != nil {
+			t.Fatal(err)
+		}
+		remoteSecrets = &layeredStore{keychain: keychain, file: fileStore{dir: remoteSecretDir}, stderr: io.Discard}
+		target, err := unnamedLoginTarget(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runBearerAction(&cobra.Command{Use: "logout"}, url, &bearerReport{Name: url, target: &target, byURL: true}); err != nil {
+			t.Fatalf("logout %s: %v", url, err)
+		}
+		if recorded(t, file) {
+			t.Fatal("logout by URL left the login no name uses")
+		}
+		if _, err := keychain.Get(keyringService(scope), account); !errors.Is(err, errSecretNotFound) {
+			t.Fatalf("logout by URL left the bearer in the keychain: %v", err)
+		}
+	})
 }

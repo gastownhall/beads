@@ -416,7 +416,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read back). `bd remote logout`, `whoami`, `status [--check]` and
   `providers` complete the set: `bd remote logout URL` and `whoami URL`
   reach the login saved for a URL from any directory, and `bd remote remove
-  NAME` also removes the login only that name used. A login to a
+  NAME` also removes the login only that name used. The name is removed even
+  when that login's saved bearer cannot be: bd keeps the login, says why
+  (`loginKeptReason` in JSON), and `bd remote logout URL`, which also removes
+  logins at its URL that no name uses, removes it later. A login to a
   directory's `bd connect URL` connection prints the URL and what TLS trusts
   there first, and token input for it must name that URL. A project
   `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*` variable. On

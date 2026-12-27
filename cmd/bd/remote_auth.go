@@ -329,6 +329,20 @@ func (b loginBook) row(scope string) *remoteLogins {
 	return b.Scopes[scope]
 }
 
+// orphans are the accounts in row that no registered name uses and that are
+// not the URL's own login (Default), sorted: a login a removed name left
+// behind. bd remote logout URL removes them.
+func (row *remoteLogins) orphans(r *config.PersonalRemotes, scope string) []string {
+	var out []string
+	for key := range row.Accounts {
+		if key != row.Default && len(boundNames(r, scope, key)) == 0 {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // The named and unnamed selectors are independent, even at the same URL.
 func (row *remoteLogins) selection(named bool, entry config.NamedRemote) string {
 	if named {
@@ -374,11 +388,24 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 	prior := before.row(scope)
 	current := prior.selection(named, entry)
 	previous, known := prior.Accounts[current]
+	// bd remote logout URL also removes the logins at that URL that no
+	// registered name uses and that are not the URL's own: one a removed
+	// name left behind, which retireLogin keeps when it cannot remove its
+	// saved bearer. No other command reaches them.
+	var orphans []string
+	if !named && cmd.Name() == "logout" {
+		orphans = prior.orphans(r, scope)
+	}
 	if cmd.Name() != "login" {
 		report.Provider = entry.Provider
 		if known {
 			report.remoteDisplay = previous.display()
 			report.Provider = previous.Provider
+			if report.Provider == "" {
+				report.Provider = "bearer"
+			}
+		} else if len(orphans) > 0 {
+			report.Provider = prior.Accounts[orphans[0]].Provider
 			if report.Provider == "" {
 				report.Provider = "bearer"
 			}
@@ -436,7 +463,7 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 				return err
 			}
 		}
-	} else if current == "" || !known {
+	} else if (current == "" || !known) && len(orphans) == 0 {
 		return remoteProblem("unavailable", "no saved login selected for this destination")
 	}
 
@@ -519,6 +546,17 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 		row := book.row(scope)
 		saved := row.Accounts[current]
 		saveBook := func() error { return book.save(file) }
+		if cmd.Name() == "logout" && !known {
+			// Only logins no name uses (orphans): none is bound, so no alias
+			// or directory is affected, and a helper's session is its own.
+			for _, key := range orphans {
+				if err := row.forget(scope, key, saveBook, nil, nil); err != nil {
+					return err
+				}
+			}
+			report.State = "signed out"
+			return nil
+		}
 		if cmd.Name() == "logout" {
 			report.Affected = boundNames(r, scope, current)
 			// Distinct provider IDs can point to one helper session. Remove all
@@ -543,6 +581,11 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			// unnamed connections. A failed save leaves the key untouched.
 			if err := row.forget(scope, current, saveBook, report, shared); err != nil {
 				return err
+			}
+			for _, key := range orphans {
+				if err := row.forget(scope, key, saveBook, nil, nil); err != nil {
+					return err
+				}
 			}
 			report.State = "signed out"
 			return nil

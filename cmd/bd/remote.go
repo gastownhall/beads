@@ -242,6 +242,10 @@ type remoteRemoval struct {
 	Directories []string `json:"directories"`
 	// LoginRemoved says the removed name's login went with it (retireLogin).
 	LoginRemoved bool `json:"loginRemoved"`
+	// LoginKeptReason says why a login only the removed name used stayed:
+	// its saved bearer could not be removed. bd remote logout URL removes it
+	// later.
+	LoginKeptReason string `json:"loginKeptReason,omitempty"`
 }
 
 func reportDefault(r *config.PersonalRemotes, name string) error {
@@ -424,17 +428,24 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 		delete(r.Remotes, name)
 		// Removing a registration never mutates shared credentials, but a
 		// login only this name used would otherwise stay at rest with no
-		// command left that reaches it.
+		// command left that reaches it. Removing the name is the job, and it
+		// always happens: a login that cannot be retired now is kept, and
+		// stays reachable through bd remote logout URL.
+		var retirement loginRetirement
 		err := r.WithRegistryLock(func(saveRegistry func() error) error {
-			retired, err := retireLogin(r, entry)
-			if err != nil {
-				return err
-			}
-			removed.LoginRemoved = retired
+			retirement = retireLogin(r, entry)
 			return saveRegistry()
 		})
 		if err != nil {
 			return remoteExit(err)
+		}
+		removed.LoginRemoved, removed.LoginKeptReason = retirement.removed, retirement.kept
+		if retirement.kept != "" {
+			how := "bd remote logout with its URL"
+			if retirement.logout != "" {
+				how = "bd remote logout " + retirement.logout
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Note: the saved login of remote %s was not removed: %s. Remove it with: %s\n", name, retirement.kept, how)
 		}
 		if jsonOutput {
 			return outputJSON(removed)
@@ -476,42 +487,87 @@ func runRemoteManagement(cmd *cobra.Command, args []string) error {
 
 // retireLogin forgets the login entry, a registration being removed from r,
 // was bound to, when no other name and no URL default use it: the rule a
-// login applies to the handle it replaces. A saved bearer is removed from
-// where it is kept, failing closed as a logout does; a helper's or a
-// credentials-file section's own session is left to it, as for a replaced
-// login. It reports whether a login was removed, and runs under the registry
-// lock.
-func retireLogin(r *config.PersonalRemotes, entry config.NamedRemote) (bool, error) {
+// login applies to the handle it replaces. A helper's or a credentials-file
+// section's own session is left to it, as for a replaced login. It reports
+// whether a login was removed, and runs under the registry lock.
+//
+// It never stops the removal. When the login cannot be checked or its saved
+// bearer cannot be removed (the keychain holding it does not answer or
+// confirm the removal), the login record is kept, and kept says why: the
+// login then belongs to no name and is not its URL's default, which is
+// exactly what bd remote logout URL also removes.
+func retireLogin(r *config.PersonalRemotes, entry config.NamedRemote) loginRetirement {
 	if entry.Account == "" {
-		return false, nil
+		return loginRetirement{}
 	}
-	target, err := remoteEndpoint(entry)
-	if err != nil {
-		return false, nil
-	}
-	scope, err := httpclient.LoginScope(target.BaseURL)
-	if err != nil {
-		return false, nil
+	// The URL to name in a note: the registration's own when it is a valid
+	// endpoint, which never carries user information.
+	logout := ""
+	if _, err := remoteEndpoint(entry); err == nil {
+		logout = entry.URL
 	}
 	file, err := loginFile()
 	if err != nil {
-		return false, err
+		return loginRetirement{kept: fmt.Sprintf("the login book cannot be read (%v)", err), logout: logout}
 	}
 	book, err := loadLoginBook(file)
 	if err != nil {
-		return false, err
+		return loginRetirement{kept: fmt.Sprintf("the login book cannot be read (%v)", err), logout: logout}
 	}
-	row := book.Scopes[scope]
-	if row == nil {
-		return false, nil
-	}
-	if _, ok := row.Accounts[entry.Account]; !ok || row.Default == entry.Account || len(boundNames(r, scope, entry.Account)) > 0 {
-		return false, nil
+	scope, row := loginRowOf(book, entry)
+	if row == nil || row.Default == entry.Account || len(boundNames(r, scope, entry.Account)) > 0 {
+		return loginRetirement{}
 	}
 	if err := row.forget(scope, entry.Account, func() error { return book.save(file) }, nil, nil); err != nil {
-		return false, err
+		if logout == "" {
+			// A login scope is a URL bd remote logout takes, and holds no
+			// user information.
+			logout = scope
+		}
+		return loginRetirement{kept: err.Error(), logout: logout}
 	}
-	return true, nil
+	return loginRetirement{removed: true}
+}
+
+// loginRetirement is what retireLogin did with a removed name's login:
+// removed it, or kept it for the reason kept, to be removed later by
+// bd remote logout with the URL logout ("" when bd cannot name one).
+type loginRetirement struct {
+	removed      bool
+	kept, logout string
+}
+
+// loginRowOf finds the login book row holding entry's account: the row of
+// entry's login scope, or, when its URL no longer gives one (a registry
+// edited by hand), the one row that holds the account. Handles are random
+// per login, so two rows holding one is a book bd did not write; it finds
+// none then, and none when no row holds the account.
+func loginRowOf(book loginBook, entry config.NamedRemote) (string, *remoteLogins) {
+	if target, err := remoteEndpoint(entry); err == nil {
+		if scope, err := httpclient.LoginScope(target.BaseURL); err == nil {
+			if row := book.Scopes[scope]; row != nil {
+				if _, ok := row.Accounts[entry.Account]; ok {
+					return scope, row
+				}
+			}
+		}
+	}
+	found := ""
+	for scope, row := range book.Scopes {
+		if row == nil {
+			continue
+		}
+		if _, ok := row.Accounts[entry.Account]; ok {
+			if found != "" {
+				return "", nil
+			}
+			found = scope
+		}
+	}
+	if found == "" {
+		return "", nil
+	}
+	return found, book.Scopes[found]
 }
 
 // Record independent identity evidence only after a successful handshake.
