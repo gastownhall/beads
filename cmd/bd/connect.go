@@ -521,7 +521,7 @@ func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.
 func (r connectProtocolReport) addJSON(out map[string]any) {
 	out["protocol"] = string(r.protocol)
 	if r.preference != "" {
-		out["protocolPreference"] = r.preference
+		out["protocol_preference"] = r.preference
 	}
 	if r.detected {
 		out["protocol_detected"] = true
@@ -879,7 +879,8 @@ func (result *remoteProbe) verify(protocolChoice string, protocolGiven bool, pin
 
 // The same plaintext policy applies to workspace and personal connections:
 // the http backend's strict loopback predicate (#8854), under which 0.0.0.0,
-// [::] and names with a trailing dot are not loopback.
+// [::] and address literals with a trailing dot (127.0.0.1.) are not
+// loopback; localhost. is.
 func requiresPlaintextConsent(u *url.URL) bool {
 	return u.Scheme == "http" && !httpclient.IsStrictLoopbackHost(u.Hostname())
 }

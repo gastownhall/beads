@@ -517,6 +517,7 @@ func resolveNamedRemote(r *config.PersonalRemotes, name string) (httpclient.Targ
 		return t, remoteExit(err)
 	}
 	t = probe.target
+	probed := entry
 	if err := probe.pin(&entry); err != nil {
 		return t, remoteExit(err)
 	}
@@ -525,9 +526,38 @@ func resolveNamedRemote(r *config.PersonalRemotes, name string) (httpclient.Targ
 	}
 	r.Remotes[name] = entry
 	if err := r.Save(); err != nil {
-		return t, remoteExit(err)
+		if !errors.Is(err, config.ErrRemoteConflict) {
+			return t, remoteExit(err)
+		}
+		if err := savePin(name, probed, entry); err != nil {
+			return t, remoteExit(err)
+		}
 	}
 	return t, nil
+}
+
+// savePin records name's first-use pin after another command changed or
+// locked the registry meanwhile, which is common when commands for a new
+// registration run in parallel: each probes and pins it. It records the pin
+// only on the registration that was probed and never over a different one;
+// if the registry stays busy it leaves the pin to a later command, since
+// this one verified its target either way.
+func savePin(name string, probed, pinned config.NamedRemote) error {
+	fresh, err := config.LoadPersonalRemotes()
+	if err != nil {
+		return err
+	}
+	switch current, ok := fresh.Remotes[name]; {
+	case ok && current == pinned:
+		return nil // another command recorded the same pin
+	case !ok || current != probed:
+		return remoteProblem("conflict", "remote %q changed while it was being checked, retry", name)
+	}
+	fresh.Remotes[name] = pinned
+	if err := fresh.Save(); err != nil && !errors.Is(err, config.ErrRemoteConflict) {
+		return err
+	}
+	return nil
 }
 
 var remoteCleanup func()
@@ -682,7 +712,7 @@ type remoteContext struct {
 	Source             string `json:"selected_by"`
 	URI                string `json:"uri"`
 	Protocol           string `json:"protocol,omitempty"`
-	ProtocolPreference string `json:"protocolPreference,omitempty"`
+	ProtocolPreference string `json:"protocol_preference,omitempty"`
 	Project            string `json:"project_id,omitempty"`
 	Backend            string `json:"backend"`
 }

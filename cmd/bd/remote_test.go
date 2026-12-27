@@ -756,7 +756,7 @@ func TestNamedRemoteProtocolSelection(t *testing.T) {
 			t.Fatalf("expected one discovery, got %d", roots.Load())
 		}
 		var result map[string]any
-		if json.Unmarshal([]byte(out), &result) != nil || result["protocol"] != "bdp" || result["protocolPreference"] != "auto" {
+		if json.Unmarshal([]byte(out), &result) != nil || result["protocol"] != "bdp" || result["protocol_preference"] != "auto" {
 			t.Fatalf("auto: %s", out)
 		}
 	}

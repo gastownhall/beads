@@ -183,3 +183,82 @@ func TestNamedRemoteEndpointGrantsNoPlaintext(t *testing.T) {
 		t.Fatalf("ca-file /certs/ca.pem = %+v, %v", target, err)
 	}
 }
+
+// TestMachineGrantsKeepTheirOwnHandle: two client_credentials sections for
+// one client that differ only in scope, audience or resource are different
+// grants, so they never share a handle (and so never conflict or share a
+// logout); identical sections do.
+func TestMachineGrantsKeepTheirOwnHandle(t *testing.T) {
+	const resource = "https://example.org/team"
+	grant := func(key, value string) providerSpec {
+		cfg := map[string]string{"token_endpoint": "https://issuer.example.org/token", "client_id": "build-agent"}
+		if key != "" {
+			cfg[key] = value
+		}
+		return providerSpec{ID: "builder", method: "client_credentials", Config: cfg}
+	}
+	base := grant("", "").account(resource).Handle
+	for _, key := range []string{"scope", "audience", "resource"} {
+		if grant(key, "other").account(resource).Handle == base {
+			t.Errorf("sections differing only in %s share a handle", key)
+		}
+	}
+	if grant("", "").account(resource).Handle != base {
+		t.Error("identical sections got different handles")
+	}
+}
+
+// TestSavePinAfterAConcurrentRegistryChange: a first-use pin whose save lost
+// a race to another command is recorded on a fresh read when the
+// registration is still the one probed, accepted when another command
+// already recorded the same pin, and refused when the registration itself
+// changed meanwhile.
+func TestSavePinAfterAConcurrentRegistryChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	r, err := config.LoadPersonalRemotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	probed := config.NamedRemote{URL: "https://beads.example.org/team", ProtocolPreference: "auto", Registration: "registration-1"}
+	r.Remotes["work"] = probed
+	if err := r.Save(); err != nil {
+		t.Fatal(err)
+	}
+	pinned := probed
+	pinned.Verified, pinned.Protocol, pinned.Project = true, "v0", "project-1"
+	other, err := config.LoadPersonalRemotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Remotes["docs"] = config.NamedRemote{URL: "https://docs.example.org/", ProtocolPreference: "auto", Registration: "registration-2"}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(); err == nil || !errors.Is(err, config.ErrRemoteConflict) {
+		t.Fatalf("a stale save = %v, want the registry conflict", err)
+	}
+	if err := savePin("work", probed, pinned); err != nil {
+		t.Fatalf("savePin after an unrelated change: %v", err)
+	}
+	fresh, err := config.LoadPersonalRemotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Remotes["work"] != pinned || fresh.Remotes["docs"] == (config.NamedRemote{}) {
+		t.Fatalf("registry after savePin: %+v", fresh.Remotes)
+	}
+	if err := savePin("work", probed, pinned); err != nil {
+		t.Fatalf("savePin when the same pin is already recorded: %v", err)
+	}
+	moved := fresh.Remotes["work"]
+	moved.URL, moved.Verified, moved.Protocol, moved.Project = "https://other.example.org/team", false, "", ""
+	fresh.Remotes["work"] = moved
+	if err := fresh.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePin("work", probed, pinned); err == nil || !strings.Contains(err.Error(), "changed while it was being checked") {
+		t.Fatalf("savePin over a changed registration = %v", err)
+	}
+}

@@ -17,7 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 )
 
-// Read Julian's file once through a checked descriptor. A host section is
+// Read the credentials file once through a checked descriptor. A host section is
 // eligible only for an explicit credentials selection at the requested mount.
 func credentialProviders(scope string) ([]providerSpec, error) {
 	path := configfile.CredentialsFilePath()
@@ -134,7 +134,9 @@ func (p providerSpec) identity() string {
 	case "password":
 		return "password\x00" + p.source
 	case "client_credentials":
-		return fmt.Sprintf("machine\x00%s\x00%s", p.Config["token_endpoint"], p.Config["client_id"])
+		// The grant, not only the client: sections that differ only in
+		// scope, audience or resource mint different tokens.
+		return fmt.Sprintf("machine\x00%s\x00%s\x00%s\x00%s\x00%s", p.Config["token_endpoint"], p.Config["client_id"], p.Config["scope"], p.Config["audience"], p.Config["resource"])
 	}
 	path, err := filepath.EvalSymlinks(p.Helper)
 	if err != nil {

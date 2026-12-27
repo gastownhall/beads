@@ -1,4 +1,4 @@
-// Adapted from Julian Knutsen's gastownhall/beads#8862 helper_method_test.go.
+// Adapted from gastownhall/beads#8862's helper_method_test.go.
 package main
 
 import (

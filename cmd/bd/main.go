@@ -2956,10 +2956,19 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
+			// Cancel first: a remote login waiting on the terminal or on
+			// the service stops at once (readLoginToken restores the
+			// terminal before it reports the cancellation), and a batch of
+			// remote rows starts no other destination. The flush below
+			// uses a context of its own.
 			cancel()
+			// A credential helper's process group dies with bd, before a
+			// slow batch flush could keep it running (spec Limits).
 			credhelper.KillAll()
 			flushBatchCommitOnShutdown()
-			// On second signal, force exit
+			// On second signal, force exit: kill a login helper still in
+			// its grace and restore the terminal it may have left with
+			// echo off, since os.Exit skips the deferred restore.
 			<-sigCh
 			credhelper.KillAll()
 			credhelper.RestoreTerminals()
