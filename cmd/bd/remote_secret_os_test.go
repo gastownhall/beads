@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,9 +16,13 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-// realKeychainEnv opts in to TestRealKeychainRoundTrip, which writes to the
-// OS keychain of the user running it. CI sets it on its macOS and Windows
-// runners.
+// realKeychainEnv opts in to TestRealKeychainRoundTrip, which saves and
+// removes test entries in the OS keychain of the user running it: on macOS
+// the user's default keychain, on Windows the user's Credential Manager,
+// elsewhere the Secret Service's default collection. CI sets it on its macOS
+// and Windows runners; on macOS, scripts/ci/test-os-keychain.sh first makes a
+// throwaway keychain the user's default, so CI never writes to a runner's
+// login keychain.
 const realKeychainEnv = "BD_TEST_REAL_KEYCHAIN"
 
 // realKeychainLimit is the largest token the OS keychain takes for bd's key
@@ -27,16 +33,36 @@ const realKeychainEnv = "BD_TEST_REAL_KEYCHAIN"
 var realKeychainLimit = map[string]int{"darwin": 2955, "windows": 2560}
 
 // TestRealKeychainRoundTrip: bd's keychain store saves, reads, replaces and
-// removes a login in the real OS keychain (the macOS Keychain, the Windows
-// Credential Manager, or a running Secret Service), under a service name no
-// one else uses, and maps a missing login to errSecretNotFound. The largest
-// token the keychain takes is kept there; one byte more is refused as too
-// large, and bd keeps it in its file store with a note that says so. Every
-// entry is removed at the end. It runs only when BD_TEST_REAL_KEYCHAIN=1.
+// removes a login in the real OS keychain (see realKeychainEnv for which),
+// under a service name no one else uses, and maps a missing login to
+// errSecretNotFound. The largest token the keychain takes is kept there; one
+// byte more is refused as too large, and bd keeps it in its file store with
+// a note that says so. Every entry is removed at the end. It runs only when
+// BD_TEST_REAL_KEYCHAIN=1, and alone in its process (go test -run
+// '^TestRealKeychainRoundTrip$'): a test that installs go-keyring's mock
+// leaves it in place for the rest of the process.
 func TestRealKeychainRoundTrip(t *testing.T) {
 	if os.Getenv(realKeychainEnv) != "1" {
 		// The skip census classifies a skip that starts "set VAR=" as env-gated.
-		t.Skipf("set %s=1 to run it: it writes to the OS keychain of the user running it", realKeychainEnv)
+		t.Skipf("set %s=1 to run it: it saves and removes test entries in your OS keychain (on macOS, your default keychain)", realKeychainEnv)
+	}
+	if runtime.GOOS == "darwin" {
+		// security(1) finds the user's keychain search list and default
+		// keychain under HOME (~/Library/Preferences/com.apple.security.plist),
+		// and TestMain points HOME at the suite's empty home. Under it a
+		// lookup finds nothing at once, and a save, with no default keychain,
+		// waits on a dialog no one answers. So the round trip runs with the
+		// caller's HOME, set here before the cleanups below are registered:
+		// cleanups run last-registered first, so the removals run while HOME
+		// is still the caller's, and find the entries they remove.
+		switch suiteHome := os.Getenv("HOME"); {
+		case callerHome == "":
+			t.Fatal("HOME was empty when the test binary started; security(1) needs the user's home to find their keychains")
+		case callerHome == suiteHome:
+			t.Fatalf("HOME is still the suite's own home %s, not the one the test binary started with", suiteHome)
+		}
+		t.Setenv("HOME", callerHome)
+		logMacOSKeychains(t)
 	}
 	// A cold keychain on a CI runner can be slow to answer; the bound is not
 	// what this test checks.
@@ -114,5 +140,19 @@ func TestRealKeychainRoundTrip(t *testing.T) {
 		if _, err := l.Get(service, saved.account); !errors.Is(err, errSecretNotFound) {
 			t.Fatalf("Get after Delete from the %s = %v, want errSecretNotFound", saved.where, err)
 		}
+	}
+}
+
+// logMacOSKeychains logs the keychains security(1) uses for the round trip:
+// the user's default keychain and the first entry of the user's search list,
+// so a failure shows which keychain the round trip saw.
+func logMacOSKeychains(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{{"default-keychain", "-d", "user"}, {"list-keychains", "-d", "user"}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		out, err := exec.CommandContext(ctx, "/usr/bin/security", args...).CombinedOutput() //nolint:gosec // security(1) with fixed arguments
+		cancel()
+		first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+		t.Logf("security %s: %s (error: %v)", args[0], strings.TrimSpace(first), err)
 	}
 }
