@@ -65,11 +65,12 @@ declare -ar EMBEDDED_DOLT_VERSIONS=(
 #
 # v1.4.1 and v1.4.2 (the N-2 and N-1 releases for 1.5.0) are in
 # EMBEDDED_DOLT_VERSIONS but not here: the pinned oracle, Dolt
-# DOLT_TEST_RUNTIME_VERSION, cannot read a store a 1.4.x binary wrote ("table
-# has unknown fields" from INFORMATION_SCHEMA), so this lane cannot inspect
-# their wisp plane until it gets an oracle at least as new as the Dolt 1.4.x
-# embeds. Both are at main 0074 and ignored 0031, so that lane would cover only
-# the candidate's main 0075 + ignored 0032 is_blocked repair.
+# DOLT_TEST_RUNTIME_VERSION, cannot read a store a 1.4.x binary created
+# (INFORMATION_SCHEMA and dolt_status answer "table has unknown fields"), so
+# this lane cannot inspect their wisp plane until it gets an oracle at least as
+# new as the Dolt 1.4.x embeds (GH#8965). Both start from main 0074 and ignored
+# 0031, so that lane would cover the candidate's main 0075-onward + ignored
+# 0032-onward chain.
 declare -ar WISP_PLANE_VERSIONS=(
     "v1.0.1"
     "v1.1.0"
