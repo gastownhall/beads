@@ -257,7 +257,7 @@ func executeUpdate(ctx context.Context, tx *sql.Tx, request publicops.UpdateRequ
 		// A field patch may itself have been a no-op. Only a real row
 		// mutation has already coordinated with concurrent lifecycle writes.
 		if !changedAny && (request.ExpectedVersion != nil || request.ExpectedAssignee != nil || request.ExpectedStatus != nil) {
-			if err := TouchLifecycleGuardInTx(ctx, tx, attempt.IssueID); err != nil {
+			if err := CoordinateGuardedLabelsInTx(ctx, tx, attempt.IssueID); err != nil {
 				return publicops.UpdateResult{}, nil, err
 			}
 		}

@@ -50,9 +50,9 @@ type ClaimRowResult struct {
 }
 
 type IssueSQLRepository interface {
-	// TouchLifecycleGuard makes a guarded label patch conflict with a
-	// concurrent lifecycle write without advancing the issue revision.
-	TouchLifecycleGuard(ctx context.Context, id string) error
+	// CoordinateGuardedLabels makes a guarded label patch conflict with a
+	// concurrent lifecycle write or upsert without advancing the issue revision.
+	CoordinateGuardedLabels(ctx context.Context, id string) error
 	Insert(ctx context.Context, issue *types.Issue, actor string, opts InsertIssueOpts) error
 	InsertBatch(ctx context.Context, issues []*types.Issue, actor string, opts InsertIssueOpts) error
 	MovePersistence(ctx context.Context, id string, mode types.PersistenceMode, actor string) (changed bool, err error)
@@ -108,6 +108,9 @@ type IssueSQLRepository interface {
 	// of an id against a retaining delete of it. A retaining delete takes it
 	// before it deletes anything.
 	CoordinateCreates(ctx context.Context, ids []string) error
+	// CoordinateGeneratedID orders a newly minted ID against guarded label
+	// edits on a previous occupant, without another occupancy probe.
+	CoordinateGeneratedID(ctx context.Context, id string, useWisp bool) error
 	CountForPrefix(ctx context.Context, prefix string, opts IssueTableOpts) (int, error)
 	NextCounterID(ctx context.Context, prefix string) (int, error)
 	// AdvanceCounterPastHeld moves prefix's issue counter over the run of held
@@ -393,7 +396,7 @@ type UpdateSpec struct {
 	// storage.ErrAssigneeMismatch/ErrStatusMismatch and nothing is written. A
 	// non-nil pointer to "" means "expected unassigned". The guard read shares
 	// the unit of work's transaction; a writer that commits mid-flight
-	// collides on row_lock or the lifecycle guard cell and the caller's
+	// collides on row_lock or a coordination cell and the caller's
 	// whole-attempt retry re-checks the guards on the redo.
 	ExpectedAssignee *string
 	ExpectedStatus   *string
@@ -967,7 +970,7 @@ func (u *issueUseCaseImpl) ApplyUpdate(ctx context.Context, id string, spec Upda
 		// Even with fields present, a no-op field patch can leave only
 		// the label changes. They do not rewrite row_lock.
 		if spec.SetLabels != nil || len(spec.AddLabels)+len(spec.RemoveLabels)+len(spec.RemoveLabelPrefixes) > 0 {
-			if err := u.issueRepo.TouchLifecycleGuard(ctx, id); err != nil {
+			if err := u.issueRepo.CoordinateGuardedLabels(ctx, id); err != nil {
 				return nil, fmt.Errorf("ApplyUpdate: %w", err)
 			}
 		}
@@ -1252,6 +1255,13 @@ func (u *issueUseCaseImpl) create(ctx context.Context, params CreateIssueParams,
 		}
 	}
 
+	// Strict inserts and explicit upserts already take the ID cell in
+	// Insert. A generated ID can be reused after a non-retaining delete.
+	if !params.CreateOnly && !explicitID {
+		if err := u.issueRepo.CoordinateGeneratedID(ctx, issue.ID, useWisp); err != nil {
+			return CreateIssueResult{}, fmt.Errorf("create: coordinate generated ID: %w", err)
+		}
+	}
 	insertOpts := InsertIssueOpts{UseWispsTable: useWisp, CreateOnly: params.CreateOnly, ExplicitID: explicitID}
 	if err := u.issueRepo.Insert(ctx, issue, actor, insertOpts); err != nil {
 		return CreateIssueResult{}, fmt.Errorf("create: insert: %w", err)

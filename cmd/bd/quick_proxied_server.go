@@ -40,19 +40,12 @@ func runQuickProxiedServer(cmd *cobra.Command, ctx context.Context, args []strin
 		IssueType: types.IssueType(issueType).Normalize(),
 	}
 
-	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (*types.Issue, string, error) {
-		params := domain.CreateIssueParams{
-			Issue:                   issue,
-			ParentID:                parentID,
-			Labels:                  labels,
-			InheritLabelsFromParent: parentID != "",
-		}
-		result, err := uw.IssueUseCase().CreateIssue(ctx, params, currentActor())
-		if err != nil {
-			return nil, "", err
-		}
-		return result.Issue, fmt.Sprintf("bd: create %s", result.Issue.ID), nil
-	})
+	res, err := uow.RunCreateIssue(ctx, uowProvider, domain.CreateIssueParams{
+		Issue:                   issue,
+		ParentID:                parentID,
+		Labels:                  labels,
+		InheritLabelsFromParent: parentID != "",
+	}, currentActor(), "")
 	if err != nil {
 		return HandleError("%v", err)
 	}

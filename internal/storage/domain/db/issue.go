@@ -33,8 +33,8 @@ type issueSQLRepositoryImpl struct {
 
 var _ domain.IssueSQLRepository = (*issueSQLRepositoryImpl)(nil)
 
-func (r *issueSQLRepositoryImpl) TouchLifecycleGuard(ctx context.Context, id string) error {
-	return issueops.TouchLifecycleGuardInTx(ctx, r.runner, id)
+func (r *issueSQLRepositoryImpl) CoordinateGuardedLabels(ctx context.Context, id string) error {
+	return issueops.CoordinateGuardedLabelsInTx(ctx, r.runner, id)
 }
 
 // issueSelectColumns aliases the shared canonical column list; the scan side
@@ -783,6 +783,10 @@ func (r *issueSQLRepositoryImpl) RetireIDs(ctx context.Context, ids map[string]t
 // (issueops.CoordinateIDCreatesInTx), in this repository's transaction.
 func (r *issueSQLRepositoryImpl) CoordinateCreates(ctx context.Context, ids []string) error {
 	return issueops.CoordinateIDCreatesInTx(ctx, r.runner, ids)
+}
+
+func (r *issueSQLRepositoryImpl) CoordinateGeneratedID(ctx context.Context, id string, useWisp bool) error {
+	return issueops.CoordinateGeneratedIDInTx(ctx, r.runner, id, useWisp)
 }
 
 func (r *issueSQLRepositoryImpl) CountForPrefix(ctx context.Context, prefix string, opts domain.IssueTableOpts) (int, error) {

@@ -68,14 +68,40 @@ func TouchLabelCoordinationInTx(ctx context.Context, tx DBTX, issueID, table str
 	return nil
 }
 
-// TouchLifecycleGuardInTx makes guarded label edits conflict with writes
-// that remint row_lock. The labels must not remint it themselves: a label
-// edit leaves the caller's issue revision valid. Use a separate clone-local
-// cell so unguarded replacements still merge with lifecycle changes. Both
-// issue planes share an ID space; the same 4096-shard scheme bounds this
-// namespace, and a shard collision only causes a retry.
-func TouchLifecycleGuardInTx(ctx context.Context, tx DBTX, issueID string) error {
-	return SetLocalMetadataInTx(ctx, tx, lifecycleGuardKey(issueID), strconv.FormatInt(FreshRowLock(), 10))
+// CoordinateGeneratedIDInTx covers non-strict creates that mint a vacant
+// ID. Vacant now does not mean unused: an ordinary delete or rename may
+// have freed the ID since another transaction read the original row.
+//
+// Use separate shards for the two planes. RunInTransaction can commit a
+// mixed batch on two SQL sessions; sharing a shard would make unrelated
+// generated IDs in that batch conflict after one side already committed.
+func CoordinateGeneratedIDInTx(ctx context.Context, tx DBTX, id string, wisp bool) error {
+	return SetLocalMetadataInTx(ctx, tx, generatedIDKey(id, wisp), strconv.FormatInt(FreshRowLock(), 10))
+}
+
+func generatedIDKey(id string, wisp bool) string {
+	plane := "issues"
+	if wisp {
+		plane = "wisps"
+	}
+	return fmt.Sprintf("generated-id/v1/%s/%03x", plane, labelCoordinationShard(id))
+}
+
+// CoordinateGuardedLabelsInTx joins the clone-local shards of every row
+// writer in one statement, without advancing the issue revision. Existing
+// rows use the lifecycle cell, explicit upserts and moves use the create
+// cell, and non-strict generated creates use their plane's cell. Join both
+// planes because a replacement can change planes. A skipped import or an
+// unrelated shard collision can cause a replay, not a guard mismatch.
+func CoordinateGuardedLabelsInTx(ctx context.Context, tx DBTX, issueID string) error {
+	stamp := strconv.FormatInt(FreshRowLock(), 10)
+	_, err := tx.ExecContext(ctx, "REPLACE INTO local_metadata (`key`, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?)",
+		generatedIDKey(issueID, false), stamp, generatedIDKey(issueID, true), stamp,
+		issueCreateCoordinationKey(issueID), stamp, lifecycleGuardKey(issueID), stamp)
+	if err != nil {
+		return fmt.Errorf("coordinate guarded labels: %w", err)
+	}
+	return nil
 }
 
 func lifecycleGuardKey(issueID string) string {
@@ -87,7 +113,7 @@ func lifecycleGuardKey(issueID string) string {
 // otherwise a label writer that read the old row can commit after this
 // transaction without replaying its guards.
 func RecordLifecycleEventInTx(ctx context.Context, tx DBTX, op EventOp, id, actor string) error {
-	if err := TouchLifecycleGuardInTx(ctx, tx, id); err != nil {
+	if err := SetLocalMetadataInTx(ctx, tx, lifecycleGuardKey(id), strconv.FormatInt(FreshRowLock(), 10)); err != nil {
 		return err
 	}
 	return RecordEventInTx(ctx, tx, op, id, actor)

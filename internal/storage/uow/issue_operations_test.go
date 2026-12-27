@@ -3,6 +3,7 @@ package uow
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,6 +183,22 @@ func TestNewIssueOperationsRejectsTypedNilProvider(t *testing.T) {
 	}
 	if operations != nil {
 		t.Fatalf("NewIssueOperations() operations = %T, want nil", operations)
+	}
+}
+
+func TestRunCreateIssueKeepsIDOnLostCommitResponse(t *testing.T) {
+	uw := &mockUnitOfWork{
+		commitErr: driver.ErrBadConn,
+		issueUseCase: createIssueUseCaseStub{create: func(_ context.Context, params domain.CreateIssueParams, _ string) (domain.CreateIssueResult, error) {
+			params.Issue.ID = "bd-minted"
+			return domain.CreateIssueResult{Issue: params.Issue}, nil
+		}},
+	}
+	provider := &mockUnitOfWorkProvider{uows: []*mockUnitOfWork{uw}}
+	issue := &types.Issue{Title: "tracker import"}
+	_, err := RunCreateIssue(context.Background(), provider, domain.CreateIssueParams{Issue: issue}, "tracker", "bd: tracker create")
+	if !errors.Is(err, driver.ErrBadConn) || provider.newUOWCalls != 1 || uw.commitCount != 1 || issue.ID != "bd-minted" {
+		t.Fatalf("lost commit response: err=%v, attempts=%d, commits=%d, ID=%q", err, provider.newUOWCalls, uw.commitCount, issue.ID)
 	}
 }
 

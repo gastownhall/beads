@@ -462,8 +462,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd update bd-42 --if-assignee alice --if-status open --add-label reviewed`
   adds the label only if Alice still owns the open issue. A stale guard
   exits 13 without changing labels, including when another client running
-  this version closes or reassigns the issue before the edit commits and
-  invalidates the guard. `--if-revision` checks the issue row;
+  this version closes, reassigns or replaces the issue with `bd import`
+  in the same database and invalidates the guard before the edit commits.
+  A skipped import does not invalidate a guard. `--if-revision` checks the issue row;
   editing labels alone does not advance its revision. (#8930)
 
 - **`--ttl <duration>` on `bd update --claim`, `bd ready --claim` and

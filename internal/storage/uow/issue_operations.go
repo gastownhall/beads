@@ -59,6 +59,28 @@ func isNilUnitOfWorkProvider(provider UnitOfWorkProvider) bool {
 
 var _ publicops.Lifecycle = (*issueOperations)(nil)
 
+// RunCreateIssue runs a single domain create for the proxied CLI and tracker.
+// An empty message uses the ID of the issue created by the successful attempt.
+func RunCreateIssue(ctx context.Context, provider UnitOfWorkProvider, params domain.CreateIssueParams, actor, message string) (*types.Issue, error) {
+	// The domain writes the minted ID back to the caller. On replay it
+	// would treat that ID as explicit and could upsert over a peer.
+	// Reset only when starting an attempt. A lost commit response can
+	// leave a durable row whose ID the caller still needs.
+	reset := storageissueops.SnapshotUnsetCreateIDs([]*types.Issue{params.Issue})
+	return RunTxResult(ctx, provider, func(ctx context.Context, uw UnitOfWork) (*types.Issue, string, error) {
+		reset()
+		result, err := uw.IssueUseCase().CreateIssue(ctx, params, actor)
+		if err != nil {
+			return nil, "", err
+		}
+		msg := message
+		if msg == "" {
+			msg = "bd: create " + result.Issue.ID
+		}
+		return result.Issue, msg, nil
+	})
+}
+
 // Create creates one issue in a retried unit-of-work transaction.
 func (o *issueOperations) Create(ctx context.Context, request publicops.CreateRequest) (publicops.CreateResult, error) {
 	snapshot := storageissueops.CloneCreateRequest(request)
