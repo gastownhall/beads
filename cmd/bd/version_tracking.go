@@ -402,11 +402,18 @@ func noticeSharedMigrateRefusal(err error) {
 	// is read alongside the gate's marker because the dolt.NewFromConfig open
 	// that probe uses never sets gateErr.Proxied (only the uow provider does).
 	proxied := gateErr.Proxied || usesProxiedServer()
+	// The designated-migrator verb of the remote-backed arms: forced on every
+	// topology, since only --force reaches forceOrEnvConsent there.
+	forced := schema.SharedConsentCommandForced
+	if globalFlag {
+		forced = schema.SharedConsentCommandForcedGlobal
+	}
 	if proxied {
-		consent = schema.SharedConsentCommandForced
-		if globalFlag {
-			consent = schema.SharedConsentCommandForcedGlobal
-		}
+		consent = forced
+	}
+	pull := schema.DataBehindRemedyCommand
+	if globalFlag {
+		pull += " --global"
 	}
 	var remedy string
 	switch gateErr.Decision {
@@ -423,11 +430,37 @@ func noticeSharedMigrateRefusal(err error) {
 	case "fork-skew":
 		remedy = "This database and its remote already applied different content for the same migration (#4259) — run 'bd doctor' and follow its migration-content-skew guidance; do not migrate."
 	default:
-		// The blunt remote-backed stop, including the shared-store
-		// first-mover suppression. Its full block names the designated-
-		// migrator and adopt paths with their preconditions, and picking one
-		// here would be guessing.
-		remedy = "This database has a remote — run 'bd migrate' to see the migrate-or-adopt options before choosing."
+		if gateErr.IsDataBehind() {
+			// The #6575 data-behind stop has no Decision, so it lands here,
+			// and it is the one empty-Decision refusal whose remedy is not
+			// the blunt pair below: this clone is level with its remote on
+			// schema but missing commits the remote has, and migrating
+			// before it pulls them is the wedge that stop exists to prevent
+			// (the push after it is rejected as a non-fast-forward). The read
+			// that prints this notice succeeds, so the stop's own block may
+			// never be shown; the notice therefore names only the pull, and
+			// never a forced migrate — not even the consent step a shared
+			// store needs afterwards, which the next refused command names
+			// once there is nothing left to pull.
+			if proxied {
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+			} else {
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+			}
+		} else {
+			// The blunt remote-backed stop, including the shared-store
+			// first-mover suppression. Its full block names the designated-
+			// migrator and adopt paths with their preconditions, and picking
+			// one here would be guessing, so the notice names both and the
+			// condition that picks between them. It names the forced
+			// two-word verb, not a command to run "to see the options": bare
+			// `bd migrate` only refuses here, the bare `bd migrate schema`
+			// consent is never read with a remote configured (and can migrate
+			// an unshared clone the smart gate calls a first-mover), and
+			// `bd migrate schema --force` is the one forced form every
+			// topology accepts (gastownhall/beads#8975).
+			remedy = fmt.Sprintf("This database has a remote, so only ONE clone migrates it: on that designated migrator run '%s', then 'bd dolt push'. Every other clone adopts the migrated database instead of migrating.", forced)
+		}
 	}
 	fmt.Fprintf(os.Stderr,
 		"bd upgraded to %s: %d schema migration(s) pending on this database — not auto-applying (#5920).\n%s\n",

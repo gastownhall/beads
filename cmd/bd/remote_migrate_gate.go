@@ -103,9 +103,9 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		// the WRONG database and leave the refusal in place. Mirror the
 		// human/text path (printGlobalDatabaseConsentHint,
 		// noticeSharedMigrateRefusal) and name the --global verb when this
-		// invocation targeted the global database. Only shared-no-remote is
-		// retargeted; the remote-backed arms coordinate through bd bootstrap /
-		// bd migrate --force, which --global does not rewrite.
+		// invocation targeted the global database. The adopt and fork-skew
+		// arms are not retargeted: they coordinate through bd bootstrap,
+		// which --global does not rewrite.
 		sharedConsent := schema.SharedConsentCommand
 		if globalFlag {
 			sharedConsent = schema.SharedConsentCommandGlobal
@@ -126,6 +126,9 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		// the default arm (empty Decision), so the Decision test alone would
 		// miss it.
 		retargetShared := globalFlag && (e.Decision == "shared-no-remote" || (e.IsDataBehind() && e.Shared))
+		// The blunt stop's designated-migrator option carries the forced verb
+		// too (gastownhall/beads#8975), so it is retargeted the same way.
+		retargetShared = retargetShared || (globalFlag && e.IsBluntStop())
 
 		opts := make([]map[string]interface{}, 0, len(e.Options()))
 		for _, o := range e.Options() {
@@ -215,7 +218,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 			// a specific, verified, one-command remedy, and the blunt
 			// observed/expected pair above describes a decision that does not
 			// apply to it. Leaving them in place pointed an agent at
-			// `bd migrate --force` (the bug) followed by a `bd dolt push` that
+			// a forced migrate (the bug) followed by a `bd dolt push` that
 			// is guaranteed to be rejected non-fast-forward while the clone is
 			// still behind. e.Options() already returns the pull-first option
 			// for this reason, so options/hint are correct above; these two

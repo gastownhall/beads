@@ -307,6 +307,61 @@ func TestHandleRemoteMigrateGateJSON_SharedNoRemoteGlobal(t *testing.T) {
 	}
 }
 
+// TestHandleRemoteMigrateGateJSON_BluntGlobal is the blunt remote-backed
+// stop's twin of the test above (gastownhall/beads#8975). Its
+// designated-migrator option carries the forced two-word verb, which is
+// target-scoped like the consent verb, so under --global the runnable command
+// must aim at the global database; the adopt option's `bd bootstrap` is not
+// rewritten.
+func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
+	origGlobal := globalFlag
+	globalFlag = true
+	defer func() { globalFlag = origGlobal }()
+
+	gate := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+	}
+
+	origStderr := os.Stderr
+	r, w, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+	handleRemoteMigrateGateJSON(gate)
+	_ = w.Close()
+
+	var buf bytes.Buffer
+	if _, err := io.Copy(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+
+	var parsed struct {
+		Gate struct {
+			Options []struct {
+				ID       string   `json:"id"`
+				Commands []string `json:"commands"`
+			} `json:"options"`
+		} `json:"remote_migrate_gate"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+		t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+	}
+	got := map[string][]string{}
+	for _, o := range parsed.Gate.Options {
+		got[o.ID] = o.Commands
+	}
+	if cmds := got["migrate"]; len(cmds) != 2 || cmds[0] != schema.SharedConsentCommandForcedGlobal || cmds[1] != "bd dolt push" {
+		t.Errorf("migrate commands = %v, want [%q \"bd dolt push\"]", cmds, schema.SharedConsentCommandForcedGlobal)
+	}
+	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != "bd bootstrap" {
+		t.Errorf("adopt commands = %v, want [\"bd bootstrap\"] (not retargeted)", cmds)
+	}
+}
+
 // TestRenderTypedOpenError pins the rendering every store-open path depends
 // on: the Dolt store open, the proxied unit-of-work provider open, and
 // `bd serve`'s startup all call it, and all three must produce the whole

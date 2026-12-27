@@ -565,10 +565,10 @@ succeeds, the next pull has nothing to merge. If the push is rejected as a
 non-fast-forward, or the merge stops on an `events` schema conflict instead,
 follow that section's steps.
 
-Do **not** force past this stop. `bd migrate --force` applies the migration
-while the clone is still behind — precisely the state the stop exists to
-prevent — and the `bd dolt push` that would follow is rejected as a
-non-fast-forward anyway.
+Do **not** force past this stop. `bd migrate schema --force` (or
+`bd migrate --force`) applies the migration while the clone is still behind —
+precisely the state the stop exists to prevent — and the `bd dolt push` that
+would follow is rejected as a non-fast-forward anyway.
 
 **On a shared server**, the pull is still the first step, but the migration
 after it needs explicit consent, because it promotes the schema for every
@@ -654,9 +654,9 @@ re-release of the 1.1 line): 1.4 refuses its reads at open with the same
 hazards now apply at once — the co-resident lockout above and the cross-clone
 fork of [Remote-backed databases](#remote-backed-databases-and-multiple-clones)
 — so `bd` requires the stronger designated-migrator consent it describes:
-`bd migrate --force`, from exactly one machine, followed by `bd dolt push`. If
-another clone has already migrated and pushed, adopt its database instead of
-migrating, as described under
+`bd migrate schema --force`, from exactly one machine, followed by
+`bd dolt push`. If another clone has already migrated and pushed, adopt its
+database instead of migrating, as described under
 [Remote-backed databases](#remote-backed-databases-and-multiple-clones) —
 `bd bootstrap` alone does not replace an existing database. On a shared
 server, adopting also promotes the schema for every client of that server, so
@@ -664,11 +664,10 @@ step 1 still comes first either way.
 
 In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
 designated migrator stops every library client connected to the proxy's
-backend, runs `bd migrate schema --force` instead, restarts the clients, and
+backend, runs the same `bd migrate schema --force`, restarts the clients, and
 pushes from the server host. That `--force` skips the adopt and pull-first
-stops just as `bd migrate --force` does, so run a read command such as
-`bd list` first: if it prints one of those stops, follow it instead of
-forcing.
+stops, so run a read command such as `bd list` first: if it prints one of
+those stops, follow it instead of forcing.
 
 <Warning>
 Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
