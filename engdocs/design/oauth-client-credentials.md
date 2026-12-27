@@ -1,7 +1,8 @@
 # OAuth `client_credentials` in bd
 
-Status: proposed for bd 1.5. Nothing on this page is implemented yet. It is
-the spec the token-endpoint client, the `client_credentials` method and its
+Status: bd 1.5 implements `method = client_credentials` (#8851); its shared
+disk cache follows in #8861, and issuer discovery later. This page is the
+spec the token-endpoint client, the `client_credentials` method and its
 disk cache are built and reviewed against; a change to any of them that
 departs from this page updates the page in the same PR.
 
@@ -114,8 +115,10 @@ refused, and so is a key set twice.
 - bd opens the file and then checks the opened file (`fstat` on the
   descriptor), so the file checked is the file read. It MUST be a regular file
   owned by the user bd runs as, and its mode MUST grant nothing to group or
-  other (`mode & 0o077 == 0`). Otherwise bd refuses it. On Windows this is a
-  warning until an ACL check exists.
+  other (`mode & 0o077 == 0`). Otherwise bd refuses it. Windows has no such
+  mode bits and bd has no ACL check yet: a file inside the user's profile
+  (`%USERPROFILE%`), whose ACL keeps it private, is read without a warning,
+  and one outside it draws one warning per process.
 - One trailing line ending (`LF` or `CRLF`) is removed.
 - The content rules below apply.
 
@@ -136,9 +139,10 @@ refused, and so is a key set twice.
 - One trailing line ending is removed, and the content rules below apply.
 
 **Content rules (both sources).** Empty content, or content with internal
-whitespace or control characters, is refused. Content starting
-`Authorization:` is refused with a targeted hint: that is a curl header file,
-and the source must hold only the bare secret.
+whitespace or control characters, is refused, and so is content that starts
+with a UTF-8 byte-order mark. Content starting `Authorization:` is refused
+with a targeted hint: that is a curl header file, and the source must hold
+only the bare secret.
 
 ## The token request
 
@@ -236,10 +240,16 @@ With `issuer =` instead of `token_endpoint =`:
 | `error_description` present | Shown on one line, at most 256 characters, control and Unicode format characters removed. |
 | 400, 401 or 403 | Final. Not retried. |
 | 429, or 503, with `Retry-After` of 5 s or less | Retried once, after that delay (RFC 9110 §10.2.3; seconds or an HTTP-date). |
-| 429 or 503 otherwise | Fails at once: "rate limited by `<endpoint>`; retry after `<n>`s". bd never spends a rate budget retrying in a loop. |
+| 429 or 503 otherwise | Fails at once: "rate limited by `<endpoint>`", with "; retry after `<n>`s" when the response carried a `Retry-After`. bd never spends a rate budget retrying in a loop. |
 | Any other 5xx | Final, with the endpoint and the status. |
 | Transport error or timeout | Final, with the endpoint and the error. |
 | Body that is not JSON, or over 64 KiB | The endpoint and the HTTP status only. |
+
+A final failure also answers for the configuration's next mint in the same
+process: for 5 s, or for the response's longer `Retry-After` up to 5 minutes.
+A long-lived process re-resolves a lapsed token on its next request, so
+without this it would ask a failing or rate-limited endpoint once per
+request. A mint the caller cancelled is not held.
 
 The request body, the secret and any token are never part of an error, a log
 line or `String()` output.

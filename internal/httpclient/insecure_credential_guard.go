@@ -138,28 +138,40 @@ type insecureCredentialGuard struct {
 const legacyAllowPlaintextNote = "; this workspace's http_target.json says \"allow_plaintext\", which bd no longer honors: the file lives in the workspace, where a repository can ship one, so it cannot waive this check"
 
 func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Request) error {
+	// A provider that would mint its credential first (a client_credentials
+	// section sends the client secret to a token endpoint) is refused before
+	// it mints: the token could never be sent here anyway.
+	if m, ok := g.inner.(interface{ mintsCredential() bool }); ok && m.mintsCredential() {
+		return g.refusal(req)
+	}
 	before := len(req.Header)
 	if err := g.inner.Authorize(ctx, req); err != nil {
 		return err
 	}
 	if len(req.Header) > before {
-		note := ""
-		if g.legacySidecar {
-			note = legacyAllowPlaintextNote
-		}
-		if g.unspecifiedFix != "" {
-			return fmt.Errorf("refusing to send a credential to %s over plain http: %s%s", g.endpoint, g.unspecifiedFix, note)
-		}
-		if !g.consultEnv {
-			return fmt.Errorf(
-				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential in code to accept the risk knowingly for this server (a workspace's http_target.json cannot carry it); an explicitly supplied credential takes no plaintext grant from the environment%s",
-				g.endpoint, req.URL.Hostname(), note)
-		}
-		return fmt.Errorf(
-			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or, to accept the risk knowingly, set %s=%s (this server only) or %s=1 in your shell environment — a setting in the workspace's %s cannot grant it%s",
-			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv, req.URL.Host, AllowInsecureCredentialEnv, TargetFileName, note)
+		return g.refusal(req)
 	}
 	return nil
+}
+
+// refusal is the error for a credential bound for a plain-http,
+// non-loopback target.
+func (g *insecureCredentialGuard) refusal(req *http.Request) error {
+	note := ""
+	if g.legacySidecar {
+		note = legacyAllowPlaintextNote
+	}
+	if g.unspecifiedFix != "" {
+		return fmt.Errorf("refusing to send a credential to %s over plain http: %s%s", g.endpoint, g.unspecifiedFix, note)
+	}
+	if !g.consultEnv {
+		return fmt.Errorf(
+			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential in code to accept the risk knowingly for this server (a workspace's http_target.json cannot carry it); an explicitly supplied credential takes no plaintext grant from the environment%s",
+			g.endpoint, req.URL.Hostname(), note)
+	}
+	return fmt.Errorf(
+		"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or, to accept the risk knowingly, set %s=%s (this server only) or %s=1 in your shell environment — a setting in the workspace's %s cannot grant it%s",
+		g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv, req.URL.Host, AllowInsecureCredentialEnv, TargetFileName, note)
 }
 
 // Refresh delegates unchanged: a refused request never reaches a 401, so this
