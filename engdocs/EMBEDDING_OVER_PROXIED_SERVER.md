@@ -180,6 +180,16 @@ port, and refuses a host without a port, so a socket topology carries only
 absence is a default rather than a gap — the child's flag help documents 30s —
 so read a missing one as "unset", not as "off".
 
+Last, only when the opener holds the proxy (`OpenOpts.HeldByOpener`; in bd,
+only `bd serve`'s server-mode topology, never a proxied workspace):
+
+```
+--owner-pid <pid>  --owner-birth <procid token>
+```
+
+They name the spawning process, which the proxy stays up for while it lives
+(see §4).
+
 `--root`, `--port` and `--backend` are the required flags. `--backend` takes one
 of `local-server`, `external`, or `local-shared-server` — the last is declared
 but returns "not yet implemented" from `newDatabaseServer`.
@@ -397,6 +407,16 @@ exchange and again when it ends, so a connection that opens and closes between
 two ticks still restarts the idle clock, and one held open keeps the proxy up.
 A connection that never authenticates does not count, even while it is open.
 The idle clock starts when the watcher starts.
+
+**A held proxy does not idle out while its owner lives** (gastownhall/beads#8985).
+A child started with `--owner-pid` and `--owner-birth` skips expiry on every
+tick where `procid.Verify` confirms that process and the root's `proxy.pid`
+still names the child. Once the owner is gone (exited, or its PID recycled) or
+the record names another proxy, the release is final and the rules above
+apply. A zombie owner counts as gone on Linux; on macOS `procid.Verify` does
+not tell an unreaped zombie from a running process, so the hold stays until
+the zombie is reaped, which fails safe. A check that fails for any other
+reason keeps the hold. A proxied workspace's proxy never has an owner.
 
 Two consequences an embedder should plan for:
 

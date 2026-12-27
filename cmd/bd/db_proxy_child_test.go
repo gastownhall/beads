@@ -92,6 +92,46 @@ func TestDbProxyChildProxyOpts_ServerLogPathFollowsRotateFlag(t *testing.T) {
 	assert.Empty(t, dbProxyChildProxyOpts(nil).ServerLogPath)
 }
 
+// TestDbProxyChildProxyOpts_OwnerFollowsFlags: --owner-pid and --owner-birth
+// are the process the spawning bd held the proxy for (proxy.OpenOpts.
+// HeldByOpener, gastownhall/beads#8985), and reach the proxy as its Owner.
+// Without them, as for every proxied workspace's proxy, the proxy has none.
+func TestDbProxyChildProxyOpts_OwnerFollowsFlags(t *testing.T) {
+	prevPID, prevBirth := dbProxyChildOwnerPID, dbProxyChildOwnerBirth
+	t.Cleanup(func() { dbProxyChildOwnerPID, dbProxyChildOwnerBirth = prevPID, prevBirth })
+
+	dbProxyChildOwnerPID, dbProxyChildOwnerBirth = 4242, "linux-v1:boot:123"
+	assert.Equal(t, proxy.ProxyOwner{PID: 4242, Birth: "linux-v1:boot:123"}, dbProxyChildProxyOpts(nil).Owner)
+
+	dbProxyChildOwnerPID, dbProxyChildOwnerBirth = 0, ""
+	assert.Equal(t, proxy.ProxyOwner{}, dbProxyChildProxyOpts(nil).Owner)
+
+	for _, name := range []string{"owner-pid", "owner-birth"} {
+		require.NotNil(t, dbProxyChildCmd.Flags().Lookup(name), "db-proxy-child does not register --%s", name)
+	}
+}
+
+// TestDbProxyChildRejectsAHalfOwner: an owner PID without its birth token
+// could be held by a recycled PID, and a token without a PID names nothing,
+// so the child refuses either before starting anything.
+func TestDbProxyChildRejectsAHalfOwner(t *testing.T) {
+	prevPID, prevBirth, prevBackend := dbProxyChildOwnerPID, dbProxyChildOwnerBirth, dbProxyChildBackend
+	t.Cleanup(func() {
+		dbProxyChildOwnerPID, dbProxyChildOwnerBirth, dbProxyChildBackend = prevPID, prevBirth, prevBackend
+	})
+	dbProxyChildBackend = string(proxy.BackendExternal)
+	for name, owner := range map[string]proxy.ProxyOwner{
+		"pid without birth": {PID: 4242},
+		"birth without pid": {Birth: "linux-v1:boot:123"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dbProxyChildOwnerPID, dbProxyChildOwnerBirth = owner.PID, owner.Birth
+			err := dbProxyChildCmd.RunE(dbProxyChildCmd, nil)
+			require.ErrorContains(t, err, "--owner-pid and --owner-birth must be given together")
+		})
+	}
+}
+
 func TestNewDatabaseServer_BackendLocalSharedServerStillStubbed(t *testing.T) {
 	_, err := newDatabaseServer(
 		proxy.BackendLocalSharedServer,

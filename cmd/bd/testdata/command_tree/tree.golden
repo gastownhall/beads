@@ -2180,6 +2180,8 @@ bd db-proxy-child
   flag --external-socket-path type=string default="" usage="external backend: absolute path to a unix domain socket (overrides host/port)"
   flag --idle-timeout type=duration default="0s" usage="idle timeout before shutdown (0 or negative = never shut down)"
   flag --logpath type=string default="" usage="path the backend server should write its stdout/stderr to"
+  flag --owner-birth type=string default="" usage="procid birth token of --owner-pid, so a recycled PID does not hold the proxy"
+  flag --owner-pid type=int default="0" usage="process the proxy stays up for, whatever its idleness, while it lives (with --owner-birth)"
   flag --port type=int default="0" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="port to listen on"
   flag --root type=string default="" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="root directory holding proxy.lock, proxy.pid, proxy.log"
   flag --rotate-logpath type=bool default="false" usage="bound --logpath's size while running (set only for a log bd owns)"
