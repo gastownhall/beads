@@ -69,11 +69,12 @@ func effectiveServerMode(beadsDir string, cfg *configfile.Config) bool {
 //     (init.go) and `bd dolt shared-server on` (dolt.go) both route through
 //     config.SetYamlConfig, which resolves to a .beads/config.yaml and never to
 //     the user-global file, and the mode migrations write it with
-//     SetYamlConfigInDir(beadsDir, ...). config.local.yaml has no bd writer; it
-//     is the documented hand-authored escape hatch for holding machine-specific
-//     state out of the tracked file, and dolt.shared-server is exactly that kind
-//     of state, so a workspace can track the team's setting and opt this machine
-//     out. Reading only config.yaml here would make these four factories answer
+//     SetYamlConfigInDir(beadsDir, ...). bd writes only the machine-local keys
+//     (config.MachineLocalKeys) to config.local.yaml, and dolt.shared-server is
+//     not one of them, so for this key the sidecar is the documented
+//     hand-authored escape hatch for holding machine-specific state out of the
+//     tracked file. dolt.shared-server is exactly that kind of state, so a
+//     workspace can track the team's setting and opt this machine out. Reading only config.yaml here would make these four factories answer
 //     that shape differently from main.go, bootstrap, doctor and
 //     migrate-dolt-mode -- the same resolver divergence GH#6551 is an instance
 //     of. For a cross-workspace open this pair is the only config that answers
