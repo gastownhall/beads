@@ -45,12 +45,13 @@ var errNoSessionBus = errors.New("no D-Bus session bus")
 var errKeychainFailed = errors.New("the OS keychain call failed")
 
 // errKeychainNotSaved and errKeychainNotRemoved report a keychain Set or
-// Delete that returned success while a read back says otherwise: go-keyring
-// v0.2.9 treats a dismissed prompt as success (KWallet answers a cancel with
-// Completed(true)).
+// Delete that returned success while its read back did not confirm it: the
+// read back found otherwise (go-keyring v0.2.9 treats a dismissed prompt as
+// success; KWallet answers a cancel with Completed(true)), or failed. The
+// keychain may hold the login either way.
 var (
-	errKeychainNotSaved   = errors.New("the OS keychain did not keep the login")
-	errKeychainNotRemoved = errors.New("the OS keychain did not remove the login")
+	errKeychainNotSaved   = errors.New("the OS keychain did not confirm the save")
+	errKeychainNotRemoved = errors.New("the OS keychain did not confirm the removal")
 )
 
 // secretStore holds named logins' bearers at rest, keyed by (service,

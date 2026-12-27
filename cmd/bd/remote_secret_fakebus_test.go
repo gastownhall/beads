@@ -278,7 +278,7 @@ func fakeSecretServiceChild(t *testing.T, scenario string) {
 	case "prompt-hang-then-close":
 		mode, wantNote = "prompt-hang", "the OS keychain did not answer in time"
 	case "dismiss-save":
-		mode, wantNote = "dismiss", "the OS keychain did not keep the login"
+		mode, wantNote = "dismiss", "the OS keychain did not confirm the save"
 	case "dismiss-delete":
 		mode = "dismiss"
 	}
@@ -295,7 +295,7 @@ func fakeSecretServiceChild(t *testing.T, scenario string) {
 		// A login saved in the keychain from another session, whose removal
 		// prompt the user dismisses: the logout must not report it removed.
 		err := l.Delete("svc", "acct")
-		if err == nil || !strings.Contains(err.Error(), "the OS keychain did not remove the login") {
+		if err == nil || !strings.Contains(err.Error(), "the OS keychain did not confirm the removal") {
 			t.Fatalf("Delete with a dismissed prompt = %v, want the refusal", err)
 		}
 		if bus.prompts.Load() == 0 {

@@ -492,7 +492,7 @@ func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
 	if v, err := l.file.Get("svc", "acct"); err != nil || v != secretCanary {
 		t.Fatalf("the login was not kept in the file store: %v", err)
 	}
-	if note := stderr.String(); !strings.Contains(note, "the OS keychain did not keep the login") {
+	if note := stderr.String(); !strings.Contains(note, "the OS keychain did not confirm the save") {
 		t.Fatalf("note = %q", note)
 	}
 	assertNoCanary(t, "the note", stderr.String())
@@ -502,7 +502,7 @@ func TestLayeredStoreConfirmsKeychainChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := other.Delete("svc", "kept")
-	if err == nil || !strings.Contains(err.Error(), "the OS keychain did not remove the login") {
+	if err == nil || !strings.Contains(err.Error(), "the OS keychain did not confirm the removal") {
 		t.Fatalf("Delete with a dismissed keychain removal = %v, want the refusal", err)
 	}
 	assertNoCanary(t, "the refusal", err.Error())
