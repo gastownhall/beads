@@ -233,7 +233,9 @@ func TestEmbeddedOpenUnusableDoltRootNamesIt(t *testing.T) {
 				if !strings.Contains(msg, tc.wantSource) || !strings.Contains(msg, wantPath) {
 					t.Errorf("%s error does not name %s and %s:\n%v", op.name, tc.wantSource, wantPath, err)
 				}
-				if strings.Contains(msg, "database not found") || strings.Contains(msg, "1049") {
+				// "Error 1049", not the bare number: msg names a path under
+				// t.TempDir(), whose random suffix can hold the digits 1049.
+				if strings.Contains(msg, "database not found") || strings.Contains(msg, "Error 1049") {
 					t.Errorf("%s error still reports a missing database:\n%v", op.name, err)
 				}
 			}

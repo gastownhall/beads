@@ -100,7 +100,9 @@ func requireNamesUnusableHome(t *testing.T, label string, res doltRootRunResult,
 	if !strings.Contains(out, "HOME") || !strings.Contains(out, home) {
 		t.Errorf("%s: output does not name HOME and %s:\n%s", label, home, out)
 	}
-	for _, bad := range append([]string{"database not found", "1049"}, forbidden...) {
+	// "Error 1049", not the bare number: the output names a path under
+	// t.TempDir(), whose random suffix can hold the digits 1049.
+	for _, bad := range append([]string{"database not found", "Error 1049"}, forbidden...) {
 		if strings.Contains(out, bad) {
 			t.Errorf("%s: output contains %q:\n%s", label, bad, out)
 		}
