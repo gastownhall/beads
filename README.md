@@ -225,9 +225,10 @@ Where a named login is kept:
   login there prints a one-line note naming the directory.
 - The login book records where each bearer was saved. A login kept in the
   file store is read without asking the keychain.
-- Asking a locked desktop keychain can open its unlock dialog. bd waits up
-  to 3 seconds per command for an answer; after a keychain call fails, it
-  does not ask the keychain again for the rest of the command. The dialog,
+- Asking a locked desktop keychain can open its unlock dialog. bd waits at
+  most 3 seconds for each keychain operation: a read, or a save or removal
+  together with the read that confirms it. After one fails, bd does not ask
+  the keychain again for the rest of the command. The dialog,
   or a macOS `security` process waiting on it, can stay open after bd moves
   on. If the keychain then completes a save bd gave up on, the keychain
   holds a copy the login book does not point to. A logout removes that copy

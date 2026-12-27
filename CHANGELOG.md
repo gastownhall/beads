@@ -399,10 +399,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--provider ID` (a credential helper from the personal `authn.json`
   catalog, or a credentials-file `[remote "ID"]` or `[host:port]` section).
   A saved bearer goes to the OS keychain (macOS Keychain, the Secret Service
-  over D-Bus, the Windows Credential Manager) when a read back within 3
-  seconds confirms the save, and otherwise, or when the token is too large
-  for it, to an owner-only file under `secrets/` beside your user
-  `config.yaml` (`~/.config/bd/secrets`, or `$XDG_CONFIG_HOME/bd/secrets`;
+  over D-Bus, the Windows Credential Manager) when the save and a read back
+  that confirms it finish within 3 seconds, and otherwise, or when the token
+  is too large for it, to an owner-only file under `secrets/` beside your
+  user `config.yaml` (`~/.config/bd/secrets`, or
+  `$XDG_CONFIG_HOME/bd/secrets`;
   on Windows `%USERPROFILE%\.config\bd\secrets`, or `%APPDATA%\bd\secrets`
   when your `config.yaml` is there, kept private by the profile's ACL), with
   a one-line note. The file store is unencrypted at rest. The login book
@@ -410,8 +411,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read without asking the keychain. The Free\D release, built without cgo,
   has no keychain and always uses the file store. After a keychain call
   fails bd does not ask the keychain again for the rest of the command; a
-  locked desktop keychain can show its unlock dialog, and bd waits up to 3
-  seconds for it. `bd remote logout`, `whoami`, `status [--check]` and
+  locked desktop keychain can show its unlock dialog, and bd waits at most 3
+  seconds for each keychain operation (a read, or a save or removal with its
+  read back). `bd remote logout`, `whoami`, `status [--check]` and
   `providers` complete the set: `bd remote logout URL` and `whoami URL`
   reach the login saved for a URL from any directory, and `bd remote remove
   NAME` also removes the login only that name used. A login to a

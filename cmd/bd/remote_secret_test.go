@@ -604,3 +604,53 @@ func TestFileStoreLoginsNeverAskTheKeychain(t *testing.T) {
 		t.Fatalf("token of a keychain login = %v", err)
 	}
 }
+
+// slowWriteStore is a keychain that answers a save or removal just inside
+// keychainTimeout, and never answers a read until release is closed.
+type slowWriteStore struct {
+	release chan struct{}
+	write   time.Duration
+}
+
+func (s slowWriteStore) Get(string, string) (string, error) {
+	<-s.release
+	return "", errSecretNotFound
+}
+func (s slowWriteStore) Set(string, string, string) error { time.Sleep(s.write); return nil }
+func (s slowWriteStore) Delete(string, string) error      { time.Sleep(s.write); return nil }
+
+// TestKeychainSaveAndRemovalWaitOneTimeout: a save or removal and its read
+// back share one keychainTimeout, so the documented bound holds for each of
+// them: a write that answers just inside the timeout, then a read back that
+// never answers, cost about one timeout, not two.
+func TestKeychainSaveAndRemovalWaitOneTimeout(t *testing.T) {
+	prev := keychainTimeout
+	keychainTimeout = time.Second
+	t.Cleanup(func() { keychainTimeout = prev })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	keychain := slowWriteStore{release: release, write: 800 * time.Millisecond}
+	bound := keychainTimeout + keychainTimeout/2
+
+	l, _, stderr := testLayered(t, keychain)
+	start := time.Now()
+	where, err := l.Save("svc", "acct", secretCanary)
+	if d := time.Since(start); err != nil || where != inFileStore || d >= bound {
+		t.Fatalf("Save = %q, %v after %s; want the file store within about one %s", where, err, d, keychainTimeout)
+	}
+	if note := stderr.String(); !strings.Contains(note, "the OS keychain did not answer in time") {
+		t.Fatalf("note = %q", note)
+	}
+
+	other, _, _ := testLayered(t, keychain)
+	if err := other.file.Set("svc", "acct", secretCanary); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if err := other.Delete("svc", "acct"); err != nil {
+		t.Fatalf("Delete with a file copy = %v", err)
+	}
+	if d := time.Since(start); d >= bound {
+		t.Fatalf("Delete took %s; want about one %s", d, keychainTimeout)
+	}
+}

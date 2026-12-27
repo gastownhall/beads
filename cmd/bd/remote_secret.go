@@ -122,10 +122,11 @@ func (keychainStore) Delete(service, account string) error {
 	return err
 }
 
-// keychainTimeout bounds each keychain call. A healthy keychain answers in
-// well under a second; one that has not answered by then is waiting on
-// something bd cannot provide, such as an unlock prompt in a session with no
-// one to answer it. A variable so tests can shorten it.
+// keychainTimeout bounds each keychain operation: a read, or a save or
+// removal together with its read back (boundedStore.together). A healthy
+// keychain answers in well under a second; one that has not answered by then
+// is waiting on something bd cannot provide, such as an unlock prompt in a
+// session with no one to answer it. A variable so tests can shorten it.
 var keychainTimeout = 3 * time.Second
 
 // boundedStore runs each call of inner with keychainTimeout to answer. A call
@@ -182,6 +183,14 @@ func (b boundedStore) Set(service, account, secret string) error {
 
 func (b boundedStore) Delete(service, account string) error {
 	_, err := b.call(func() (string, error) { return "", b.inner.Delete(service, account) })
+	return err
+}
+
+// together runs fn against the inner store as one call, under one
+// keychainTimeout: a save or removal and its read back wait one timeout
+// between them, not one each.
+func (b boundedStore) together(fn func(secretStore) error) error {
+	_, err := b.call(func() (string, error) { return "", fn(b.inner) })
 	return err
 }
 
@@ -263,7 +272,9 @@ func (f fileStore) Delete(service, account string) error {
 // layeredStore puts a secret in the keychain when it answers, and in the file
 // store when it does not; it reads the keychain first, then the file store, and
 // deletes from both. A keychain save or removal counts only once a read back
-// confirms it. It remembers the first keychain failure of the process
+// confirms it, and the two run as one bounded call (inKeychain), so either
+// waits at most one keychainTimeout. It remembers the first keychain failure
+// of the process
 // (a call that did not answer, or any error but a missing secret or a value
 // too large for the keychain) and does not ask the keychain again: a keychain
 // that hangs costs one keychainTimeout per command, not one per request, and
@@ -344,17 +355,29 @@ func (l *layeredStore) Set(service, account, secret string) error {
 	return err
 }
 
+// inKeychain runs fn against the keychain as one operation: under one
+// keychainTimeout when the keychain is bounded, so a save or removal and its
+// read back never wait longer than one call would.
+func (l *layeredStore) inKeychain(fn func(secretStore) error) error {
+	if b, ok := l.keychain.(boundedStore); ok {
+		return b.together(fn)
+	}
+	return fn(l.keychain)
+}
+
 // Save is Set, and says where the secret was kept: inKeychain, or
-// inFileStore when the keychain failed or did not keep it.
+// inFileStore when the keychain failed or did not confirm the save.
 func (l *layeredStore) Save(service, account, secret string) (string, error) {
 	kerr := l.ask(func() error {
-		if err := l.keychain.Set(service, account, secret); err != nil {
-			return err
-		}
-		if got, err := l.keychain.Get(service, account); err != nil || got != secret {
-			return errKeychainNotSaved
-		}
-		return nil
+		return l.inKeychain(func(k secretStore) error {
+			if err := k.Set(service, account, secret); err != nil {
+				return err
+			}
+			if got, err := k.Get(service, account); err != nil || got != secret {
+				return errKeychainNotSaved
+			}
+			return nil
+		})
 	})
 	if kerr == nil {
 		// A copy an earlier fallback left in the file store would be a stale
@@ -397,13 +420,15 @@ func (l *layeredStore) Delete(service, account string) error {
 	asked := false
 	kerr := l.ask(func() error {
 		asked = true
-		if err := l.keychain.Delete(service, account); err != nil {
-			return err // errSecretNotFound: there was nothing to remove
-		}
-		if _, err := l.keychain.Get(service, account); !errors.Is(err, errSecretNotFound) {
-			return errKeychainNotRemoved
-		}
-		return nil
+		return l.inKeychain(func(k secretStore) error {
+			if err := k.Delete(service, account); err != nil {
+				return err // errSecretNotFound: there was nothing to remove
+			}
+			if _, err := k.Get(service, account); !errors.Is(err, errSecretNotFound) {
+				return errKeychainNotRemoved
+			}
+			return nil
+		})
 	})
 	ferr := l.file.Delete(service, account)
 	if ferr != nil && !errors.Is(ferr, errSecretNotFound) {
