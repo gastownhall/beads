@@ -55,6 +55,11 @@ not intended to be invoked directly by users.`,
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		// A server that runs until it is stopped: give it every P the
+		// runtime would, not the CLI bound main keeps (see
+		// releaseServerProcs).
+		releaseServerProcs()
+
 		backend := proxy.Backend(dbProxyChildBackend)
 		if err := backend.Validate(); err != nil {
 			return err
