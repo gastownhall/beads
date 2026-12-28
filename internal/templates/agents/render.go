@@ -57,13 +57,18 @@ type RenderOpts struct {
 	// of stating that the current project uses bd, it applies only in
 	// repositories that do, and so do its task-tracking rules.
 	UserLevel bool
+	// Connected marks a workspace connected to a Beads server (`bd connect`,
+	// metadata.json backend "http"): it has no local Dolt database and no
+	// Dolt sync, so the section describes the server instead and leaves out
+	// "bd dolt push". The Dolt rendering is unchanged.
+	Connected bool
 }
 
 // omitsDoltPush reports whether rendered instructions leave out "bd dolt push":
 // no Dolt remote is configured, or the workspace is declared no-push. The
 // managed section and the AGENTS.md template around it share this rule.
 func (o RenderOpts) omitsDoltPush() bool {
-	return !o.HasRemote || o.NoPush
+	return !o.HasRemote || o.NoPush || o.Connected
 }
 
 // DefaultRenderOpts returns opts that assume a remote is configured,
@@ -101,6 +106,17 @@ func RenderSectionWithOpts(profile Profile, opts RenderOpts) string {
 // Codex-specific markers.
 func CodexSectionBody() string {
 	return normalizeEmbeddedMarkdown(beadsSectionCodex)
+}
+
+// CodexSectionBodyWithOpts is CodexSectionBody with the architecture line
+// adjusted for a connected workspace (opts.Connected). The Codex body names
+// no "bd dolt push", so no other option changes it.
+func CodexSectionBodyWithOpts(opts RenderOpts) string {
+	body := CodexSectionBody()
+	if opts.Connected {
+		body = connectedWording.Replace(body)
+	}
+	return body
 }
 
 // ReplaceSection replaces an existing beads integration section in content with a
@@ -236,12 +252,31 @@ func templateBodyWithOpts(profile Profile, opts RenderOpts) string {
 	if opts.omitsDoltPush() {
 		body = stripDoltPushReferences(body)
 	}
+	if opts.Connected {
+		body = connectedWording.Replace(body)
+	}
 	if opts.UserLevel {
 		body = userLevelWording.Replace(body)
 	}
 
 	return body
 }
+
+// doltArchitectureLine is the templates' one-line architecture summary for a
+// Dolt workspace; connectedArchitectureLine replaces it in a connected one.
+const (
+	doltArchitectureLine      = "**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns."
+	connectedArchitectureLine = "**Architecture in one line:** this workspace is connected to a Beads server (`bd connect`); issues live on that server and `bd` reads and writes them over HTTP(S). There is no local database and nothing to sync. See https://github.com/gastownhall/beads/blob/main/docs/cli-reference/connect.md for details."
+)
+
+// connectedWording rewords the lines of the templates that describe a local
+// Dolt database for a connected workspace (RenderOpts.Connected). The Dolt
+// push bullet is already gone by then (omitsDoltPush).
+var connectedWording = strings.NewReplacer(
+	doltArchitectureLine, connectedArchitectureLine,
+	"bd stores issue history in Dolt:\n\n- Each write auto-commits to Dolt history\n",
+	"bd stores issues on the Beads server this workspace is connected to:\n\n- Each write goes straight to the server; there is no local database to sync\n",
+)
 
 // userLevelScope opens a user-level section: the agent loads that file in
 // every repository, including ones that do not use beads.
