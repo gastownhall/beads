@@ -91,6 +91,24 @@ func Fetch(ctx context.Context, db DBConn, peer, user string) error {
 	return nil
 }
 
+// FetchBranch is Fetch narrowed to one branch: it refreshes only the
+// remote-tracking ref remote/branch, the fetch half of PullWithStrategy with
+// the same authentication, guards and redaction, and merges nothing.
+func FetchBranch(ctx context.Context, db DBConn, remote, branch, user string) error {
+	err := withRemoteEnvGuards(func() error {
+		if user != "" {
+			_, err := db.ExecContext(ctx, "CALL DOLT_FETCH('--user', ?, ?, ?)", user, remote, branch)
+			return err
+		}
+		_, err := db.ExecContext(ctx, "CALL DOLT_FETCH(?, ?)", remote, branch)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
+	}
+	return nil
+}
+
 // Push pushes the given branch to the named remote.
 // If user is non-empty, authenticates with that user — DOLT_REMOTE_PASSWORD
 // must be set in the in-process Dolt server's environment. Required when

@@ -3,13 +3,16 @@ title: Recovery Overview
 description: Diagnose and resolve common Beads issues
 ---
 
-This section provides step-by-step recovery procedures for common Beads issues. Each runbook follows a consistent format: Symptoms, Diagnosis, Solution (5 steps max), and Prevention.
+This section provides step-by-step recovery procedures for common Beads issues.
 
 ## Common Issues
 
 | Issue | Symptoms | Runbook |
 |-------|----------|---------|
-| Schema Version Mismatch | `bd` refuses with `schema version mismatch: database is at vNN, binary knows up to vNN` | [Accidental v1.2.1 Release](/recovery/accidental-1-2-1-release) |
+| Schema mismatch | The database and CLI expect different schema versions | [Check versions and plan the upgrade](/getting-started/upgrading) |
+| Migration interrupted or another clone migrated | Pull refused, missing history, or rollback needed | [Upgrade recovery](/recovery/upgrade) |
+| Legacy workspace | Old SQLite file or unknown Dolt layout | [Legacy upgrades](/recovery/legacy-upgrades) |
+| Accidental v1.2.1 upgrade | A database was opened with the withdrawn release | [Accidental v1.2.1 Release](/recovery/accidental-1-2-1-release) |
 | Missing events table | `bd create` or `bd import` fails with `table not found: events` on a clone of a v1.2.1-recovered database, while reads and `bd kv set` still work | [Accidental v1.2.1 Release](/recovery/accidental-1-2-1-release#if-events-is-missing-or-empty) |
 | Going Back from v65 | A database bd 1.2.x migrated to v65 has to work with bd 1.1.2 again, rebuilt from a full export | [Un-migrate from Schema v65](/recovery/unmigrate-schema-v65) |
 | Init Safety Refusals | `bd init` or `bd dolt` refuses with a pattern code like `pk-fork-refused` | [Recovery Playbooks](/recovery/init-safety) |
@@ -29,8 +32,8 @@ Before diving into specific runbooks, try these quick checks:
 # Check Beads status
 bd status
 
-# Verify Dolt server is running
-bd doctor
+# In server mode, verify the Dolt server is running
+bd doctor --server
 
 # Check for blocked issues
 bd blocked

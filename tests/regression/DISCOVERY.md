@@ -83,7 +83,7 @@ actionable — some are by-design tradeoffs. The audit column tracks triage.
 | BUG-54 | **PROTOCOL** | PASS (docs behavior) | — |
 | BUG-55 | **PROTOCOL** | PASS (correct) | — |
 | BUG-56 | **BUG** | OPEN (not PR'd yet) | — |
-| BUG-57 | **BUG** | OPEN (not PR'd yet) | — |
+| BUG-57 | **FIX PR** | **PR OPEN** | PR #8959 (exit 1 since native fix C1) |
 | BUG-58 | **BUG** | OPEN (not PR'd yet) | — |
 | BUG-59 | **BUG** | OPEN (not PR'd yet) | — |
 | BUG-60 | **BUG** | OPEN (not PR'd yet) | — |
