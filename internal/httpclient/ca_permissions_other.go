@@ -42,6 +42,9 @@ func checkCAFilePermissions(path string) (string, os.FileInfo, error) {
 	if info.IsDir() {
 		return "", nil, fmt.Errorf("is a directory, not a PEM file")
 	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("is not a regular file (mode %s), so it cannot be a PEM file", info.Mode().Type())
+	}
 	if os.Getenv(allowInsecureCAFilePermissionsEnv) == "" {
 		return "", nil, fmt.Errorf(
 			"refusing to use a CA file on this platform: it has no unix-style ownership/writability check to vet %q with, and %s is not set; set it to proceed anyway once you have verified this file (and every containing directory) cannot be written by anyone other than an administrator",

@@ -222,7 +222,21 @@ func codexAgentSkillEnv(env codexEnv, global bool) agentSkillEnv {
 }
 
 func codexManagedSection() string {
-	return codexBeginMarker + "\n" + agents.CodexSectionBody() + "\n" + codexEndMarker
+	return codexManagedSectionWithOpts(agents.RenderOpts{})
+}
+
+// codexRenderOpts is the render options of a Codex section: a project section
+// follows the workspace's backend, a global one applies to every repository
+// and keeps the default wording.
+func codexRenderOpts(global bool) agents.RenderOpts {
+	if global {
+		return agents.RenderOpts{}
+	}
+	return agents.RenderOpts{Connected: detectRenderOpts().Connected}
+}
+
+func codexManagedSectionWithOpts(opts agents.RenderOpts) string {
+	return codexBeginMarker + "\n" + agents.CodexSectionBodyWithOpts(opts) + "\n" + codexEndMarker
 }
 
 func installCodexInstructions(env codexEnv, global bool) error {
@@ -249,7 +263,7 @@ func installCodexInstructions(env codexEnv, global bool) error {
 		return err
 	}
 
-	next := upsertCodexManagedSection(current)
+	next := upsertCodexManagedSection(current, codexRenderOpts(global))
 	if err := env.writeFile(path, []byte(next)); err != nil {
 		_, _ = fmt.Fprintf(env.stderr, "Error: write %s: %v\n", path, err)
 		return err
@@ -280,7 +294,7 @@ func checkCodexInstructions(env codexEnv, global bool) error {
 		_, _ = fmt.Fprintf(env.stdout, "  Run: %s\n", codexSetupCommand(global))
 		return errCodexInstructionsNoMarker
 	}
-	if section != codexManagedSection() {
+	if section != codexManagedSectionWithOpts(codexRenderOpts(global)) {
 		_, _ = fmt.Fprintf(env.stdout, "⚠ Codex instructions installed but stale: %s\n", path)
 		_, _ = fmt.Fprintf(env.stdout, "  Run: %s\n", codexSetupCommand(global))
 		return errCodexInstructionsStale
@@ -317,8 +331,8 @@ func removeCodexInstructions(env codexEnv, global bool) error {
 	return nil
 }
 
-func upsertCodexManagedSection(content string) string {
-	section := codexManagedSection()
+func upsertCodexManagedSection(content string, opts agents.RenderOpts) string {
+	section := codexManagedSectionWithOpts(opts)
 	if _, ok := extractCodexManagedSection(content); ok {
 		start := strings.Index(content, codexBeginMarker)
 		end := strings.Index(content, codexEndMarker)

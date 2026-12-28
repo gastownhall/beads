@@ -95,6 +95,7 @@ func newCallCommand(top bool) *cobra.Command {
 		cmd.Short = "Call any operation of the BDP service this workspace is connected to (bd bdp call)"
 		addOutputModeFlag(cmd)
 	}
+	cmd.Flags().Bool("named-arguments", false, "send arguments as a named JSON object in one attempt")
 	cmd.Flags().StringVar(&callArgumentsJSON, "arguments", "", "a JSON object whose members are the call's arguments")
 	cmd.Flags().StringArrayVar(&callArgFlags, "arg", nil, "one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)")
 	return cmd
@@ -131,6 +132,7 @@ func runCallCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	caller.named, _ = cmd.Flags().GetBool("named-arguments")
 	caller.mode = mode
 	return caller.run(op, callArguments)
 }
@@ -151,6 +153,7 @@ func dialCallerFor(cmd *cobra.Command) (*caller, error) {
 // caller is a dialed connection to the BDP service this workspace is
 // connected to, for calls: `bd call` and the `bd sandbox` leaves share it.
 type caller struct {
+	named     bool
 	conn      *httpclient.Conn
 	serverURL string
 	// mode is the output mode (text, json or raw); empty prints the outcome
@@ -197,7 +200,11 @@ func (c *caller) call(op string, args []wire.CallArgument) (*wire.CallResult, er
 		return nil, HandleError("operation 'call %s' is not allowed in read-only mode: bd cannot tell that it only reads (read-only mode calls only %s and bd's own v0 reads, the GET operations under %s)",
 			op, reflectOp, wire.AsbuiltCallPrefix)
 	}
-	res, err := c.conn.Call(context.Background(), op, args)
+	call := c.conn.Call
+	if c.named {
+		call = c.conn.CallNamed
+	}
+	res, err := call(context.Background(), op, args)
 	if err != nil {
 		return nil, HandleError("%v", err)
 	}

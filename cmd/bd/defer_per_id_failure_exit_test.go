@@ -12,12 +12,13 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give
-// TODAY on the direct route when one id's write fails and the other ids still
-// run. Native fix C1 (bdp-cli-conflict-20261107-fixes-c-exit-flags) makes it
-// 1; until that ruling it is a pin, and the PR that lands C1 changes this
-// line. The proxied route's twin is proxied_lookup_failure_test.go's exitsZero.
-const deferPerIDFailureExitCode = 0
+// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give on
+// the direct route when one id's write fails and the other ids still run.
+// Native fix C1 (bdp-cli-conflict-20261107-fixes-c-exit-flags, #7972, #8919)
+// made it 1: an exit 0 told a script the issue was deferred when nothing was
+// written. The proxied route's twin is proxied_lookup_failure_test.go's
+// exitsZero.
+const deferPerIDFailureExitCode = 1
 
 // deferPerIDFailureStore fails the write for one id, which no real store does
 // on demand. The embedded nil DoltStorage makes any other call panic, so a
@@ -27,6 +28,15 @@ type deferPerIDFailureStore struct {
 	issues  map[string]*types.Issue
 	failID  string
 	written []string
+	// commits records each Dolt commit the command asked the store for.
+	commits []string
+}
+
+// Commit records the commit a partial failure makes of what it wrote before
+// its nonzero exit (the exit skips the post-run hook that would make it).
+func (s *deferPerIDFailureStore) Commit(_ context.Context, message string) error {
+	s.commits = append(s.commits, message)
+	return nil
 }
 
 func (s *deferPerIDFailureStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
@@ -97,12 +107,15 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 				"t-bad":  {ID: "t-bad", Status: tc.status},
 				"t-good": {ID: "t-good", Status: tc.status},
 			}}
-			oldStore, oldDidWrite := store, commandDidWrite.Load()
+			// The direct embedded route with auto-commit on, as a workspace's
+			// default, pinned rather than left to whatever an earlier test in
+			// the process set: the partial failure then commits what it wrote
+			// (commitPendingIfEmbedded) before its nonzero exit.
+			saveStorageMode(t)
+			serverMode, proxiedServerMode = false, false
+			oldDidWrite := commandDidWrite.Load()
 			store = stub
-			t.Cleanup(func() {
-				store = oldStore
-				commandDidWrite.Store(oldDidWrite)
-			})
+			t.Cleanup(func() { commandDidWrite.Store(oldDidWrite) })
 
 			var err error
 			stderr := captureStderrDuring(t, func() { err = tc.run() })
@@ -122,6 +135,17 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 			}
 			if !slices.Equal(stub.written, []string{"t-good"}) {
 				t.Errorf("wrote %v, want the other id to have run", stub.written)
+			}
+			// On an embedded workspace the id that was written is committed
+			// before the exit, under this command's name; the failed one is
+			// not named. Off the embedded route nothing is committed here.
+			if isEmbeddedMode() {
+				if len(stub.commits) != 1 || !strings.Contains(stub.commits[0], tc.name+" ") ||
+					!strings.Contains(stub.commits[0], "t-good") || strings.Contains(stub.commits[0], "t-bad") {
+					t.Errorf("commits %q, want one bd %s commit naming t-good and not t-bad", stub.commits, tc.name)
+				}
+			} else if len(stub.commits) != 0 {
+				t.Errorf("commits %q off the embedded route, want none", stub.commits)
 			}
 		})
 	}

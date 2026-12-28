@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -42,6 +43,11 @@ func (c httpCounter) Count(ctx context.Context, req issueops.CountRequest) (issu
 	if err != nil {
 		return issueops.CountResult{}, c.store.inexpressible("Counter.Count", err)
 	}
+	// gastownhall/beads#8991: a metadata-narrowed count is trusted only from a
+	// server shown to apply the filter.
+	if err := c.store.refuseIgnoredMetadata("Counter.Count", params, req.HasMetadataKey, req.MetadataFields, c.total(ctx)); err != nil {
+		return issueops.CountResult{}, err
+	}
 	var body apigen.IssueCount
 	if err := c.store.dispatch(ctx, wire.Request{
 		Op:     wire.OpCountIssues,
@@ -72,6 +78,11 @@ func (c httpCounter) CountByGroup(ctx context.Context, req issueops.CountByGroup
 	if err != nil {
 		return issueops.CountByGroupResult{}, c.store.inexpressible("Counter.CountByGroup", err)
 	}
+	// gastownhall/beads#8991: as Count. The probe is the scalar count; a
+	// server that applies the filter applies it to the buckets too.
+	if err := c.store.refuseIgnoredMetadata("Counter.CountByGroup", params, req.Filter.HasMetadataKey, req.Filter.MetadataFields, c.total(ctx)); err != nil {
+		return issueops.CountByGroupResult{}, err
+	}
 	var body apigen.IssueCount
 	if err := c.store.dispatch(ctx, wire.Request{
 		Op:     wire.OpCountIssues,
@@ -90,6 +101,23 @@ func (c httpCounter) CountByGroup(ctx context.Context, req issueops.CountByGroup
 	// total and one row in three buckets. The server answers both numbers and
 	// this reads both.
 	return issueops.CountByGroupResult{Groups: groups, Total: body.Total}, nil
+}
+
+// total returns a function that dispatches one scalar issue count of the given
+// parameters, for refuseIgnoredMetadata's probes.
+func (c httpCounter) total(ctx context.Context) func(url.Values) (int64, error) {
+	return func(params url.Values) (int64, error) {
+		var body apigen.IssueCount
+		if err := c.store.dispatch(ctx, wire.Request{
+			Op:     wire.OpCountIssues,
+			Method: http.MethodGet,
+			Path:   wire.PathIssuesCount,
+			Query:  params,
+		}, &body); err != nil {
+			return 0, err
+		}
+		return body.Total, nil
+	}
 }
 
 // refuseUnservedScope is the pre-dial half of S8's client-skew note
