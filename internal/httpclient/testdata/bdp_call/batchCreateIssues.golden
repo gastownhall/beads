@@ -1,0 +1,27 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: batchCreateIssues
+POST /sys/packages/asbuilt/batchCreateIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "items",
+      "value": [
+        {
+          "priority": 2,
+          "title": "golden"
+        }
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -49,6 +49,18 @@
 #                   none (as refuses), or local (.beads may change, the
 #                   server's store may not; needs fresh).
 #
+# Over BDP (BEADS_TEST_PROTOCOL=bdp: the served workspace connects to the
+# server's /v-bdp with --protocol bdp), a case is judged by its `bdp` map when
+# it has one. That map holds expectations only (class, exit, words, code, note,
+# ruling, observed, embedded_exit, skip_embedded, compare, ignore_fields,
+# expect_stdout, verify), which replace the case's own; the argv, setup, env,
+# stdin and fresh stay the case's. It also admits one more class:
+#   served-only     the served run exits `exit` (default 0), its stdout matches
+#                   `expect_stdout`, and it writes nothing (as refuses); the
+#                   embedded oracle exits `embedded_exit`. For a command that
+#                   works only served, such as one that speaks BDP, which has
+#                   no embedded equivalent to compare with; `note` says so.
+#
 # Placeholders: {file:NAME} is that side's copy of asset NAME ({file:.} its
 # assets directory). An asset with install_to is also copied to that path in
 # both workspaces. seed runs on both sides after attach; seed_kv keys go into
@@ -125,6 +137,7 @@ files:
         {"key": "trestore", "id": "e2e-trestore", "title": "FD target restore", "type": "task"},
         {"key": "tdefer", "id": "e2e-tdefer", "title": "FD target defer", "type": "task"},
         {"key": "tundefer", "id": "e2e-tundefer", "title": "FD target undefer", "type": "task", "defer_until": "2099-01-01T00:00:00Z"},
+        {"key": "tundefernot", "id": "e2e-tundefernot", "title": "FD target undefer not deferred", "type": "task"},
         {"key": "tdeprm", "id": "e2e-tdeprm", "title": "FD target deprm", "type": "task", "deps": [{"target": "bravo"}]},
         {"key": "theartbeat", "id": "e2e-theartbeat", "title": "FD target heartbeat", "type": "task", "assignee": "worker"},
         {"key": "tunclaim", "id": "e2e-tunclaim", "title": "FD target unclaim", "type": "task", "assignee": "worker"},
@@ -241,6 +254,20 @@ commands:
   - command: bd ado sync
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Azure DevOps project and its network API, which no test lane has, so its behavior over bd connect is unexercised'
+  - command: bd asbuilt
+    cases:
+      - id: asbuilt
+        class: refuses
+        note: 'bd asbuilt builds its tree from the connected BDP service''s reflection (a call to sys/packages/stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [asbuilt]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect, and bd asbuilt builds its tree from the asbuilt operations it lists; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '(?m)^\s+getIssue\s'
+          embedded_exit: 1
   - command: bd assign
     cases:
       - id: assign
@@ -258,6 +285,18 @@ commands:
         env: [BD_AUDIT_ENABLED=1]
         args: [audit, record, '--kind', tool_call, '--tool-name', fd-front-door, '--exit-code', '0']
         compare: exit
+  - command: bd auth login
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs the login step of the credentials-file method for the workspace''s server (a helper''s login action in the foreground, or one client_credentials mint at the token endpoint) and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth logout
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs a helper''s logout action, or deletes bd''s own client_credentials cache entries for the section, and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth status
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): reads the workspace''s http_target.json, the env credential rungs and the credentials file, and sends nothing; --check sends the workspace''s handshake once (GET /v0/beads/context over v0; over bdp the getContext call, or BDP discovery when the service offers no v0 operations), retried at most once after a 401. cmd/bd/auth_test.go pins it against httptest servers'
+  - command: bd auth token
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): prints the bearer the credential ladder resolves for the workspace''s server; refuses a terminal without --force, and without a <url> refuses a non-terminal. cmd/bd/auth_test.go pins its rules'
   - command: bd backup init
     cases:
       - id: backup-init
@@ -310,6 +349,139 @@ commands:
         exit: 1
         words: 'operation "RunInTransaction" not supported by the http backend'
         code: batch_error
+  - command: bd bdp list
+    cases:
+      - id: bdp-list
+        class: refuses
+        note: 'bd bdp list sends only the BDP list primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, list]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer list, and refuses it as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp get
+    cases:
+      - id: bdp-get
+        class: refuses
+        note: 'bd bdp get sends only the BDP get primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, get, sys/capabilities]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp answers get on its capabilities resource, which bd bdp get shows as a property view (text, the default output mode); the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^id:\s+sys/capabilities$'
+          embedded_exit: 5
+  - command: bd bdp call
+    cases:
+      - id: bdp-call
+        class: refuses
+        note: 'bd bdp call is bd call (bd call is its top-level alias): it speaks BDP whatever wire the workspace uses; this workspace is connected over v0, whose server has no call route, so the server refuses the call before running it'
+        args: [bdp, call, sys/packages/asbuilt/getContext, '--json']
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp takes calls, so the call runs and sys/packages/asbuilt/getContext answers its success outcome; BDP has no embedded equivalent'
+          expect_stdout: '"kind":"success","value":\{"api_version":"v0"'
+          embedded_exit: 1
+  - command: bd bdp create
+    cases:
+      - id: bdp-create
+        class: refuses
+        note: 'bd bdp create sends only the BDP create primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, create, --type, note, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer create, and refuses it as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp delete
+    cases:
+      - id: bdp-delete
+        class: refuses
+        note: 'bd bdp delete sends only the BDP delete primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, delete, notes/x, --force]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer delete on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp pull
+    cases:
+      - id: bdp-pull-no-channel
+        class: refuses
+        note: 'bd bdp pull is bd pull (bd pull is its top-level alias); this case names a channel no server has, so the server refuses before a stream opens. Over v0 the server has no such route'
+        args: [bdp, pull, no/such-channel]
+        exit: 3
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, so pull is refused before a stream opens'
+          exit: 3
+          words: 'refused pull on no/such-channel'
+          embedded_exit: 1
+  - command: bd bdp put
+    cases:
+      - id: bdp-put
+        class: refuses
+        note: 'bd bdp put sends only the BDP put primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, put, notes/x, --type, note, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer put on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp revisions
+    cases:
+      - id: bdp-revisions
+        class: refuses
+        note: 'bd bdp revisions sends only the BDP revisions primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, revisions, notes/x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp keeps no revisions, so it refuses revisions on any id as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp update
+    cases:
+      - id: bdp-update
+        class: refuses
+        note: 'bd bdp update sends only the BDP patch primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, update, notes/x, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer patch on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
   - command: bd blocked
     cases:
       - id: blocked
@@ -329,6 +501,20 @@ commands:
         args: [branch, '--json']
         exit: 1
         words: 'operation "ListBranches" not supported by the http backend'
+  - command: bd call
+    cases:
+      - id: call
+        class: refuses
+        note: 'bd call speaks BDP whatever wire the workspace uses; this workspace is connected over v0, whose server has no call route, so the server refuses the call before running it'
+        args: [call, sys/packages/asbuilt/getContext, '--json']
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the workspace is connected to the server''s /v-bdp, which takes calls, so the call runs: sys/packages/asbuilt/getContext answers its success outcome. BDP has no embedded equivalent, so there is no twin to compare with'
+          expect_stdout: '"kind":"success","value":\{"api_version":"v0"'
+          embedded_exit: 1
   - command: bd children
     cases:
       - id: children
@@ -532,11 +718,10 @@ commands:
   - command: bd defer
     cases:
       - id: defer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd defer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
-        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        args: [defer, e2e-tdefer, '--until', '2099-02-01', '--reason', 'waiting on the API', '--json']
+        verify: [[show, e2e-tdefer, '--json']]
   - command: bd delete
     cases:
       - id: delete
@@ -608,6 +793,9 @@ commands:
         args: [diff, main, main, '--json']
         exit: 1
         words: 'operation "Diff" not supported by the http backend'
+  - command: bd disconnect
+    class: local-only
+    reason: clears a personal directory selection or the workspace HTTP activation
   - command: bd doctor
     class: local-only
     reason: 'checks the local installation (annotated bd:skip_store); it makes no request to the server'
@@ -678,6 +866,9 @@ commands:
         exit: 1
         words: 'operation "ListRemotes" not supported by the http backend'
         skip_embedded: true
+  - command: bd dolt secure-root
+    class: local-only
+    reason: sets the root password of the local proxied-server Dolt server (privileges file and root_password); never opens the issue store; never run by the matrix
   - command: bd dolt set
     cases:
       - id: dolt-set
@@ -717,11 +908,10 @@ commands:
   - command: bd duplicate
     cases:
       - id: duplicate
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [duplicate, e2e-tdup, '--of', e2e-tdupof, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tdup, '--json'], [show, e2e-tdupof, '--json']]
   - command: bd duplicates
     cases:
       - id: duplicates
@@ -734,12 +924,12 @@ commands:
   - command: bd edit
     cases:
       - id: edit
-        class: refuses
-        note: 'no native-fix row covers bd edit; the edited text is left in a temp file, outside .beads'
+        class: works
+        note: 'no native-fix row covers bd edit; it writes the edited field through the server''s updateIssue, as bd update does'
         env: ['EDITOR=sh {file:editor.sh}']
         args: [edit, e2e-tedit, '--title']
-        exit: 1
-        words: 'updating issue: operation "UpdateIssue" not supported by the http backend'
+        compare: text
+        verify: [[show, e2e-tedit, '--json']]
   - command: bd epic close-eligible
     cases:
       - id: epic-close-eligible
@@ -1485,11 +1675,10 @@ commands:
   - command: bd note
     cases:
       - id: note
-        class: refuses
+        class: works
         native_fix: [B3]
         args: [note, e2e-tnote, a note, '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tnote, '--json']]
   - command: bd notion connect
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Notion database and its network API, which no test lane has, so its behavior over bd connect is unexercised'
@@ -1537,11 +1726,10 @@ commands:
   - command: bd priority
     cases:
       - id: priority
-        class: refuses
+        class: works
         native_fix: [B1]
         args: [priority, e2e-tprio, '0', '--json']
-        exit: 1
-        words: 'operation "UpdateIssue" not supported by the http backend'
+        verify: [[show, e2e-tprio, '--json']]
   - command: bd promote
     cases:
       - id: promote
@@ -1574,6 +1762,21 @@ commands:
       - id: prune-dry-run
         class: works
         args: [prune, '--pattern', '*', '--dry-run', '--json']
+  - command: bd pull
+    cases:
+      - id: pull-no-channel
+        class: refuses
+        note: 'bd pull reads a channel of the connected service live, so a case that listens cannot be compared; this one names a channel no server has, so the server refuses before a stream opens. bd pull speaks BDP whatever wire the workspace uses: over v0 the server has no such route'
+        args: [pull, no/such-channel]
+        exit: 3
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, the unrouted 404, so pull is refused before a stream opens'
+          exit: 3
+          words: 'refused pull on no/such-channel'
+          embedded_exit: 1
   - command: bd purge
     cases:
       - id: purge-dry-run
@@ -1655,16 +1858,61 @@ commands:
     cases:
       - id: recompute-blocked
         class: works
-        note: over connect the server maintains is_blocked and says so
+        note: 'over connect the server maintains is_blocked and says so. Fresh: the embedded twin refuses a recompute while an earlier case in its part leaves uncommitted issue changes ("needs a clean working set"), so its result would depend on which part the round robin deals it to'
+        fresh: true
         args: [recompute-blocked, '--json']
         ignore_fields: [maintained_by]
         expect_stdout: '"maintained_by": "server"'
+  - command: bd reflect
+    cases:
+      - id: reflect
+        class: refuses
+        note: 'bd reflect calls sys/packages/stdlib/reflect on the connected BDP service; this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [reflect]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect: reflect itself, then every asbuilt operation; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '(?m)^getIssue\s'
+          embedded_exit: 1
   - command: bd remember
     cases:
       - id: remember
         class: works
         args: [remember, FD remembered, '--key', fdremember, '--json']
         verify: [[recall, fdremember, '--json']]
+  - command: bd remote add
+    class: local-only
+    reason: 'registers a URL in personal config without dialing it'
+  - command: bd remote default
+    class: local-only
+    reason: 'reads or changes the personal fallback outside workspaces'
+  - command: bd remote list
+    class: local-only
+    reason: 'lists personal registrations without opening a store'
+  - command: bd remote login
+    class: local-only
+    reason: 'probes the selected service handshake and saves local credential settings without accessing issues'
+  - command: bd remote logout
+    class: local-only
+    reason: 'forgets local credentials without contacting the service'
+  - command: bd remote providers
+    class: local-only
+    reason: 'lists linked client authentication providers'
+  - command: bd remote remove
+    class: local-only
+    reason: 'removes a personal registration'
+  - command: bd remote show
+    class: local-only
+    reason: 'inspects one personal registration'
+  - command: bd remote status
+    class: local-only
+    reason: 'inspects a personal selection and optionally checks protected access without opening a workspace store'
+  - command: bd remote whoami
+    class: local-only
+    reason: 'reports local login settings without contacting the service'
   - command: bd rename
     cases:
       - id: rename
@@ -1693,10 +1941,10 @@ commands:
     cases:
       - id: repo-add
         class: refuses
-        note: 'bd connect writes no config.yaml, where repos.additional lives; whether multi-repo sync applies over connect is unruled'
+        note: 'multi-repo hydration needs a local database; bd connect now records issue-prefix in config.yaml (gascity#10101 bd3), so the repo commands refuse a connected workspace by name rather than by the missing file'
         args: [repo, add, '.', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo add is not supported on a connected workspace
   - command: bd repo list
     cases:
       - id: repo-list
@@ -1704,14 +1952,15 @@ commands:
         note: see repo-add
         args: [repo, list, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo list is not supported on a connected workspace
   - command: bd repo remove
     cases:
       - id: repo-remove
         class: refuses
+        note: 'see repo-add; bd repo remove reads repos.additional before it deletes any issue'
         args: [repo, remove, '{file:other-repo}', '--json']
         exit: 1
-        words: 'operation "DeleteIssuesBySourceRepo" not supported by the http backend'
+        words: repo remove is not supported on a connected workspace
         embedded_exit: 1
   - command: bd repo sync
     cases:
@@ -1720,7 +1969,7 @@ commands:
         note: see repo-add
         args: [repo, sync, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo sync is not supported on a connected workspace
   - command: bd restore
     cases:
       - id: restore
@@ -1858,14 +2107,27 @@ commands:
       - id: statuses
         class: works
         args: [statuses, '--json']
+  - command: bd stdlib
+    cases:
+      - id: stdlib
+        class: refuses
+        note: 'bd stdlib builds its tree from the connected BDP service''s reflection (a call to sys/packages/stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [stdlib]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect, so bd stdlib lists reflect; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '(?m)^\s+reflect\s+sys/packages/stdlib/reflect'
+          embedded_exit: 1
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
@@ -1952,19 +2214,24 @@ commands:
   - command: bd unclaim
     cases:
       - id: unclaim
-        class: refuses
+        class: works
         native_fix: [B9]
         args: [unclaim, e2e-tunclaim, '--json']
-        exit: 1
-        words: 'operation "UnclaimIssue" not supported by the http backend'
+        verify: [[show, e2e-tunclaim, '--json']]
   - command: bd undefer
     cases:
       - id: undefer
-        class: pending-ruling
+        class: works
         native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd undefer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
         args: [undefer, e2e-tundefer, '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        verify: [[show, e2e-tundefer, '--json']]
+      - id: undefer-not-deferred
+        class: refuses
+        native_fix: [C1]
+        args: [undefer, e2e-tundefernot, '--json']
+        exit: 1
+        words: 'e2e-tundefernot is not deferred \(status: open\)'
+        embedded_exit: 1
   - command: bd update
     cases:
       - id: update

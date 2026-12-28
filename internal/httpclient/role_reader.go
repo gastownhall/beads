@@ -56,10 +56,29 @@ func (r httpReader) Ready(ctx context.Context, req issueops.ReadyRequest) (issue
 	}, &body); err != nil {
 		return issueops.IssuePage{}, err
 	}
+	rows := wireRows(body.Items, req.Brief)
+	// gastownhall/beads#8991: a row the metadata filter does not admit proves
+	// the server ignored it, and only then is the page read again with the
+	// filter applied here (readyByMetadata). When every row matches, the page
+	// is the right one: the server's rows are a prefix of its order, and a
+	// prefix of matching rows is the prefix of the matching rows. Only
+	// has_more can then count rows a server applying the filter would have
+	// left out. Against bd serve every row matches, so this costs nothing.
+	if metadata := newMetadataFilter(req.HasMetadataKey, req.MetadataFields); !metadata.admitsAllRows(rows) {
+		limit := defaultReadyLimit
+		if req.Limit != nil {
+			limit = *req.Limit
+		}
+		rows, hasMore, _, err := r.store.readyByMetadata(ctx, params, limit, req.Brief, metadata)
+		if err != nil {
+			return issueops.IssuePage{}, err
+		}
+		return issueops.IssuePage{Items: rows, HasMore: hasMore}, nil
+	}
 	if err := checkUnlimitedPage(wire.OpListReadyWork, readCap, len(body.Items), body.HasMore); err != nil {
 		return issueops.IssuePage{}, err
 	}
-	return issueops.IssuePage{Items: wireRows(body.Items, req.Brief), HasMore: body.HasMore}, nil
+	return issueops.IssuePage{Items: rows, HasMore: body.HasMore}, nil
 }
 
 // List serves listIssues, through the pager in list_walk.go.

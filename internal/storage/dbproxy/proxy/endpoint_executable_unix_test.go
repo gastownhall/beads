@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
@@ -60,6 +61,57 @@ func TestForkExecChildUsesExecutablePathOverride(t *testing.T) {
 	argv, readErr := os.ReadFile(argvFile)
 	require.NoError(t, readErr, "the override executable was not exec'd")
 	assert.True(t, strings.HasPrefix(string(argv), "db-proxy-child --root "+root), "argv = %q", argv)
+}
+
+// TestForkExecChildPassesOwnerOnlyWhenHeldByOpener pins the spawn half of the
+// owner hold (gastownhall/beads#8985). With OpenOpts.HeldByOpener the child is
+// started with this process's identity, the same PID and procid birth token
+// the spawn marker records, so it stays up while this process lives. Without
+// it, which is every proxied workspace's open, the argv carries no owner, and
+// the proxy's lifetime is its idle timeout alone, as before.
+func TestForkExecChildPassesOwnerOnlyWhenHeldByOpener(t *testing.T) {
+	birth, err := procid.Capture(os.Getpid())
+	require.NoError(t, err)
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HeldByOpener=%v", held), func(t *testing.T) {
+			root := t.TempDir()
+			stubPackageExecutable(t)
+			argvFile := filepath.Join(t.TempDir(), "argv")
+			script := filepath.Join(t.TempDir(), "fake-bd")
+			require.NoError(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\nexit 1\n", argvFile)), 0o700))
+
+			lock, err := util.TryLock(filepath.Join(root, LockFileName))
+			require.NoError(t, err)
+			opts := externalOpenOpts(root)
+			opts.IdleTimeout = 5 * time.Second
+			opts.HeldByOpener = held
+			opts.ResolveExecutable = func() (string, error) { return script, nil }
+			_, err = spawnAndHandoff(root, opts, time.Now().Add(10*time.Second), "", lock, readAndDial(root))
+			require.ErrorContains(t, err, "exited before becoming ready")
+
+			raw, err := os.ReadFile(argvFile)
+			require.NoError(t, err, "the child was not exec'd")
+			argv := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+			flag := func(name string) (string, bool) {
+				for i, a := range argv {
+					if a == name && i+1 < len(argv) {
+						return argv[i+1], true
+					}
+				}
+				return "", false
+			}
+			idle, _ := flag("--idle-timeout")
+			require.Equal(t, "5s", idle, "argv: %q", argv)
+			pid, hasPID := flag("--owner-pid")
+			ownerBirth, hasBirth := flag("--owner-birth")
+			if !held {
+				require.False(t, hasPID || hasBirth, "an open that does not hold the proxy passed an owner: %q", argv)
+				return
+			}
+			require.Equal(t, strconv.Itoa(os.Getpid()), pid, "argv: %q", argv)
+			require.Equal(t, string(birth), ownerBirth, "argv: %q", argv)
+		})
+	}
 }
 
 // TestGetCreateFailsFastWithoutProxyExecutable pins the library-host contract:

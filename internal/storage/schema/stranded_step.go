@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"log"
 )
 
@@ -13,10 +14,13 @@ import (
 // working set but whose per-step commit never ran: a pass killed (crash, kill,
 // open timeout) between the cursor INSERT in runMigrations and its
 // commitMigrationStep. tables are the committable dirty tables recognized as
-// that step's own work.
+// that step's own work. writesDoltIgnore reports that the step's SQL writes
+// dolt_ignore, which the pass keeps out of its dirty sets (it is pass-owned
+// state) and which is therefore never in tables.
 type strandedStep struct {
-	file   migrationFile
-	tables []string
+	file             migrationFile
+	tables           []string
+	writesDoltIgnore bool
 }
 
 // findStrandedStep reports the stranded step when the working set is provably
@@ -106,7 +110,7 @@ func (m migrationSource) findStrandedStep(ctx context.Context, db DBConn, cursor
 	if next == nil || next.version != added {
 		return nil, nil
 	}
-	data, err := m.files.ReadFile(m.dir + "/" + next.name)
+	data, err := fs.ReadFile(m.files, m.dir+"/"+next.name)
 	if err != nil {
 		return nil, fmt.Errorf("reading migration %s: %w", next.name, err)
 	}
@@ -122,7 +126,11 @@ func (m migrationSource) findStrandedStep(ctx context.Context, db DBConn, cursor
 			return nil, nil
 		}
 	}
-	return &strandedStep{file: *next, tables: tables}, nil
+	return &strandedStep{
+		file:             *next,
+		tables:           tables,
+		writesDoltIgnore: migrationSQLTouchesTable(sqlText, "dolt_ignore"),
+	}, nil
 }
 
 // finishStrandedStep commits a step findStrandedStep recognized, through the
@@ -130,6 +138,18 @@ func (m migrationSource) findStrandedStep(ctx context.Context, db DBConn, cursor
 // run: the step's tables and the cursor table are staged by name, every other
 // dirty table is left where it is, and the commit carries the step's own
 // message.
+//
+// A step whose SQL writes dolt_ignore (0062 registers the events pattern) has
+// that table staged with it as well, as an uninterrupted pass that found
+// dolt_ignore clean commits the row with the step. MigrateUp removes
+// dolt_ignore from every dirty set the step was recognized against, so
+// without this the row stayed in the working set for the pass's final commit,
+// and a second kill before that commit left HEAD claiming the step without
+// the pattern it registers. The table is staged whole, like the step's other
+// tables, so an uncommitted dolt_ignore row that is not the step's is
+// committed with it. A pass that completes commits every dirty dolt_ignore
+// row as its own state in any case (stageSchemaTables), so the finish commits
+// nothing a completed pass would not, only sooner.
 func (m migrationSource) finishStrandedStep(ctx context.Context, db DBConn, step *strandedStep) (err error) {
 	defer func() { err = classifyMigrationDrift(err, m, step.file) }()
 	// Logged rather than written to the TTY-gated stderr: this moves HEAD on
@@ -145,6 +165,9 @@ func (m migrationSource) finishStrandedStep(ctx context.Context, db DBConn, step
 	delete(leave, m.cursorTable)
 	for _, table := range step.tables {
 		delete(leave, table)
+	}
+	if step.writesDoltIgnore {
+		delete(leave, "dolt_ignore")
 	}
 	if err := commitMigrationStep(ctx, db, m.cursorTable, step.file.name, leave); err != nil {
 		return fmt.Errorf("committing stranded migration %s: %w", step.file.name, err)

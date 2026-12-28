@@ -400,7 +400,7 @@ func TestCloseCheckOne_CloseGuardsOutrankGateSatisfaction(t *testing.T) {
 			"cannot modify template bd-g1: templates are read-only; use 'bd mol pour' to create a work item"},
 		{"forced template", gate(func(i *types.Issue) { i.IsTemplate = true }), true,
 			"cannot modify template bd-g1: templates are read-only; use 'bd mol pour' to create a work item"},
-		{"held", gate(func(i *types.Issue) { i.Assignee = "bob" }), false,
+		{"held", gate(func(i *types.Issue) { i.Assignee, i.Status = "bob", types.StatusInProgress }), false,
 			`cannot close bd-g1: assignee is "bob", actor is "alice"; reclaim or use --force to override`},
 		{"unguarded gate", gate(func(*types.Issue) {}), false, gateRefusal},
 		{"forced pin", gate(func(i *types.Issue) { i.Pinned = true; i.Assignee = "bob" }), true, ""},

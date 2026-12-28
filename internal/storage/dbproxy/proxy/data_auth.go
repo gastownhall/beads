@@ -16,6 +16,7 @@ import (
 
 	mysql "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 )
 
@@ -36,8 +37,10 @@ const DataNetwork = "bdproxy"
 // address it dials was verified when it was registered, but the proxy there
 // can exit (idle timeout, crash, bd dolt stop, an upgrade replacing it), and
 // another local user can then bind the freed port. A long-lived client (bd
-// serve never re-resolves its endpoint) would otherwise run its whole MySQL
-// session, every write and every result it trusts, against that listener.
+// serve looks the proxy up again before each new connection, but the port can
+// change hands between that lookup and the dial) would otherwise run its whole
+// MySQL session, every write and every result it trusts, against that
+// listener.
 //
 // Version note: a proxy started by an older bd does not accept this
 // handshake, and a client older than it does not send it, so a
@@ -160,6 +163,11 @@ var dataAddressRoots sync.Map
 
 func init() {
 	mysql.RegisterDialContext(DataNetwork, dialData)
+	// A DSN that presents a managed server's root password over the proxy
+	// dials the guarded variant: the proxy passes the MySQL handshake
+	// through, so the server behind it decides how the password is sent,
+	// and the guard lets it go only as a challenge response.
+	managedroot.RegisterGuardedNetwork(DataNetwork, dialData)
 }
 
 // RegisterDataAddress associates a proxy endpoint with its workspace rootDir

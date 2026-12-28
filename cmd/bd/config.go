@@ -1101,8 +1101,9 @@ func validateSyncConfig(repoPath string) []string {
 		issues = append(issues, fmt.Sprintf("federation.sovereignty: %q is invalid (valid values: %s, or empty for no restriction)", federationSov, strings.Join(config.ValidSovereigntyTiers(), ", ")))
 	}
 
-	// Validate federation.remote is set (required for Dolt sync)
-	if federationRemote == "" {
+	// Validate federation.remote is set (required for Dolt sync). A connected
+	// workspace has no local database to sync, so it has no remote to set.
+	if federationRemote == "" && !workspaceIsConnectedAt(doctor.ResolveBeadsDirForRepo(repoPath)) {
 		issues = append(issues, "federation.remote: required for Dolt sync")
 	}
 
@@ -1430,7 +1431,9 @@ var recognizedConfigKeys = map[string]bool{
 	"create.require-description": true, "beads.role": true,
 	"auto_compact_enabled": true, "schema_version": true,
 	"output.title-length": true,
-	"prime.max-memories":  true, "prime.max-memory-chars": true,
+	// The default --output-mode of bd bdp (yaml-only).
+	"bdp.output-mode":    true,
+	"prime.max-memories": true, "prime.max-memory-chars": true,
 	"prime.disabled": true,
 	// Per-repository opt-outs for git hook and .gitignore management (yaml-only).
 	config.HooksManageKey: true, config.GitignoreManageKey: true,

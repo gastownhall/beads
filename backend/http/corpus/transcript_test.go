@@ -156,10 +156,22 @@ func (rec *transcriptRecorder) expiredMemoRead(r *http.Request, op *referenceOpe
 // track records r while recording is on and returns the writer that fills in
 // its status; otherwise it returns w unchanged.
 func (rec *transcriptRecorder) track(w http.ResponseWriter, r *http.Request, op *referenceOperation, body []byte) http.ResponseWriter {
+	set := rec.record(r, op, body)
+	if set == nil {
+		return w
+	}
+	return &statusWriter{ResponseWriter: w, set: set}
+}
+
+// record records r while recording is on and returns the function that fills
+// in its status, or nil when recording is off. track calls it with the
+// request on the wire; the BDP proxy (serveBDP) with the v0 request a call
+// stands for, and the v0 status its Reply carries.
+func (rec *transcriptRecorder) record(r *http.Request, op *referenceOperation, body []byte) func(int) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if !rec.on {
-		return w
+		return nil
 	}
 	key := r.URL.RequestURI()
 	memoable := r.Method == http.MethodGet && op != nil && memoableTranscriptOps[op.OperationID]
@@ -173,7 +185,7 @@ func (rec *transcriptRecorder) track(w http.ResponseWriter, r *http.Request, op 
 		rec.requests = append(rec.requests, entry)
 	}
 	gen := rec.gen
-	return &statusWriter{ResponseWriter: w, set: func(code int) {
+	return func(code int) {
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
 		entry.Status = code
@@ -182,7 +194,7 @@ func (rec *transcriptRecorder) track(w http.ResponseWriter, r *http.Request, op 
 		if memoable && code >= 200 && code < 300 && gen == rec.gen {
 			rec.answered[key] = rec.clock()
 		}
-	}}
+	}
 }
 
 // statusWriter reports the first final (>= 200) status written through it.
