@@ -1,0 +1,6 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialError",
+  "error": "access_denied",
+  "error_description": "resource not served by this helper"
+}

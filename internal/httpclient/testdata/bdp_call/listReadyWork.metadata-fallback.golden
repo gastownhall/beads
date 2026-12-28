@@ -1,0 +1,47 @@
+=== call 1 of 2: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "brief",
+      "value": "true"
+    },
+    {
+      "name": "limit",
+      "value": "5"
+    },
+    {
+      "name": "metadata_field",
+      "value": [
+        "team=a"
+      ]
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "10001"
+    },
+    {
+      "name": "metadata_field",
+      "value": [
+        "team=a"
+      ]
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
