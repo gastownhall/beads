@@ -129,6 +129,13 @@ func newDoltStore(ctx context.Context, cfg *dolt.Config) (s storage.DoltStorage,
 		// binary to do it with. Same deadlock as #4566, and this open tolerates
 		// only that one gate reason (see openRemoteSync). The server arm above
 		// honors the same cfg.RemoteSyncOpen inside dolt.New.
+		//
+		// A pull of the default remote with remote sync enabled
+		// (cfg.RemoteSyncAdopt) also fetches before the gate routes, so it can
+		// adopt a remote another clone already migrated (gastownhall/beads#8974).
+		if cfg.RemoteSyncAdopt {
+			return embeddeddolt.OpenForRemoteSyncAdopt(ctx, cfg.BeadsDir, cfg.Database, "main")
+		}
 		return embeddeddolt.OpenForRemoteSync(ctx, cfg.BeadsDir, cfg.Database, "main")
 	}
 	return embeddeddolt.Open(ctx, cfg.BeadsDir, cfg.Database, "main")

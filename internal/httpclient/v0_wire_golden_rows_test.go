@@ -123,6 +123,21 @@ func v0WireRows() []v0WireRow {
 			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{Assignee: "alice", Labels: []string{"b", "a"}, Priority: v0WirePtr(1), IssueType: "bug", Limit: v0WirePtr(5)})
 			return err
 		}},
+		// gastownhall/beads#8991: a metadata-filtered ready read goes out as
+		// it always has, bounded and with brief. Only a row the filter does not
+		// admit sends it to the unbounded fallback, and this empty answer has
+		// none.
+		{name: "listReadyWork.metadata", call: func(c v0WireCall) error {
+			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{MetadataFields: map[string]string{"team": "a"}, HasMetadataKey: "sprint", Brief: true, Limit: v0WirePtr(5)})
+			return err
+		}},
+		// ...and a row it does not admit (this one carries no metadata) proves
+		// the server ignored the filter, so the read is made again unbounded
+		// and without brief, and re-filtered here.
+		{name: "listReadyWork.metadata-fallback", answers: map[string]string{"listReadyWork": v0WireOneRow}, call: func(c v0WireCall) error {
+			_, err := reader(c).Ready(c.ctx, issueops.ReadyRequest{MetadataFields: map[string]string{"team": "a"}, Brief: true, Limit: v0WirePtr(5)})
+			return err
+		}},
 		{name: "listReadyWork.store-ready-work", call: func(c v0WireCall) error {
 			_, err := c.store.GetReadyWork(c.ctx, types.WorkFilter{Status: types.StatusOpen, Limit: 5})
 			return err
@@ -155,6 +170,17 @@ func v0WireRows() []v0WireRow {
 		{name: "countIssues", call: func(c v0WireCall) error {
 			n := v0WireMust(c.store.Counter())
 			_, err := n.Count(c.ctx, issueops.CountRequest{Status: "open", IssueType: "bug", Labels: []string{"a"}})
+			return err
+		}},
+		// gastownhall/beads#8991: a metadata-narrowed count first asks the
+		// same count with each metadata filter made impossible; a server that
+		// applies it answers 0 there, and only then is the count trusted.
+		{name: "countIssues.metadata", answers: map[string]string{"countIssues": `{"total":0}`}, call: func(c v0WireCall) error {
+			// The probe key is random per process; the golden pins one.
+			defer func(key string) { metadataProbeKey = key }(metadataProbeKey)
+			metadataProbeKey = "bd_metadata_filter_probe_golden"
+			n := v0WireMust(c.store.Counter())
+			_, err := n.Count(c.ctx, issueops.CountRequest{Status: "open", MetadataFields: map[string]string{"team": "a"}, HasMetadataKey: "sprint"})
 			return err
 		}},
 		{name: "countIssues.group-by", call: func(c v0WireCall) error {

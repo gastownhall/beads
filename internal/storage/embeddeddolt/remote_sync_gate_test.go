@@ -234,7 +234,8 @@ func TestEmbeddedOpenForRemoteSync_OtherRefusalsStayFatal(t *testing.T) {
 // `bd ready`, `bd show` (openReadOnlyCommand) and `bd dolt commit`
 // (openWorkingSetReconcile). Those are the first commands a 1.1-era upgrader
 // runs and the ones agents run constantly, and they printed the blunt #4259
-// coordination bullets: `bd migrate --force && bd dolt push`, which on a
+// coordination bullets: `bd migrate --force && bd dolt push` (now spelled
+// `bd migrate schema --force && bd dolt push`), which on a
 // data-behind clone applies the migration this stop exists to prevent and then
 // fails the push non-fast-forward, and `bd bootstrap`, which no-ops against an
 // existing workspace. A fence whose own signage pointed into the wedge.
@@ -311,7 +312,7 @@ func TestEmbeddedLenientOpenWarning_DataBehind(t *testing.T) {
 				for _, want := range []string{
 					schema.DataBehindRemedyCommand,
 					"This clone is BEHIND the remote",
-					"Do NOT use `bd migrate --force` to get past this",
+					"Do NOT use `" + schema.SharedConsentCommandForced + "` (or `bd migrate --force`) to get past",
 					shape.wantShapeText,
 					intent.modeText,
 				} {
@@ -326,6 +327,7 @@ func TestEmbeddedLenientOpenWarning_DataBehind(t *testing.T) {
 				// The blunt #4259 coordination bullets, which ARE the #6575
 				// wedge when this is the refusal.
 				for _, unwanted := range []string{
+					schema.SharedConsentCommandForced + " && bd dolt push",
 					"bd migrate --force && bd dolt push",
 					"designated migrator (only ONE machine)",
 					"bd bootstrap",
@@ -367,7 +369,7 @@ func TestEmbeddedLenientOpenWarning_OtherRefusalsKeepBluntGuidance(t *testing.T)
 	store.Close()
 
 	for _, want := range []string{
-		"designated migrator (only ONE machine): bd migrate --force && bd dolt push",
+		"designated migrator (only ONE machine): " + schema.SharedConsentCommandForced + " && bd dolt push",
 		"every other clone (another already migrated): bd bootstrap",
 		"Read-only command: continuing on schema v",
 	} {

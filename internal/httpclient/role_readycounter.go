@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/encode"
@@ -30,16 +31,33 @@ func (c httpReadyCounter) CountReady(ctx context.Context, req issueops.ReadyRequ
 	if err != nil {
 		return issueops.ReadyCountResult{}, c.store.inexpressible("ReadyCounter.CountReady", err)
 	}
-	var body apigen.ReadyCount
-	if err := c.store.dispatch(ctx, wire.Request{
-		Op:     wire.OpCountReadyWork,
-		Method: http.MethodGet,
-		Path:   wire.PathReadyCount,
-		Query:  params,
-	}, &body); err != nil {
+	// gastownhall/beads#8991: a metadata-narrowed count is trusted only from a
+	// server shown to apply the filter (refuseIgnoredMetadata).
+	if err := c.store.refuseIgnoredMetadata("ReadyCounter.CountReady", params, req.HasMetadataKey, req.MetadataFields, c.total(ctx)); err != nil {
 		return issueops.ReadyCountResult{}, err
 	}
-	return issueops.ReadyCountResult{Total: body.Total}, nil
+	total, err := c.total(ctx)(params)
+	if err != nil {
+		return issueops.ReadyCountResult{}, err
+	}
+	return issueops.ReadyCountResult{Total: total}, nil
+}
+
+// total returns a function that dispatches one ready-work count of the given
+// parameters.
+func (c httpReadyCounter) total(ctx context.Context) func(url.Values) (int64, error) {
+	return func(params url.Values) (int64, error) {
+		var body apigen.ReadyCount
+		if err := c.store.dispatch(ctx, wire.Request{
+			Op:     wire.OpCountReadyWork,
+			Method: http.MethodGet,
+			Path:   wire.PathReadyCount,
+			Query:  params,
+		}, &body); err != nil {
+			return 0, err
+		}
+		return body.Total, nil
+	}
 }
 
 // validateCountReadyPage answers the role's own page refusals before the

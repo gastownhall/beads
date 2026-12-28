@@ -61,12 +61,9 @@ func validateProxiedServerRootPath(path string) error { return proxiedopen.Valid
 func validateProxiedServerLogPath(path string) error { return proxiedopen.ValidateLogPath(path) }
 
 // renderProxiedServerConfig is a seam for tests, which need the bytes of a
-// generated config and no particular directory. Production code calls
-// proxiedopen.EnsureConfig, which names the directory beside the proxied
-// root; a directory under the temp directory is one any local user can
-// create, so nothing that launches a server may use this.
+// generated config (proxiedopen.RenderGeneratedConfig).
 func renderProxiedServerConfig(port int) ([]byte, error) {
-	return proxiedopen.RenderConfig(port, filepath.Join(os.TempDir(), doltserver.ServerFilesDirName))
+	return proxiedopen.RenderGeneratedConfig(port)
 }
 
 func renderLegacyProxiedServerConfig(port int) ([]byte, error) {
@@ -174,7 +171,7 @@ func validateManagedProxiedServerConfigAtInit(beadsDir, explicitPath, explicitRo
 //			proxy.BackendLocalServer,
 //			false, // autoSyncToOriginRemote — wired in a future iteration
 //			"root",
-//			"", // rootPassword: proxy is loopback-only, no auth
+//			"", // rootPassword: read from the server root (server.RootPasswordFileName)
 //			doltBin,
 //		)
 //	}

@@ -1,0 +1,29 @@
+=== call 1 of 1: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "brief",
+      "value": "true"
+    },
+    {
+      "name": "has_metadata_key",
+      "value": "sprint"
+    },
+    {
+      "name": "limit",
+      "value": "5"
+    },
+    {
+      "name": "metadata_field",
+      "value": [
+        "team=a"
+      ]
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
