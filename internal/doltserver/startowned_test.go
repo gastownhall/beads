@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ const (
 	testFakeDoltReadyEnv    = "BEADS_TEST_FAKE_DOLT_READY"
 	testFakeDoltLaunchesEnv = "BEADS_TEST_FAKE_DOLT_LAUNCHES"
 	testFakeDoltVersionEnv  = "BEADS_TEST_FAKE_DOLT_VERSION"
+	testFakeDoltEnvFileEnv  = "BEADS_TEST_FAKE_DOLT_ENVFILE"
 	// testFakeDoltDelay is the fake dolt's startup time. It is longer than
 	// the 200ms "did it exit immediately?" check Start used to rely on, which
 	// is the window that let a foreign listener's greeting pass as ready.
@@ -296,11 +298,25 @@ func TestAwaitOwnedListener_UnknownOwnershipRequiresReadyLine(t *testing.T) {
 }
 
 // installFakeDolt puts a `dolt` on PATH that runs this test binary as
-// fakeDolt.
+// fakeDolt: a shell shim that execs a `dolt`-named symlink to the binary,
+// kept off PATH. Through the symlink the process list shows a fake server
+// the way it shows one bd launched, `…/dolt sql-server …`, which
+// isDoltSQLServerCommand recognizes; a shim that exec'd the binary itself
+// showed the binary's own name, so IsRunning took the fake's PID as reused
+// and Stop found no server. The PATH entry stays a regular file, so a test
+// can rewrite it in place, the way a package manager replaces dolt.
 func installFakeDolt(t *testing.T) {
 	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "dolt")
+	if err := os.Symlink(self, target); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
-	shim := "#!/bin/sh\nexec " + shellQuote(os.Args[0]) + " \"$@\"\n"
+	shim := "#!/bin/sh\nexec " + shellQuote(target) + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "dolt"), []byte(shim), 0o700); err != nil { //nolint:gosec // G306: the shim must be executable
 		t.Fatal(err)
 	}
@@ -362,6 +378,33 @@ func assertNoStateFiles(t *testing.T, beadsDir string) {
 	for _, p := range []string{pidPath(beadsDir), portPath(beadsDir)} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s left behind after a failed start", filepath.Base(p))
+		}
+	}
+}
+
+// TestStart_PassesTheOperatorsDoltRootVars drives the real server-mode Start
+// with a fake dolt that records the DOLT_ROOT_PASSWORD and DOLT_ROOT_HOST it
+// was launched with. Only proxied-server mode has a managed root password in
+// this release, so a server-mode or shared-server start must launch dolt with
+// the operator's own values, which Dolt uses to secure the root account it
+// creates. (An earlier draft started every server-mode server without them.)
+func TestStart_PassesTheOperatorsDoltRootVars(t *testing.T) {
+	beadsDir, _ := fakeStartWorkspace(t)
+	envFile := filepath.Join(t.TempDir(), "dolt-env")
+	t.Setenv(testFakeDoltEnvFileEnv, envFile)
+	t.Setenv("DOLT_ROOT_PASSWORD", "operator-secret")
+	t.Setenv("DOLT_ROOT_HOST", "%")
+
+	if _, err := startForTest(t, beadsDir); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("the fake dolt did not record its environment: %v", err)
+	}
+	for _, want := range []string{"DOLT_ROOT_PASSWORD=operator-secret\n", "DOLT_ROOT_HOST=%\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("dolt sql-server was launched without %q; it saw:\n%s", strings.TrimSpace(want), got)
 		}
 	}
 }
@@ -628,6 +671,42 @@ func TestStop_StopsServerStartedHereWhenProcessListUnreadable(t *testing.T) {
 				t.Errorf("port file = %+v (%v), want the snapshot %+v", got, err, snap)
 			}
 		})
+	}
+}
+
+// TestStop_StopsFakeServerFoundInProcessList checks installFakeDolt's server
+// through the real process list, the way IsRunning and Stop read it: the
+// list must name the server Start launched as a dolt sql-server, so
+// IsRunning reports it and Stop stops it. While the PATH shim exec'd the
+// test binary itself, the list showed the binary's own name, so IsRunning
+// removed the server's files as a reused PID's and Stop returned
+// ErrServerNotRunning.
+func TestStop_StopsFakeServerFoundInProcessList(t *testing.T) {
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not available")
+	}
+	beadsDir, _ := fakeStartWorkspace(t)
+	state, err := startForTest(t, beadsDir)
+	if err != nil {
+		log, _ := os.ReadFile(logPath(beadsDir))
+		t.Fatalf("Start: %v\nlog:\n%s", err, log)
+	}
+
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Fatalf("readDoltProcessPIDs: %v", err)
+	}
+	if !slices.Contains(pids, state.PID) {
+		t.Fatalf("process list names dolt servers %v, want the fake's PID %d among them", pids, state.PID)
+	}
+	if got, err := IsRunning(beadsDir); err != nil || !got.Running || got.PID != state.PID {
+		t.Fatalf("IsRunning = (%+v, %v), want PID %d running", got, err, state.PID)
+	}
+	if err := Stop(beadsDir); err != nil {
+		t.Fatalf("Stop = %v, want the fake server stopped", err)
+	}
+	if isProcessAlive(state.PID) {
+		t.Errorf("fake server PID %d is still running", state.PID)
 	}
 }
 

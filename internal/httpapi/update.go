@@ -47,7 +47,7 @@ var (
 		"notes", "append_notes", "priority", "issue_type", "status",
 		"assignee", "parent_id", "labels", "add_labels", "remove_labels", "remove_label_prefixes", "metadata",
 		"estimated_minutes", "external_ref", "due_at", "defer_until", "persistence",
-		"await_id", "waiters",
+		"await_id", "waiters", "closed_by_session",
 	}
 	// nullablePatchMembers is the closed set on which explicit `null` CLEARS
 	// rather than refuses. They are exactly the members the role models as
@@ -415,6 +415,9 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 	}{
 		{"issue_type", wire.IssueType}, {"status", wire.Status},
 		{"assignee", wire.Assignee}, {"parent_id", wire.ParentId},
+		// close's `session` bounds (storedTextMember), on the member
+		// issues.update.closedBySession publishes.
+		{"closed_by_session", wire.ClosedBySession},
 	} {
 		if res := applyBoundedText(updatePatchMember+".", bounded.member, bounded.value); res != nil {
 			s.fail(w, r, *res)
@@ -429,6 +432,12 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 	}
 	if set("assignee") {
 		patch.Assignee = issueops.Field[string]{Set: true, Value: *wire.Assignee}
+	}
+	// A plain write, as the direct route's `bd update --status closed` makes
+	// it: not first-close-wins (that is the close's `session`) and not tied to
+	// the status in the same patch, which is the local role's own rule.
+	if set("closed_by_session") {
+		patch.ClosedBySession = issueops.Field[string]{Set: true, Value: *wire.ClosedBySession}
 	}
 	if set("parent_id") {
 		// A self-parent is refused HERE, and it is the one graph rule this

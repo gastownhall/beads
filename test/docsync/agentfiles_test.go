@@ -77,10 +77,10 @@ func contributorAgentFiles(t *testing.T, root string) []string {
 	return files
 }
 
-// TestAgentInstructionFilesAreLinkedAndRouted: every contributor AGENTS.md has
-// a sibling CLAUDE.md that resolves to it (a symlink, `ln -s AGENTS.md
-// CLAUDE.md`: Claude Code skips AGENTS.md files when a CLAUDE.md exists above
-// them), every nested one is listed in the root routing table, and every
+// TestAgentInstructionFilesAreLinkedAndRouted: the root Claude and Gemini
+// guides import AGENTS.md. Each nested AGENTS.md has a sibling CLAUDE.md
+// symlink because Claude Code skips AGENTS.md files below a CLAUDE.md.
+// Every nested guide is listed in the root routing table, and every
 // local link, backticked repo path, and backticked guard-test name in them
 // resolves. Make targets are not checked. Under Bazel the tree is the test's
 // data (every Markdown file among it), where a source symlink arrives as its
@@ -97,7 +97,22 @@ func TestAgentInstructionFilesAreLinkedAndRouted(t *testing.T) {
 		t.Fatalf("reading AGENTS.md: %v", err)
 	}
 
+	for _, name := range []string{"CLAUDE.md", "GEMINI.md"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Errorf("reading %s: %v", name, err)
+			continue
+		}
+		first, _, _ := strings.Cut(string(data), "\n")
+		if strings.TrimSpace(first) != "@AGENTS.md" {
+			t.Errorf("%s must start with @AGENTS.md to load the shared project instructions", name)
+		}
+	}
+
 	for _, rel := range agentFiles {
+		if rel == "AGENTS.md" {
+			continue
+		}
 		agentsPath := filepath.Join(root, filepath.FromSlash(rel))
 		claudePath := filepath.Join(filepath.Dir(agentsPath), "CLAUDE.md")
 		claudeRel := filepath.ToSlash(filepath.Join(filepath.Dir(rel), "CLAUDE.md"))
@@ -110,7 +125,7 @@ func TestAgentInstructionFilesAreLinkedAndRouted(t *testing.T) {
 				t.Errorf("%s does not resolve to its sibling AGENTS.md; replace it with `ln -s AGENTS.md CLAUDE.md`", claudeRel)
 			}
 		}
-		if rel != "AGENTS.md" && !bytes.Contains(rootAgents, []byte("("+rel+")")) {
+		if !bytes.Contains(rootAgents, []byte("("+rel+")")) {
 			t.Errorf("%s is not linked from the routing table in the root AGENTS.md", rel)
 		}
 	}

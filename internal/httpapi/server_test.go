@@ -590,6 +590,29 @@ func TestHealthzStaysUpWhileTheDatabaseIsDown(t *testing.T) {
 	}
 }
 
+// TestProxyEndpointUnavailableIsRetryableNotReady: a read whose workspace
+// proxy lookup failed (gastownhall/beads#7295) answers 503 db_unavailable
+// with Retry-After, so a readiness probe retries rather than seeing a server
+// error, and liveness stays green.
+func TestProxyEndpointUnavailableIsRetryableNotReady(t *testing.T) {
+	gone := &fakeProvider{err: proxyLookupFailed(errors.New("timeout waiting for proxy to become ready on its OS-assigned port"))}
+	ts := newTestServer(t, Config{Provider: gone})
+
+	resp := ts.get(t, "/v0/beads/ready?limit=1")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("ready status = %d, want 503", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Retry-After"); got != strconv.Itoa(retryAfterContention) {
+		t.Errorf("Retry-After = %q, want %d", got, retryAfterContention)
+	}
+	if got := decodeBody(t, resp)["code"]; got != string(CodeDBUnavailable) {
+		t.Errorf("code = %v, want %s", got, CodeDBUnavailable)
+	}
+	if resp := ts.get(t, "/healthz"); resp.StatusCode != http.StatusOK {
+		t.Errorf("/healthz status = %d, want 200", resp.StatusCode)
+	}
+}
+
 func TestNoQueryParametersAccepted(t *testing.T) {
 	ts := newTestServer(t, Config{})
 
@@ -863,10 +886,11 @@ func TestCapabilitiesAdvertiseEveryImplementedOperation(t *testing.T) {
 	want = append(want, "project.enforce", "issues.batchApplyLarge", "issues.list.sort", "issues.count.scope",
 		"issues.sweep.wispsPlane", "issues.sweep.liveDependents", "issues.sweep.limit", "issues.sweep.retainIds", "issues.sweep.retainedTypes",
 		"issues.batchApply.depAddLineage", "issues.update.allowTemplate", "issues.create.defaultPriority",
-		"issues.close.autoCloseMolecule", "issues.list.search",
+		"issues.close.autoCloseMolecule", "issues.batchClose.claimNext", "issues.list.search",
 		"issues.list.noAssignee", "issues.list.title", "issues.list.ids", "issues.update.persistence", "dependencies.blocking.isBlocked", "issues.update.claim",
 		"issues.create.gates", "issues.update.gates", "issues.list.filters", "issues.arrivalSeq",
-		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes")
+		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes",
+		"issues.update.closedBySession", "dependencies.blocking.isBlockedColumn")
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("capabilities = %v, want %v", got, want)
@@ -1835,24 +1859,33 @@ func TestBearerAuthGuardsEveryOperationButLiveness(t *testing.T) {
 	// drive every one of them down the claim's path.
 	for _, e := range authedEndpoints(t, ts.Server) {
 		rt, path := *e.row, e.path
+		// The challenge follows RFC 6750 §3.1: no error code when the request
+		// carries no Bearer credential, invalid_request for a malformed one,
+		// invalid_token for one the server does not accept.
+		const (
+			noCode         = `Bearer realm="beads"`
+			invalidRequest = `Bearer realm="beads", error="invalid_request"`
+			invalidToken   = `Bearer realm="beads", error="invalid_token"`
+		)
 		for _, tc := range []struct {
-			name   string
-			header http.Header
+			name      string
+			header    http.Header
+			challenge string
 		}{
-			{"no header", nil},
-			{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}},
-			{"scheme only", http.Header{"Authorization": {"Bearer"}}},
-			{"empty token", http.Header{"Authorization": {"Bearer   "}}},
-			{"unknown token", bearer("not-the-token")},
-			{"near miss", bearer("primary-toke")},
+			{"no header", nil, noCode},
+			{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}, noCode},
+			{"scheme only", http.Header{"Authorization": {"Bearer"}}, invalidRequest},
+			{"empty token", http.Header{"Authorization": {"Bearer   "}}, invalidRequest},
+			{"unknown token", bearer("not-the-token"), invalidToken},
+			{"near miss", bearer("primary-toke"), invalidToken},
 		} {
 			t.Run(rt.op+"/"+tc.name, func(t *testing.T) {
 				resp := ts.do(t, rt.method, path, tc.header)
 				if resp.StatusCode != http.StatusUnauthorized {
 					t.Fatalf("%s %s = %d, want 401", rt.method, path, resp.StatusCode)
 				}
-				if got := resp.Header.Get("WWW-Authenticate"); got != "Bearer" {
-					t.Errorf("WWW-Authenticate = %q, want Bearer", got)
+				if got := resp.Header.Values("WWW-Authenticate"); len(got) != 1 || got[0] != tc.challenge {
+					t.Errorf("WWW-Authenticate = %q, want %q", got, tc.challenge)
 				}
 				if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
 					t.Errorf("Content-Type = %q, want problem+json", ct)

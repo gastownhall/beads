@@ -199,6 +199,11 @@ func classifyInitSchemaError(err error) error {
 type ProviderOption func(*providerOptions)
 
 type providerOptions struct {
+	// advisory receives the managed root password's one-time account audit
+	// (managedroot.FlushPendingAudit). nil keeps the audit for a later open
+	// that takes advisories (a person's command, not --json, --quiet or a
+	// probe).
+	advisory io.Writer
 	// preview opens for a command that promised not to mutate anything
 	// (--dry-run, --inspect). Such a command must reach its own RunE before
 	// anything writes, so the open may neither CREATE DATABASE nor run
@@ -245,6 +250,14 @@ type providerOptions struct {
 	// proxy package default, the running executable: right for bd, wrong
 	// for a library host.
 	proxyExecutable func() (string, error)
+	// proxyHeldByOpener keeps a proxy this provider spawns up for as long as
+	// this process lives (proxy.OpenOpts.HeldByOpener,
+	// gastownhall/beads#8985). Only `bd serve`'s server-mode provider sets
+	// it: that proxy has serve as its only client and would otherwise idle
+	// out in every quiet period. A proxied workspace's proxy is shared by
+	// every bd process on the workspace and keeps its configured idle
+	// timeout.
+	proxyHeldByOpener bool
 }
 
 // WithPreview opens the provider for a non-mutating preview command.
@@ -279,6 +292,13 @@ func WithProxiedServerMode() ProviderOption {
 	return func(o *providerOptions) { o.proxiedServerMode = true }
 }
 
+// WithAdvisory sends the one-time account audit of a managed server whose
+// root this open or its proxy child just secured to w. Without it the audit
+// is kept for a later open that passes one.
+func WithAdvisory(w io.Writer) ProviderOption {
+	return func(o *providerOptions) { o.advisory = w }
+}
+
 // WithServerLogRotation lets the proxy start rotate an oversized server log.
 // See providerOptions.rotateServerLog: pass it only for a log bd owns.
 func WithServerLogRotation() ProviderOption {
@@ -293,6 +313,12 @@ func WithServerLogRotation() ProviderOption {
 // proxy.ErrNoProxyExecutable fails the open without waiting.
 func WithProxyExecutable(resolve func() (string, error)) ProviderOption {
 	return func(o *providerOptions) { o.proxyExecutable = resolve }
+}
+
+// WithProxyHeldByOpener keeps a proxy this provider spawns up for as long as
+// the calling process lives; see providerOptions.proxyHeldByOpener.
+func WithProxyHeldByOpener() ProviderOption {
+	return func(o *providerOptions) { o.proxyHeldByOpener = true }
 }
 
 func applyProviderOptions(opts []ProviderOption) providerOptions {
@@ -474,7 +500,18 @@ func (p *doltSQLProvider) initSchema(ctx context.Context, database string) error
 // connection and fans out to the team-server, preview, or migrating open path.
 // Each path returns a bare error for a serialization retry and backoff.Permanent
 // for a terminal failure.
-func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer) error {
+//
+// A failed attempt discards its pinned session instead of returning it to the
+// pool (gastownhall/beads#6504). The failure may have left that session
+// mid-script — a migration that died between `SET FOREIGN_KEY_CHECKS = 0` and
+// its paired restore — or pinned to its pre-statement catalog snapshot by the
+// failing statement (be-bv7x). The retry runs on this same pool, and on success
+// openAndInitSchema hands the pool to live queries, so neither may reuse it.
+// database/sql drops a driver connection only when it reports
+// driver.ErrBadConn, so the attempt reports exactly that through conn.Raw.
+// A successful attempt keeps its session: initialization must not force a
+// fresh connection on every open.
+func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer) (err error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
 		if isSerializationError(err) {
@@ -482,7 +519,15 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 		}
 		return backoff.Permanent(fmt.Errorf("uow: pin connection: %w", err))
 	}
-	defer conn.Close()
+	defer func() {
+		if err != nil {
+			// The cleanup results are ignored: the attempt's verdict is err,
+			// and a session the lock release already discarded answers
+			// sql.ErrConnDone here, which changes nothing.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		_ = conn.Close()
+	}()
 
 	if p.teamServer {
 		return p.verifyTeamServerSchema(ctx, conn, database)
@@ -605,7 +650,7 @@ func checkProxiedForwardDrift(ctx context.Context, conn *sql.Conn) error {
 // data-behind check needs on this path. Without it localDataBehind short-
 // circuits on a nil adopter, so a proxied store that is level on schema and
 // BEHIND the remote in data could never route to smartDataBehind: it reported
-// the blunt shared-store refusal instead, whose body names `bd migrate --force`
+// the blunt shared-store refusal instead, whose body names a forced migrate
 // and `bd dolt push` — the designated-migrator recipe, which in this state is
 // the #6368 wedge the stop exists to prevent. The refusal itself was always
 // safe here (the shared arm suppresses the first-mover auto-migrate whatever
@@ -735,7 +780,7 @@ func readThroughRefusedMigration(ctx context.Context, conn *sql.Conn, database s
 // refusal names anyway. The blunt fallback is left out too. It is none of
 // the stops (adopt, pull first, forked schema) that the forced verb's caveat
 // sends the operator to look for, and its UserMessage body prescribes the
-// bare `bd migrate --force` and `bd dolt push`, which a proxied front door
+// designated-migrator recipe, whose `bd dolt push` a proxied front door
 // refuses.
 func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
 	if gateErr.IsDataBehind() {
@@ -748,15 +793,21 @@ func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
 // reconcile the schema the gate would not migrate. The blunt stop is
 // remote-backed by construction (with no remote the shared gate decides
 // shared-no-remote instead), so its choice is adopt or migrate as the single
-// designated migrator. On a proxied workspace the front door refuses the bare
-// `bd migrate schema` and `bd dolt push` (gastownhall/beads#6656), so the
-// migrate route there is the forced verb, with the library clients of the
-// proxy's backend stopped around it, and the push runs from a workspace with
-// direct access to the database.
+// designated migrator. That migrate route is the forced verb on every
+// topology (gastownhall/beads#8975): with a remote configured the bare
+// `bd migrate schema` consent is never read (schema.SharedConsentCommandForced).
+// On a proxied workspace the front door also refuses `bd dolt push`
+// (gastownhall/beads#6656), so there the library clients of the proxy's
+// backend are stopped around the migration, and the push runs from a
+// workspace with direct access to the database.
 func bluntReadThroughRemedy(gateErr *schema.RemoteMigrateGateError) string {
 	if !gateErr.Proxied {
-		return "  Writes are blocked until the schema is reconciled. Run '" + schema.SharedConsentCommand + "'\n" +
-			"  once every client of this server is upgraded.\n"
+		return "" +
+			"  Writes are blocked until the schema is reconciled. If another clone has\n" +
+			"  already migrated and pushed, adopt its database instead of migrating here.\n" +
+			"  Otherwise, and only as the single designated migrator, once every client\n" +
+			"  of this server is upgraded: run '" + schema.SharedConsentCommandForced + "', then publish\n" +
+			"  the result with 'bd dolt push'.\n"
 	}
 	return "" +
 		"  Writes are blocked until the schema is reconciled. If another clone has\n" +
@@ -1308,7 +1359,7 @@ func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, b
 	// `SET FOREIGN_KEY_CHECKS = 0` and restore `= 1` (0041, 0043, 0047,
 	// 0050, 0053, 0058 under internal/storage/schema/migrations), and the
 	// guarded ones leave user variables (`SET @sql`, `SET @needs_add`) set.
-	// It is safe because of three narrower facts:
+	// It is safe because of four narrower facts:
 	//   - initSchemaAttempt pins ONE session per attempt (p.db.Conn), so a
 	//     script's SET and its restoring SET cannot land on different
 	//     sessions;
@@ -1316,15 +1367,18 @@ func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, b
 	//     can report success, and a leftover user variable is inert: nothing
 	//     outside these scripts reads one, and each script assigns before it
 	//     reads;
-	//   - every initSchema failure below closes this whole pool, so a script
-	//     that died between the two SETs never hands its session back.
-	// That is a convention where it used to be structural: before this fast
-	// path the schema-init pool was always discarded, so a migration could
-	// leak session state with impunity. Now a migration that leaves a system
-	// session variable changed on the success path would leak it into live
-	// query sessions — and an attempt that dies mid-script returns its
-	// connection to the pool, so the restore has to be part of the script,
-	// not of the caller. See internal/storage/schema/migrations/README.md.
+	//   - every FAILED attempt discards its session (driver.ErrBadConn via
+	//     conn.Raw in initSchemaAttempt), so a script that died between the
+	//     two SETs — or a session a failing statement catalog-pinned
+	//     (be-bv7x) — is never reused by the retry, nor by the live queries
+	//     after a retry succeeds (gastownhall/beads#6504);
+	//   - every initSchema failure below also closes this whole pool.
+	// Failure is structural; success is a convention. Before this fast path
+	// the schema-init pool was always discarded, so a migration could leak
+	// session state with impunity. Now a migration that leaves a system
+	// session variable changed on the SUCCESS path would leak it into live
+	// query sessions, and only the script can restore it, so the paired SETs
+	// stay mandatory. See internal/storage/schema/migrations/README.md.
 	//
 	// Any connect failure — the database does not exist yet (1049), the
 	// server is down, bad credentials — falls through to the historical
