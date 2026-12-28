@@ -281,20 +281,9 @@ bd list --label-pattern 'tech-*'
 bd ready --label-regex '^tech-(debt|legacy)$'
 ```
 
-A supplied flag must carry a pattern. `--label-pattern ""` (or a glob of only
-whitespace) and `--label-regex ""` exit with an error instead of being read as
-"no label filter" ([#6636](https://github.com/gastownhall/beads/issues/6636)).
-A regex of only whitespace is still accepted as written: it matches labels
-that contain a space.
-
-`bd migrate issues --label` follows the same rule: a supplied `--label` with
-no usable label (`""`, `"  "`, `",,"`) exits with an error before anything is
-selected or moved, rather than migrating every issue in `--from`. Usable
-labels are trimmed and deduplicated. A supplied `--id` with no usable id is
-refused the same way, whether or not `--ids-file` is also given, and so is a
-supplied `--ids-file` that holds no usable id (empty, blank lines or only `#`
-comments), whether or not `--id` is also given. An id named in both places is
-migrated once.
+Check for empty filters in scripts. In 1.4.0 and 1.4.1, an empty pattern can leave
+the list unfiltered. Preview a move with `bd migrate issues --dry-run`
+before applying it, especially when a script supplies `--label`.
 
 ## Workflow Examples
 
@@ -390,11 +379,11 @@ Output:
 of a per-issue add-then-remove loop:
 
 ```bash
-# Fix a typo or a taxonomy drift across the whole database
-bd label rename Backend backend
-
 # Preview the blast radius first - no writes, just a count and the first issues
 bd label rename Backend backend --dry-run
+
+# Fix a typo or a taxonomy drift across the whole database, including closed issues
+bd label rename Backend backend
 ```
 
 If an issue already carries the new label, the rename doesn't error - it

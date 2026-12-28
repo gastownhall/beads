@@ -20,13 +20,25 @@ func TestExportDocsDescribePassiveExportLag(t *testing.T) {
 			"not a maximum staleness bound and not a timer",
 			"the file can remain stale indefinitely",
 			"only when the commit stages at least one `.beads/` path",
+			"`bd export -o .beads/issues.jsonl`",
+			"`bd doctor --check=export` is unavailable in 1.4.0",
+			"The export file is not a database backup: for recovery, use `bd backup`",
+		)
+		forbidPhrases(t, where, section, "after every write")
+	})
+
+	t.Run("source build export check", func(t *testing.T) {
+		const heading = "### Export coverage on main"
+		section, ok := docSubtree(readRepoDoc(t, "engdocs", "cli-compatibility.md"), heading)
+		if !ok {
+			t.Fatalf("engdocs/cli-compatibility.md missing the %q section", heading)
+		}
+		requirePhrases(t, heading, section,
 			"`bd doctor --check=export` is the missing-ID staleness detector",
 			"names `bd export -o <resolved-path>` as the refresh action",
 			"ID coverage only",
 			"Bare `bd doctor` and `bd doctor --check=artifacts` do not perform this coverage check",
-			"The export file is not a database backup: for recovery, use `bd backup`",
 		)
-		forbidPhrases(t, where, section, "after every write")
 	})
 
 	t.Run("sync concepts", func(t *testing.T) {
@@ -49,9 +61,8 @@ func TestExportDocsDescribePassiveExportLag(t *testing.T) {
 			"is only a *minimum* time between refreshes",
 			"It is not a staleness deadline",
 			"the file can lag the database indefinitely",
-			"`bd doctor --check=export` is the missing-ID staleness detector",
+			"`bd export -o .beads/issues.jsonl`",
 			"`bd export -o <resolved-path>`",
-			"coverage only",
 		)
 
 		hooks, ok := docSubtree(doc, "## Hooks")
