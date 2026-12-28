@@ -67,6 +67,7 @@
 //cmd/bd:bd_dolt_server_test TestApplyNoCOW_Linux other
 //cmd/bd:bd_dolt_server_test TestApplyNoCOW_NonLinuxNoError other
 //cmd/bd:bd_dolt_server_test TestCheckIDFormat other
+//cmd/bd:bd_dolt_server_test TestDBProxyChildGetsTheRuntimeDefault other
 //cmd/bd:bd_dolt_server_test TestDetectHashBasedIDs other
 //cmd/bd:bd_dolt_server_test TestDoctorFix_UpgradesLegacySchemaWithoutSpecID other
 //cmd/bd:bd_dolt_server_test TestDoctorRepair_CorruptDatabase_RebuildFromJSONL other
@@ -86,6 +87,7 @@
 //cmd/bd:bd_dolt_server_test TestMatchGateToRun_NeutralizesLocalHeuristicsForForeignRepo other
 //cmd/bd:bd_dolt_server_test TestMigrateRespectsConfigJSON other
 //cmd/bd:bd_dolt_server_test TestProxiedServerHistoryRemoteSupportedFrontDoorParity other
+//cmd/bd:bd_dolt_server_test TestServeGetsTheRuntimeDefault other
 //cmd/bd:bd_embedded_part2_test TestEmbeddedMaxRowsDoctorAndConfig/ConventionsMaxRows_EnvOnly_Exits2 other
 //cmd/bd:bd_embedded_part2_test TestEmbeddedMaxRowsDoctorAndConfig/PollutionMaxRows_EnvOnly_Exits2 other
 //cmd/bd:bd_embedded_part2_test TestEmbeddedRestoreConcurrent other

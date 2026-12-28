@@ -2118,6 +2118,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A short `bd` command no longer starts a thread per CPU.** bd ran package
+  initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
+  has before the command ran. Garbage collection and parallel work then
+  started up to about 60 OS threads in a single `bd list` on a 192-CPU host,
+  against about 10 on 4 Ps, in the same wall time. A 192-CPU host running
+  ~500 concurrent bd processes exhausted its systemd slice's task limit, and
+  thread creation failed in the process supervising them. Every command
+  except a long-running server now keeps `GOMAXPROCS` at most 4 for its
+  whole run. `bd serve` and the database proxy bd spawns (`db-proxy-child`)
+  get the runtime default, as before; the watch, follow and stream modes
+  (`list --watch`, `show --watch`, `events tail --follow`, `pull`) keep the
+  bound. An explicit `GOMAXPROCS` that Go honours still wins; a value Go
+  ignores (empty, non-numeric, zero or negative) does not lift the bound.
+  The bound is applied in the process, not written to the environment, so a
+  Dolt `sql-server` or database proxy that bd spawns does not inherit it.
+
 - **The http backend re-applies metadata filters that a server ignored
   ([#8991](https://github.com/gastownhall/beads/issues/8991)).** Some servers
   ignore `metadata_field` and `has_metadata_key` and fail open. Against one of
