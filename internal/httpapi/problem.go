@@ -1755,6 +1755,14 @@ func ClassifyError(err error) Result {
 // codes that carry identical static detail, so a miss costs a less useful
 // `code`, never a disclosure.
 func isUnavailable(err error) bool {
+	// A connection whose workspace proxy lookup failed reached no database at
+	// all: the proxy idled out and could not be brought back, or was stopped
+	// (gastownhall/beads#7295). It is checked before the deadline exclusion
+	// below because nothing in a failed lookup is this request's deadline: the
+	// resolver returns the caller's own cancellation and deadline unmarked.
+	if uow.IsEndpointUnavailable(err) {
+		return true
+	}
 	// context.DeadlineExceeded satisfies net.Error, so it must be excluded
 	// before the net.Error test below: a tripped per-request deadline is a
 	// generic 500, not a claim that the database is unreachable.
@@ -1779,11 +1787,13 @@ func Write(w http.ResponseWriter, res Result) {
 	if res.RetryAfterSeconds > 0 {
 		h.Set("Retry-After", strconv.Itoa(res.RetryAfterSeconds))
 	}
-	// RFC 9110 requires the challenge on a 401, and it is set here rather than
-	// at the refusal so a second 401 site could not forget it — the same reason
+	// RFC 9110 requires the challenge on every 401, whatever its code (a
+	// RequestContext hook may refuse with its own). The authenticator chain
+	// sets its own (realm and RFC 6750 error code) before writing; the default
+	// is set here so a second 401 site could not forget one — the same reason
 	// Retry-After is set from the code above.
-	if res.Problem.Code == string(CodeUnauthenticated) {
-		h.Set("WWW-Authenticate", "Bearer")
+	if res.Problem.Status == http.StatusUnauthorized && h.Get("WWW-Authenticate") == "" {
+		h.Set("WWW-Authenticate", defaultChallenge)
 	}
 	w.WriteHeader(res.Problem.Status)
 	_ = json.NewEncoder(w).Encode(res.Problem)

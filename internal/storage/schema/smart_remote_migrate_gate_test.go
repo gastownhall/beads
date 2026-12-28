@@ -1203,8 +1203,8 @@ func TestSmartGateRoutingDataBehindShapes(t *testing.T) {
 // message and agent contract: every surface has to name the ONE remedy that
 // was measured to work, the shared-store consequence has to survive the
 // precedence choice that made data-behind outrank shared-store, and the blunt
-// migrate-or-adopt options must not be offered — in this state
-// `bd migrate --force` is the bug (and its follow-up `bd dolt push` is
+// migrate-or-adopt options must not be offered — in this state the forced
+// migrate is the bug (and its follow-up `bd dolt push` is
 // rejected non-fast-forward while the clone is still behind) while
 // `bd bootstrap` no-ops against an existing workspace.
 func TestDataBehindRemedySurfaces(t *testing.T) {
@@ -1229,7 +1229,7 @@ func TestDataBehindRemedySurfaces(t *testing.T) {
 			}
 			for _, o := range opts {
 				for _, c := range o.Commands {
-					if c == "bd migrate --force" || c == "bd bootstrap" {
+					if c == SharedConsentCommandForced || c == "bd migrate --force" || c == "bd bootstrap" {
 						t.Errorf("diverged=%v: option %q offers %q, which was measured not to work in this state", diverged, o.ID, c)
 					}
 				}
@@ -1283,7 +1283,15 @@ func TestDataBehindRemedySurfaces(t *testing.T) {
 		if !strings.Contains(msg, "proceeds on its own") {
 			t.Errorf("an ordinary clone's retry DOES auto-resolve and should say so:\n%s", msg)
 		}
-		if strings.Contains(msg, SharedConsentCommand) {
+		// The body names the forced verb only to forbid it
+		// (gastownhall/beads#8975: both spellings, so the prohibition covers
+		// the one every other surface prescribes). Outside that sentence the
+		// consent verb must not appear at all.
+		prohibition := "Do NOT use `" + SharedConsentCommandForced + "` (or `bd migrate --force`) to get past"
+		if !strings.Contains(msg, prohibition) {
+			t.Errorf("the body must forbid forcing past this stop in both spellings:\n%s", msg)
+		}
+		if strings.Contains(strings.ReplaceAll(msg, prohibition, ""), SharedConsentCommand) {
 			t.Errorf("a non-shared clone must not be sent to the shared consent verb:\n%s", msg)
 		}
 	})
@@ -1313,6 +1321,35 @@ func TestDataBehindRemedySurfaces(t *testing.T) {
 		}
 		if (*RemoteMigrateGateError)(nil).IsDataBehind() {
 			t.Error("IsDataBehind() = true on a nil receiver")
+		}
+	})
+
+	t.Run("IsBluntStop is every empty-Decision refusal but this one", func(t *testing.T) {
+		// The --global retargets of the forced verb key on this predicate
+		// (gastownhall/beads#8975); data-behind must stay out of it, or its
+		// consent step would be retargeted as if it were the blunt stop's.
+		if base(false, false).IsBluntStop() {
+			t.Error("IsBluntStop() = true for the data-behind stop")
+		}
+		for _, reason := range []string{
+			fallbackReasonUnreadableState, fallbackReasonBelowFloor,
+			fallbackReasonOptedOut, fallbackReasonUnparseableEnv, fallbackReasonSharedStore, "",
+		} {
+			e := base(false, false)
+			e.FallbackReason = reason
+			if !e.IsBluntStop() {
+				t.Errorf("IsBluntStop() = false for FallbackReason %q", reason)
+			}
+		}
+		for _, decision := range []string{gateDecisionAdopt, gateDecisionAdoptFastForward, gateDecisionForkSkew, gateDecisionSharedNoRemote} {
+			e := base(false, false)
+			e.Decision, e.FallbackReason = decision, ""
+			if e.IsBluntStop() {
+				t.Errorf("IsBluntStop() = true for decision %q", decision)
+			}
+		}
+		if (*RemoteMigrateGateError)(nil).IsBluntStop() {
+			t.Error("IsBluntStop() = true on a nil receiver")
 		}
 	})
 

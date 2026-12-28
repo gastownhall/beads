@@ -43,6 +43,12 @@ var beforeTestsHook func() func()
 // fall back to os.TempDir().
 var testTempRoot string
 
+// callerHome is HOME as the test binary found it, before testMainInner
+// points HOME at the suite's own empty home. On macOS security(1) finds the
+// user's keychain search list and default keychain under HOME, so
+// TestRealKeychainRoundTrip runs with this one.
+var callerHome string
+
 // testBDBuildDir is the temp dir cli_fast_test.go's init() builds the bd
 // binary into when no prebuilt one is supplied. init() runs before TestMain
 // pins testTempRoot, so the dir lands in the system temp dir and the
@@ -123,6 +129,10 @@ func testMainInner(m *testing.M) int {
 	for _, name := range sessionEnvVars {
 		_ = os.Unsetenv(name)
 	}
+	// An orchestrator's session can set BD_NO_PERSONAL_REMOTES for every bd it
+	// starts; the remote-selection tests here would then all see ambient
+	// selection off. A test that wants it sets it.
+	_ = os.Unsetenv(noPersonalRemotesEnv)
 	origWD, _ := os.Getwd()
 	// Computed once and reused below for the pin, the ceiling-var boundary,
 	// and the guard's own watch setup, so all three agree on exactly which
@@ -262,6 +272,7 @@ func testMainInner(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "failed to create test home: %v\n", err)
 		return 1
 	}
+	callerHome = os.Getenv("HOME")
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("USERPROFILE", home) // Windows compatibility
 	_ = os.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))

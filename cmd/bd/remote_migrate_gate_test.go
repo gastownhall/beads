@@ -307,6 +307,151 @@ func TestHandleRemoteMigrateGateJSON_SharedNoRemoteGlobal(t *testing.T) {
 	}
 }
 
+// TestHandleRemoteMigrateGateJSON_BluntGlobal is the blunt remote-backed
+// stop's twin of the test above (gastownhall/beads#8975). Its
+// designated-migrator option carries the forced two-word verb, which is
+// target-scoped like the consent verb, so under --global the runnable command
+// must aim at the global database. So must the adopt option's pull
+// (gastownhall/beads#8974): --global points the pull's open at the global
+// database, and the bare pull would move the project's.
+func TestHandleRemoteMigrateGateJSON_BluntGlobal(t *testing.T) {
+	origGlobal := globalFlag
+	globalFlag = true
+	defer func() { globalFlag = origGlobal }()
+
+	gate := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+	}
+
+	origStderr := os.Stderr
+	r, w, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+	handleRemoteMigrateGateJSON(gate)
+	_ = w.Close()
+
+	var buf bytes.Buffer
+	if _, err := io.Copy(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+
+	var parsed struct {
+		Gate struct {
+			Options []struct {
+				ID       string   `json:"id"`
+				Commands []string `json:"commands"`
+			} `json:"options"`
+		} `json:"remote_migrate_gate"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+		t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+	}
+	got := map[string][]string{}
+	for _, o := range parsed.Gate.Options {
+		got[o.ID] = o.Commands
+	}
+	if cmds := got["migrate"]; len(cmds) != 2 || cmds[0] != schema.SharedConsentCommandForcedGlobal || cmds[1] != "bd dolt push" {
+		t.Errorf("migrate commands = %v, want [%q \"bd dolt push\"]", cmds, schema.SharedConsentCommandForcedGlobal)
+	}
+	if cmds := got["adopt"]; len(cmds) != 1 || cmds[0] != globalPullCommand {
+		t.Errorf("adopt commands = %v, want [%q]", cmds, globalPullCommand)
+	}
+}
+
+// TestHandleRemoteMigrateGateJSON_LocalOnlyAdopt: under dolt.local-only the
+// adopt option runs the pull that syncs anyway (schema.LocalOnlyPullCommand,
+// gastownhall/beads#8974), and under --global that pull aims at the global
+// database like the plain one does.
+func TestHandleRemoteMigrateGateJSON_LocalOnlyAdopt(t *testing.T) {
+	origGlobal := globalFlag
+	defer func() { globalFlag = origGlobal }()
+	for global, want := range map[bool]string{false: schema.LocalOnlyPullCommand, true: globalLocalOnlyPullCommand} {
+		globalFlag = global
+		gate := &schema.RemoteMigrateGateError{
+			CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+			FallbackReason: "shared-store", Shared: true, RemoteSyncDisabled: true,
+		}
+
+		origStderr := os.Stderr
+		r, w, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			t.Fatal(pipeErr)
+		}
+		os.Stderr = w
+		handleRemoteMigrateGateJSON(gate)
+		_ = w.Close()
+		os.Stderr = origStderr
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, r); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+
+		var parsed struct {
+			Gate struct {
+				Options []struct {
+					ID       string   `json:"id"`
+					Commands []string `json:"commands"`
+				} `json:"options"`
+			} `json:"remote_migrate_gate"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+			t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+		}
+		var adopt []string
+		for _, o := range parsed.Gate.Options {
+			if o.ID == "adopt" {
+				adopt = o.Commands
+			}
+		}
+		if len(adopt) != 1 || adopt[0] != want {
+			t.Errorf("--global=%v: adopt commands = %v, want [%q]", global, adopt, want)
+		}
+	}
+}
+
+// TestHandleRemoteMigrateGateJSON_RefreshError covers a `bd dolt pull` whose
+// own open could not fetch the remote (gastownhall/beads#8974): the refusal
+// reflects the last successful fetch, and the --json block says so in a field
+// rather than in a line printed ahead of it, so stderr stays one JSON document.
+func TestHandleRemoteMigrateGateJSON_RefreshError(t *testing.T) {
+	pinJSONOutput(t, true)
+	gate := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "shared-store", Shared: true,
+		RefreshError: "could not fetch origin: dial tcp: i/o timeout",
+	}
+	stdioMutex.Lock()
+	_, stderr := captureStdio(t, func() { handleRemoteMigrateGateJSON(gate) })
+	stdioMutex.Unlock()
+	var parsed struct {
+		Gate map[string]interface{} `json:"remote_migrate_gate"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &parsed); err != nil {
+		t.Fatalf("stderr is not one JSON document: %v\n%s", err, stderr)
+	}
+	if got, _ := parsed.Gate["refresh_error"].(string); got != gate.RefreshError {
+		t.Errorf("refresh_error = %q, want %q", got, gate.RefreshError)
+	}
+
+	gate.RefreshError = ""
+	stdioMutex.Lock()
+	_, stderr = captureStdio(t, func() { handleRemoteMigrateGateJSON(gate) })
+	stdioMutex.Unlock()
+	parsed.Gate = nil
+	if err := json.Unmarshal([]byte(stderr), &parsed); err != nil {
+		t.Fatalf("stderr is not one JSON document: %v\n%s", err, stderr)
+	}
+	if _, ok := parsed.Gate["refresh_error"]; ok {
+		t.Error("refresh_error is present on a refusal whose open did not fail to fetch")
+	}
+}
+
 // TestRenderTypedOpenError pins the rendering every store-open path depends
 // on: the Dolt store open, the proxied unit-of-work provider open, and
 // `bd serve`'s startup all call it, and all three must produce the whole

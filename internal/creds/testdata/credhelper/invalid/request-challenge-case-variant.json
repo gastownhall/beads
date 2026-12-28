@@ -1,0 +1,21 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialRequest",
+  "action": "get",
+  "resource": "https://api.example.com/beads/api/v0/projects/p_123",
+  "origin": "https://api.example.com:443",
+  "interactive": false,
+  "refresh": true,
+  "refused_token_sha256": "94756f3d03f2cb23140adf777087f2357d7cc08bbab8c26b3986193b1ab5bb73",
+  "challenge": {
+    "scheme": "Bearer",
+    "Realm": "beads"
+  },
+  "config": {
+    "account": "ci"
+  },
+  "client": {
+    "name": "bd",
+    "version": "1.5.0"
+  }
+}

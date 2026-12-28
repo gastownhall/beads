@@ -5,6 +5,7 @@ import (
 
 	mysql "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
 
@@ -75,6 +76,10 @@ func (d DoltServerDSN) String() string {
 	default:
 		cfg.TLSConfig = "false"
 	}
+	// A DSN that presents the managed proxied server's root password gets
+	// the protections managedroot.Protect describes (over the bd proxy, its
+	// guarded data network); any other DSN is unchanged.
+	managedroot.Protect(&cfg)
 
 	return cfg.FormatDSN()
 }

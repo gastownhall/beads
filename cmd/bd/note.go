@@ -7,6 +7,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/ui"
+	lifecycleops "github.com/steveyegge/beads/issueops"
 )
 
 // validateNoteArgs runs as cobra's Args validation for "note", before RunE
@@ -170,11 +171,21 @@ To read notes on an issue, use: bd show <id>`,
 		// there. Concatenating onto the `issue` snapshot here (read in an
 		// earlier transaction) silently erased notes committed by a concurrent
 		// `bd note` / `bd update --append-notes` — both processes exited 0.
-		updates := map[string]interface{}{
-			issueops.OpAppendNotes: noteText,
-		}
-		if err := issueStore.UpdateIssue(ctx, result.ResolvedID, updates, currentActor()); err != nil {
-			return HandleErrorRespectJSON("updating %s: %v", id, err)
+		//
+		// A bd connect workspace does not serve the store's UpdateIssue, so
+		// there the same append goes to the server's updateIssue (#8919).
+		if storeIsRemoteBackend(issueStore) {
+			req := lifecycleops.UpdateRequest{IssueID: result.ResolvedID, Patch: lifecycleops.IssuePatch{AppendNotes: setField(noteText)}}
+			if err := updateOnRemoteBackend(ctx, issueStore, req); err != nil {
+				return HandleErrorRespectJSON("updating %s: %v", id, err)
+			}
+		} else {
+			updates := map[string]interface{}{
+				issueops.OpAppendNotes: noteText,
+			}
+			if err := issueStore.UpdateIssue(ctx, result.ResolvedID, updates, currentActor()); err != nil {
+				return HandleErrorRespectJSON("updating %s: %v", id, err)
+			}
 		}
 		if err := commitPendingIfEmbedded(ctx, issueStore, currentActor(), doltAutoCommitParams{
 			Command:  "note",

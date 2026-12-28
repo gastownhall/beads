@@ -1,0 +1,6 @@
+=== call 1 of 1: health
+POST /sys/packages/asbuilt/health/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}

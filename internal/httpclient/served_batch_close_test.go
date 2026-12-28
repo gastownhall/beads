@@ -6,23 +6,26 @@
 package httpclient
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/issueops"
 )
 
 // The BatchCloser contract against the served surface.
 //
 // The client sends the whole CloseBatchRequest on one issues:batchClose call,
 // and the reference store answers with the per-item outcomes. The transactional
-// ClaimNext the storage-level contract composes onto CloseBatch has NO v0 wire
-// expression: BatchCloseRequest/BatchCloseResponse publish no
-// claim_next/claimed_next member, so the client refuses any non-nil
-// req.ClaimNext (D8 refuse-not-drop) rather than silently dropping the claim.
-// The seven cases that exercise a real ClaimNext are parked with
-// skipKnownDivergence citing W-CloseBatchRequest.ClaimNext; everything else —
-// including the two cases that merely validate a ClaimNext filter's shape
-// before any capability question is reached — runs for real.
+// ClaimNext the storage-level contract composes onto CloseBatch rides the same
+// call as `claim_next` (behind issues.batchClose.claimNext), and the claimed row
+// comes back as `claimed_next`, so every case runs for real, the seven that
+// exercise a real ClaimNext included.
 //
 // Seeding still never goes through the client: every fixture takes its seed and
 // post-state hooks from the reference store the server serves, and binds only the
@@ -81,11 +84,6 @@ func TestServedBatchCloserIdempotentRecloseIsAPerItemSuccess(t *testing.T) {
 }
 
 func TestServedBatchCloserAllIdempotentBatchLandsNothing(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case drives a real ClaimNext through CloseBatch; the v0 wire's "+
-			"BatchCloseRequest/BatchCloseResponse publish no claim_next/claimed_next "+
-			"member, so the client refuses it (D8 refuse-not-drop) rather than silently "+
-			"dropping the claim")
 	conformance.RunBatchCloserAllIdempotentBatchLandsNothing(t, t.Context(), newServedBatchCloserFixture(t, "hbcallid"))
 }
 
@@ -94,10 +92,6 @@ func TestServedBatchCloserDuplicateItemRecloseAtItsOwnIndex(t *testing.T) {
 }
 
 func TestServedBatchCloserWispItemClosesAndEarnsTheClaim(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case asserts the wisp close earns a real ClaimNext; the v0 wire has no "+
-			"claim_next/claimed_next member on BatchClose, so the client refuses the "+
-			"request rather than earning a claim it cannot report back")
 	conformance.RunBatchCloserWispItemClosesAndEarnsTheClaim(t, t.Context(), newServedBatchCloserFixture(t, "hbcwisp"))
 }
 
@@ -110,33 +104,18 @@ func TestServedBatchCloserForceBypassesOnlyClosePolicy(t *testing.T) {
 }
 
 func TestServedBatchCloserClaimNextHydratesWhenSomethingClosed(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case needs CloseBatch to hydrate a real ClaimNext result; the v0 wire "+
-			"carries no claim_next/claimed_next member, so the client refuses rather "+
-			"than hydrating a claim from nothing")
 	conformance.RunBatchCloserClaimNextHydratesWhenSomethingClosed(t, t.Context(), newServedBatchCloserFixture(t, "hbccnhy"))
 }
 
 func TestServedBatchCloserClaimNextIsNilWhenNothingClosed(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case asserts a nil ClaimedNext after a real ClaimNext request landed "+
-			"nothing to close; the v0 wire has no member to carry the request at all, "+
-			"so the client refuses it before the nil-vs-populated question is reachable")
 	conformance.RunBatchCloserClaimNextIsNilWhenNothingClosed(t, t.Context(), newServedBatchCloserFixture(t, "hbccnno"))
 }
 
 func TestServedBatchCloserClaimNextIsNilWhenTheFrontIsEmpty(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"same as the other ClaimNext-on-CloseBatch cases: the v0 wire has no "+
-			"claim_next/claimed_next member, so the client refuses the request")
 	conformance.RunBatchCloserClaimNextIsNilWhenTheFrontIsEmpty(t, t.Context(), newServedBatchCloserFixture(t, "hbccnempty"))
 }
 
 func TestServedBatchCloserClaimNextSeesAnUnblockingFromItsOwnBatch(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case needs the batch's own unblocking to be visible to a ClaimNext run "+
-			"in the same request; the v0 wire cannot carry ClaimNext on CloseBatch at "+
-			"all, so the client refuses before the ordering question is reachable")
 	conformance.RunBatchCloserClaimNextSeesAnUnblockingFromItsOwnBatch(t, t.Context(), newServedBatchCloserFixture(t, "hbccnunb"))
 }
 
@@ -149,11 +128,6 @@ func TestServedBatchCloserAllRefusedBatchRecordsNoHistory(t *testing.T) {
 }
 
 func TestServedBatchCloserDoesNotMutateTheCallerRequest(t *testing.T) {
-	skipKnownDivergence(t, "W-CloseBatchRequest.ClaimNext", parkBead,
-		"the case populates req.ClaimNext with a real ready filter and closes for "+
-			"real to prove the caller's request pointer survives untouched; the v0 "+
-			"wire cannot carry ClaimNext on CloseBatch, so the client refuses before "+
-			"any closing happens")
 	conformance.RunBatchCloserDoesNotMutateTheCallerRequest(t, t.Context(), newServedBatchCloserFixture(t, "hbcnomut"))
 }
 
@@ -174,4 +148,81 @@ func TestServedBatchCloserSettlesTheDependersOfWhatItClosed(t *testing.T) {
 // `assignee`) and is rebuilt into the same typed error a local batch returns.
 func TestServedBatchCloserItemsAnswerToTheCloseGuards(t *testing.T) {
 	conformance.RunBatchCloserItemsAnswerToTheCloseGuards(t, t.Context(), newServedBatchCloserFixture(t, "hbcgd"))
+}
+
+// TestServedBatchCloserClaimFilterTheStoreRefusesClosesNothing drives the
+// claim_next refusals bd serve attributes to a member (httpapi's
+// refuseClaimFilter) through a real store, where internal/httpapi's fakes
+// cannot reach them.
+//
+// The query builder refuses a metadata key it cannot spell before the
+// transaction opens. The database refuses a label_regex it cannot compile only
+// when the claim's scan runs, INSIDE the closes' transaction and after the
+// item closed, so that refusal has to roll the close back, and its text has to
+// be the one the handler matches or the caller gets a 500 for its own typo.
+// Every case comes back as the 400 on `claim_next.<member>`, which the client
+// reads as ErrValidation, with the item still open and the candidate
+// unclaimed.
+func TestServedBatchCloserClaimFilterTheStoreRefusesClosesNothing(t *testing.T) {
+	ctx := t.Context()
+	fixture := newServedBatchCloserFixture(t, "hbcrefuse")
+	// The row the claim would win, LABELED: label_regex is matched against the
+	// labels table, so without a label row the pattern has nothing to run on.
+	candidate := fixture.IssuePrefix + "-candidate"
+	seedServedClaimFilterIssue(t, ctx, fixture, candidate, "tech-debt")
+	for i, tc := range []struct {
+		name   string
+		claim  issueops.ReadyRequest
+		member string
+	}{
+		{"a label_regex the database cannot compile", issueops.ReadyRequest{LabelRegex: "tech-("}, "label_regex"},
+		{"a has_metadata_key the query layer cannot spell", issueops.ReadyRequest{HasMetadataKey: "1bad"}, "has_metadata_key"},
+		{"a metadata_field key the query layer cannot spell", issueops.ReadyRequest{MetadataFields: map[string]string{"1bad": "x"}}, "metadata_field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closeable := fmt.Sprintf("%s-closeable-%d", fixture.IssuePrefix, i)
+			seedServedClaimFilterIssue(t, ctx, fixture, closeable)
+			claim := tc.claim
+			claim.Sort = "priority"
+
+			result, err := fixture.Closer.CloseBatch(ctx, issueops.CloseBatchRequest{
+				Actor:     "closer",
+				Items:     []issueops.BatchCloseItem{{IssueID: closeable}},
+				ClaimNext: &claim,
+			})
+			if !errors.Is(err, issueops.ErrValidation) {
+				t.Fatalf("CloseBatch = %v, want the 400 the client reads as ErrValidation", err)
+			}
+			var problem *wire.ProblemError
+			if !errors.As(err, &problem) || problem.Status != http.StatusBadRequest || problem.Param != "claim_next."+tc.member {
+				t.Errorf("CloseBatch error = %v, want a 400 naming claim_next.%s", err, tc.member)
+			}
+			if result.Outcomes != nil || result.ClaimedNext != nil {
+				t.Errorf("a refused batch returned outcomes or a claim beside its error: %+v", result)
+			}
+			if got := servedClaimFilterScalar(t, ctx, fixture, "SELECT status FROM issues WHERE id = ?", closeable); got != string(types.StatusOpen) {
+				t.Errorf("durable status of %s = %q, want open: a refused batch closes nothing", closeable, got)
+			}
+			if got := servedClaimFilterScalar(t, ctx, fixture, "SELECT COALESCE(assignee, '') FROM issues WHERE id = ?", candidate); got != "" {
+				t.Errorf("durable assignee of %s = %q, want it unclaimed: a refused batch claims nothing", candidate, got)
+			}
+		})
+	}
+}
+
+func seedServedClaimFilterIssue(t *testing.T, ctx context.Context, fixture conformance.BatchCloserFixture, id string, labels ...string) {
+	t.Helper()
+	issue := &types.Issue{ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Labels: labels}
+	if err := fixture.CreateIssue(ctx, issue, "seed"); err != nil {
+		t.Fatalf("seed issue %s: %v", id, err)
+	}
+}
+
+func servedClaimFilterScalar(t *testing.T, ctx context.Context, fixture conformance.BatchCloserFixture, query, id string) string {
+	t.Helper()
+	var got string
+	if err := fixture.QueryScalar(ctx, query, []any{id}, &got); err != nil {
+		t.Fatalf("%s [%s]: %v", query, id, err)
+	}
+	return got
 }

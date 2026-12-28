@@ -2,10 +2,18 @@
 
 bd init --prefix test
 
-# Update nonexistent issue prints a per-ID error report and exits nonzero
+# Update nonexistent issue prints its per-ID error and exits nonzero; the
+# batch summary is for more than one id only
 ! bd update nonexistent-id --title 'New title'
 stderr 'no issue found'
-stderr 'failed to update'
+! stderr 'failed to update'
+
+# Two ids, one of them nonexistent: the batch summary names the failure
+bd create 'Batch issue'
+cp stdout batch.txt
+exec sh -c 'grep -oE "test-[a-z0-9]+" batch.txt > batchid.txt'
+! exec sh -c 'bd update $(cat batchid.txt) nonexistent-id --title "New title"'
+stderr '1 of 2 issues failed to update'
 
 # Create a real issue for validation tests
 bd create 'Test issue'
