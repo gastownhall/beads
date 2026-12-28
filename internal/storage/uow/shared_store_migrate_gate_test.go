@@ -279,9 +279,9 @@ func TestReadThroughRefusedMigrationWarning(t *testing.T) {
 		shaped bool
 		// consentVerbOK marks the rows whose text legitimately names the
 		// bare consent verb: shared-no-remote has no remote, so that verb is
-		// the consent there, and the blunt fallback's sentence is unchanged.
+		// the consent there.
 		consentVerbOK bool
-		// forceOK marks data-behind, whose "Do NOT use `bd migrate --force`"
+		// forceOK marks data-behind, whose "Do NOT use ... `bd migrate --force`"
 		// paragraph names the command it forbids.
 		forceOK bool
 		// also and absent are further text the warning must and must not
@@ -347,15 +347,24 @@ func TestReadThroughRefusedMigrationWarning(t *testing.T) {
 			},
 		},
 		{
-			// Off the proxy the template is unchanged.
+			// Off the proxy it is the same designated-migrator choice,
+			// without the client-stop step and with the push run here. Its
+			// migrate step is the forced verb too (gastownhall/beads#8975):
+			// with a remote configured the bare verb's consent is never read,
+			// so the bare `bd migrate schema` it used to name could not
+			// succeed from this state.
 			name: "blunt shared-store fallback, not proxied",
 			gateErr: &schema.RemoteMigrateGateError{
 				CurrentVersion: 65, LatestVersion: 70, Pending: 5,
 				FallbackReason: "shared-store", Shared: true,
 			},
-			marker:        "Run '" + schema.SharedConsentCommand + "'",
-			consentVerbOK: true,
-			absent:        []string{"--force", "library client", "bd dolt push"},
+			marker: "run '" + schema.SharedConsentCommandForced + "'",
+			also: []string{
+				"adopt its database instead of migrating here",
+				"only as the single designated migrator",
+				"'bd dolt push'",
+			},
+			absent: []string{"library client", "proxied-server workspace refuses"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

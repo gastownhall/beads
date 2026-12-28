@@ -92,6 +92,17 @@ type MigrateConsentError struct {
 	// a hint instead of silently staying locked (0054-gate precedent,
 	// bd-6dnrw.34).
 	UnrecognizedEnv string
+
+	// RefreshError records that `bd dolt pull`'s own open could not fetch the
+	// remote before the remote-migrate gate routed, or skipped that fetch
+	// (FastForwardAdopter.AnnotateConsentRefusal, gastownhall/beads#8974).
+	// The gate then passed on the last fetch, which can predate another
+	// clone's migration, and this refusal came instead of an adoption. The
+	// text block notes it, so an operator is not left to consent to a
+	// migration another clone may already have made, and the --json block
+	// reports it as migrate_consent.refresh_error, as the gate's refusals
+	// report theirs. Empty on every other open.
+	RefreshError string
 }
 
 func (e *MigrateConsentError) Error() string {
@@ -161,6 +172,13 @@ func (e *MigrateConsentError) UserMessage() string {
 		msg += fmt.Sprintf(
 			"\nNote: %s=%q was set but not understood (use a boolean value, e.g. \"1\" or \"true\"), so it did not consent.\n",
 			AllowMigrateEnv, e.UnrecognizedEnv)
+	}
+	if e.RefreshError != "" {
+		msg += "\n" +
+			"Note: this pull " + e.RefreshError + ",\n" +
+			"so it could not check whether another clone has already migrated and pushed.\n" +
+			"If one has, fix the fetch and run `bd dolt pull` again to adopt that\n" +
+			"migration instead of consenting here.\n"
 	}
 	return msg
 }

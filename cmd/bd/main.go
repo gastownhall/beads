@@ -33,6 +33,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/initprocs"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/migration"
@@ -428,6 +429,41 @@ func isRemoteSyncCommand(cmd *cobra.Command) bool {
 	return parent != nil && parent.Name() == "dolt"
 }
 
+// remoteSyncAdopts reports whether this `bd dolt pull` may adopt a remote
+// another clone already migrated (gastownhall/beads#8974): its store open then
+// fetches the default remote before the migrate gate routes and, when the
+// clone can fast-forward to it losslessly, adopts it (dolt.Config.
+// RemoteSyncAdopt). Only a pull that will actually sync that remote qualifies:
+//
+//   - not under dolt.local-only: the pull's RunE then prints "Remote sync is
+//     disabled" and pulls nothing, so its open must not have contacted the
+//     remote, or fast-forwarded (and on a shared server promoted the schema
+//     for every client) first;
+//   - not a pull of another remote: the gate compares this clone against the
+//     default remote (doltDefaultRemote), and consent to take another
+//     remote's history says nothing about that one's.
+//
+// Every other command, and such a pull, opens as before: RemoteSyncOpen alone
+// lets `bd dolt pull` through the data-behind stop and nothing else.
+func remoteSyncAdopts(cmd *cobra.Command, args []string) bool {
+	if !isRemoteSyncCommand(cmd) || isDoltLocalOnly() {
+		return false
+	}
+	// cobra validated the remote argument before the pre-run
+	// (validateRemoteArg), so this cannot fail here.
+	remote, err := remoteFromArgs(cmd, args)
+	if err != nil {
+		return false
+	}
+	return remote == "" || remote == doltDefaultRemote
+}
+
+// doltDefaultRemote is the remote `bd dolt pull` pulls when it names none,
+// and the one the migrate gate compares a clone against: dolt.New's default
+// for Config.Remote (which the CLI never overrides) and embeddeddolt's
+// defaultRemote.
+const doltDefaultRemote = "origin"
+
 // isForcedMigrate reports whether cmd is `bd migrate` or `bd migrate schema`
 // invoked with --force: the operator confirming they are the single designated
 // migrator, so the remote-migrate gate (#4259) must not block this run's store
@@ -464,10 +500,34 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	if e != nil && e.IsDataBehind() && e.Shared {
 		consent = schema.SharedConsentCommandForcedGlobal
 	}
+	// The blunt remote-backed stop's migrate step is the designated migrator's
+	// forced verb (gastownhall/beads#8975), for the same reason: with a remote
+	// configured the bare verb's consent is never read.
+	if e.IsBluntStop() {
+		consent = schema.SharedConsentCommandForcedGlobal
+	}
 	// A proxied front door refuses the bare verb (gastownhall/beads#6656), so
 	// the shared-no-remote stop there names the forced one, as its block does.
 	if e != nil && e.Proxied && e.Decision == "shared-no-remote" {
 		consent = schema.SharedConsentCommandForcedGlobal
+	}
+	// A refusal whose remedy includes a pull (the data-behind stop, and the
+	// adopt routes since gastownhall/beads#8974) needs that pull aimed at the
+	// same database: --global is a root flag, so the pull's open moves
+	// whichever database it selects, and the bare one moves the project's.
+	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
+		pull := globalPullCommand
+		if e.AdoptsByPull() && e.RemoteSyncDisabled {
+			// The adopting pull under dolt.local-only (gastownhall/beads#8974).
+			pull = globalLocalOnlyPullCommand
+		}
+		fmt.Fprintf(w,
+			"\n  This command targeted the global database (--global), so run the\n"+
+				"  pull and any migrate step with the same flag:\n"+
+				"        %s\n"+
+				"        %s\n",
+			pull, consent)
+		return
 	}
 	fmt.Fprintf(w,
 		"\n  This command targeted the global database (--global), so run the\n"+
@@ -523,6 +583,12 @@ func renderTypedOpenError(err error) bool {
 	// #5699: a migration stopped on schema-encoding drift names the step and
 	// the operator-supervised recovery instead of a raw engine error.
 	if renderSchemaEncodingDrift(err) {
+		return true
+	}
+	// GH#8819: embedded Dolt cannot load its global configuration from HOME
+	// or DOLT_ROOT_PATH. The store is healthy, so name the root and its
+	// remedy, not the generic "failed to open database ... bd init" advice.
+	if renderDoltRootError(err) {
 		return true
 	}
 	return false
@@ -628,6 +694,19 @@ func readBeadsEnvFile(envFile string) (values map[string]string, expanded []stri
 	return values, expanded, nil
 }
 
+// beadsEnvIgnoredWarned holds the .beads/.env keys this command has
+// already said it ignores: the file is read more than once per command.
+var beadsEnvIgnoredWarned sync.Map
+
+// warnBeadsEnvIgnoredOnce tells the user, once per command, that key from
+// .beads/.env is ignored and why.
+func warnBeadsEnvIgnoredOnce(key, reason string) {
+	if _, seen := beadsEnvIgnoredWarned.LoadOrStore(key+"\x00"+reason, struct{}{}); seen {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+}
+
 // loadBeadsEnvFile loads .beads/.env into process environment for per-project
 // Dolt credentials (GH#2520). Imports are non-overriding —
 // existing shell env vars always take precedence.
@@ -669,11 +748,11 @@ func loadBeadsEnvFile(beadsDir string) {
 	for _, key := range keys {
 		value, literal := env[key]
 		if ok, reason := creds.AllowedProjectEnvKey(key); !ok {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, reason)
+			warnBeadsEnvIgnoredOnce(key, reason)
 			continue
 		}
 		if !literal {
-			fmt.Fprintf(os.Stderr, "beads: ignoring %s from .beads/.env (%s)\n", key, expandedBeadsEnvValueReason)
+			warnBeadsEnvIgnoredOnce(key, expandedBeadsEnvValueReason)
 			continue
 		}
 		upper := strings.ToUpper(strings.TrimSpace(key))
@@ -1421,6 +1500,9 @@ var rootCmd = &cobra.Command{
 		shutdownCtx, shutdownCancel := setupGracefulShutdown()
 		setRootContext(issueops.WithJournalProvenance(shutdownCtx, journalProvenanceFor(cmd)), shutdownCancel)
 
+		// A credential helper's request names the bd that sent it.
+		credhelper.ClientVersion = Version
+
 		// Initialize OTel. Telemetry is opt-in — initTelemetry is a noop
 		// unless BD_OTEL_ENABLED=true or a legacy BD_OTEL_* selector is set.
 		// Must run before any DB access so SQL spans nest under the command
@@ -1441,6 +1523,9 @@ var rootCmd = &cobra.Command{
 		debug.SetVerbose(verboseFlag)
 		debug.SetQuiet(quietFlag)
 
+		if cmd.Root().PersistentFlags().Changed("remote") && hasLocalSelector(cmd) {
+			return HandleErrorRespectJSON("choose one of -R, -C, --db, --database, --global or --scope")
+		}
 		if err := applyChangeDirSelection(); err != nil {
 			return err
 		}
@@ -1450,6 +1535,12 @@ var rootCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
+		if err := selectPersonalRemote(cmd, args); err != nil {
+			return err
+		}
+		if path := commandRegistryPath(cmd); strings.HasPrefix(path, "remote ") || selectedRemoteContext != nil || qualifiedReads != nil {
+			return nil
+		}
 		loadSelectionEnvironment()
 
 		// Apply viper configuration if flags weren't explicitly set
@@ -2116,6 +2207,11 @@ var rootCmd = &cobra.Command{
 		// set-or-clear discipline as the gate override above.
 		schema.SetLocalMigrateConsent(isMigrateConsentCommand(cmd))
 
+		// Under dolt.local-only `bd dolt pull` fetches nothing, so a gate
+		// refusal that adopts by pulling must say to turn remote sync back
+		// on first (gastownhall/beads#8974). Same set-or-clear discipline.
+		schema.SetRemoteSyncDisabled(isDoltLocalOnly())
+
 		// Auto-migrate database on version bump (bd-jgxi).
 		// Runs for ALL non-preview commands (including read-only ones) because
 		// the migration opens its own store connection, writes the version
@@ -2152,6 +2248,7 @@ var rootCmd = &cobra.Command{
 			BeadsDir:         beadsDir,
 			LenientOpen:      isWorkingSetReconcileCommand(cmd),
 			RemoteSyncOpen:   isRemoteSyncCommand(cmd),
+			RemoteSyncAdopt:  remoteSyncAdopts(cmd, args),
 			// Bulk loads outlive the pool's 10s fast-fail on every server
 			// pause (wy-sbgucn); explicit env/config settings still win.
 			PoolReadTimeoutFallback: bulkLoadPoolReadTimeout(cmd),
@@ -2930,10 +3027,22 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
-			flushBatchCommitOnShutdown()
+			// Cancel first: a remote login waiting on the terminal or on
+			// the service stops at once (readLoginToken restores the
+			// terminal before it reports the cancellation), and a batch of
+			// remote rows starts no other destination. The flush below
+			// uses a context of its own.
 			cancel()
-			// On second signal, force exit
+			// A credential helper's process group dies with bd, before a
+			// slow batch flush could keep it running (spec Limits).
+			credhelper.KillAll()
+			flushBatchCommitOnShutdown()
+			// On second signal, force exit: kill a login helper still in
+			// its grace and restore the terminal it may have left with
+			// echo off, since os.Exit skips the deferred restore.
 			<-sigCh
+			credhelper.KillAll()
+			credhelper.RestoreTerminals()
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)
@@ -3123,7 +3232,7 @@ func validateWorkspaceIdentity(ctx context.Context, s storage.DoltStorage, beads
 }
 
 func main() {
-	initprocs.Done()
+	initprocs.Bound()
 	// BD_NAME overrides the binary name in help text (e.g. BD_NAME=ops makes
 	// "ops --help" show "ops" instead of "bd"). Useful for multi-instance
 	// setups where wrapper scripts set BEADS_DIR for routing.

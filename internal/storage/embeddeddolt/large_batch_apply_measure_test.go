@@ -179,17 +179,26 @@ var largeBatchApplyShapes = []struct {
 // after an unrelated Dolt/driver upgrade is expected and should be
 // re-pinned with a note in the commit, not silently loosened to a range.
 //
-// statementCountTolerance absorbs one narrow, observed source of
-// non-determinism: under host contention, the embedded engine occasionally
-// issues one extra (or one fewer) internal Query round trip on the largest
-// shape — most likely a lock-wait/retry poll, since the exact same input
-// plan otherwise executes identically. Exec was observed PERFECTLY
-// deterministic across >10 repeated runs of every shape; only Query ever
-// moved, and only by 1, and only occasionally (roughly 1 run in 9 on the
-// 356-item shape; 712 and classic-40 were never observed to vary). A wider
-// drift than this tolerance is a real regression/improvement, not jitter,
-// and must be re-measured and re-pinned deliberately.
+// statementCountTolerance is a narrow allowance, kept from when the count
+// varied between runs of the same code. That variation was id minting, not
+// the engine: a create's hash id is probed once (issueops.IDTakenInTx), and a
+// candidate that an earlier create of the same batch already took costs one
+// more probe, for the next nonce: one more Query each time. A fresh store mints
+// 3-character ids until the adaptive length steps up, so the 204 creates of
+// the 712-item shape collided at least once in about one run in four, and
+// three times or more (past this tolerance) in about one run in 210
+// (gastownhall/beads#7180). Exec never moved. collisionFreeHashLength below
+// takes the collisions out, so a drift is now a real regression or
+// improvement and must be re-measured and re-pinned deliberately.
 const statementCountTolerance = 2
+
+// collisionFreeHashLength is the min_hash_length each measured store is given
+// before its apply. At 8 characters an id comes from 40 bits of hash, so two
+// creates of a batch share one about once in 50 million runs of the largest
+// shape, and the count is the same on every run.
+// GenerateIssueIDInTable reads the key on every create whether it is set or
+// not, so setting it adds no statement to the measured transaction.
+const collisionFreeHashLength = "8"
 
 // large712ShapeName is largeBatchApplyShapes' "712 (mol 2x)" entry name,
 // shared between the race-skip check and the zero-match guard in
@@ -246,6 +255,9 @@ func runLargeBatchApplyStatementCountsShape(t *testing.T, shapeName string) {
 			root := &types.Issue{Title: "root", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
 			if err := fixture.store.CreateIssue(ctx, root, "tester"); err != nil {
 				t.Fatalf("create root issue: %v", err)
+			}
+			if err := fixture.store.SetConfig(ctx, "min_hash_length", collisionFreeHashLength); err != nil {
+				t.Fatalf("set min_hash_length: %v", err)
 			}
 
 			got, err := measureApply(ctx, fixture.dataDir, fixture.database, root.ID, tc.build)
