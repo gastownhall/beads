@@ -204,10 +204,7 @@ func TestE2E_CredentialHelperAuthenticatesBDList(t *testing.T) {
 
 func writeHelperCatalog(t *testing.T, home, endpoint string, configs map[string]map[string]string) {
 	t.Helper()
-	exe, err := bazeltest.RunfileEnv("CREDHELPER_FAKE_BIN")
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := fakeCredHelper(t)
 	dir := filepath.Join(home, ".config", "bd")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
