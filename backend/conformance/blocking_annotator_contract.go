@@ -552,7 +552,8 @@ func assertParent(t *testing.T, result publicops.BlockingResult, id, want string
 // with a row carries its STORED TRANSITIVE is_blocked flag — a child of a
 // blocked parent is blocked with no blocking edge of its own, which BlockedBy
 // alone would read as free — and an id naming no row carries none. Unasked,
-// no item carries a flag. This is the read issueops.BlockedFlags (storage's
+// no item carries a flag. IsBlockedColumn on a backend without the policy
+// layer answers the same flag, and without IncludeIsBlocked is ErrValidation. This is the read issueops.BlockedFlags (storage's
 // IsBlockedBatch on a role-served backend) is built on.
 func RunBlockingAnnotatorReportsTheTransitiveBlockedFlag(t *testing.T, ctx context.Context, fixture BlockingAnnotatorFixture) {
 	t.Helper()
@@ -592,6 +593,24 @@ func RunBlockingAnnotatorReportsTheTransitiveBlockedFlag(t *testing.T, ctx conte
 		case w != nil && *item.IsBlocked != *w:
 			t.Errorf("asked: %s IsBlocked=%v, want %v", item.ID, *item.IsBlocked, *w)
 		}
+	}
+
+	// IsBlockedColumn asks for the stored column itself. A backend with no
+	// external-dependency policy layer answers the column already, so the
+	// answer is the same flag; it qualifies IncludeIsBlocked and alone is
+	// refused.
+	column := annotateBlocking(t, ctx, fixture, publicops.BlockingRequest{IDs: ids, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if len(column.Items) != len(asked.Items) {
+		t.Fatalf("column: %d items, want %d", len(column.Items), len(asked.Items))
+	}
+	for i, item := range column.Items {
+		a := asked.Items[i]
+		if item.ID != a.ID || (item.IsBlocked == nil) != (a.IsBlocked == nil) || (item.IsBlocked != nil && *item.IsBlocked != *a.IsBlocked) {
+			t.Errorf("column: item %d = %s %v, want the IncludeIsBlocked answer %s %v", i, item.ID, item.IsBlocked, a.ID, a.IsBlocked)
+		}
+	}
+	if _, err := fixture.Annotator.AnnotateBlocking(ctx, publicops.BlockingRequest{IDs: ids, IsBlockedColumn: true}); !errors.Is(err, publicops.ErrValidation) {
+		t.Errorf("IsBlockedColumn without IncludeIsBlocked = %v, want ErrValidation", err)
 	}
 
 	flags, err := publicops.BlockedFlags(ctx, fixture.Annotator, append(ids, blocked, ""))

@@ -1,6 +1,6 @@
 ---
 title: Hash-based IDs
-description: Why beads uses collision-resistant hash IDs like bd-a1b2 so agents and branches never clash
+description: Why beads uses collision-resistant hash IDs like bd-a1b2 to reduce conflicts across agents and branches
 ---
 
 Understanding beads' collision-resistant ID system.
@@ -35,7 +35,7 @@ bd-a3f8e9.1  # Hierarchical (child of bd-a3f8e9)
 ```
 
 **Properties:**
-- Globally unique (content-based hash)
+- Checked for uniqueness in the local database
 - No coordination needed between creators
 - Merge-friendly across branches
 - Predictable length (configurable)
@@ -44,15 +44,14 @@ bd-a3f8e9.1  # Hierarchical (child of bd-a3f8e9)
 
 IDs are generated from:
 - Issue title
+- Description and creator
 - Creation timestamp
-- Random salt
+- A number that changes on each retry
 
 ```bash
 # Create issue - ID assigned automatically
 bd create "Fix authentication bug"
 # Returns: bd-7x2f
-
-# The ID is deterministic for same content+timestamp
 ```
 
 ## Hierarchical IDs
@@ -80,42 +79,36 @@ Benefits:
 Configure ID prefix and length:
 
 ```bash
-# Set prefix (default: bd)
-bd config set id.prefix myproject
+# Choose the prefix when initializing a new project
+bd init --prefix myproject
 
-# Set hash length (default: 4)
-bd config set id.hash_length 6
+# Set a minimum hash length (default: 3)
+bd config set min_hash_length 6
 
-# New issues use new format
 bd create "Test"
-# Returns: myproject-a1b2c3
+# Returns: myproject-y8tzwa
 ```
+
+For an existing project, see [Prefix Rename](/reference/advanced#prefix-rename).
 
 ## Collision Handling
 
-While rare, collisions are handled automatically:
-
-1. On import, if hash collision detected
-2. Beads appends disambiguator
-3. Both issues preserved
-
-```bash
-# Check for collisions
-bd info --schema --json | jq '.collision_count'
-```
+If a generated ID is already taken, Beads retries with a different hash
+and can [increase the length](/core-concepts/adaptive-ids#collision-resolution).
+When importing issues, an existing ID identifies the same issue.
 
 ## Working with IDs
 
 ```bash
 # Partial ID matching
 bd show a1b2     # Finds bd-a1b2...
-bd show auth     # Fuzzy match by title
+bd search auth   # Search by text
 
 # Full ID required for ambiguous cases
 bd show bd-a1b2c3d4
 
 # List with full IDs
-bd list --full-ids
+bd list
 ```
 
 ### `bd comment` and `bd delete` require the full id
@@ -155,15 +148,8 @@ literally named `list`.
 
 ## Migration from Sequential IDs
 
-If migrating from a system with sequential IDs:
-
-```bash
-# Bootstrap from a JSONL export (preserves original IDs in metadata)
-bd init --from-jsonl old-issues.jsonl
-
-# View original ID
-bd show bd-new --json | jq '.original_id'
-```
+To use hash IDs for new issues without changing existing sequential IDs,
+run `bd config set issue_id_mode hash`. See [ID modes](/reference/configuration#sequential-counter-ids).
 
 ## Best Practices
 

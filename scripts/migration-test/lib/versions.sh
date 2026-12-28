@@ -32,7 +32,9 @@ declare -ar HISTORICAL_DOLT_VERSIONS=(
 )
 
 # Reviewed direct embedded-Dolt sources. Unlike the server corpus, their own
-# embedded data is opened and migrated in place by the candidate.
+# embedded data is opened and migrated in place by the candidate. v1.4.0 is
+# left out: its linux/amd64 binary was built for x86-64-v3 (GH#8779), and
+# v1.4.1, at the same schema, stands in for it.
 declare -ar EMBEDDED_DOLT_VERSIONS=(
     "v0.63.3"
     "v1.0.0"
@@ -42,6 +44,8 @@ declare -ar EMBEDDED_DOLT_VERSIONS=(
     "v1.2.2"
     "v1.3.3"
     "v1.3.4"
+    "v1.4.1"
+    "v1.4.2"
 )
 
 # Embedded-Dolt sources whose wisp plane is close enough to the candidate's
@@ -58,6 +62,15 @@ declare -ar EMBEDDED_DOLT_VERSIONS=(
 # candidate runs only the trailing main 0067-onward + ignored 0027-onward chain
 # over populated rows, including the ignored-0031 events restore. Also selects
 # the external Dolt oracle (DOLT_BIN) in tests/migration's targets.
+#
+# v1.4.1 and v1.4.2 (the N-2 and N-1 releases for 1.5.0) are in
+# EMBEDDED_DOLT_VERSIONS but not here: the pinned oracle, Dolt
+# DOLT_TEST_RUNTIME_VERSION, cannot read a store a 1.4.x binary created
+# (INFORMATION_SCHEMA and dolt_status answer "table has unknown fields"), so
+# this lane cannot inspect their wisp plane until it gets an oracle at least as
+# new as the Dolt 1.4.x embeds (GH#8965). Both start from main 0074 and ignored
+# 0031, so that lane would cover the candidate's main 0075-onward + ignored
+# 0032-onward chain.
 declare -ar WISP_PLANE_VERSIONS=(
     "v1.0.1"
     "v1.1.0"
@@ -113,6 +126,8 @@ declare -Ar STRICT_RELEASE_ASSETS=(
     ["v1.2.2|linux|amd64"]="beads_1.2.2_linux_amd64.tar.gz"
     ["v1.3.3|linux|amd64"]="beads_1.3.3_linux_amd64.tar.gz"
     ["v1.3.4|linux|amd64"]="beads_1.3.4_linux_amd64.tar.gz"
+    ["v1.4.1|linux|amd64"]="beads_1.4.1_linux_amd64.tar.gz"
+    ["v1.4.2|linux|amd64"]="beads_1.4.2_linux_amd64.tar.gz"
     # darwin/arm64: reviewed 2026-08-29 (ga-9sghx) so the corpus can run
     # natively on Apple Silicon. Every asset below was confirmed to exist via
     # `gh release view <version> -R gastownhall/beads`, and every checksum was
@@ -147,6 +162,8 @@ declare -Ar STRICT_RELEASE_SHA256=(
     ["v1.2.2|linux|amd64"]="8140098a51d3b81d5548d1c5e6db1a2d9930e5d141efe2a4bff7d079c4d321e8"
     ["v1.3.3|linux|amd64"]="10a7aebfd50549c33c43d185e3870bbd82b4f900b2a5e3129369ee6e2b0fb2e5"
     ["v1.3.4|linux|amd64"]="175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
+    ["v1.4.1|linux|amd64"]="52198be6685886f30a0f05d2888f1c5731c500ae3fb48f330f53ddb98a979160"
+    ["v1.4.2|linux|amd64"]="14b7d8edd3c45a1799f45bdfdfcf1a57dd85a83ec05432d9bcc8f4eb434d676b"
     # darwin/arm64 — see provenance note on STRICT_RELEASE_ASSETS above.
     ["v0.17.0|darwin|arm64"]="41479fabf76ff76912096bf2e9c1988a9b0d0dd673c7e693342f711770f6d763"
     ["v0.49.6|darwin|arm64"]="007dacd919eeac48a3a0ecb6aad305ef04e903de02c43a8163d2fd6a63d9ab7d"

@@ -44,6 +44,19 @@ import (
 // sequence is pending and unconsented, MigrateUp refuses before ANY write,
 // ignored sequence and dolt_ignore seeding included.
 //
+// One continuation commits tracked tables without fresh consent: the
+// is_blocked repair (gastownhall/beads#7037). Main 0075 records an owed-repair
+// key in metadata under consent; when that key is committed at HEAD and the
+// main sequence is current (a peer's 0075 step was pulled before its repair
+// commit, or an earlier pass died before it), an ordinary open runs ignored
+// 0032, which recomputes is_blocked and commits issues, dependencies and
+// metadata. It finishes an upgrade someone already consented to and changes
+// no schema, so it is not gated here. The gate is otherwise exactly as
+// strict: while the main sequence is pending the refusal fires first and no
+// key is recorded; a key only in the working set grants nothing
+// (isBlockedRepairOwedAtHead reads AS OF 'HEAD'); and the key never waives
+// consent for any later migration.
+//
 // A refusal fails the open, except for the working-set-reconcile commands
 // (bd dolt commit, bd vc commit), which commit at the current schema without
 // migrating: the refusal comes before the #4566 dirty-table guard, whose
@@ -79,6 +92,17 @@ type MigrateConsentError struct {
 	// a hint instead of silently staying locked (0054-gate precedent,
 	// bd-6dnrw.34).
 	UnrecognizedEnv string
+
+	// RefreshError records that `bd dolt pull`'s own open could not fetch the
+	// remote before the remote-migrate gate routed, or skipped that fetch
+	// (FastForwardAdopter.AnnotateConsentRefusal, gastownhall/beads#8974).
+	// The gate then passed on the last fetch, which can predate another
+	// clone's migration, and this refusal came instead of an adoption. The
+	// text block notes it, so an operator is not left to consent to a
+	// migration another clone may already have made, and the --json block
+	// reports it as migrate_consent.refresh_error, as the gate's refusals
+	// report theirs. Empty on every other open.
+	RefreshError string
 }
 
 func (e *MigrateConsentError) Error() string {
@@ -149,6 +173,13 @@ func (e *MigrateConsentError) UserMessage() string {
 			"\nNote: %s=%q was set but not understood (use a boolean value, e.g. \"1\" or \"true\"), so it did not consent.\n",
 			AllowMigrateEnv, e.UnrecognizedEnv)
 	}
+	if e.RefreshError != "" {
+		msg += "\n" +
+			"Note: this pull " + e.RefreshError + ",\n" +
+			"so it could not check whether another clone has already migrated and pushed.\n" +
+			"If one has, fix the fetch and run `bd dolt pull` again to adopt that\n" +
+			"migration instead of consenting here.\n"
+	}
 	return msg
 }
 
@@ -177,7 +208,9 @@ func IsMigrateConsentError(err error) bool {
 // checkMigrateConsent refuses an unconsented migration of an existing
 // database. Called at the top of MigrateUp, before any write (dolt_ignore
 // seeding included). Returns nil for a fresh database (version 0), a database
-// with no pending main-sequence migrations, or when consent was given.
+// with no pending main-sequence migrations, or when consent was given. A
+// database with no pending main-sequence migrations may still carry an owed
+// is_blocked repair; finishing it is the continuation described above.
 func checkMigrateConsent(ctx context.Context, db DBConn) error {
 	if localMigrateConsent || forceAllowRemoteMigrate {
 		return nil // programmatic consent — skip the version reads entirely

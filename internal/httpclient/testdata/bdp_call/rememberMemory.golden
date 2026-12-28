@@ -1,0 +1,22 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: rememberMemory
+POST /sys/packages/asbuilt/rememberMemory/-/call
+{
+  "arguments": [
+    {
+      "name": "content",
+      "value": "remember me"
+    },
+    {
+      "name": "key",
+      "value": "golden-key"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

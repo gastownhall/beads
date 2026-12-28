@@ -76,6 +76,17 @@ var defaultSurfacePaths = []string{
 	"/bdp/links",
 	// An operations directory.
 	"/bdp/operations/createBead",
+	// The BDP scope's own mount (bd serve --protocol bdp|both): its base,
+	// discovery, capabilities, the changefeed and a call. A default server
+	// mounts none of it.
+	"/v-bdp",
+	"/v-bdp/",
+	"/v-bdp/sys/capabilities",
+	"/v-bdp/sys/changes",
+	"/v-bdp/sys/changes/-/pull",
+	"/v-bdp/sys/packages/asbuilt/getIssue/-/call",
+	// The scope-level action of a Core primitive bd serve does not offer.
+	"/v-bdp/-/list",
 	// A single-segment resource address.
 	"/bd-1",
 	// A path outside every namespace.

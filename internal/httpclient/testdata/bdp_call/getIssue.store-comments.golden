@@ -1,0 +1,15 @@
+=== call 1 of 1: getIssue
+POST /sys/packages/asbuilt/getIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd-1"
+    },
+    {
+      "name": "include_comments",
+      "value": "true"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

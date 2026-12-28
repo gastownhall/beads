@@ -435,7 +435,9 @@ func (a *remoteBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issu
 		for _, ref := range blockers[result.Items[i].ID] {
 			result.Items[i].BlockedBy = appendUnique(result.Items[i].BlockedBy, ref)
 		}
-		if req.IncludeIsBlocked && len(blockers[result.Items[i].ID]) > 0 {
+		// A request for the stored column (IsBlockedColumn) keeps the
+		// server's flag: the external term is the policy's, not the column's.
+		if req.IncludeIsBlocked && !req.IsBlockedColumn && len(blockers[result.Items[i].ID]) > 0 {
 			result.Items[i].IsBlocked = boolPtr(true)
 		}
 	}
@@ -612,10 +614,12 @@ var (
 // closeAndClaimNext answers a batch with a next claim. A request that is
 // invalid on every backend is still ErrValidation. Against a server that does
 // not apply the policy the batch is refused whole, before anything is read or
-// closed: a served close cannot keep externally blocked work out of its claim,
-// and the v0 wire's batch close cannot carry a next claim at all (ledger row
-// W-CloseBatchRequest.ClaimNext). A server that applies the policy gets the
-// request as it came; over the v0 wire its closer refuses the claim too.
+// closed: the claim runs inside the server's close transaction, where this
+// decorator cannot keep externally blocked work out of it. A server that
+// applies the policy gets the request as it came; the http client carries the
+// claim as `claim_next` where the server advertises
+// issues.batchClose.claimNext, and refuses it before the dial where it does
+// not (ledger rows F-close, W-CloseBatchRequest.ClaimNext).
 func (c *remoteBatchCloser) closeAndClaimNext(ctx context.Context, request issueops.CloseBatchRequest) (issueops.CloseBatchResult, error) {
 	if err := storageissueops.ValidateCloseBatchRequest(request); err != nil {
 		return issueops.CloseBatchResult{}, err
@@ -629,7 +633,7 @@ func (c *remoteBatchCloser) closeAndClaimNext(ctx context.Context, request issue
 	}
 	if !enforced {
 		return issueops.CloseBatchResult{}, fmt.Errorf(
-			"close with a next claim: the served batch close cannot carry a next claim, so nothing was closed; close without --claim-next, then run `bd ready --claim` (%w)",
+			"close with a next claim: the server does not apply the external-dependency policy, so its claim could take externally blocked work; nothing was closed; close without --claim-next, then run `bd ready --claim` (%w)",
 			&storage.ErrUnsupported{Op: "CloseBatchRequest.ClaimNext", Backend: fmt.Sprintf("%T", storage.UnwrapStore(c.policy.inner))})
 	}
 	return c.inner.CloseBatch(ctx, request)

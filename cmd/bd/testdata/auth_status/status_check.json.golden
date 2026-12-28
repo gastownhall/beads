@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "url": "http://@SERVER@",
+  "target_source": "argument",
+  "origin": "http://@SERVER@",
+  "active": "env_command",
+  "rungs": [
+    {
+      "rung": "env_token",
+      "state": "unset",
+      "variable": "BEADS_HTTP_TOKEN"
+    },
+    {
+      "rung": "env_command",
+      "state": "configured",
+      "variable": "BEADS_HTTP_TOKEN_COMMAND",
+      "host_pattern": "127.0.0.1",
+      "cache": {
+        "mode": "process",
+        "state": "unknown",
+        "detail": "the command runs on first use in each bd process and its token is reused until it expires; bd auth status does not run it"
+      }
+    },
+    {
+      "rung": "credentials_file",
+      "state": "configured",
+      "shadowed": true,
+      "file": {
+        "path": "@CREDENTIALS_FILE@",
+        "section": "@SERVER@",
+        "spellings": [
+          "@SERVER@"
+        ],
+        "mechanism": "password",
+        "password_present": true
+      }
+    }
+  ],
+  "check": {
+    "request": "GET /v0/beads/context",
+    "accepted": false,
+    "status": 401,
+    "detail": "getContext: bd serve at http://@SERVER@ answered 401 unauthenticated: invalid bearer token [credential removed] (credential from BEADS_HTTP_TOKEN_COMMAND); the server said error=\"invalid_token\" realm=\"beads\"",
+    "challenge": {
+      "scheme": "Bearer",
+      "realm": "beads",
+      "error": "invalid_token"
+    }
+  }
+}
