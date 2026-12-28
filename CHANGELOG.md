@@ -6987,8 +6987,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the index 'PRIMARY'` after 0059 had cleared every `is_blocked` flag, and
   nothing read as blocked until the working set was committed and the migrate
   run again. The repair now runs `ANALYZE TABLE dependencies` after the swap
-  when the server holds statistics for the database. Embedded mode collects
-  none and is unchanged.
+  when the server's statistics collector is running, whether or not it has
+  published anything: a server started seconds before the migrate has
+  published nothing, and a collection it began before the swap publishes the
+  old key after it. Embedded mode's collector is never started, and it is
+  unchanged.
 
 - **Strict readonly no longer records last-touched state**
   ([#5785](https://github.com/gastownhall/beads/issues/5785)). Under strict

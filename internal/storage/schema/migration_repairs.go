@@ -3,6 +3,7 @@ package schema
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -620,7 +621,7 @@ func ensureDependenciesIDPrimaryKey(ctx context.Context, db DBConn) error {
 }
 
 // refreshStatisticsAfterRekey re-collects table's statistics after a statement
-// replaced its primary key, when the engine holds statistics for the database.
+// replaced its primary key, when the engine collects statistics.
 //
 // A Dolt sql-server collects statistics in the background, and for some
 // seconds after an ALTER TABLE replaces a primary key it still plans with what
@@ -635,30 +636,42 @@ func ensureDependenciesIDPrimaryKey(ctx context.Context, db DBConn) error {
 // dependencies on type, a column of the key the #4690 drifted shape carries,
 // so a migrate that ran the swap stopped there with every is_blocked flag
 // already cleared. ANALYZE TABLE collects the table's statistics again in the
-// foreground, for the key it has now. The bare ADD PRIMARY KEY (id) on a table
-// that carried no key needs none: a fixture in that shape migrated without it.
+// foreground, for the key it has now, and the server drops the result of a
+// background collection it began before the ANALYZE. The bare ADD PRIMARY KEY
+// (id) on a table that carried no key needs none: a fixture in that shape
+// migrated without it.
 //
-// It runs only when dolt_statistics has a row for any table of the database.
-// The table's own rows are no test: an empty table has none, and the server
-// still plans a filter on it against the old key. No row at all means the
-// engine has collected nothing here: statistics are off, or the server has
-// only just started, or the engine is embedded. The condition is also what
-// keeps ANALYZE TABLE out of embedded mode, where it is a nil-pointer panic in
-// the engine (Catalog.AnalyzeTable); the embedded key-swap tests meet that
-// panic if the condition goes.
+// It runs when the engine's statistics collector is running, which CALL
+// dolt_stats_info reports as "active":true. What dolt_statistics holds is no
+// test of that. A server that started seconds ago has published nothing, and a
+// collection it began before the swap publishes the old key after it: the
+// first migrate after a server start stopped at 0059 that way, with
+// dolt_statistics empty when it was read (#9007). The table's own rows are no
+// test either: an empty table has none, and the server still plans a filter on
+// it against the old key.
+//
+// The embedded engine has a collector that was never started and reports
+// "active":false. ANALYZE TABLE there is a nil-pointer panic in that collector
+// (StatsController.AnalyzeTable); the embedded key-swap tests meet the panic
+// if the condition goes. A server with statistics off refuses the call, and
+// ANALYZE TABLE does nothing there. When the collector is not running,
+// dolt_statistics is still read and a row there runs the ANALYZE, so a server
+// whose collector was stopped with statistics held is treated as before.
 //
 // A dolt_statistics that cannot be read is logged and treated as holding
 // nothing, because the swap itself succeeded. ANALYZE TABLE reports a failed
 // collection as a result row whose Msg_type is Error, not as a statement
 // error, so the rows are read.
 func refreshStatisticsAfterRekey(ctx context.Context, db DBConn, table string) error {
-	var held int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dolt_statistics").Scan(&held); err != nil {
-		log.Printf("schema: %s statistics not refreshed after replacing its primary key: reading dolt_statistics: %v", table, err)
-		return nil
-	}
-	if held == 0 {
-		return nil
+	if !engineCollectsStatistics(ctx, db) {
+		var held int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dolt_statistics").Scan(&held); err != nil {
+			log.Printf("schema: %s statistics not refreshed after replacing its primary key: reading dolt_statistics: %v", table, err)
+			return nil
+		}
+		if held == 0 {
+			return nil
+		}
 	}
 	rows, err := db.QueryContext(ctx, "ANALYZE TABLE `"+table+"`")
 	if err != nil {
@@ -695,6 +708,27 @@ func refreshStatisticsAfterRekey(ctx context.Context, db DBConn, table string) e
 		return fmt.Errorf("refreshing %s statistics after replacing its primary key: %w", table, err)
 	}
 	return nil
+}
+
+// engineCollectsStatistics reports whether the statistics collector of the
+// engine behind db is running: CALL dolt_stats_info answers one row of JSON
+// whose "active" member says so. A Dolt sql-server with statistics on reports
+// true from its start, before it has published anything. The embedded engine
+// reports false, and a server with statistics off refuses the call ("provider
+// does not implement ExtendedStatsProvider"). An answer that cannot be read
+// counts as not running.
+func engineCollectsStatistics(ctx context.Context, db DBConn) bool {
+	var answer sql.NullString
+	if err := db.QueryRowContext(ctx, "CALL dolt_stats_info('--short')").Scan(&answer); err != nil {
+		return false
+	}
+	var info struct {
+		Active bool `json:"active"`
+	}
+	if err := json.Unmarshal([]byte(answer.String), &info); err != nil {
+		return false
+	}
+	return info.Active
 }
 
 // dependenciesForeignKey is one of the foreign keys dependencies declares.
