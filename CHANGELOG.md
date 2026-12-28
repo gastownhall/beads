@@ -2118,6 +2118,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It still reports no change, records no
+  history, and does not renew a lease the holder already has.
+
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
   has before the command ran. Garbage collection and parallel work then
