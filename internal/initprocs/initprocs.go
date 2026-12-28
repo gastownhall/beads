@@ -56,7 +56,7 @@ func init() {
 
 // Done returns GOMAXPROCS to what the process would have had without this
 // package: the value the GOMAXPROCS environment variable asked for when the
-// runtime honoured it, else the runtime's own default, which keeps tracking
+// runtime honored it, else the runtime's own default, which keeps tracking
 // the CPU limit. A long-running server calls it; so does a test binary, which
 // never runs main.
 func Done() {
@@ -99,7 +99,7 @@ func Bound() {
 }
 
 // explicitGOMAXPROCS reports whether the GOMAXPROCS environment variable set
-// the count. The runtime honours it only when strconv.ParseInt(v, 10, 32)
+// the count. The runtime honors it only when strconv.ParseInt(v, 10, 32)
 // succeeds with a positive result: an optional leading '+', then decimal
 // digits ("+8" and "008" both count). An empty, non-numeric, zero, negative
 // or out-of-range value is ignored by the runtime, so it is ignored here too

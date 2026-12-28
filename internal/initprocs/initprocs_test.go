@@ -98,7 +98,7 @@ func TestDoneHonorsAnExplicitGOMAXPROCS(t *testing.T) {
 // Done (a server, or a test binary) still hands back the unbounded count. A
 // GOMAXPROCS value the runtime ignores ("", "abc", "0", "-3") leaves the
 // runtime default in place, so the CLI bound applies as if it were unset; one
-// the runtime honours ("+8", "008") wins.
+// the runtime honors ("+8", "008") wins.
 func TestBoundDecision(t *testing.T) {
 	const unset = "<unset>"
 	cases := []struct {
@@ -106,7 +106,7 @@ func TestBoundDecision(t *testing.T) {
 		gomaxprocs string // GOMAXPROCS env, or unset
 		held       bool   // init capped the count
 		start      int    // GOMAXPROCS when Bound runs
-		unbounded  int    // the count without this package: the runtime default, or the honoured GOMAXPROCS
+		unbounded  int    // the count without this package: the runtime default, or the honored GOMAXPROCS
 		want       int    // GOMAXPROCS after Bound
 		wantHeld   bool   // Done still has a count to hand back
 		afterDone  int    // GOMAXPROCS after a later Done
