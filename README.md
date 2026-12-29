@@ -334,7 +334,10 @@ URL` also removes every login at that URL that no registered name uses,
 such as one `bd remote remove` had to keep, and reports how many
 (`alsoRemoved` in JSON); `bd remote whoami URL` counts them
 (`unboundLogins`). A logout with no NAME in a `bd connect URL` directory
-removes only the connection's own login.
+removes only the connection's own login. Once the URL's own login is logged
+out, requests to the URL send no credential and fail with an error that names
+`bd remote login URL`, which then works from any directory, until a new login
+is saved; logging out again succeeds.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
