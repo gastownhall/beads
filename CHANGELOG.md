@@ -2165,6 +2165,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not at this bd's schema, names the same older release's pull, which
   fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
 
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
 - **`bd auth status` reports the saved login it sends
   ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
   `bd remote login` saved for the server's URL is sent ahead of the
@@ -2308,6 +2317,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a remote-migrate stop or the migration-consent refusal (`refresh_error`
   under `--json`). On a bd-owned server, any open that fast-forwards to a
   migrated remote now rebuilds its connection pool, as a migrating open does.
+
+- **In embedded mode, a `bd dolt pull` refusal no longer asks for a fetch it
+  skipped to be fixed.** The pull's open does not fetch an `origin` that is
+  also a federation peer with stored credentials, and every pull skips it the
+  same way. The refusal now says so and names the fetch that works: run
+  `bd federation status --peer origin` with the bd release the database was
+  last used with, then `bd dolt pull` again (`refresh_error` under `--json`
+  says the fetch was skipped). The note for a failed fetch is unchanged.
 
 - **Migrate remedies name `bd migrate schema --force`, the forced verb every
   topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
