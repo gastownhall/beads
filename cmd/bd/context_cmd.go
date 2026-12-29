@@ -59,6 +59,9 @@ Examples:
 			}
 		}()
 
+		if selectedRemoteContext != nil {
+			return selectedRemoteContext.print()
+		}
 		if usesProxiedServer() {
 			return runContextProxiedServer(cmd, rootCtx)
 		}

@@ -22,6 +22,7 @@ type mockUnitOfWork struct {
 	// commitErr alone, which fails instantly.
 	commitDelay       time.Duration
 	commitCount       int
+	lastCommitMsg     string
 	closed            bool
 	configUseCase     domain.ConfigUseCase
 	issueUseCase      domain.IssueUseCase
@@ -42,6 +43,7 @@ func (m *mockUnitOfWork) Close(ctx context.Context) {
 
 func (m *mockUnitOfWork) Commit(ctx context.Context, message string) error {
 	m.commitCount++
+	m.lastCommitMsg = message
 	if m.commitDelay > 0 {
 		time.Sleep(m.commitDelay)
 	}

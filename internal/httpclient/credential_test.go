@@ -12,10 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/steveyegge/beads/internal/creds"
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 )
 
@@ -296,6 +299,258 @@ func TestRefreshRereadsTheCredentialSource(t *testing.T) {
 	})
 }
 
+// tokenHelper is a token-command rung whose helper prints whatever the test
+// last stored and counts its own runs, so a test can change what the helper
+// would answer without the provider knowing, and see how often it ran.
+type tokenHelper struct {
+	t     *testing.T
+	token string
+	count string
+}
+
+func tokenCommandFromFile(t *testing.T) *tokenHelper {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture helper is a POSIX shell command")
+	}
+	dir := t.TempDir()
+	h := &tokenHelper{t: t, token: filepath.Join(dir, "token.json"), count: filepath.Join(dir, "runs")}
+	// The paths are unique per test, so the command text (the creds cache key)
+	// is too: no other test's cached result can answer for this one.
+	t.Setenv(TokenCommandEnv, "127.0.0.1=echo run >> '"+h.count+"'; cat '"+h.token+"'")
+	return h
+}
+
+// write stores a token the helper reports as living expiresIn.
+func (h *tokenHelper) write(token string, expiresIn time.Duration) {
+	h.t.Helper()
+	h.writeRaw(fmt.Sprintf(`{"token":%q,"expires_in":%d}`, token, int64(expiresIn/time.Second)))
+}
+
+// writeRaw stores the helper's stdout verbatim.
+func (h *tokenHelper) writeRaw(body string) {
+	h.t.Helper()
+	if err := os.WriteFile(h.token, []byte(body), 0o600); err != nil {
+		h.t.Fatalf("write token file: %v", err)
+	}
+}
+
+// fail makes the helper exit non-zero.
+func (h *tokenHelper) fail() {
+	h.t.Helper()
+	if err := os.Remove(h.token); err != nil {
+		h.t.Fatalf("remove token file: %v", err)
+	}
+}
+
+// runs is how many times the helper has run.
+func (h *tokenHelper) runs() int {
+	h.t.Helper()
+	raw, err := os.ReadFile(h.count)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		h.t.Fatalf("read run count: %v", err)
+	}
+	return strings.Count(string(raw), "run")
+}
+
+// fakeClock replaces p's clock with one the test advances by hand.
+func fakeClock(p *BearerProvider) (advance func(time.Duration)) {
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	return func(d time.Duration) { now = now.Add(d) }
+}
+
+// TestCommandTokenIsResolvedAgainNearExpiry: a token command reports how long
+// its token lives, and a long-running command (a batch read over thousands of
+// ids) outlives it. The provider must not keep presenting the token it resolved
+// first; once that token is inside the expiry skew, and the minimum interval
+// since the last resolve has passed, the next request runs the helper again.
+func TestCommandTokenIsResolvedAgainNearExpiry(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	advance := fakeClock(p)
+
+	// Already inside the skew when issued, as a token handed over late in its
+	// life is.
+	helper.write("short-lived", creds.ExpirySkew/2)
+	if got := authorizeWith(t, p); got != "Bearer short-lived" {
+		t.Fatalf("Authorization = %q, want the first token", got)
+	}
+
+	helper.write("long-lived", time.Hour)
+	if got := authorizeWith(t, p); got != "Bearer short-lived" {
+		t.Fatalf("Authorization = %q, want the held token until the re-resolve interval passes", got)
+	}
+
+	advance(minReresolveInterval)
+	if got := authorizeWith(t, p); got != "Bearer long-lived" {
+		t.Fatalf("Authorization = %q, want the helper re-run for a token past its refresh point", got)
+	}
+
+	// A token with life left is reused: no helper run per request.
+	helper.write("unused", time.Hour)
+	advance(time.Minute)
+	if got := authorizeWith(t, p); got != "Bearer long-lived" {
+		t.Errorf("Authorization = %q, want the still-valid token reused", got)
+	}
+	if got := helper.runs(); got != 2 {
+		t.Errorf("helper ran %d times, want 2", got)
+	}
+}
+
+// TestTokenNearOrPastExpiryRunsTheCommandOncePerInterval: a helper that keeps
+// answering with a token already inside the skew — one handing back its own
+// cached token until it lapses, an expiry already past, an expires_in too large
+// to represent — must not be run on every request.
+func TestTokenNearOrPastExpiryRunsTheCommandOncePerInterval(t *testing.T) {
+	cases := map[string]string{
+		"near expiry":      `{"token":"tok","expires_in":5}`,
+		"already expired":  fmt.Sprintf(`{"token":"tok","expirationTimestamp":%q}`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)),
+		"expires_in max":   `{"token":"tok","expires_in":9223372036854775807}`,
+		"expires_in 1e10s": `{"token":"tok","expires_in":10000000000}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearCredentialEnvironment(t)
+			helper := tokenCommandFromFile(t)
+			helper.writeRaw(body)
+			p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+			fakeClock(p)
+
+			for i := 0; i < 50; i++ {
+				if got := authorizeWith(t, p); got != "Bearer tok" {
+					t.Fatalf("request %d: Authorization = %q, want Bearer tok", i, got)
+				}
+			}
+			if got := helper.runs(); got != 1 {
+				t.Errorf("helper ran %d times for 50 requests, want 1", got)
+			}
+		})
+	}
+}
+
+// TestFailedProactiveRefreshKeepsAStillValidToken: a re-resolve ahead of expiry
+// that fails must not fail the request while the held token has not expired;
+// once it has, the failure is the request's error.
+func TestFailedProactiveRefreshKeepsAStillValidToken(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	advance := fakeClock(p)
+
+	// Inside the skew, but alive past the first re-resolve attempt.
+	helper.write("held", creds.ExpirySkew-2*time.Second)
+	if got := authorizeWith(t, p); got != "Bearer held" {
+		t.Fatalf("Authorization = %q, want the first token", got)
+	}
+
+	helper.fail()
+	advance(minReresolveInterval)
+	if got := authorizeWith(t, p); got != "Bearer held" {
+		t.Fatalf("Authorization = %q, want the held token kept while it is still valid", got)
+	}
+	if got := helper.runs(); got != 2 {
+		t.Fatalf("helper ran %d times, want 2 (one failed proactive refresh)", got)
+	}
+
+	advance(creds.ExpirySkew)
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v0/beads/context", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if err := p.Authorize(context.Background(), req); err == nil {
+		t.Fatalf("Authorize with an expired token and a failing helper succeeded (Authorization %q), want the helper's error",
+			req.Header.Get("Authorization"))
+	}
+}
+
+// TestFailedProactiveRefreshIsThrottled: a failed re-resolve ahead of expiry
+// waits minReresolveInterval before the next one, like a successful one, so a
+// failing token command is not run on every request (once per id in a batch
+// dep list) while the held token is still valid.
+func TestFailedProactiveRefreshIsThrottled(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	advance := fakeClock(p)
+
+	helper.write("held", creds.ExpirySkew-2*time.Second)
+	if got := authorizeWith(t, p); got != "Bearer held" {
+		t.Fatalf("Authorization = %q, want the first token", got)
+	}
+	helper.fail()
+	advance(minReresolveInterval)
+	for i := 0; i < 5; i++ {
+		if got := authorizeWith(t, p); got != "Bearer held" {
+			t.Fatalf("request %d: Authorization = %q, want the held token", i, got)
+		}
+	}
+	if got := helper.runs(); got != 2 {
+		t.Fatalf("helper ran %d times, want 2: a failed proactive refresh must wait minReresolveInterval before the next", got)
+	}
+}
+
+// TestTokenCommandWithoutExpiryIsHeld: a helper that reports no expiry is not
+// re-run on a timer by a long-running command (the command cache's own default
+// window is not a lifetime the helper reported); a 401 is what re-runs it.
+func TestTokenCommandWithoutExpiryIsHeld(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	advance := fakeClock(p)
+
+	helper.writeRaw("bare-token")
+	for i := 0; i < 10; i++ {
+		if got := authorizeWith(t, p); got != "Bearer bare-token" {
+			t.Fatalf("request %d: Authorization = %q, want the bare token", i, got)
+		}
+		advance(time.Minute)
+	}
+	if got := helper.runs(); got != 1 {
+		t.Errorf("helper ran %d times over ten minutes, want 1", got)
+	}
+}
+
+// TestRefreshAfterRefusalRerunsTheTokenCommand: the command cache trusts the
+// helper's reported lifetime, but a server may refuse the token sooner. A 401
+// must make the next resolution run the helper, not hand back the cached token
+// the server just refused and then skip the one retry as "unchanged".
+func TestRefreshAfterRefusalRerunsTheTokenCommand(t *testing.T) {
+	clearCredentialEnvironment(t)
+	helper := tokenCommandFromFile(t)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+
+	helper.write("refused", time.Hour)
+	if got := authorizeWith(t, p); got != "Bearer refused" {
+		t.Fatalf("Authorization = %q, want the first token", got)
+	}
+
+	helper.write("reissued", time.Hour)
+	retry, err := p.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if !retry {
+		t.Fatal("Refresh did not ask for a retry: it was handed the refused token back from the command cache")
+	}
+	if got := authorizeWith(t, p); got != "Bearer reissued" {
+		t.Errorf("Authorization = %q, want the re-issued token", got)
+	}
+
+	// A helper that answers with the refused token again is still not retried.
+	retry, err = p.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("second Refresh: %v", err)
+	}
+	if retry {
+		t.Error("Refresh asked for a retry with the same token the server just refused")
+	}
+}
+
 // TestPlainHTTPBearerWarnsOnceAndLeaksNothing: bd serve has no TLS of its own,
 // so a bearer bound past loopback crosses the network in the clear. The warning
 // is once per provider — a paged read would otherwise print it per request — and
@@ -455,5 +710,91 @@ func v0Context(projectID string) apigen.ContextResponse {
 		RepoRoot:     ptr("/srv/repo"),
 		ProjectId:    projectID,
 		Capabilities: []string{"issues.list", "ready.list"},
+	}
+}
+
+func TestPersonalBearerScope(t *testing.T) {
+	for _, raw := range []string{"https://café.example/M/", "https://XN--CAF-DMA.EXAMPLE:443/M/"} {
+		if scope, err := LoginScope(mustParseURL(t, raw)); err != nil || scope != "https://xn--caf-dma.example:443/M/" {
+			t.Fatalf("IDNA scope %q, %v", scope, err)
+		}
+	}
+	base := mustParseURL(t, "https://example.org/team")
+	for _, s := range []string{"https://example.org/team", "https://example.org/team/", "https://example.org/team/sys/capabilities"} {
+		if !withinBearerScope(base, mustParseURL(t, s)) {
+			t.Errorf("denied %s", s)
+		}
+	}
+	for _, s := range []string{"https://example.org/team2", "https://example.org/other", "https://example.org/team/%2e%2e/other", "https://example.org/team/%252e%252e/other", "http://example.org/team", "https://other.org/team", "https://example.org:9999/team"} {
+		if withinBearerScope(base, mustParseURL(t, s)) {
+			t.Errorf("allowed %s", s)
+		}
+	}
+}
+
+func TestPersonalBearerAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		base, dest string
+		ok         bool
+	}{
+		{"https://example.org/team/", "https://example.org/team", false},
+		{"https://example.org/team/", "https://EXAMPLE.ORG:443/team/", true},
+		{"https://example.org:443/team/", "https://example.org/team/a%20b?limit=1", true},
+		{"http://example.org/team", "http://example.org:80/team/item", true},
+		{"https://example.org/team", "https://example.org:444/team/item", false},
+		{"https://example.org/team", "https://example.org/team%2Fitem", false},
+		{"https://example.org/team", "https://example.org/team/a%2fb", false},
+		{"https://example.org/team", "https://example.org/team//item", false},
+		{"https://example.org/team", "https://example.org/team/%2e%2e/item", false},
+		{"https://example.org/team", "https://example.org/team/%252fitem", false},
+		{"https://example.org/team", "https://example.org/Team/item", false},
+	} {
+		p := NewBearerProvider(mustParseURL(t, tc.base))
+		p.warnTo = io.Discard
+		read := false
+		p.personal = func() (string, error) { read = true; return "fixture", nil }
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.dest, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = p.Authorize(t.Context(), req)
+		if (err == nil) != tc.ok || read != tc.ok || (req.Header.Get("Authorization") == "Bearer fixture") != tc.ok {
+			t.Errorf("%s to %s: read=%v error=%v", tc.base, tc.dest, read, err)
+		}
+	}
+}
+
+func TestPersonalBearerDiscoveryRedirect(t *testing.T) {
+	clearCredentialEnvironment(t)
+	for _, path := range []string{"/team/version/", "/team", "/other/", "/team%2Fchild/", "/team//child/"} {
+		allowed := path == "/team/version/"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer fixture" {
+				t.Error("missing scoped credential")
+			}
+			if r.URL.Path == "/team/" {
+				w.Header().Set("Location", path)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
+			if !allowed || r.URL.Path != path {
+				t.Errorf("unexpected redirect request to %q", r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"version":"0.2.3","revision":"fixture"}`)
+		}))
+		base := mustParseURL(t, srv.URL+"/team/")
+		p := NewBearerProvider(base)
+		p.personal = func() (string, error) { return "fixture", nil }
+		conn, err := DialWith(Target{BaseURL: base, Protocol: "bdp"}, p, DialOptions{})
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		_, err = conn.Discover(t.Context())
+		srv.Close()
+		if (err == nil) != allowed {
+			t.Errorf("redirect to %q: %v", path, err)
+		}
 	}
 }
