@@ -2118,12 +2118,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`bd init --server` reads the server password from the credentials file.**
-  Init's store presented only `BEADS_DOLT_PASSWORD`, so a server whose
-  password lives in the credentials file refused init with `Error 1045 (28000):
-  Access denied` while every later command logged in. Init now presents
-  `BEADS_DOLT_PASSWORD`, else the credentials file's `[host:port]` entry for
-  the port its store dials, as every later command does (#8686).
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
 
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
@@ -4159,6 +4189,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over TCP. Joining another workspace's server stays explicit with
   `--server-port`, `BEADS_DOLT_SERVER_PORT`, `BEADS_DOLT_PORT`, or a
   `dolt.port` in the new workspace's own config.
+- **`bd init --server` reads the server password from the credentials file.**
+  Init's store presented only `BEADS_DOLT_PASSWORD`, so a server whose
+  password lives in the credentials file refused init with `Error 1045 (28000):
+  Access denied` while every later command logged in. Init now presents
+  `BEADS_DOLT_PASSWORD`, else the credentials file's `[host:port]` entry for
+  the port its store dials, as every later command does (#8686).
+
 - **`bd init --server` against a local Dolt server you run now clones the
   remote through that server.** With a live unix socket (`--server-socket`),
   or a port resolved in a way that declares the server externally managed
