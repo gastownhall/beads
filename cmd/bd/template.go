@@ -147,6 +147,9 @@ func loadTemplateSubgraph(ctx context.Context, s molReader, templateID string) (
 	if err := loadDescendants(ctx, s, subgraph, root.ID, visited); err != nil {
 		return nil, err
 	}
+	if err := loadRemoteMemberRows(ctx, s, subgraph); err != nil {
+		return nil, err
+	}
 
 	// Load all dependencies within the subgraph
 	for _, issue := range subgraph.Issues {
@@ -163,6 +166,48 @@ func loadTemplateSubgraph(ctx context.Context, s molReader, templateID string) (
 	}
 
 	return subgraph, nil
+}
+
+// loadRemoteMemberRows replaces every member below the root with its full row
+// on a remote backend (`bd connect`).
+//
+// loadDescendants takes each child from the dependents listing. A local store
+// lists the full row, but the served listing is the shallow projection that
+// keeps hub reads small (workapi shallowDep: id, status, type, priority,
+// title, close reason), and changing that wire is a server-side ask. A member
+// read from it has no Ephemeral flag, description, labels, assignee or
+// metadata, so every molecule command reading those fields saw zeros: squash
+// found no wisp steps, burn deleted a wisp root alone, distill wrote empty
+// steps, and a stored proto's step-only variables went unseen. One getIssue
+// per member gives callers the row a local store hands them. The root was
+// read whole already. The member keeps its pointer, so Issues and IssueMap
+// still name the same row.
+func loadRemoteMemberRows(ctx context.Context, s molReader, subgraph *TemplateSubgraph) error {
+	if !molReaderIsRemoteBackend(s) {
+		return nil
+	}
+	for _, issue := range subgraph.Issues {
+		if issue.ID == subgraph.Root.ID {
+			continue
+		}
+		full, err := s.GetIssue(ctx, issue.ID)
+		if err != nil {
+			return fmt.Errorf("failed to read molecule member %s: %w", issue.ID, err)
+		}
+		if full == nil {
+			return fmt.Errorf("molecule member %s not found", issue.ID)
+		}
+		*issue = *full
+	}
+	return nil
+}
+
+// molReaderIsRemoteBackend reports whether a molecule reader is a remote
+// backend store. A reader bound to a unit of work (the proxied-server duals)
+// is never one.
+func molReaderIsRemoteBackend(s molReader) bool {
+	store, ok := s.(storage.DoltStorage)
+	return ok && storeIsRemoteBackend(store)
 }
 
 // loadDescendants recursively loads all child issues.

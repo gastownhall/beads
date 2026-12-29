@@ -65,12 +65,12 @@ Another index that leads with the same column does not help when the foreign key
 was added while `FOREIGN_KEY_CHECKS` was 0. Dolt records no backing index for
 such a key until a statement that has to check it runs, and until then it
 refuses `DROP PRIMARY KEY` on the key's table whatever else is indexed. On the
-2.6.0 engine any `UPDATE` of the parent or the child table recorded it as a side
-effect. On 2.8.0 (go-mysql-server #4151) only these statements do: an `INSERT`,
+2.6.0 engine any `UPDATE` of the parent or the child table records it as a side
+effect. From 2.8.0 (go-mysql-server #4151) only these statements do: an `INSERT`,
 `REPLACE` or upsert into the child table, an `UPDATE` of the child that changes
 a column the key names, and a `DELETE`, an upsert or a key rename on the parent.
-The plain `UPDATE`s of `issues` behind `bd update`, `bd close` and `bd claim` no
-longer record it, and the plain insert behind `bd create` never did. So
+From 2.8.0 the plain `UPDATE`s of `issues` behind `bd update`, `bd close` and
+`bd claim` do not record it, and the plain insert behind `bd create` never did. So
 `fk_dep_issue` and `fk_dep_issue_target` stay as 0043 left them until one of
 those statements runs, for example when the store gains a dependency or deletes
 or renames an issue. The pre-0053 repair's primary-key swap
@@ -101,10 +101,19 @@ migrations here clear `FOREIGN_KEY_CHECKS` and restore it (0041, 0043, 0047,
 `uow.openAndInitSchema` hands the pool that ran the migration straight to the
 provider for live queries, so a system session variable still changed when a
 script reports success leaks into ordinary queries. Pairing the SETs inside one
-script is what makes that safe — `initSchemaAttempt` pins one session per
-attempt, so both statements land on the same session, and an attempt that dies
-between them returns its connection to the pool, which is why the restore
-cannot be the caller's job. User variables (`SET @sql`, `SET @needs_add`) are
+script is what makes the success path safe: `initSchemaAttempt` pins one session
+per attempt, so both statements land on the same session, and no caller can
+restore what a successful script left changed.
+
+A script that dies *between* its SETs cannot restore anything, and the caller
+does not try to. Instead, a failed attempt discards its session: both
+`uow.initSchemaAttempt` and `dolt.initSchemaOnDBWithBootstrapHeal` hand it back
+as `driver.ErrBadConn`, so `database/sql` closes it rather than pooling it, and
+neither the retry nor a live query can reuse it (gastownhall/beads#6504). An
+open that fails for good also closes its whole pool. Session cleanup
+therefore splits cleanly: on failure the session is thrown away; on success the
+script itself must have restored every system session variable it changed.
+Keep the paired SETs. User variables (`SET @sql`, `SET @needs_add`) are
 exempt: nothing outside these scripts reads one, and each assigns before it
 reads.
 

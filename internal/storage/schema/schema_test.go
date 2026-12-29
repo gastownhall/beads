@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,7 +70,7 @@ func TestMigrateUpReturnsDirtyTablesErrorForPreExistingDirtyTable(t *testing.T) 
 	// pass runs (#4566: the seed must not ride the per-step pass commits).
 	expectIgnorePatternSeed(mock, 42)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: mainSource.atLatest reads the current cursor; v42
@@ -1505,7 +1506,7 @@ DROP TABLE IF EXISTS wisp_labels;
 DROP TABLE IF EXISTS wisps;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1538,7 +1539,7 @@ func TestMigration0056NoopsWithoutWispCommentsThroughDoltCLI(t *testing.T) {
 DROP TABLE IF EXISTS wisp_comments;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0056_add_comments_keyset_index.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0056_add_comments_keyset_index.up.sql")
 	if err != nil {
 		t.Fatalf("read 0056 migration: %v", err)
 	}
@@ -1575,7 +1576,7 @@ func TestMigration0065NoopsWithoutWispCommentsThroughDoltCLI(t *testing.T) {
 DROP TABLE IF EXISTS wisp_comments;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0065_widen_wisp_comments_text.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0065_widen_wisp_comments_text.up.sql")
 	if err != nil {
 		t.Fatalf("read 0065 migration: %v", err)
 	}
@@ -1636,7 +1637,7 @@ INSERT INTO wisp_child_counters (parent_id, last_child) VALUES (%s, 7);
 		doltSQLString(rigID), doltSQLString(targetID), doltSQLString(depid.New(sourceID, rigID)),
 		doltSQLString(sourceID), doltSQLString(rigID), doltSQLString(rigID),
 		doltSQLString(rigID), doltSQLString(rigID))
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1692,7 +1693,7 @@ VALUES (%s, %s, %s, 'blocks', NOW(), 'tester', JSON_OBJECT());
 		doltSQLString(blockerID), doltSQLString(blockedID),
 		doltSQLString(depid.New(blockedID, blockerID)), doltSQLString(blockedID), doltSQLString(blockerID))
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0047_recompute_mixed_is_blocked.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0047_recompute_mixed_is_blocked.up.sql")
 	if err != nil {
 		t.Fatalf("read 0047 migration: %v", err)
 	}
@@ -1816,7 +1817,7 @@ DELETE FROM schema_migrations WHERE version = 53;
 	repairID := depid.New(sourceID, targetID)
 	runDoltSQL(t, dir, dependenciesIDRepairSQLForTest(t, dir, sourceID, targetID, repairID))
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1840,7 +1841,7 @@ func TestMigration0057IsIdempotentOnAlreadyLongtextEventsThroughDoltCLI(t *testi
 	runDoltCommand(t, dir, "init", "--name", "test", "--email", "test@example.com")
 	runDoltSQL(t, dir, AllMigrationsSQL())
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0057_events_value_columns_idempotent_longtext.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0057_events_value_columns_idempotent_longtext.up.sql")
 	if err != nil {
 		t.Fatalf("read 0057 migration: %v", err)
 	}
@@ -1955,7 +1956,7 @@ func TestFullChainFromPreWispsAndMissingDependenciesIDConvergesThroughDoltCLI(t 
 		if f.version > seedCursor {
 			continue
 		}
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 		if err != nil {
 			t.Fatalf("read %s: %v", f.name, err)
 		}
@@ -2022,7 +2023,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 				b.WriteString(dependenciesIDRepairSQLForTest(t, dir, blockedID, blockerID, depID))
 				b.WriteString("\n")
 			}
-			data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+			data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 			if err != nil {
 				t.Fatalf("read %s: %v", f.name, err)
 			}
@@ -2069,7 +2070,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 				b.WriteString(wispArrivalSeqSQLForTest(t, dir))
 				b.WriteString("\n")
 			}
-			data, err := ignoredSource.files.ReadFile(ignoredSource.dir + "/" + f.name)
+			data, err := fs.ReadFile(ignoredSource.files, ignoredSource.dir+"/"+f.name)
 			if err != nil {
 				t.Fatalf("read ignored %s: %v", f.name, err)
 			}
@@ -2151,7 +2152,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 		"0053_repair_rig_wisps.up.sql",
 		"0057_events_value_columns_idempotent_longtext.up.sql",
 	} {
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -2879,6 +2880,13 @@ func newWispsAbsentDB(t *testing.T) *wispsAbsentDB {
 	mock.ExpectQuery(`SELECT commit_hash FROM dolt_log WHERE message = \?`).
 		WithArgs(eventsFlipDropCommitMessage).
 		WillReturnRows(sqlmock.NewRows([]string{"commit_hash"}))
+	// The {ignored_schema_migrations, 32} repair's owed-key probe (no metadata
+	// table at HEAD, so no repair is owed) and its wisp-only recompute, which
+	// finds no wisps table.
+	mock.ExpectQuery(`SHOW TABLES AS OF 'HEAD' LIKE 'metadata'`).
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}))
+	mock.ExpectQuery(`SELECT id FROM wisps`).
+		WillReturnError(errors.New("Error 1146: table not found: wisps"))
 	t.Cleanup(func() {
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Errorf("wispsAbsentDB: unmet sql expectations: %v", err)
@@ -2973,8 +2981,8 @@ func TestRunMigrationsUsesProvidedSource(t *testing.T) {
 	// fail this test's own regression check for an unrelated reason.
 	// wispsAbsentDB answers both the {ignored_schema_migrations, 7} and
 	// {..., 15} repairs' probes (ensureWispIsBlockedForRecompute dispatches
-	// at both) and the {..., 31} repair's drop-commit lookup instead of
-	// dodging them.
+	// at both), the {..., 31} repair's drop-commit lookup and the {..., 32}
+	// repair's owed-key probe instead of dodging them.
 	ignored, err := runMigrations(context.Background(), newWispsAbsentDB(t), ignoredSource, 0, 39, false)
 	if err != nil {
 		t.Fatalf("runMigrations(ignoredSource): %v", err)
@@ -3041,7 +3049,7 @@ func TestIgnoredMigration0017AddsWispsDeferUntilIndexThroughDoltCLI(t *testing.T
 	runDoltCommand(t, dir, "init", "--name", "test", "--email", "test@example.com")
 	runDoltSQL(t, dir, AllMigrationsSQL())
 
-	migrationSQL, err := ignoredSource.files.ReadFile("migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
+	migrationSQL, err := fs.ReadFile(ignoredSource.files, "migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
 	if err != nil {
 		t.Fatalf("read ignored 0017 up migration: %v", err)
 	}
@@ -3073,7 +3081,7 @@ DROP TABLE IF EXISTS wisp_labels;
 DROP TABLE IF EXISTS wisps;
 `)
 
-	migrationSQL, err := ignoredSource.files.ReadFile("migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
+	migrationSQL, err := fs.ReadFile(ignoredSource.files, "migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
 	if err != nil {
 		t.Fatalf("read ignored 0017 up migration: %v", err)
 	}

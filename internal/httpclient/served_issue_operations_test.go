@@ -246,16 +246,18 @@ func TestServedIssueOperationsUpdateIssuePlaneOnlyRefusesWisps(t *testing.T) {
 	conformance.RunIssueOperationsUpdateIssuePlaneOnlyRefusesWisps(t, t.Context(), newServedIssueOperationsFixture(t, "hioi"))
 }
 
-// TestServedIssueOperationsUpdateWritesEveryScalarPatchField parks on FOUR
-// members at once — spec_id, await_id, owner and closed_by_session — and the
-// citation names spec_id because it is the first the encoder reaches. `owner` is
+// TestServedIssueOperationsUpdateWritesEveryScalarPatchField parks on TWO
+// members at once — spec_id and owner — and the citation names spec_id
+// because it is the first the encoder reaches. (await_id and
+// closed_by_session were here too; issues.update.gates and
+// issues.update.closedBySession publish them.) `owner` is
 // the odd one: ApplyPatchBody publishes it and IssuePatchBody does not, which
 // the document itself calls an accident of order rather than a decision, so this
 // park is the one here most likely to narrow rather than retire.
 func TestServedIssueOperationsUpdateWritesEveryScalarPatchField(t *testing.T) {
 	skipKnownDivergence(t, "W-IssuePatch.SpecID", parkBead,
-		"the case writes every scalar the patch carries, and four of them — spec_id, await_id, owner and "+
-			"closed_by_session — are members IssuePatchBody does not publish; the client refuses each by name "+
+		"the case writes every scalar the patch carries, and two of them — spec_id and owner — are "+
+			"members IssuePatchBody does not publish; the client refuses each by name "+
 			"rather than reporting a landed edit that dropped them")
 	conformance.RunIssueOperationsUpdateWritesEveryScalarPatchField(t, t.Context(), newServedIssueOperationsFixture(t, "hioj"))
 }

@@ -337,6 +337,12 @@ func writeShapes() []writeShape {
 				// W-IssuePatch.Persistence stays a refusal there — the Owner
 				// row's arrangement, the other way round.
 				"Persistence": member("persistence"),
+				// The closing session, carried since
+				// issues.update.closedBySession (OSS-4, `bd update --status
+				// closed` over http). Only this shape, Persistence's
+				// arrangement: ApplyPatchBody still excludes it, so
+				// W-IssuePatch.ClosedBySession stays a refusal on the batch.
+				"ClosedBySession": member("closed_by_session"),
 				// The gate members, behind issues.update.gates.
 				// They sat in the pending set while the
 				// wire published them under the W-IssuePatch.AwaitID and
@@ -480,12 +486,9 @@ func writeShapes() []writeShape {
 			},
 		},
 		{
-			// ClaimNext has no wire member at all: OSS's apigen.BatchCloseRequest
-			// publishes actor, items, session and force only, with no composed
-			// claim_next object for a *ReadyRequest to encode into. It is absent
-			// from carried below, so the wire->source arm obliges a KindRefuse
-			// ledger row naming CloseBatchRequest.ClaimNext
-			// (W-CloseBatchRequest.ClaimNext) rather than a member.
+			// ClaimNext rides claim_next behind issues.batchClose.claimNext; the
+			// shapes the member cannot carry (the down-level leg, a Sort other
+			// than priority) refuse under W-CloseBatchRequest.ClaimNext.
 			name:   "batchCloseIssues",
 			source: reflect.TypeOf(issueops.CloseBatchRequest{}),
 			body:   reflect.TypeOf(apigen.BatchCloseRequest{}),
@@ -495,6 +498,7 @@ func writeShapes() []writeShape {
 				"Session":           member("session"),
 				"Force":             member("force"),
 				"AutoCloseMolecule": member("auto_close_molecule"),
+				"ClaimNext":         {member: "claim_next", partial: "W-CloseBatchRequest.ClaimNext"},
 			},
 		},
 		{

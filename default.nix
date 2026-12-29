@@ -7,7 +7,7 @@
 }:
 buildGoModule {
   pname = "beads";
-  version = "1.3.4";
+  version = "1.4.1";
 
   src = self;
 
@@ -19,7 +19,7 @@ buildGoModule {
   # proxyVendor avoids vendor/modules.txt consistency checks when the vendored
   # tree lags go.mod/go.sum.
   proxyVendor = true;
-  vendorHash = "sha256-r+ftlhhrrmP47JsUCIgjVUVYJKrZE6CjmGQOayxZV2s=";
+  vendorHash = "sha256-P3dZI69JEq9i6n1DeNVMFLvliPH3EKcUou3grYL3Gd0=";
 
   # Match go.mod to the selected Nix Go toolchain. buildGoModule also builds
   # vendored dependencies in the Nix sandbox, where toolchain downloads are not
