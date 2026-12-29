@@ -135,19 +135,41 @@ func (h CountsHydration) IssueColumns() string {
 //
 // hyd selects which aggregates are computed at all; see CountsHydration.
 func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
+	return SearchCountsSQLScoped(tables, ids, nil, whereSQL, orderBySQL, limitSQL, includeWispReverseDeps, hyd)
+}
+
+const MaxCountsScope = 1000
+
+func SearchCountsSQLScoped(tables FilterTables, ids, scope []string, whereSQL, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
 	byIDs := len(ids) > 0
+	whereBody, whereOK := strings.CutPrefix(whereSQL, "WHERE ")
+	if !byIDs && len(scope) <= MaxCountsScope && (whereOK || whereSQL == "") {
+		ids = scope
+	}
+	scoped := len(ids) > 0
 	inSQL, idArgs := InPlaceholders(ids)
 
 	// Per-subquery id constraints. Empty strings in the predicate form leave the
 	// projection unchanged; in the by-IDs form they push the page down so no
 	// subquery aggregates more than the page's worth of rows.
 	var labelWhere, depBlocksExtra, ccWhere, pcExtra, depWhere string
-	if byIDs {
+	if scoped {
 		labelWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
 		depBlocksExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
 		ccWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
 		pcExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
 		depWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
+	}
+
+	depFrom := tables.Dependencies
+	if scoped && !byIDs {
+		depFrom = fmt.Sprintf("(SELECT * FROM %s %s ORDER BY 1) scoped_deps", tables.Dependencies, depWhere)
+		depWhere = ""
+		if whereSQL == "" {
+			whereSQL = fmt.Sprintf("WHERE i.id IN (%s)", inSQL)
+		} else {
+			whereSQL = fmt.Sprintf("WHERE (%s) AND i.id IN (%s)", whereBody, inSQL)
+		}
 	}
 
 	depTables := []string{"dependencies"}
@@ -159,7 +181,7 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		if reverseBlockerSelect != "" {
 			reverseBlockerSelect += "\n\t\t\t\tUNION ALL"
 		}
-		if byIDs {
+		if scoped {
 			reverseBlockerSelect += reverseBlockersByIDs(table, inSQL)
 			continue
 		}
@@ -266,11 +288,11 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		labelsJoin,
 		countsJoins,
 		DepTargetExpr, tables.Dependencies, pcExtra,
-		DepJSONObject, tables.Dependencies, depWhere,
+		DepJSONObject, depFrom, depWhere,
 		outerClause,
 	)
 
-	if !byIDs {
+	if !scoped {
 		return sqlText, nil
 	}
 

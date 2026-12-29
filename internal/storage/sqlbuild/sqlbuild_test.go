@@ -11,6 +11,57 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+func TestSearchCountsSQLScoped(t *testing.T) {
+	ids := []string{"one", "two"}
+	for _, tables := range []FilterTables{IssuesFilterTables, WispsFilterTables} {
+		for _, wisps := range []bool{true, false} {
+			for _, hyd := range []CountsHydration{{}, {SkipLabels: true}, {SkipCounts: true}, {SkipLabels: true, SkipCounts: true}} {
+				q, args := SearchCountsSQLScoped(tables, nil, ids, "WHERE x = ? OR z = ?", "ORDER BY y", "LIMIT 201", wisps, hyd)
+				_, byArgs := SearchCountsSQL(tables, ids, "", "", "", wisps, hyd)
+				if strings.Count(q, "?") != 2+len(args) || !slices.Equal(args, byArgs) {
+					t.Fatalf("wrong scoped bindings for %s wisps=%t hydration=%+v: %v", tables.Main, wisps, hyd, args)
+				}
+				want := []string{"WHERE (x = ? OR z = ?) AND i.id IN (?,?)", "ORDER BY y", "LIMIT 201", "WHERE type = 'parent-child' AND issue_id IN (?,?)", "FROM " + tables.Dependencies + " WHERE issue_id IN (?,?) ORDER BY 1"}
+				if !hyd.SkipLabels {
+					want = append(want, "FROM "+tables.Labels+" WHERE issue_id IN (?,?)")
+				}
+				if !hyd.SkipCounts {
+					want = append(want, "FROM "+tables.Comments+" WHERE issue_id IN (?,?)", "WHERE type = 'blocks' AND issue_id IN (?,?)", "depends_on_issue_id IN (?,?)")
+				}
+				normalized := strings.Join(strings.Fields(q), " ")
+				for _, fragment := range want {
+					if !strings.Contains(normalized, fragment) {
+						t.Fatalf("missing %q in %s", fragment, q)
+					}
+				}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		scope []string
+		where string
+	}{
+		{nil, "WHERE x = ?"},
+		{ids, "x = ?"},
+		{make([]string, MaxCountsScope+1), "WHERE x = ?"},
+	} {
+		q, args := SearchCountsSQLScoped(IssuesFilterTables, nil, tc.scope, tc.where, "", "", true, CountsHydration{})
+		plain, _ := SearchCountsSQL(IssuesFilterTables, nil, tc.where, "", "", true, CountsHydration{})
+		if q != plain || args != nil {
+			t.Fatalf("unscoped fallback changed for %d IDs and %q", len(tc.scope), tc.where)
+		}
+	}
+	q, args := SearchCountsSQLScoped(IssuesFilterTables, nil, make([]string, MaxCountsScope), "", "", "", true, CountsHydration{})
+	if !strings.Contains(q, "WHERE i.id IN (") || len(args) != 12*MaxCountsScope || strings.Count(q, "?") != len(args) {
+		t.Fatal("scope at the ceiling must constrain the driver and aggregates")
+	}
+	byIDs, byArgs := SearchCountsSQL(IssuesFilterTables, ids, "", "", "", false, CountsHydration{})
+	q, args = SearchCountsSQLScoped(IssuesFilterTables, ids, []string{"other"}, "", "", "", false, CountsHydration{})
+	if q != byIDs || !slices.Equal(args, byArgs) {
+		t.Fatal("scope changed the by-IDs query")
+	}
+}
+
 func TestOrderByKnownKeys(t *testing.T) {
 	t.Parallel()
 

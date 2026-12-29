@@ -146,6 +146,28 @@ func expectPresent(mock sqlmock.Sqlmock, table string) {
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 }
 
+func TestSearchCountsBindsScopedIDsAfterPredicate(t *testing.T) {
+	for _, limit := range []int{0, sqlbuild.QueryBatchSize + 1} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			mock, repo := newMockRepo(t)
+			expectPresent(mock, "wisp_dependencies")
+			filter := types.IssueFilter{SkipWisps: true, TitleContains: "needle", IDs: []string{"one", "two"}, Limit: limit}
+			args := []driver.Value{"%needle%", "one", "two"}
+			for range 12 {
+				args = append(args, "one", "two")
+			}
+			mock.ExpectQuery(`(?s)WHERE \(LOWER\(title\) LIKE \? AND id IN \(\?, \?\)\) AND i.id IN \(\?,\?\).*ORDER BY i\.priority`).
+				WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			if _, err := repo.searchAcrossIssuesAndWispsWithCounts(t.Context(), "", filter); err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // TestSearchCountsSinglePlaneSelectsTheWindowBeforeHydrating (AC-5): for a
 // window of at most one by-IDs batch, every single-plane route of the proxied
 // counted search runs the plane's ordered, window-bound id scan first and
