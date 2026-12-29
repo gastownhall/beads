@@ -2128,7 +2128,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   merges the migrated database with the clone's own work, and to save a copy
   with that release first: the pull runs on the server host in proxied-server
   mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
-  line is unchanged.
+  line is unchanged. The notice printed on the first command after an upgrade
+  names the same pull for this stop instead of `bd bootstrap`.
 
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host

@@ -436,10 +436,26 @@ func noticeSharedMigrateRefusal(err error) {
 		// the verb consent deliberately does not unlock this arm. Where
 		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
 		// never replaces an existing database (gastownhall/beads#8974).
-		if !proxied && gateErr.AdoptsByPull() {
+		//
+		// The plain adopt stop is a clone with work of its own, which this
+		// bd's pull does not merge across a migration. The pull that adopts
+		// it is the older release's, as the stop's own block says
+		// (schema.RemoteMigrateGateError.OlderReleasePull); a proxied-server
+		// workspace refuses that pull, so it runs on the server host.
+		olderPull := gateErr.OlderReleasePull()
+		if globalFlag {
+			olderPull += " --global"
+		}
+		switch {
+		case !proxied && gateErr.AdoptsByPull():
 			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", adoptPull) +
 				remoteSyncOffClause(gateErr)
-		} else {
+		case gateErr.Decision == "adopt" && proxied:
+			remedy = fmt.Sprintf("Another clone has already migrated this database — adopt it by running '%s' with the bd release this clone used before (for example 1.4.x when upgrading to 1.5) on the server host, from a workspace with direct access to the database (this proxied-server workspace refuses it), rather than migrating here.", olderPull)
+		case gateErr.Decision == "adopt":
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone has unpushed commits or uncommitted changes, so this bd cannot adopt it — run '%s' with the bd release this clone used before (for example 1.4.x when upgrading to 1.5) rather than migrating here.", olderPull) +
+				remoteSyncOffClause(gateErr)
+		default:
 			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
 		}
 	case "fork-skew":

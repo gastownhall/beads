@@ -99,7 +99,11 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 		absent []string
 	}{
 		{decision: "shared-no-remote", want: []string{"bd migrate schema"}},
-		{decision: "adopt", want: []string{"bd bootstrap"}, absent: []string{"bd migrate schema", "bd dolt pull"}},
+		// The plain adopt stop: this clone has work of its own, so this bd's
+		// pull stops on the same refusal and bd bootstrap never replaces an
+		// existing database. The pull that adopts it is the older release's,
+		// as the stop's own block says.
+		{decision: "adopt", want: []string{"'<older bd> dolt pull'", "the bd release this clone used before"}, absent: []string{"bd bootstrap", "bd migrate schema", "'bd dolt pull'", "dolt.local-only"}},
 		// gastownhall/beads#8974: where the pull fast-forwards to the remote
 		// (the remote is at latest), it is the adopt; bd bootstrap never
 		// replaces an existing database. Short of latest the pull would stop
@@ -278,6 +282,56 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 			if strings.Contains(out, "dolt.local-only") {
 				t.Errorf("%s: the notice names dolt.local-only though it does not adopt by pulling:\n%s", name, out)
 			}
+		}
+	})
+
+	// The plain adopt stop's pull is the older release's: under
+	// dolt.local-only it carries the override the stop's block names, under
+	// --global the flag, and from a proxied-server workspace it runs on the
+	// server host.
+	t.Run("plain adopt names the older release's pull", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			global       bool
+			refusal      *schema.RemoteMigrateGateError
+			want, absent []string
+		}{
+			{
+				name:    "local-only",
+				refusal: &schema.RemoteMigrateGateError{CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt", RemoteSyncDisabled: true},
+				want:    []string{"'BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull'", "dolt.local-only=true"},
+				absent:  []string{"bd bootstrap", "bd config"},
+			},
+			{
+				name:    "global",
+				global:  true,
+				refusal: &schema.RemoteMigrateGateError{CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt"},
+				want:    []string{"'<older bd> dolt pull --global'"},
+				absent:  []string{"bd bootstrap"},
+			},
+			{
+				name:    "proxied-server",
+				refusal: &schema.RemoteMigrateGateError{CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt", Proxied: true, RemoteSyncDisabled: true},
+				want:    []string{"'<older bd> dolt pull'", "server host", "refuses it"},
+				absent:  []string{"bd bootstrap", "BD_DOLT_LOCAL_ONLY"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orig := globalFlag
+				globalFlag = tc.global
+				defer func() { globalFlag = orig }()
+				out := captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(tc.refusal) })
+				for _, w := range tc.want {
+					if !strings.Contains(out, w) {
+						t.Errorf("notice is missing %q:\n%s", w, out)
+					}
+				}
+				for _, a := range tc.absent {
+					if strings.Contains(out, a) {
+						t.Errorf("notice names %q:\n%s", a, out)
+					}
+				}
+			})
 		}
 	})
 
@@ -493,8 +547,8 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 			t.Errorf("%s under dolt.local-only: the --global hint must name %q:\n%s", name, globalLocalOnlyPullCommand, hint.String())
 		}
 	}
-	// The plain adopt still names bd bootstrap, which --global does not
-	// rewrite, so its hint keeps to the migrate step.
+	// The plain adopt's pull is the older release's, which this hint does not
+	// name, so its hint keeps to the migrate step.
 	var plain bytes.Buffer
 	printGlobalDatabaseConsentHint(&plain, &schema.RemoteMigrateGateError{
 		CurrentVersion: 66, LatestVersion: 67, Pending: 1, Decision: "adopt", Shared: true,
