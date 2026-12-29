@@ -38,8 +38,8 @@ or a remote that a different bd release migrated (install that release). In
 embedded mode a pull does not fetch an `origin` that is also a federation peer
 with stored credentials, and the refusal says so: run
 `bd federation status --peer origin` with the bd release the database was last
-used with, which fetches it with the stored credentials, then pull again. A
-clone with work of its own needs the steps below.
+used with, which with bd 1.3 or later fetches it with the stored credentials,
+then pull again. A clone with work of its own needs the steps below.
 
 If both clones migrated independently, a pull can fail with
 `cannot merge because table dependencies has different primary keys in its common ancestor`.

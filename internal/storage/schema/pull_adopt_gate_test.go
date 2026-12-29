@@ -708,8 +708,9 @@ func TestMigrateConsentRefreshNotes(t *testing.T) {
 		"the last fetch, so it could not check whether another clone has already\n" +
 		"migrated and pushed, and running `bd dolt pull` again will not fetch either.\n" +
 		"If one may have, do not consent here: fetch origin with the bd release this\n" +
-		"database was last used with (`bd federation status --peer origin` fetches it\n" +
-		"with the stored credentials), then run `bd dolt pull` again with this release.\n"; got != want {
+		"database was last used with (with bd 1.3 or later,\n" +
+		"`bd federation status --peer origin` fetches it with the stored credentials),\n" +
+		"then run `bd dolt pull` again with this release.\n"; got != want {
 		t.Errorf("skipped fetch: UserMessage =\n%s\nwant\n%s", got, want)
 	}
 	// The note opens with what RefreshError (and so --json) reports.
@@ -743,8 +744,8 @@ func TestRemoteMigrateGateRefreshNotes(t *testing.T) {
 			"  stored credentials, which bd cannot use before the database is open, so\n" +
 			"  this stop reflects the last fetch, and running `bd dolt pull` again will\n" +
 			"  not fetch either. To adopt a migration another clone pushed, fetch origin\n" +
-			"  with the bd release this database was last used with\n" +
-			"  (`bd federation status --peer origin` fetches it with the stored\n" +
+			"  with the bd release this database was last used with (with bd 1.3 or\n" +
+			"  later, `bd federation status --peer origin` fetches it with the stored\n" +
 			"  credentials), then run `bd dolt pull` again with this release.\n"
 	)
 	base := RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: fallbackReasonUnreadableState}
@@ -900,7 +901,7 @@ func TestSkippedPeerFetchReachesTheConsentRefusal(t *testing.T) {
 	for _, want := range []string{
 		"Note: this pull did not fetch origin: origin is a federation peer with stored\n",
 		"running `bd dolt pull` again will not fetch either.\n",
-		"(`bd federation status --peer origin` fetches it\n",
+		"(with bd 1.3 or later,\n`bd federation status --peer origin` fetches it with the stored credentials),\n",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("UserMessage is missing %q:\n%s", want, msg)

@@ -398,15 +398,16 @@ func (e *RemoteMigrateGateError) UserMessage() string {
 // body does not drop these diagnostics with it (bd-1z1pc).
 func (e *RemoteMigrateGateError) Notes() string {
 	msg := e.fallbackReasonNote()
-	// bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer with DOLT_REMOTE_USER/PASSWORD instead.
+	// "with bd 1.3 or later": bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer
+	// with DOLT_REMOTE_USER/PASSWORD instead of the stored pair.
 	if e.RefreshSkippedPeer != "" {
 		msg += fmt.Sprintf("\n"+
 			"  Note: this command did not fetch %[1]s: %[1]s is a federation peer with\n"+
 			"  stored credentials, which bd cannot use before the database is open, so\n"+
 			"  this stop reflects the last fetch, and running `bd dolt pull` again will\n"+
 			"  not fetch either. To adopt a migration another clone pushed, fetch %[1]s\n"+
-			"  with the bd release this database was last used with\n"+
-			"  (`bd federation status --peer %[1]s` fetches it with the stored\n"+
+			"  with the bd release this database was last used with (with bd 1.3 or\n"+
+			"  later, `bd federation status --peer %[1]s` fetches it with the stored\n"+
 			"  credentials), then run `bd dolt pull` again with this release.\n",
 			e.RefreshSkippedPeer)
 	} else if e.RefreshError != "" {

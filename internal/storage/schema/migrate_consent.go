@@ -181,7 +181,8 @@ func (e *MigrateConsentError) UserMessage() string {
 			"\nNote: %s=%q was set but not understood (use a boolean value, e.g. \"1\" or \"true\"), so it did not consent.\n",
 			AllowMigrateEnv, e.UnrecognizedEnv)
 	}
-	// bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer with DOLT_REMOTE_USER/PASSWORD instead.
+	// "with bd 1.3 or later": bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer
+	// with DOLT_REMOTE_USER/PASSWORD instead of the stored pair.
 	if e.RefreshSkippedPeer != "" {
 		msg += fmt.Sprintf("\n"+
 			"Note: this pull did not fetch %[1]s: %[1]s is a federation peer with stored\n"+
@@ -189,8 +190,9 @@ func (e *MigrateConsentError) UserMessage() string {
 			"the last fetch, so it could not check whether another clone has already\n"+
 			"migrated and pushed, and running `bd dolt pull` again will not fetch either.\n"+
 			"If one may have, do not consent here: fetch %[1]s with the bd release this\n"+
-			"database was last used with (`bd federation status --peer %[1]s` fetches it\n"+
-			"with the stored credentials), then run `bd dolt pull` again with this release.\n",
+			"database was last used with (with bd 1.3 or later,\n"+
+			"`bd federation status --peer %[1]s` fetches it with the stored credentials),\n"+
+			"then run `bd dolt pull` again with this release.\n",
 			e.RefreshSkippedPeer)
 	} else if e.RefreshError != "" {
 		msg += "\n" +

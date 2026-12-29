@@ -420,8 +420,8 @@ the setting as it is. When the fetch fails, the refusal says so; fix that and
 pull again. In embedded mode the pull does not fetch an `origin` that is also
 a federation peer with stored credentials, and pulling again will not fetch it
 either; the refusal says so. With the bd release the database was last used
-with, run `bd federation status --peer origin`, which fetches it with the
-stored credentials, then pull again with the new binary.
+with, run `bd federation status --peer origin`, which with bd 1.3 or later
+fetches it with the stored credentials, then pull again with the new binary.
 The pull also cannot fast-forward
 to a remote that a different bd release migrated; install the migrator's
 release and pull again. Otherwise the clone has work of its own, and adopting
