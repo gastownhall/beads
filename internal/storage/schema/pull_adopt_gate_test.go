@@ -600,6 +600,317 @@ func TestAnnotateConsentRefusal(t *testing.T) {
 	})
 }
 
+// skippedPeerFetch is how a refusal records a fetch the pull's open skipped
+// because origin is a federation peer with stored credentials
+// (ErrRefreshSkippedForPeer).
+const skippedPeerFetch = "did not fetch origin: origin is a federation peer with stored credentials, which bd cannot use before the database is open"
+
+// TestRefreshSkippedForAFederationPeer covers how the pull's open records a
+// fetch its Refresh skipped because the remote is a federation peer with stored
+// credentials (ErrRefreshSkippedForPeer, embedded mode's pull): as skipped, with
+// the peer's name, so a refusal can name the fetch that works instead of asking
+// for this one to be fixed. Only the sentinel is a skip. Any other error is a
+// failed fetch, recorded as before whatever its text says, and so is every
+// error of server mode's Refresh, which fetches with the stored pair and never
+// returns the sentinel.
+func TestRefreshSkippedForAFederationPeer(t *testing.T) {
+	consentRefusal := func() (*MigrateConsentError, error) {
+		e := &MigrateConsentError{CurrentVersion: 65, LatestVersion: 69, Pending: 4}
+		return e, fmt.Errorf("embeddeddolt: migrate: %w", e)
+	}
+	for _, tc := range []struct {
+		name        string
+		remote      string
+		err         error
+		wantFailure string
+		wantPeer    string
+	}{
+		{"the sentinel", "", ErrRefreshSkippedForPeer, skippedPeerFetch, "origin"},
+		{"the sentinel, wrapped", "", fmt.Errorf("refresh: %w", ErrRefreshSkippedForPeer), skippedPeerFetch, "origin"},
+		{"the sentinel, for another remote", "upstream", ErrRefreshSkippedForPeer,
+			"did not fetch upstream: upstream is a federation peer with stored credentials, which bd cannot use before the database is open", "upstream"},
+		{"a failed fetch", "", errors.New("remote unreachable"), "could not fetch origin: remote unreachable", ""},
+		{"an error that only reads like the skip", "", errors.New("origin is a federation peer with stored credentials, which this fetch cannot use"),
+			"could not fetch origin: origin is a federation peer with stored credentials, which this fetch cannot use", ""},
+		{"a fetch that succeeded", "", nil, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adopt := &FastForwardAdopter{Refresh: func(context.Context, DBConn, string) error { return tc.err }}
+			if got := refreshCachedRemoteRef(context.Background(), nil, tc.remote, adopt); got != tc.wantFailure {
+				t.Errorf("refreshCachedRemoteRef = %q, want %q", got, tc.wantFailure)
+			}
+			if got := adopt.skippedPeer(); got != tc.wantPeer {
+				t.Errorf("skippedPeer = %q, want %q", got, tc.wantPeer)
+			}
+			consentErr, wrapped := consentRefusal()
+			adopt.AnnotateConsentRefusal(wrapped)
+			if consentErr.RefreshError != tc.wantFailure || consentErr.RefreshSkippedPeer != tc.wantPeer {
+				t.Errorf("consent refusal RefreshError = %q, RefreshSkippedPeer = %q; want %q, %q",
+					consentErr.RefreshError, consentErr.RefreshSkippedPeer, tc.wantFailure, tc.wantPeer)
+			}
+		})
+	}
+
+	t.Run("each refresh replaces what the last one recorded", func(t *testing.T) {
+		results := []error{ErrRefreshSkippedForPeer, errors.New("remote unreachable"), ErrRefreshSkippedForPeer, nil}
+		adopt := &FastForwardAdopter{Refresh: func(context.Context, DBConn, string) error {
+			err := results[0]
+			results = results[1:]
+			return err
+		}}
+		for _, want := range []struct{ failure, peer string }{
+			{skippedPeerFetch, "origin"},
+			{"could not fetch origin: remote unreachable", ""},
+			{skippedPeerFetch, "origin"},
+			{"", ""},
+		} {
+			if got := refreshCachedRemoteRef(context.Background(), nil, "", adopt); got != want.failure || adopt.skippedPeer() != want.peer {
+				t.Errorf("refreshCachedRemoteRef = %q with skippedPeer %q, want %q with %q", got, adopt.skippedPeer(), want.failure, want.peer)
+			}
+		}
+	})
+
+	t.Run("a nil adopter skipped nothing", func(t *testing.T) {
+		var adopt *FastForwardAdopter
+		if got := adopt.skippedPeer(); got != "" {
+			t.Errorf("skippedPeer = %q on a nil adopter", got)
+		}
+	})
+}
+
+// TestMigrateConsentRefreshNotes pins the consent refusal's note on the pull's
+// own fetch. A failed fetch keeps its note, byte for byte. A fetch skipped for
+// a federation peer gets its own note: fixing the fetch and pulling again
+// cannot help, since every pull's open skips it, so the note names the fetch
+// that works, with the release the database was last used with, and the pull
+// to run after it.
+func TestMigrateConsentRefreshNotes(t *testing.T) {
+	base := MigrateConsentError{CurrentVersion: 65, LatestVersion: 69, Pending: 4}
+	plain := base.UserMessage()
+
+	failed := base
+	failed.RefreshError = "could not fetch origin: remote unreachable"
+	if got, want := failed.UserMessage(), plain+"\n"+
+		"Note: this pull could not fetch origin: remote unreachable,\n"+
+		"so it could not check whether another clone has already migrated and pushed.\n"+
+		"If one has, fix the fetch and run `bd dolt pull` again to adopt that\n"+
+		"migration instead of consenting here.\n"; got != want {
+		t.Errorf("failed fetch: UserMessage =\n%s\nwant\n%s", got, want)
+	}
+
+	skipped := base
+	skipped.RefreshError = skippedPeerFetch
+	skipped.RefreshSkippedPeer = "origin"
+	got := skipped.UserMessage()
+	if want := plain + "\n" +
+		"Note: this pull did not fetch origin: origin is a federation peer with stored\n" +
+		"credentials, which bd cannot use before the database is open. It decided from\n" +
+		"the last fetch, so it could not check whether another clone has already\n" +
+		"migrated and pushed, and running `bd dolt pull` again will not fetch either.\n" +
+		"If one may have, do not consent here: fetch origin with the bd release this\n" +
+		"database was last used with (`bd federation status --peer origin` fetches it\n" +
+		"with the stored credentials), then run `bd dolt pull` again with this release.\n"; got != want {
+		t.Errorf("skipped fetch: UserMessage =\n%s\nwant\n%s", got, want)
+	}
+	// The note opens with what RefreshError (and so --json) reports.
+	if words := strings.Join(strings.Fields(got), " "); !strings.Contains(words, "Note: this pull "+skippedPeerFetch+". ") {
+		t.Errorf("the skipped-fetch note does not open with RefreshError %q:\n%s", skippedPeerFetch, got)
+	}
+	if strings.Contains(got, "fix the fetch") {
+		t.Errorf("the skipped-fetch note asks for the skipped fetch to be fixed:\n%s", got)
+	}
+}
+
+// TestRemoteMigrateGateRefreshNotes pins the same two notes on the gate's own
+// refusals, in both places the blunt stop that adopts by pulling carries one:
+// its adopt bullet and its closing note. A failed fetch keeps both texts byte
+// for byte; a fetch skipped for a federation peer names the fetch that works.
+func TestRemoteMigrateGateRefreshNotes(t *testing.T) {
+	const (
+		failedBullet = "" +
+			"      This pull could not fetch the remote just now (see the note below),\n" +
+			"      and it cannot adopt until it can.\n"
+		failedNote = "\n" +
+			"  Note: this command could not fetch origin: remote unreachable, so this stop reflects\n" +
+			"  the last successful fetch. Adopting a migration another clone pushed\n" +
+			"  needs that fetch to work: fix the remote's reachability or credentials,\n" +
+			"  then run `bd dolt pull` again.\n"
+		skippedBullet = "" +
+			"      This pull did not fetch the remote (see the note below), and running\n" +
+			"      it again will not fetch either.\n"
+		skippedNote = "\n" +
+			"  Note: this command did not fetch origin: origin is a federation peer with\n" +
+			"  stored credentials, which bd cannot use before the database is open, so\n" +
+			"  this stop reflects the last fetch, and running `bd dolt pull` again will\n" +
+			"  not fetch either. To adopt a migration another clone pushed, fetch origin\n" +
+			"  with the bd release this database was last used with\n" +
+			"  (`bd federation status --peer origin` fetches it with the stored\n" +
+			"  credentials), then run `bd dolt pull` again with this release.\n"
+	)
+	base := RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: fallbackReasonUnreadableState}
+	if !base.AdoptsByPull() {
+		t.Fatal("fixture: the blunt stop for an unreadable remote state does not adopt by pulling")
+	}
+	plainNotes := base.Notes()
+
+	failed := base
+	failed.RefreshError = "could not fetch origin: remote unreachable"
+	if got := failed.Notes(); got != plainNotes+failedNote {
+		t.Errorf("failed fetch: Notes =\n%s\nwant\n%s", got, plainNotes+failedNote)
+	}
+	if msg := failed.UserMessage(); !strings.Contains(msg, failedBullet) || strings.Contains(msg, skippedBullet) {
+		t.Errorf("failed fetch: the adopt bullet is not the failed-fetch one:\n%s", msg)
+	}
+
+	skipped := base
+	skipped.RefreshError = skippedPeerFetch
+	skipped.RefreshSkippedPeer = "origin"
+	if got := skipped.Notes(); got != plainNotes+skippedNote {
+		t.Errorf("skipped fetch: Notes =\n%s\nwant\n%s", got, plainNotes+skippedNote)
+	}
+	msg := skipped.UserMessage()
+	if !strings.Contains(msg, skippedBullet) {
+		t.Errorf("skipped fetch: the adopt bullet is not the skipped-fetch one:\n%s", msg)
+	}
+	for _, unwanted := range []string{"reachability or credentials", "cannot adopt until it can"} {
+		if strings.Contains(msg, unwanted) {
+			t.Errorf("skipped fetch: the stop still asks for the skipped fetch to be fixed (%q):\n%s", unwanted, msg)
+		}
+	}
+}
+
+// TestGateRefusalsCarryASkippedPeerFetch drives the gate, as embedded mode's
+// pull opens it (unshared), to each refusal it can build after the pull's
+// Refresh ran, with a Refresh that skips the fetch for a federation peer: each
+// refusal says the fetch was skipped, and for which peer. The same refusals
+// after a failed fetch carry the failure, as before, and no skip.
+func TestGateRefusalsCarryASkippedPeerFetch(t *testing.T) {
+	floor := LastNonDeterministicMigration
+	latest := LatestVersion()
+	local := map[int]string{floor: "h1"}
+	migrated := map[int]string{floor: "h1", latest: "h2"}
+	for _, tc := range []struct {
+		name     string
+		remote   map[int]string
+		fa       fakeAdopter
+		reread   bool // the fast-forward's TOCTOU re-read of the remote
+		decision string
+	}{
+		{name: "adopt, the clone has commits of its own", remote: migrated,
+			fa: fakeAdopter{ancestorResult: false, cleanResult: true, withFastForward: true}, decision: gateDecisionAdopt},
+		{name: "adopt, the fast-forward was refused", remote: migrated, reread: true,
+			fa: fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, ffErr: errors.New("cannot fast-forward")}, decision: gateDecisionAdopt},
+		{name: "adopt-ff, no fast-forward wired", remote: migrated,
+			fa: fakeAdopter{ancestorResult: true, cleanResult: true}, decision: gateDecisionAdoptFastForward},
+		{name: "fork skew", remote: map[int]string{floor: "h-other", latest: "h2"},
+			fa: fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true}, decision: gateDecisionForkSkew},
+		{name: "blunt, no remote schema to read", remote: map[int]string{},
+			fa: fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true}, decision: ""},
+	} {
+		for _, refresh := range []struct {
+			name        string
+			err         error
+			wantFailure string
+			wantPeer    string
+		}{
+			{"skipped for a peer", ErrRefreshSkippedForPeer, skippedPeerFetch, "origin"},
+			{"failed", errors.New("remote unreachable"), "could not fetch origin: remote unreachable", ""},
+		} {
+			t.Run(tc.name+"/"+refresh.name, func(t *testing.T) {
+				resetConsent(t)
+				t.Setenv(SmartGateEnv, "1")
+				t.Setenv(AllowRemoteMigrateEnv, "0")
+				db, mock, _ := sqlmock.New()
+				defer db.Close()
+				expectSmartFiringGate(mock, floor)
+				// The Refresh returns without touching the database.
+				expectSmartRemoteRead(mock, local, tc.remote)
+				if tc.reread {
+					expectRemoteMaxReread(mock, "", tc.remote)
+				}
+				fa := tc.fa
+				refreshes := 0
+				var err error
+				_ = captureStderr(t, func() {
+					err = CheckRemoteMigrateGateWithAdopt(context.Background(), db, pullAdopter(&fa, &refreshes, refresh.err))
+				})
+				if merr := mock.ExpectationsWereMet(); merr != nil {
+					t.Fatalf("unmet expectations: %v", merr)
+				}
+				var gateErr *RemoteMigrateGateError
+				if !errors.As(err, &gateErr) || gateErr.Decision != tc.decision {
+					t.Fatalf("want the %q stop, got %v", tc.decision, err)
+				}
+				if refreshes != 1 {
+					t.Errorf("Refresh calls = %d, want 1", refreshes)
+				}
+				if gateErr.RefreshError != refresh.wantFailure || gateErr.RefreshSkippedPeer != refresh.wantPeer {
+					t.Errorf("RefreshError = %q, RefreshSkippedPeer = %q; want %q, %q",
+						gateErr.RefreshError, gateErr.RefreshSkippedPeer, refresh.wantFailure, refresh.wantPeer)
+				}
+				msg := gateErr.UserMessage()
+				if hasSkipNote := strings.Contains(msg, "`bd federation status --peer origin`"); hasSkipNote != (refresh.wantPeer != "") {
+					t.Errorf("the refusal names the peer's fetch = %v, want %v:\n%s", hasSkipNote, refresh.wantPeer != "", msg)
+				}
+			})
+		}
+	}
+}
+
+// TestSkippedPeerFetchReachesTheConsentRefusal is TestAnnotateConsentRefusal's
+// path for a fetch skipped for a federation peer: embedded mode's pull, on a
+// clone whose cached ref still looks level, passes the gate as a first-mover,
+// and MigrateUp's consent check refuses. That refusal is all the operator sees,
+// so it is the one that must say the fetch was skipped and which fetch works.
+func TestSkippedPeerFetchReachesTheConsentRefusal(t *testing.T) {
+	floor := LastNonDeterministicMigration
+	local := map[int]string{floor: "h1"}
+	resetConsent(t)
+	t.Setenv(SmartGateEnv, "1")
+	t.Setenv(AllowRemoteMigrateEnv, "0")
+	db, mock, _ := sqlmock.New()
+	defer db.Close()
+	expectSmartFiringGate(mock, floor)
+	expectSmartRemoteRead(mock, local, local)
+
+	fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, withAheadBehind: true}
+	refreshes := 0
+	adopt := pullAdopter(fa, &refreshes, ErrRefreshSkippedForPeer)
+	var err error
+	stderr := captureStderr(t, func() {
+		err = CheckRemoteMigrateGateWithAdopt(context.Background(), db, adopt)
+	})
+	if err != nil {
+		t.Fatalf("an unshared clone level with its cached ref passes the gate as a first-mover, got %v", err)
+	}
+	if merr := mock.ExpectationsWereMet(); merr != nil {
+		t.Fatalf("unmet expectations: %v", merr)
+	}
+	if refreshes != 1 || !strings.Contains(stderr, "auto-applying") {
+		t.Fatalf("fixture: Refresh calls = %d, want 1, and the first-mover arm; stderr:\n%s", refreshes, stderr)
+	}
+
+	consentErr := &MigrateConsentError{CurrentVersion: floor, LatestVersion: floor + 1, Pending: 1}
+	adopt.AnnotateConsentRefusal(fmt.Errorf("embeddeddolt: migrate: %w", consentErr))
+	if consentErr.RefreshError != skippedPeerFetch || consentErr.RefreshSkippedPeer != "origin" {
+		t.Fatalf("RefreshError = %q, RefreshSkippedPeer = %q; want %q, %q",
+			consentErr.RefreshError, consentErr.RefreshSkippedPeer, skippedPeerFetch, "origin")
+	}
+	msg := consentErr.UserMessage()
+	for _, want := range []string{
+		"Note: this pull did not fetch origin: origin is a federation peer with stored\n",
+		"running `bd dolt pull` again will not fetch either.\n",
+		"(`bd federation status --peer origin` fetches it\n",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("UserMessage is missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "fix the fetch") {
+		t.Errorf("the refusal asks for the skipped fetch to be fixed:\n%s", msg)
+	}
+}
+
 // TestAdoptByPullUnderLocalOnly covers the adopt route under dolt.local-only
 // (gastownhall/beads#8974): a plain `bd dolt pull` fetches nothing there, so a
 // refusal that adopts by pulling has to name the pull that syncs anyway

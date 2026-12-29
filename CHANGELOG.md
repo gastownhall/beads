@@ -2234,6 +2234,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under `--json`). On a bd-owned server, any open that fast-forwards to a
   migrated remote now rebuilds its connection pool, as a migrating open does.
 
+- **In embedded mode, a `bd dolt pull` refusal no longer asks for a fetch it
+  skipped to be fixed.** The pull's open does not fetch an `origin` that is
+  also a federation peer with stored credentials, and every pull skips it the
+  same way. The refusal now says so and names the fetch that works: run
+  `bd federation status --peer origin` with the bd release the database was
+  last used with, then `bd dolt pull` again (`refresh_error` under `--json`
+  says the fetch was skipped). The note for a failed fetch is unchanged.
+
 - **Migrate remedies name `bd migrate schema --force`, the forced verb every
   topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
   The remote-migrate refusal's designated-migrator step, its `--json` option,
