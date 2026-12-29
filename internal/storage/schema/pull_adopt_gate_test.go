@@ -172,8 +172,9 @@ func TestExplicitPullAdoptsAMigratedRemote(t *testing.T) {
 			t.Errorf("PullFastForwards = %v, AdoptsByPull = %v, want both false short of latest",
 				gateErr.PullFastForwards, gateErr.AdoptsByPull())
 		}
-		if strings.Contains(gateErr.UserMessage(), "bd dolt pull") {
-			t.Errorf("the stop names the pull, which stops on it too:\n%s", gateErr.UserMessage())
+		if msg := gateErr.UserMessage(); strings.Contains(msg, "\n        bd dolt pull\n") || strings.Contains(msg, "bd bootstrap") ||
+			!strings.Contains(msg, "\n        "+olderReleasePullCommand+"\n") {
+			t.Errorf("the stop must name the older release's pull, not this bd's (which stops on it too) or bd bootstrap:\n%s", msg)
 		}
 	})
 
@@ -741,7 +742,8 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 			// pulling with the older release, which reads dolt.local-only
 			// too, so they name the override (TestPlainAdoptStopBody,
 			// TestOptedOutBluntStopBody). Their options are pinned here.
-			namesOlderReleasePull := e.Decision == gateDecisionAdopt || e.FallbackReason == fallbackReasonOptedOut
+			namesOlderReleasePull := e.Decision == gateDecisionAdopt || e.FallbackReason == fallbackReasonOptedOut ||
+				(e.Decision == gateDecisionAdoptFastForward && !e.AdoptsByPull())
 			if msg := e.UserMessage(); !namesOlderReleasePull && strings.Contains(msg, "dolt.local-only") {
 				t.Errorf("%s: names turning remote sync back on, though it does not adopt by pulling:\n%s", name, msg)
 			}
@@ -763,15 +765,18 @@ const plainAdoptHeader = "refusing to migrate a remote-backed database (v66 -> v
 // on a server bd runs for this one workspace, pinned byte for byte.
 const plainAdoptBodyUnshared = "\n" +
 	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
-	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
-	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
-	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
-	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  adopt the remote's migrated database instead. This clone may have unpushed\n" +
+	"  commits or uncommitted changes — this bd could not confirm a fast-forward to\n" +
+	"  the remote — so its `bd dolt pull` stops on this same refusal. Pull with the\n" +
+	"  bd release you upgraded from, after saving a copy with it if you want one\n" +
 	"  (`<older bd> export --all -o backup.jsonl`):\n" +
 	"        <older bd> dolt pull\n" +
 	"  That pull merges the migrated database with this clone's own work and\n" +
-	"  migrates nothing itself. Use this bd from then on: the older release\n" +
-	"  refuses the database once it holds the newer schema.\n" +
+	"  migrates nothing itself. If it reports conflicts, resolve them with that\n" +
+	"  release: `--strategy ours|theirs` on the pull (embedded storage) or\n" +
+	"  `bd conflicts resolve` (a server store). Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n" +
 	"  Without the older release, follow\n" +
 	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
 
@@ -779,15 +784,18 @@ const plainAdoptBodyUnshared = "\n" +
 // run): the unshared body plus the co-resident consequence.
 const plainAdoptBodyShared = "\n" +
 	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
-	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
-	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
-	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
-	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  adopt the remote's migrated database instead. This clone may have unpushed\n" +
+	"  commits or uncommitted changes — this bd could not confirm a fast-forward to\n" +
+	"  the remote — so its `bd dolt pull` stops on this same refusal. Pull with the\n" +
+	"  bd release you upgraded from, after saving a copy with it if you want one\n" +
 	"  (`<older bd> export --all -o backup.jsonl`):\n" +
 	"        <older bd> dolt pull\n" +
 	"  That pull merges the migrated database with this clone's own work and\n" +
-	"  migrates nothing itself. Use this bd from then on: the older release\n" +
-	"  refuses the database once it holds the newer schema.\n" +
+	"  migrates nothing itself. If it reports conflicts, resolve them with that\n" +
+	"  release: `--strategy ours|theirs` on the pull (embedded storage) or\n" +
+	"  `bd conflicts resolve` (a server store). Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n" +
 	"  This database is served to co-resident bd clients, so the merged schema is\n" +
 	"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n" +
 	"  Without the older release, follow\n" +
@@ -797,17 +805,20 @@ const plainAdoptBodyShared = "\n" +
 // the older release's plain pull fetches nothing.
 const plainAdoptBodyLocalOnly = "\n" +
 	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
-	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
-	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
-	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
-	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  adopt the remote's migrated database instead. This clone may have unpushed\n" +
+	"  commits or uncommitted changes — this bd could not confirm a fast-forward to\n" +
+	"  the remote — so its `bd dolt pull` stops on this same refusal. Pull with the\n" +
+	"  bd release you upgraded from, after saving a copy with it if you want one\n" +
 	"  (`<older bd> export --all -o backup.jsonl`). Remote sync is off for this\n" +
 	"  project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
 	"  syncs for that run only and leaves the setting as it is:\n" +
 	"        BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull\n" +
 	"  That pull merges the migrated database with this clone's own work and\n" +
-	"  migrates nothing itself. Use this bd from then on: the older release\n" +
-	"  refuses the database once it holds the newer schema.\n" +
+	"  migrates nothing itself. If it reports conflicts, resolve them with that\n" +
+	"  release: `--strategy ours|theirs` on the pull (embedded storage) or\n" +
+	"  `bd conflicts resolve` (a server store). Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n" +
 	"  Without the older release, follow\n" +
 	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
 
@@ -824,8 +835,11 @@ const plainAdoptBodyProxied = "\n" +
 	"  database:\n" +
 	"        <older bd> dolt pull\n" +
 	"  That pull merges the migrated database with this clone's own work and\n" +
-	"  migrates nothing itself. Use this bd from then on: the older release\n" +
-	"  refuses the database once it holds the newer schema.\n" +
+	"  migrates nothing itself. If it reports conflicts, resolve them with that\n" +
+	"  release: `--strategy ours|theirs` on the pull (embedded storage) or\n" +
+	"  `bd conflicts resolve` (a server store). Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n" +
 	"  This database is served to co-resident bd clients, so the merged schema is\n" +
 	"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n" +
 	"  Without the older release, follow\n" +
@@ -1170,6 +1184,22 @@ func TestDataBehindStopUnderLocalOnly(t *testing.T) {
 				if !slices.Equal(opts[0].Commands, []string{LocalOnlyPullCommand}) || !strings.Contains(opts[0].Risk, "dolt.local-only") {
 					t.Errorf("the pull option = %+v, want it to run %q and say why", opts[0], LocalOnlyPullCommand)
 				}
+				// Every pull the local-only stop names carries the override,
+				// the strategy pull a diverged clone resolves conflicts with
+				// included.
+				if diverged {
+					if !strings.Contains(msg, "the same pull with `--strategy ours|theirs`") {
+						t.Errorf("the local-only diverged stop does not name the strategy pull as that same pull:\n%s", msg)
+					}
+					if !strings.Contains(opts[0].Risk, LocalOnlyPullCommand+" --strategy ours|theirs") {
+						t.Errorf("the local-only diverged risk does not carry the override on the strategy pull: %s", opts[0].Risk)
+					}
+				}
+				for _, plainStrategy := range []string{"`bd dolt pull --strategy", "(bd dolt pull --strategy"} {
+					if strings.Contains(msg, plainStrategy) || strings.Contains(opts[0].Risk, plainStrategy) {
+						t.Errorf("the local-only stop names the plain %q, which fetches nothing:\n%s\n%s", plainStrategy, msg, opts[0].Risk)
+					}
+				}
 
 				// It differs from the plain stop by exactly the pull it names.
 				back := strings.NewReplacer(
@@ -1201,5 +1231,97 @@ func TestDataBehindStopUnderLocalOnly(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// olderReleaseFastForwardBodyUnshared is the adopt-fast-forward stop's body
+// where this bd's pull does not adopt (the remote is not at this bd's
+// schema), pinned byte for byte. It used to name `bd bootstrap`.
+const olderReleaseFastForwardBodyUnshared = "\n" +
+	"  The remote has already been migrated by another clone, and this clone's local\n" +
+	"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+	"  local would be lost by adopting it. The remote is not at this bd's schema, so\n" +
+	"  this bd's `bd dolt pull` stops on this same refusal rather than fast-forward.\n" +
+	"  Pull with the bd release you upgraded from:\n" +
+	"        <older bd> dolt pull\n" +
+	"  That pull fast-forwards this clone to the remote's migrated database and\n" +
+	"  migrates nothing itself. Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n" +
+	"  Without the older release, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// TestOlderReleaseFastForwardStopBody pins the adopt-fast-forward stop where
+// this bd's pull does not adopt, in every mode: the remote is not at this
+// bd's schema, or the workspace is proxied-server. It names the older
+// release's pull, as its --json option and directive do, never bd bootstrap.
+func TestOlderReleaseFastForwardStopBody(t *testing.T) {
+	const header = "refusing to migrate a remote-backed database (v66 -> v74): the remote is already migrated and this clone can fast-forward to it losslessly — adopt instead of migrating here (#4259)\n"
+	shared := strings.Replace(olderReleaseFastForwardBodyUnshared, "  Without the older release",
+		"  This database is served to co-resident bd clients, so the adopted schema is\n"+
+			"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"+
+			"  Without the older release", 1)
+	localOnly := strings.Replace(olderReleaseFastForwardBodyUnshared,
+		"  Pull with the bd release you upgraded from:\n"+
+			"        <older bd> dolt pull\n",
+		"  Pull with the bd release you upgraded from. Remote sync is off for this\n"+
+			"  project (dolt.local-only=true), so a plain pull fetches nothing; this one\n"+
+			"  syncs for that run only and leaves the setting as it is:\n"+
+			"        BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull\n", 1)
+	proxied := strings.Replace(shared,
+		"  local would be lost by adopting it. The remote is not at this bd's schema, so\n"+
+			"  this bd's `bd dolt pull` stops on this same refusal rather than fast-forward.\n"+
+			"  Pull with the bd release you upgraded from:\n",
+		"  local would be lost by adopting it. The pull that adopts it cannot be run from\n"+
+			"  here: this workspace is in proxied-server mode, which refuses `bd dolt pull`\n"+
+			"  at the front door (proxy.dolt_pull.unsupported). Run it where the database\n"+
+			"  lives, on the server host, from a workspace with direct access to that\n"+
+			"  database, with the bd release you upgraded from:\n", 1)
+	for _, tc := range []struct {
+		name string
+		e    RemoteMigrateGateError
+		body string
+	}{
+		{name: "embedded, or a server bd runs for this workspace", e: RemoteMigrateGateError{}, body: olderReleaseFastForwardBodyUnshared},
+		{name: "shared server", e: RemoteMigrateGateError{Shared: true}, body: shared},
+		{name: "dolt.local-only", e: RemoteMigrateGateError{RemoteSyncDisabled: true}, body: localOnly},
+		{name: "proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true}, body: proxied},
+		{name: "proxied-server, remote at latest", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullFastForwards: true}, body: proxied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.e
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 74, 8
+			e.Decision = gateDecisionAdoptFastForward
+			if e.AdoptsByPull() {
+				t.Fatal("fixture adopts by pulling; this test is for the stops whose pull does not")
+			}
+			if got := e.Error() + "\n"; got != header {
+				t.Errorf("summary line changed:\n got: %q\nwant: %q", got, header)
+			}
+			msg := e.UserMessage()
+			if want := header + tc.body + e.Notes(); msg != want {
+				t.Errorf("UserMessage changed.\n got:\n%s\nwant:\n%s", msg, want)
+			}
+			for _, dead := range []string{"bd bootstrap", "re-clone", "\n        bd dolt pull\n", "1.4.x"} {
+				if strings.Contains(msg, dead) {
+					t.Errorf("the stop still names %q:\n%s", dead, msg)
+				}
+			}
+			// Every line this body adds fits in 80 columns; the opening it
+			// shares with the pull-adopting body predates it.
+			shared := RemoteMigrateGateError{Decision: gateDecisionAdoptFastForward, PullFastForwards: true}
+			existing := map[string]bool{}
+			for _, line := range strings.Split(shared.UserMessage(), "\n") {
+				existing[line] = true
+			}
+			for _, line := range strings.Split(tc.body, "\n") {
+				if existing[line] {
+					continue
+				}
+				if n := utf8.RuneCountInString(line); n > 80 {
+					t.Errorf("line is %d columns wide, want at most 80: %q", n, line)
+				}
+			}
+		})
 	}
 }

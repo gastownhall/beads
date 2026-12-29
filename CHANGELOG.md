@@ -2158,7 +2158,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with that release first: the pull runs on the server host in proxied-server
   mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
   line is unchanged. The notice printed on the first command after an upgrade
-  names the same pull for this stop instead of `bd bootstrap`.
+  names the same pull for this stop instead of `bd bootstrap`, and under
+  `--global` the hint after the stop names that pull with `--global` instead
+  of a migrate step. The adopt-fast-forward stop, when the remote is not at
+  this bd's schema, names the same older release's pull, which fast-forwards
+  the clone, in its text and notice instead of `bd bootstrap`.
 
 - **`bd auth status` reports the saved login it sends
   ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that

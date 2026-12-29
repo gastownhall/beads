@@ -530,6 +530,18 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 			pull, consent)
 		return
 	}
+	// The plain adopt stop, and the adopt-ff stop where this bd's pull does
+	// not adopt, adopt with the older release's pull: under --global that
+	// pull needs the flag too, and the migrate step below would contradict
+	// their "Do NOT migrate here".
+	if e != nil && (e.Decision == "adopt" || (e.Decision == "adopt-ff" && !e.AdoptsByPull())) {
+		fmt.Fprintf(w,
+			"\n  This command targeted the global database (--global), so run the\n"+
+				"  older release's pull with the same flag:\n"+
+				"        %s --global\n",
+			e.OlderReleasePull())
+		return
+	}
 	fmt.Fprintf(w,
 		"\n  This command targeted the global database (--global), so run the\n"+
 			"  migrate step with the same flag:\n"+

@@ -450,13 +450,21 @@ func noticeSharedMigrateRefusal(err error) {
 		case !proxied && gateErr.AdoptsByPull():
 			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", adoptPull) +
 				remoteSyncOffClause(gateErr)
-		case gateErr.Decision == "adopt" && proxied:
-			remedy = fmt.Sprintf("Another clone has already migrated this database — adopt it by running '%s' with the bd release this clone used before (for example 1.4.x when upgrading to 1.5) on the server host, from a workspace with direct access to the database (this proxied-server workspace refuses it), rather than migrating here.", olderPull)
+		case proxied:
+			// The plain adopt stop, and the adopt-ff stop, whose pull this
+			// proxied-server workspace refuses: the older release's pull on
+			// the server host, as their blocks say.
+			remedy = fmt.Sprintf("Another clone has already migrated this database — adopt it by running '%s' with the bd release this clone was upgraded from on the server host, from a workspace with direct access to the database (this proxied-server workspace refuses it), rather than migrating here.", olderPull)
 		case gateErr.Decision == "adopt":
-			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone has unpushed commits or uncommitted changes, so this bd cannot adopt it — run '%s' with the bd release this clone used before (for example 1.4.x when upgrading to 1.5) rather than migrating here.", olderPull) +
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this bd could not confirm a fast-forward to it (this clone may have unpushed commits or uncommitted changes) — run '%s' with the bd release this clone was upgraded from rather than migrating here.", olderPull) +
 				remoteSyncOffClause(gateErr)
 		default:
-			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+			// The adopt-ff stop where this bd's pull does not adopt: the
+			// remote is not at this bd's schema, so the pull's open stops on
+			// the same refusal. The release this clone was upgraded from
+			// fast-forwards it, as the stop's block says.
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it, but not with this bd: the remote is not at its schema — run '%s' with the bd release this clone was upgraded from rather than migrating here.", olderPull) +
+				remoteSyncOffClause(gateErr)
 		}
 	case "fork-skew":
 		remedy = "This database and its remote already applied different content for the same migration (#4259) — run 'bd doctor' and follow its migration-content-skew guidance; do not migrate."
