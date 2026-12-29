@@ -549,6 +549,10 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 		t.Helper()
 		writeProjectFile(t, content, os.Getenv("HOME"), ".config", "bd", "config.yaml")
 	}
+	userLocalConfig := func(t *testing.T, content string) {
+		t.Helper()
+		writeProjectFile(t, content, os.Getenv("HOME"), ".config", "bd", "config.local.yaml")
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -585,6 +589,24 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 				config.MarkDotenvValue("BD_DOLT_SHARED_SERVER", "0")
 				callerConfig(t, "actor: caller\n")
 			}},
+		// bd merges no config.local.yaml beside a user config.yaml.
+		{name: "local file beside the user config cannot turn shared-server off", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, sharedOn)
+				userLocalConfig(t, sharedOff)
+				callerConfig(t, sharedOff)
+			}},
+		{name: "local file beside the user config cannot turn shared-server on",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, sharedOff)
+				userLocalConfig(t, sharedOn)
+				callerConfig(t, sharedOff)
+			}},
+		{name: "user config with a commented-out section",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, "dolt:\n  # shared-server: true\n")
+				callerConfig(t, "actor: caller\n")
+			}},
 		{name: "user config on for both",
 			setup: func(t *testing.T, _ fixture) {
 				userConfig(t, sharedOn)
@@ -600,6 +622,8 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 		{name: "shared-server exported for both",
 			setup: func(t *testing.T, _ fixture) { t.Setenv("BEADS_DOLT_SHARED_SERVER", "1") }},
 		{name: "project config cannot be parsed", setup: projectConfig("dolt: [\n"), refusal: "parsing workspace"},
+		{name: "user config cannot be parsed", refusal: "parsing workspace",
+			setup: func(t *testing.T, _ fixture) { userConfig(t, "dolt: [\n") }},
 		{name: "sidecar root wins over shared-server",
 			sidecar: &configfile.ProxiedServerClientInfo{RootPath: "dolt"}, setup: projectConfig(sharedOn)},
 		{name: "exported root path wins over shared-server",

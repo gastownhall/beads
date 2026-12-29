@@ -200,7 +200,10 @@ or when the project's `.beads/.env` sets `BEADS_PROXIED_SERVER_ROOT_PATH`,
 `BEADS_PROXIED_SERVER_CONFIG`, `BEADS_DOLT_DATA_DIR` or
 `BEADS_SHARED_SERVER_DIR` to a value your command does not have. A sidecar
 `root_path` or an exported `BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so
-shared-server mode and the two directory variables are not compared then.
+shared-server mode and the two directory variables are not compared then. bd
+itself ignores `BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` and
+`BEADS_SHARED_SERVER_DIR` in a project's `.beads/.env`, so refusing on those
+three is extra caution.
 
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just

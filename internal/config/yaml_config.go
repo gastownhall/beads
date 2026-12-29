@@ -534,6 +534,13 @@ func WorkspaceYamlSettingWithLocal(beadsDir, key string) (value string, present 
 	return workspaceYamlValueWithLocal(beadsDir, key, true)
 }
 
+// YamlSettingAtPath is WorkspaceYamlSettingWithLocal for the one file at path.
+// A user config.yaml is read this way: Initialize merges it and no
+// config.local.yaml beside it.
+func YamlSettingAtPath(path, key string) (value string, present bool, err error) {
+	return yamlValueAtPath(path, key, true)
+}
+
 func workspaceYamlValueWithLocal(beadsDir, key string, nullIsUnset bool) (value string, present bool, err error) {
 	if beadsDir == "" {
 		return "", false, nil

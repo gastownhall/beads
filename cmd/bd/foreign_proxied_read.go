@@ -162,6 +162,9 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 // the project's own identity, so requireForeignProjectID cannot tell it from
 // the one the project uses. An external server is the sidecar's, which both
 // read, so only the database name can differ there.
+//
+// bd ignores the root path and the two directory variables in a project .env
+// (creds.ServerDataDirEnvKeys), so refusing those is extra caution.
 func checkForeignServerRoot(beadsDir string, cfg *configfile.Config, topology proxiedopen.Topology) error {
 	env := foreignEnvironment(beadsDir)
 	unfollowed := func(key string) error {
@@ -238,21 +241,20 @@ func foreignSharedServerMode(beadsDir string, env func(string) string) (bool, er
 	}
 	raw := env("BD_DOLT_SHARED_SERVER")
 	if raw == "" {
-		// The project's config files, then the user's, highest priority first.
-		dirs := []string{beadsDir}
+		// The layers config.Initialize merges there, highest priority first:
+		// the project's config.local.yaml and config.yaml, then each user
+		// config.yaml. It merges no config.local.yaml beside a user file.
+		value, present, err := config.WorkspaceYamlSettingWithLocal(beadsDir, "dolt.shared-server")
 		for _, path := range slices.Backward(config.UserConfigYamlSearchPaths()) {
-			dirs = append(dirs, filepath.Dir(path))
-		}
-		for _, dir := range dirs {
-			value, present, err := config.WorkspaceYamlSettingWithLocal(dir, "dolt.shared-server")
-			if err != nil {
-				return false, err
-			}
-			if present {
-				raw = value
+			if present || err != nil {
 				break
 			}
+			value, present, err = config.YamlSettingAtPath(path, "dolt.shared-server")
 		}
+		if err != nil {
+			return false, err
+		}
+		raw = value
 	}
 	// A value that is not a boolean is off, as it is to config.GetBool.
 	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
