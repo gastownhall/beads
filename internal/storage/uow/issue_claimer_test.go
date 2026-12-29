@@ -120,6 +120,28 @@ func TestClaimerIdempotentReclaimCommitsNothing(t *testing.T) {
 	}
 }
 
+// TestClaimerSavesTheLeaseAReclaimGranted: a re-claim that granted a missing
+// lease still reports no mutation, but its unit of work must be committed, with
+// no history entry, or the lease is rolled back with it.
+func TestClaimerSavesTheLeaseAReclaimGranted(t *testing.T) {
+	issues := &claimerIssues{
+		result: domain.ClaimResult{AlreadyClaimed: true, PriorAssignee: "alice", LeaseGranted: true},
+		issue:  &types.Issue{ID: "bd-1", Assignee: "alice", Status: types.StatusInProgress},
+	}
+	claimer, uw, _ := newClaimer(t, issues)
+
+	result, err := claimer.Claim(context.Background(), publicops.ClaimRequest{Actor: "alice", IssueID: "bd-1"})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if result.Changed {
+		t.Error("a re-claim that only granted a lease reported a persisted mutation")
+	}
+	if uw.commitCount != 1 || uw.lastCommitMsg != "" {
+		t.Errorf("commits = %d with message %q, want one with no message", uw.commitCount, uw.lastCommitMsg)
+	}
+}
+
 // TestClaimerReportsTheStateThatLostTheCAS: the refusal keeps its sentinel and
 // its prose and gains the state read inside the same transaction, so a caller
 // classifies the conflict from typed fields rather than by matching substrings.

@@ -2118,6 +2118,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
+
+- **A short `bd` command no longer starts a thread per CPU.** bd ran package
+  initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
+  has before the command ran. Garbage collection and parallel work then
+  started up to about 60 OS threads in a single `bd list` on a 192-CPU host,
+  against about 10 on 4 Ps, in the same wall time. A 192-CPU host running
+  ~500 concurrent bd processes exhausted its systemd slice's task limit, and
+  thread creation failed in the process supervising them. Every command
+  except a long-running server now keeps `GOMAXPROCS` at most 4 for its
+  whole run. `bd serve` and the database proxy bd spawns (`db-proxy-child`)
+  get the runtime default, as before; the watch, follow and stream modes
+  (`list --watch`, `show --watch`, `events tail --follow`, `pull`) keep the
+  bound. An explicit `GOMAXPROCS` that Go honours still wins; a value Go
+  ignores (empty, non-numeric, zero or negative) does not lift the bound.
+  The bound is applied in the process, not written to the environment, so a
+  Dolt `sql-server` or database proxy that bd spawns does not inherit it.
+
 - **`bd prime` and `bd config show` no longer create an empty database**
   ([#7034](https://github.com/gastownhall/beads/issues/7034)). Both open
   their store late, to read the memories and the database-stored config
@@ -2145,22 +2198,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also printed `Warning: <project root> has permissions 0755 (recommended:
   0700). Run: chmod 700 <project root>`; the permission check now skips a
   project root named as `BEADS_DIR`.
-
-- **A short `bd` command no longer starts a thread per CPU.** bd ran package
-  initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
-  has before the command ran. Garbage collection and parallel work then
-  started up to about 60 OS threads in a single `bd list` on a 192-CPU host,
-  against about 10 on 4 Ps, in the same wall time. A 192-CPU host running
-  ~500 concurrent bd processes exhausted its systemd slice's task limit, and
-  thread creation failed in the process supervising them. Every command
-  except a long-running server now keeps `GOMAXPROCS` at most 4 for its
-  whole run. `bd serve` and the database proxy bd spawns (`db-proxy-child`)
-  get the runtime default, as before; the watch, follow and stream modes
-  (`list --watch`, `show --watch`, `events tail --follow`, `pull`) keep the
-  bound. An explicit `GOMAXPROCS` that Go honours still wins; a value Go
-  ignores (empty, non-numeric, zero or negative) does not lift the bound.
-  The bound is applied in the process, not written to the environment, so a
-  Dolt `sql-server` or database proxy that bd spawns does not inherit it.
 
 - **The http backend re-applies metadata filters that a server ignored
   ([#8991](https://github.com/gastownhall/beads/issues/8991)).** Some servers
