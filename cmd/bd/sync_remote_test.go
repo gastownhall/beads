@@ -1225,3 +1225,69 @@ func detectedUpstream(t *testing.T) string {
 	}
 	return upstream
 }
+
+// TestDoltRemoteAddWarnsWhereGitTracksANestedBeadsDir covers the monorepo
+// layouts, where .beads is not at the root of the git repository: in a
+// subdirectory, and selected through BEADS_DIR from outside any repository.
+// bd commits nothing there, but git tracks config.yaml, so remote add warns
+// without claiming a commit.
+func TestDoltRemoteAddWarnsWhereGitTracksANestedBeadsDir(t *testing.T) {
+	for _, cwdOutsideGit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cwd outside git=%v", cwdOutsideGit), func(t *testing.T) {
+			root := remoteWriteWorkspace(t, true)
+			sub := filepath.Join(root, "services", "tracker")
+			beadsDir := filepath.Join(sub, ".beads")
+			if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("issue-prefix: tst\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BEADS_DIR", beadsDir)
+			if cwdOutsideGit {
+				t.Chdir(t.TempDir())
+			} else {
+				t.Chdir(sub)
+			}
+			internalbeads.ResetCaches()
+			internalgit.ResetCaches()
+			_, stderr := runDoltRemoteAdd(t, &recordingRemoteStore{}, false, "origin", credentialedRemoteURL)
+			if want := fmt.Sprintf(remoteAdoptCredentialsWarning, plainRemoteURL); stderr != want {
+				t.Errorf("stderr =\n%q\nwant\n%q", stderr, want)
+			}
+			assertSyncRemoteRecorded(t, sub, credentialedRemoteURL, false)
+		})
+	}
+}
+
+// TestDoltPushAdoptionInAStealthWorkspaceNamesNoCommit covers `bd dolt push
+// --yes` adopting the git origin in a stealth workspace, whose .beads git
+// ignores: bd commits nothing there, so it neither says it is committing the
+// file nor warns that git tracks it. The URL is still recorded as given.
+func TestDoltPushAdoptionInAStealthWorkspaceNamesNoCommit(t *testing.T) {
+	dir := remoteWriteWorkspace(t, true)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte(".beads/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, dir, "remote", "add", "origin", credentialedRemoteURL)
+	raw := &recordingRemoteStore{}
+	setupSyncCommandTest(t, &raw.fakeSyncStore)
+	store = raw
+	for _, f := range []struct{ name, value string }{
+		{"yes", "true"}, {"no-adopt", "false"}, {"force", "false"}, {"remote", ""},
+	} {
+		if err := doltPushCmd.Flags().Set(f.name, f.value); err != nil {
+			t.Fatalf("set --%s: %v", f.name, err)
+		}
+	}
+	t.Cleanup(func() { _ = doltPushCmd.Flags().Set("yes", "false") })
+	var err error
+	_, stderr := captureStdio(t, func() { err = doltPushCmd.RunE(doltPushCmd, nil) })
+	if err != nil {
+		t.Fatalf("bd dolt push --yes: %v\n%s", err, stderr)
+	}
+	if want := "Adopting Dolt remote origin from git origin: git+" + plainRemoteURL + "\n"; stderr != want {
+		t.Errorf("stderr =\n%q\nwant only the adoption line\n%q", stderr, want)
+	}
+	assertSyncRemoteRecorded(t, dir, "git+"+credentialedRemoteURL, false)
+}

@@ -687,10 +687,12 @@ func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, po
 	if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", remoteURL); err != nil {
 		return false, fmt.Errorf("failed to persist sync.remote to config.yaml: %w", err)
 	}
-	fmt.Fprintln(os.Stderr, "Committing .beads/config.yaml (sync.remote) under your git identity.")
-	if tracked, _ := commitBeadsConfigForActiveRepo(ctx, "bd: update sync.remote"); tracked {
-		warnRecordedRemoteURLCredentials(remoteURL)
+	// Named only for a commit that happened: a stealth workspace's
+	// config.yaml, or a .beads in a subdirectory, is not committed.
+	if commitBeadsConfigForActiveRepo(ctx, "bd: update sync.remote") {
+		fmt.Fprintln(os.Stderr, "Committing .beads/config.yaml (sync.remote) under your git identity.")
 	}
+	warnRecordedRemoteURLCredentialsIn(beadsDir, remoteURL)
 	return true, nil
 }
 
@@ -2186,14 +2188,12 @@ var doltRemoteAddCmd = &cobra.Command{
 				return HandleError("failed to persist sync.remote to config.yaml: %v", err)
 			}
 			if isGitRepo() {
-				// Claim only what happened: a commit, or else a file git
-				// tracks; a stealth workspace's config.yaml is neither.
-				switch tracked, committed := commitBeadsConfig("bd: update sync.remote"); {
-				case committed:
-					warnCommittedRemoteURLCredentials(name, url)
-				case tracked:
-					warnRecordedRemoteURLCredentials(url)
-				}
+				commitBeadsConfig("bd: update sync.remote")
+			}
+			// Claim only what is so of the file written: committed, or
+			// else tracked (not a stealth workspace's, nor one outside git).
+			if configPath, err := config.FindConfigYAMLPath(); err == nil {
+				warnRemoteAddURLCredentials(filepath.Dir(configPath), name, url)
 			}
 		}
 

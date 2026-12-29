@@ -74,32 +74,33 @@ func resolveSyncRemoteFromDir(beadsDir string) string {
 // commitBeadsConfig stages .beads/config.yaml and commits it.
 // Silently no-ops if the file is clean or the commit fails (e.g. hooks,
 // nothing to commit). Used by bd dolt remote add/remove to keep the
-// working tree clean after persisting sync.remote. It reports whether git
-// took the file (tracked: the add succeeded, which it does not for a file git
-// ignores, as a stealth workspace's .beads is) and whether the file is now
-// committed (committed: the commit succeeded, or there was nothing to
-// commit).
-func commitBeadsConfig(msg string) (tracked, committed bool) {
-	return commitBeadsConfigForActiveRepo(context.Background(), msg)
+// working tree clean after persisting sync.remote.
+func commitBeadsConfig(msg string) {
+	commitBeadsConfigForActiveRepo(context.Background(), msg)
 }
 
-func commitBeadsConfigForActiveRepo(ctx context.Context, msg string) (tracked, committed bool) {
+// commitBeadsConfigForActiveRepo is commitBeadsConfig, reporting whether the
+// commit went through: it succeeded, or there was nothing to commit. The add
+// fails, and nothing is committed, for a file git ignores (a stealth
+// workspace's .beads) and for a .beads that is not at the root of the git
+// repository (a subdirectory, or BEADS_DIR elsewhere).
+func commitBeadsConfigForActiveRepo(ctx context.Context, msg string) (committed bool) {
 	rc, err := beads.GetRepoContext()
 	if err != nil {
-		return false, false
+		return false
 	}
 	addCmd := rc.GitCmd(ctx, "add", ".beads/config.yaml")
 	if err := addCmd.Run(); err != nil {
-		return false, false
+		return false
 	}
 	commitCmd := rc.GitCmd(ctx, "commit", "-m", msg)
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		if !strings.Contains(string(out), "nothing to commit") {
 			fmt.Fprintf(os.Stderr, "Warning: failed to commit config change: %v\n", err)
-			return true, false
+			return false
 		}
 	}
-	return true, true
+	return true
 }
 
 // gitTracksBeadsConfig reports whether git tracks, or would track, the
@@ -115,6 +116,19 @@ func gitTracksBeadsConfig(beadsDir string) bool {
 	// repository (or another failure).
 	var exitErr *exec.ExitError
 	return errors.As(cmd.Run(), &exitErr) && exitErr.ExitCode() == 1
+}
+
+// gitCommittedBeadsConfig reports whether the config.yaml in beadsDir, as it
+// is now, is committed: git tracks it and it matches HEAD. It answers for
+// the file bd wrote, wherever .beads sits in the repository.
+func gitCommittedBeadsConfig(beadsDir string) bool {
+	git := func(args ...string) bool {
+		cmd := exec.Command("git", args...) // #nosec G204 -- fixed arguments
+		cmd.Dir = beadsDir
+		cmd.Env = gitenv.ScrubRouting(os.Environ())
+		return cmd.Run() == nil
+	}
+	return git("ls-files", "--error-unmatch", "--", "config.yaml") && git("diff", "--quiet", "HEAD", "--", "config.yaml")
 }
 
 // remoteURLHasCredentials reports whether url carries credentials, that is,
@@ -134,6 +148,22 @@ func remoteURLHasCredentials(url string) bool {
 // (WarnError), so --json stdout is unchanged. The callers print them only
 // where git tracks the file, and the first only where bd committed it.
 
+// warnRemoteAddURLCredentials is `bd dolt remote add`'s warning for url, the
+// URL of the remote name it recorded as sync.remote in beadsDir's
+// config.yaml: the one that names the commit when the file is committed as
+// written, the other when git only tracks it, and none where git does not.
+func warnRemoteAddURLCredentials(beadsDir, name, url string) {
+	if !remoteURLHasCredentials(url) {
+		return
+	}
+	switch {
+	case gitCommittedBeadsConfig(beadsDir):
+		warnCommittedRemoteURLCredentials(name, url)
+	case gitTracksBeadsConfig(beadsDir):
+		warnRecordedRemoteURLCredentials(url)
+	}
+}
+
 // warnCommittedRemoteURLCredentials is `bd dolt remote add`'s warning, printed
 // once it has recorded url, the URL of the remote name, as sync.remote and
 // committed config.yaml.
@@ -149,8 +179,8 @@ func warnCommittedRemoteURLCredentials(name, url string) {
 // warnRecordedRemoteURLCredentials is the warning for the URL of the Dolt
 // remote origin that bd recorded as sync.remote in a config.yaml git tracks:
 // the git origin that `bd dolt push` (or `bd sync`) adopted, the remote
-// `bd init` and `bd bootstrap` wire, and a `bd dolt remote add` whose commit
-// failed. It makes no claim about a commit.
+// `bd init` and `bd bootstrap` wire, and a `bd dolt remote add` that did not
+// commit the file. It makes no claim about a commit.
 func warnRecordedRemoteURLCredentials(url string) {
 	redacted := redactRemoteURL(url)
 	if redacted == url {
@@ -162,7 +192,9 @@ func warnRecordedRemoteURLCredentials(url string) {
 
 // warnRecordedRemoteURLCredentialsIn is warnRecordedRemoteURLCredentials for a
 // write into beadsDir that did not commit config.yaml itself (bd init, bd
-// bootstrap): it warns only where git tracks the file (gitTracksBeadsConfig).
+// bootstrap, the adoption, a remote add that committed nothing): it warns
+// only where git tracks the file (gitTracksBeadsConfig), wherever .beads sits
+// in the repository.
 func warnRecordedRemoteURLCredentialsIn(beadsDir, url string) {
 	if remoteURLHasCredentials(url) && gitTracksBeadsConfig(beadsDir) {
 		warnRecordedRemoteURLCredentials(url)

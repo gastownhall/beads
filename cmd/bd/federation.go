@@ -420,12 +420,13 @@ func runFederationAddPeer(cmd *cobra.Command, args []string) error {
 			Password:    password,
 			Sovereignty: sov,
 		}
+		// The store's error can repeat the URL being added.
 		if err := store.AddFederationPeer(ctx, peer); err != nil {
-			return HandleErrorRespectJSON("failed to add peer: %v", err)
+			return HandleErrorRespectJSON("failed to add peer: %s", scrubURLCredentials(err.Error()))
 		}
 	} else {
 		if err := store.AddRemote(ctx, name, url); err != nil {
-			return HandleErrorRespectJSON("failed to add peer: %v", err)
+			return HandleErrorRespectJSON("failed to add peer: %s", scrubURLCredentials(err.Error()))
 		}
 	}
 
