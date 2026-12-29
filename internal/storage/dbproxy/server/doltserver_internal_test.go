@@ -98,6 +98,57 @@ func TestDoltServer_Start_GivesUpAfterMaxPorts(t *testing.T) {
 	assert.True(t, os.IsNotExist(serr), "a failed Start must not leave a runtime config")
 }
 
+// TestDoltServer_Start_RetryNeverReusesALaunchedPort pins that a retry after
+// a port conflict never lands on a port this Start has already launched on.
+// The pickFreePort stand-in hands back earlier ports before fresh ones: the
+// port just reported in use, the operator port and a port from two attempts
+// back must all be skipped, and the last port is the last fresh one.
+func TestDoltServer_Start_RetryNeverReusesALaunchedPort(t *testing.T) {
+	operatorPort := 41001
+	s, _ := newFakeDoltServer(t, "inuse", operatorPort)
+
+	picks := []int{operatorPort, 41002, 41002, 41003, operatorPort, 41004, 41005}
+	calls := 0
+	oldPick := pickFreePort
+	pickFreePort = func() (int, error) {
+		if calls >= len(picks) {
+			return 0, fmt.Errorf("pickFreePort called again after %d draws", len(picks))
+		}
+		port := picks[calls]
+		calls++
+		return port, nil
+	}
+	t.Cleanup(func() { pickFreePort = oldPick })
+
+	s.SetPortConflictPolicy(func(string, int) error { return nil })
+
+	err := s.Start(context.Background())
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrPortInUse), "got %v", err)
+	assert.Contains(t, err.Error(), fmt.Sprintf("gave up after %d ports, the last %d", maxStartPortAttempts, 41005))
+	assert.Equal(t, len(picks), calls, "each draw is used: one per accepted move plus one per repeated port")
+}
+
+// TestUseRuntimePort_BoundsRedraws pins that a pickFreePort which never
+// returns a usable port ends the move with an error instead of drawing forever.
+func TestUseRuntimePort_BoundsRedraws(t *testing.T) {
+	rootDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: 40001\n"), 0o600))
+	s, err := NewDoltServer(os.Args[0], rootDir, cfg, "", 0, "")
+	require.NoError(t, err)
+
+	oldPick := pickFreePort
+	pickFreePort = func() (int, error) { return 40001, nil }
+	t.Cleanup(func() { pickFreePort = oldPick })
+
+	err = s.useRuntimePort(40001)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), fmt.Sprintf("after %d draws", maxPortRedraws))
+	_, statErr := os.Stat(filepath.Join(rootDir, RuntimeConfigFileName))
+	assert.True(t, os.IsNotExist(statErr), "a failed move must not leave a runtime config")
+}
+
 // TestDoltServer_Start_MissingReadyLineIsDiagnosed pins SF4: a dolt that
 // answers on its port but never logs the ready line is not accepted, and the
 // timeout error names the missing line and the log_level escape hatch.
