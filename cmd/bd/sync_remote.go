@@ -94,9 +94,9 @@ func commitBeadsConfigForActiveRepo(ctx context.Context, msg string) {
 }
 
 // The two warnings below follow the writes that record a remote URL as
-// sync.remote in .beads/config.yaml and commit it. The URL is recorded as
-// given, so a URL with credentials in it (https://user:token@host/..., which
-// CI setups commonly use) puts them in a file git tracks. Each warning names
+// sync.remote in .beads/config.yaml, a file git tracks. The URL is recorded
+// as given, so a URL with credentials in it (https://user:token@host/...,
+// which CI setups commonly use) puts them in that file. Each warning names
 // the URL only as redactRemoteURL spells it, and stays silent for a URL that
 // redactRemoteURL leaves as it is. Both print on stderr in every output mode
 // (WarnError), so --json stdout is unchanged.
@@ -113,10 +113,12 @@ func warnCommittedRemoteURLCredentials(name, url string) {
 		name, remedy.PrintedValue(redacted))
 }
 
-// warnAdoptedRemoteURLCredentials is the warning for the git origin URL that
-// `bd dolt push` (or `bd sync`) adopted, printed once it has recorded url as
-// sync.remote and committed config.yaml.
-func warnAdoptedRemoteURLCredentials(url string) {
+// warnRecordedRemoteURLCredentials is the warning for the URL of the Dolt
+// remote origin that bd recorded as sync.remote on its own: the git origin
+// that `bd dolt push` (or `bd sync`) adopted, and the remote `bd init` and
+// `bd bootstrap` wire. It makes no claim about a commit, which only some of
+// those writes make.
+func warnRecordedRemoteURLCredentials(url string) {
 	redacted := redactRemoteURL(url)
 	if redacted == url {
 		return
@@ -170,6 +172,42 @@ func doltRemoteURL(remote string) string {
 // the same function, so the rule has one copy to fix.
 func redactRemoteURL(raw string) string {
 	return doltremote.Redact(raw)
+}
+
+// redactRemoteURLs is urls with each through redactRemoteURL, for printing a
+// list of remote URLs; nil stays nil, so JSON output keeps its shape.
+func redactRemoteURLs(urls []string) []string {
+	if urls == nil {
+		return nil
+	}
+	out := make([]string, len(urls))
+	for i, u := range urls {
+		out[i] = redactRemoteURL(u)
+	}
+	return out
+}
+
+// displayConfigValue is value as bd prints the setting key: the value of a
+// key that holds a remote URL (sync.remote, sync.git-remote,
+// federation.remote) through redactRemoteURL, as every other place bd prints
+// a remote URL, and any other value as it is. It is for display only: the
+// setting itself is stored and read unchanged.
+func displayConfigValue(key, value string) string {
+	switch key {
+	case "sync.remote", "sync.git-remote", "federation.remote":
+		return redactRemoteURL(value)
+	}
+	return value
+}
+
+// displayConfigMap is settings with each value as displayConfigValue prints
+// it, for the views that print a whole settings map. settings is not changed.
+func displayConfigMap(settings map[string]string) map[string]string {
+	out := make(map[string]string, len(settings))
+	for k, v := range settings {
+		out[k] = displayConfigValue(k, v)
+	}
+	return out
 }
 
 // scrubURLCredentials redacts credential-bearing URLs embedded anywhere in s,

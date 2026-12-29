@@ -20,6 +20,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -425,7 +426,7 @@ type remoteOnlyInLeftoverDatabaseError struct {
 func (e *remoteOnlyInLeftoverDatabaseError) Error() string {
 	named := make([]string, len(e.remotes))
 	for i, r := range e.remotes {
-		named[i] = remedy.PrintedValue(r.Name) + " (" + remedy.PrintedValue(r.URL) + ")"
+		named[i] = remedy.PrintedValue(r.Name) + " (" + remedy.PrintedValue(redactRemoteURL(r.URL)) + ")"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "the Dolt server lists no remote, but the Dolt database in %s records %s, and bd cannot confirm that the server serves that directory.\n",
@@ -444,12 +445,12 @@ func (e *remoteOnlyInLeftoverDatabaseError) Error() string {
 func serverRemoteAddCommand(goos string, r storage.RemoteInfo) string {
 	if r.Ref == "" {
 		name, nameNote := remedy.CommandArg(goos, r.Name, "<name>")
-		url, urlNote := remedy.CommandArg(goos, r.URL, "<url>")
+		url, urlNote := remedy.CommandArg(goos, redactRemoteURL(r.URL), "<url>")
 		return "bd dolt remote add " + name + " " + url + nameNote + urlNote
 	}
 	stmt := fmt.Sprintf("CALL DOLT_REMOTE(%s, %s, %s, %s, %s)",
 		doltutil.SQLDoubleQuoted("add"), doltutil.SQLDoubleQuoted("--ref"),
-		doltutil.SQLDoubleQuoted(r.Ref), doltutil.SQLDoubleQuoted(r.Name), doltutil.SQLDoubleQuoted(r.URL))
+		doltutil.SQLDoubleQuoted(r.Ref), doltutil.SQLDoubleQuoted(r.Name), doltutil.SQLDoubleQuoted(redactRemoteURL(r.URL)))
 	arg, note := remedy.CommandArg(goos, stmt, "<statement>")
 	return "bd sql " + arg + note
 }
@@ -688,7 +689,7 @@ func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, po
 	}
 	fmt.Fprintln(os.Stderr, "Committing .beads/config.yaml (sync.remote) under your git identity.")
 	commitBeadsConfigForActiveRepo(ctx, "bd: update sync.remote")
-	warnAdoptedRemoteURLCredentials(remoteURL)
+	warnRecordedRemoteURLCredentials(remoteURL)
 	return true, nil
 }
 
@@ -2008,8 +2009,8 @@ func confirmDoltRemoteOverwrite(surface, name, existingURL, newURL string) bool 
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return true
 	}
-	fmt.Printf("  Remote %q already exists on %s: %s\n", name, surface, existingURL)
-	fmt.Printf("  Overwrite with: %s\n", newURL)
+	fmt.Printf("  Remote %q already exists on %s: %s\n", name, surface, redactRemoteURL(existingURL))
+	fmt.Printf("  Overwrite with: %s\n", redactRemoteURL(newURL))
 	fmt.Print("  Overwrite? (y/N): ")
 	reader := bufio.NewReader(os.Stdin)
 	response, err := reader.ReadString('\n')
@@ -2149,12 +2150,12 @@ var doltRemoteAddCmd = &cobra.Command{
 		allowGitOrigin, _ := cmd.Flags().GetBool("allow-git-origin")
 		if doltRemoteMatchesGitOrigin(args[1]) {
 			if !allowGitOrigin {
-				fmt.Fprintf(os.Stderr, "Error: refusing to add %q as a Dolt remote — this URL matches the git origin.\n", args[1])
+				fmt.Fprintf(os.Stderr, "Error: refusing to add %q as a Dolt remote — this URL matches the git origin.\n", redactRemoteURL(args[1]))
 				fmt.Fprintln(os.Stderr, "  Hint: use --allow-git-origin to proceed anyway (e.g. monorepo layout).")
 				fmt.Fprintln(os.Stderr, "  Hint: or set dolt.local-only=true to disable remote sync entirely.")
 				return SilentExit()
 			}
-			fmt.Fprintf(os.Stderr, "Warning: %q matches the git origin — proceeding because --allow-git-origin is set.\n", args[1])
+			fmt.Fprintf(os.Stderr, "Warning: %q matches the git origin — proceeding because --allow-git-origin is set.\n", redactRemoteURL(args[1]))
 		}
 		ctx := context.Background()
 		st := getStore()
@@ -2165,6 +2166,8 @@ var doltRemoteAddCmd = &cobra.Command{
 
 		result, err := ensureDoltRemote(ctx, st, name, url, confirmDoltRemoteOverwrite)
 		if err != nil {
+			// The store's error can repeat the URL being added.
+			err = doltremote.RedactError(err)
 			if jsonOutput {
 				_ = outputJSONError(err, "remote_add_failed")
 			} else {
@@ -2190,12 +2193,12 @@ var doltRemoteAddCmd = &cobra.Command{
 		if jsonOutput {
 			if err := outputJSON(map[string]interface{}{
 				"name": name,
-				"url":  url,
+				"url":  redactRemoteURL(url),
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			}
 		} else {
-			fmt.Printf("Added remote %q → %s\n", name, url)
+			fmt.Printf("Added remote %q → %s\n", name, redactRemoteURL(url))
 		}
 		return nil
 	},
@@ -2236,7 +2239,7 @@ var doltRemoteListCmd = &cobra.Command{
 		}
 
 		for _, r := range remotes {
-			fmt.Printf("%-20s %s\n", r.Name, r.URL)
+			fmt.Printf("%-20s %s\n", r.Name, redactRemoteURL(r.URL))
 		}
 		return nil
 	},
@@ -2255,8 +2258,8 @@ func formatDoltRemoteListJSON(remotes []storage.RemoteInfo) []doltRemoteListJSON
 	for _, r := range remotes {
 		out = append(out, doltRemoteListJSON{
 			Name:   r.Name,
-			URL:    r.URL,
-			SQLURL: r.URL,
+			URL:    redactRemoteURL(r.URL),
+			SQLURL: redactRemoteURL(r.URL),
 			Status: "ok",
 		})
 	}
@@ -2571,7 +2574,7 @@ func showDoltConfig(testConnection bool) error {
 		fmt.Println("  (none)")
 	} else {
 		for _, r := range remotes {
-			fmt.Printf("  %-16s %s\n", r.Name, r.URL)
+			fmt.Printf("  %-16s %s\n", r.Name, redactRemoteURL(r.URL))
 		}
 	}
 
@@ -2826,7 +2829,7 @@ func testDoltConnection() error {
 			// Test SSH connectivity by parsing host from URL
 			sshHost := extractSSHHost(r.URL)
 			if sshHost != "" {
-				fmt.Printf("  %s (%s)... ", r.Name, r.URL)
+				fmt.Printf("  %s (%s)... ", r.Name, redactRemoteURL(r.URL))
 				if testSSHConnectivity(sshHost) {
 					fmt.Printf("%s\n", ui.RenderPass("✓ reachable"))
 				} else {
@@ -2834,14 +2837,14 @@ func testDoltConnection() error {
 				}
 			}
 		} else if strings.HasPrefix(r.URL, "https://") || strings.HasPrefix(r.URL, "http://") {
-			fmt.Printf("  %s (%s)... ", r.Name, r.URL)
+			fmt.Printf("  %s (%s)... ", r.Name, redactRemoteURL(r.URL))
 			if testHTTPConnectivity(r.URL) {
 				fmt.Printf("%s\n", ui.RenderPass("✓ reachable"))
 			} else {
 				fmt.Printf("%s\n", ui.RenderWarn("✗ unreachable"))
 			}
 		} else {
-			fmt.Printf("  %s (%s)... skipped (no connectivity test for this scheme)\n", r.Name, r.URL)
+			fmt.Printf("  %s (%s)... skipped (no connectivity test for this scheme)\n", r.Name, redactRemoteURL(r.URL))
 		}
 	}
 	return nil

@@ -88,7 +88,7 @@ Examples:
 			configMap, err := store.GetAllConfig(ctx)
 			if err == nil {
 				if filtered := workapi.FilterSettingsEnumeration(configMap); len(filtered) > 0 {
-					info["config"] = filtered
+					info["config"] = displayConfigMap(filtered)
 				}
 				// GH#6027: honor the same doctor.suppress.git-hooks bd doctor does.
 				suppressHookWarning = doctor.SuppressedChecksFromConfig(configMap)[doctor.CheckNameToSlug("Git Hooks")]

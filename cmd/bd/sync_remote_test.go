@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -11,8 +12,11 @@ import (
 
 	internalbeads "github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
 	internalgit "github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
 func TestNormalizeRemoteURL(t *testing.T) {
@@ -286,7 +290,7 @@ func TestRemoteURLCredentialsWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			committed := captureStderr(t, func() { warnCommittedRemoteURLCredentials("origin", tc.url) })
-			adopted := captureStderr(t, func() { warnAdoptedRemoteURLCredentials(tc.url) })
+			adopted := captureStderr(t, func() { warnRecordedRemoteURLCredentials(tc.url) })
 			wantCommitted, wantAdopted := "", ""
 			if tc.printed != "" {
 				wantCommitted = fmt.Sprintf(remoteAddCredentialsWarning, tc.printed)
@@ -405,8 +409,9 @@ func runDoltRemoteAdd(t *testing.T, st storage.DoltStorage, asJSON bool, name, u
 // `bd dolt remote add origin <url>`, which records url as sync.remote in
 // .beads/config.yaml and commits that file. When url carries credentials, that
 // puts them in a file git tracks, so it now says so on stderr, naming the URL
-// without them. Everything else is as before: url is recorded and committed as
-// given, and stdout, --json included, is unchanged.
+// without them, and stdout, --json included, names it without them too; the
+// credentials appear nowhere in the output. url is still recorded and
+// committed as given, and a URL without credentials prints as before.
 func TestDoltRemoteAddWarnsWhenTheURLItCommitsHasCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, url string
@@ -431,14 +436,19 @@ func TestDoltRemoteAddWarnsWhenTheURLItCommitsHasCredentials(t *testing.T) {
 				if stderr != wantStderr {
 					t.Errorf("stderr =\n%q\nwant\n%q", stderr, wantStderr)
 				}
-				if strings.Contains(stderr, remoteURLCredential) {
-					t.Errorf("stderr prints the URL's credentials:\n%s", stderr)
+				if strings.Contains(stdout+stderr, remoteURLCredential) {
+					t.Errorf("the output prints the URL's credentials:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 				}
-				// stdout is exactly what the command printed before it warned.
-				wantStdout := fmt.Sprintf("Added remote %q → %s\n", "origin", tc.url)
+				// stdout is what the command printed before, with the URL as
+				// the warning names it.
+				printed := tc.url
+				if tc.redacted != "" {
+					printed = tc.redacted
+				}
+				wantStdout := fmt.Sprintf("Added remote %q → %s\n", "origin", printed)
 				if asJSON {
 					wantStdout = captureStdout(t, func() error {
-						return outputJSON(map[string]interface{}{"name": "origin", "url": tc.url})
+						return outputJSON(map[string]interface{}{"name": "origin", "url": printed})
 					})
 				}
 				if stdout != wantStdout {
@@ -487,7 +497,8 @@ func TestDoltRemoteAddWithoutACommitDoesNotWarn(t *testing.T) {
 // `bd dolt push --yes` adopting the git origin: it records the origin's URL as
 // sync.remote in .beads/config.yaml and commits that file. When the URL
 // carries credentials it now says so on stderr, after its own lines, naming the
-// URL without them. Everything else is as before: the URL is recorded and
+// URL without them, and its own announcement names it without them too; the
+// credentials appear nowhere in the output. The URL is still recorded and
 // committed as given, the push runs, and stdout, --json included, is
 // unchanged. (`bd sync` adopts through the same function.)
 func TestDoltPushAdoptionWarnsWhenTheURLItRecordsHasCredentials(t *testing.T) {
@@ -527,15 +538,19 @@ func TestDoltPushAdoptionWarnsWhenTheURLItRecordsHasCredentials(t *testing.T) {
 				if want := "Configured Dolt remote origin from git origin.\nPushing to Dolt remote...\nPush complete.\n"; stdout != want {
 					t.Errorf("stdout =\n%q\nwant\n%q", stdout, want)
 				}
-				// The adoption's own two lines, as before: the URL it adopts
-				// (printed as given), then the commit. The warning, if any,
-				// comes last and is the only new line.
+				// The adoption's own two lines: the URL it adopts (named as
+				// the warning names it), then the commit. The warning, if
+				// any, comes last and is the only new line.
 				lines := strings.SplitAfter(stderr, "\n")
 				if lines[len(lines)-1] == "" {
 					lines = lines[:len(lines)-1]
 				}
+				printed := tc.adopted
+				if tc.redacted != "" {
+					printed = tc.redacted
+				}
 				want := []string{
-					"Adopting Dolt remote origin from git origin: " + tc.adopted + "\n",
+					"Adopting Dolt remote origin from git origin: " + printed + "\n",
 					"Committing .beads/config.yaml (sync.remote) under your git identity.\n",
 				}
 				if tc.redacted != "" {
@@ -544,8 +559,8 @@ func TestDoltPushAdoptionWarnsWhenTheURLItRecordsHasCredentials(t *testing.T) {
 				if !slices.Equal(lines, want) {
 					t.Errorf("stderr lines =\n%q\nwant\n%q", lines, want)
 				}
-				if n := len(lines); tc.redacted != "" && n > 0 && strings.Contains(lines[n-1], remoteURLCredential) {
-					t.Errorf("the warning prints the URL's credentials:\n%s", lines[n-1])
+				if strings.Contains(stdout+stderr, remoteURLCredential) {
+					t.Errorf("the output prints the URL's credentials:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 				}
 
 				if len(raw.added) != 1 || raw.added[0].Name != "origin" || raw.added[0].URL != tc.adopted {
@@ -557,5 +572,464 @@ func TestDoltPushAdoptionWarnsWhenTheURLItRecordsHasCredentials(t *testing.T) {
 				assertSyncRemoteRecorded(t, dir, tc.adopted, true)
 			})
 		}
+	}
+}
+
+const (
+	// credentialedRemoteURL and plainRemoteURL are one remote URL with and
+	// without credentials: everything bd prints for the first must be exactly
+	// what it prints for the second.
+	credentialedRemoteURL = "https://x-access-token:" + remoteURLCredential + "@example.com/org/repo.git"
+	plainRemoteURL        = "https://example.com/org/repo.git"
+)
+
+// TestRemoteURLDisplayHelpers pins the helpers behind the config and list
+// views: the value of a key that holds a remote URL prints without
+// credentials, any other value prints as stored, a list keeps its shape, and
+// what they are given is left as it is.
+func TestRemoteURLDisplayHelpers(t *testing.T) {
+	for _, key := range []string{"sync.remote", "sync.git-remote", "federation.remote"} {
+		for in, want := range map[string]string{
+			credentialedRemoteURL: plainRemoteURL,
+			plainRemoteURL:        plainRemoteURL,
+			"upstream":            "upstream",
+		} {
+			if got := displayConfigValue(key, in); got != want {
+				t.Errorf("displayConfigValue(%q, %q) = %q, want %q", key, in, got, want)
+			}
+		}
+	}
+	if got := displayConfigValue("custom.endpoint", credentialedRemoteURL); got != credentialedRemoteURL {
+		t.Errorf("displayConfigValue changed a value that is not a remote URL setting: %q", got)
+	}
+
+	settings := map[string]string{"sync.remote": credentialedRemoteURL, "issue_prefix": "bd"}
+	got := displayConfigMap(settings)
+	if got["sync.remote"] != plainRemoteURL || got["issue_prefix"] != "bd" || len(got) != 2 {
+		t.Errorf("displayConfigMap = %v", got)
+	}
+	if settings["sync.remote"] != credentialedRemoteURL {
+		t.Error("displayConfigMap changed the map it was given")
+	}
+
+	if got := redactRemoteURLs(nil); got != nil {
+		t.Errorf("redactRemoteURLs(nil) = %#v, want nil (JSON prints null for none)", got)
+	}
+	if got := redactRemoteURLs([]string{credentialedRemoteURL, "../other-repo"}); !slices.Equal(got, []string{plainRemoteURL, "../other-repo"}) {
+		t.Errorf("redactRemoteURLs = %q", got)
+	}
+}
+
+// withStdin runs fn with os.Stdin reading input.
+func withStdin(t *testing.T, input string, fn func()) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdin
+	os.Stdin = f
+	defer func() {
+		os.Stdin = saved
+		_ = f.Close()
+	}()
+	fn()
+}
+
+// TestPrintedRemoteURLsCarryNoCredentials covers the messages bd builds
+// around a remote URL: each, built for a URL with credentials, is byte for byte
+// the message built for the same URL without them. The credentials never
+// print, and nothing else in the message changes.
+func TestPrintedRemoteURLsCarryNoCredentials(t *testing.T) {
+	gate := &schema.RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 67, Pending: 1}
+	for _, tc := range []struct {
+		name   string
+		render func(url string) string
+	}{
+		{"the remote only in a leftover database", func(u string) string {
+			return (&remoteOnlyInLeftoverDatabaseError{dir: "/srv/beads/dolt", remotes: []storage.RemoteInfo{{Name: "origin", URL: u}}}).Error()
+		}},
+		{"the command that adds a remote on the server", func(u string) string {
+			return serverRemoteAddCommand("linux", storage.RemoteInfo{Name: "origin", URL: u})
+		}},
+		{"the statement that adds a remote on its own git ref", func(u string) string {
+			return serverRemoteAddCommand("linux", storage.RemoteInfo{Name: "origin", URL: u, Ref: "refs/dolt/beads"})
+		}},
+		{"the adoption refusal", func(u string) string { return adoptionRefusedError(u, pushAdoptOptIn).Error() }},
+		{"the adoption announcement", func(u string) string {
+			return captureStderr(t, func() { _, _ = applyAdoptionConsent(u, adoptPolicy{AssumeYes: true}, pushAdoptOptIn) })
+		}},
+		{"the adoption prompt", func(u string) string {
+			var out string
+			withStdin(t, "n\n", func() {
+				out = captureStderr(t, func() { _ = confirmRemoteAdoption(u, syncAdoptOptIn) })
+			})
+			return out
+		}},
+		{"the init line for a database already on the server", func(u string) string {
+			return initCloneTargetHeldLine("beads", &initCloneTargetHeldError{location: "127.0.0.1:3307"}, u)
+		}},
+		{"the init guard's tip", func(u string) string {
+			return initGuardServerMessage("beads", "127.0.0.1", 3307, "bd", u).Error()
+		}},
+		{"the bootstrap guidance for a remote behind this bd", func(u string) string {
+			var b bytes.Buffer
+			printBootstrapRemoteBehindGuidance(&b, gate, u, "bd bootstrap")
+			return b.String()
+		}},
+		{"the federation.remote hint", func(u string) string {
+			return fmt.Sprint(checkConfigSetSideEffects("federation.remote", u))
+		}},
+		{"the sync.git-remote hint", func(u string) string {
+			return fmt.Sprint(checkConfigSetSideEffects("sync.git-remote", u))
+		}},
+		{"bd dolt remote list --json", func(u string) string {
+			return fmt.Sprint(formatDoltRemoteListJSON([]storage.RemoteInfo{{Name: "origin", URL: u}}))
+		}},
+		{"bd context", func(u string) string {
+			view := contextInfoView(domain.ContextInfo{SyncRemote: u})
+			return view.SyncRemote + " " + view.SyncGitRemote
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			with, without := tc.render(credentialedRemoteURL), tc.render(plainRemoteURL)
+			if strings.Contains(with, remoteURLCredential) {
+				t.Errorf("the message prints the URL's credentials:\n%s", with)
+			}
+			if with != without {
+				t.Errorf("the message for a URL with credentials =\n%s\nwant the message for the same URL without them:\n%s", with, without)
+			}
+			if !strings.Contains(without, plainRemoteURL) {
+				t.Errorf("the message does not name the URL:\n%s", without)
+			}
+		})
+	}
+}
+
+// TestDoltRemoteListPrintsURLsWithoutCredentials covers `bd dolt remote list`,
+// text and --json: a remote whose URL carries credentials lists exactly as the
+// same URL without them.
+func TestDoltRemoteListPrintsURLsWithoutCredentials(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", asJSON), func(t *testing.T) {
+			saveAndRestoreGlobals(t)
+			resetCommandContext()
+			savedJSON := jsonOutput
+			t.Cleanup(func() { jsonOutput = savedJSON })
+			jsonOutput = asJSON
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				store = &recordingRemoteStore{fakeSyncStore: fakeSyncStore{remotes: []storage.RemoteInfo{{Name: "origin", URL: url}}}}
+				var err error
+				stdout, stderr := captureStdio(t, func() { err = doltRemoteListCmd.RunE(doltRemoteListCmd, nil) })
+				if err != nil {
+					t.Fatalf("bd dolt remote list: %v\n%s%s", err, stdout, stderr)
+				}
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("the listing prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("listing =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// TestConfigPrintsSyncRemoteWithoutCredentials covers `bd config set` and
+// `bd config get` of sync.remote, text and --json: they print a URL with
+// credentials exactly as the same URL without them, and store it as given.
+func TestConfigPrintsSyncRemoteWithoutCredentials(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", asJSON), func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				dir := remoteWriteWorkspace(t, false)
+				saveAndRestoreGlobals(t)
+				resetCommandContext()
+				savedJSON := jsonOutput
+				t.Cleanup(func() { jsonOutput = savedJSON })
+				config.ResetForTesting()
+				t.Cleanup(config.ResetForTesting)
+				if err := config.Initialize(); err != nil {
+					t.Fatalf("config.Initialize: %v", err)
+				}
+				jsonOutput = asJSON
+				var setErr, getErr error
+				stdout, stderr := captureStdio(t, func() {
+					setErr = configSetCmd.RunE(configSetCmd, []string{"sync.remote", url})
+					if err := config.Initialize(); err != nil {
+						t.Errorf("config.Initialize: %v", err)
+					}
+					getErr = configGetCmd.RunE(configGetCmd, []string{"sync.remote"})
+				})
+				if setErr != nil || getErr != nil {
+					t.Fatalf("bd config set/get sync.remote: %v, %v\n%s%s", setErr, getErr, stdout, stderr)
+				}
+				assertSyncRemoteRecorded(t, dir, url, false)
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("bd config prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// TestInitAndBootstrapWarnWhenTheURLTheyRecordHasCredentials covers the other
+// two writes that record sync.remote in .beads/config.yaml: `bd init`
+// (persistInitSyncRemote, for --remote and for the git origin) and
+// `bd bootstrap` (finalizeSyncedBootstrap). Each says so on stderr when the
+// URL carries credentials, naming the URL without them, and records the URL as
+// given; without credentials it says nothing.
+func TestInitAndBootstrapWarnWhenTheURLTheyRecordHasCredentials(t *testing.T) {
+	newBeadsDir := func(t *testing.T, configYAML string) string {
+		t.Helper()
+		beadsDir := filepath.Join(t.TempDir(), ".beads")
+		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte(configYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return beadsDir
+	}
+	writes := []struct {
+		name  string
+		write func(beadsDir, url string) error
+	}{
+		{"bd init --remote", func(beadsDir, url string) error {
+			return persistInitSyncRemote(beadsDir, url, url, true, true, false)
+		}},
+		{"bd init from the git origin", func(beadsDir, url string) error {
+			return persistInitSyncRemote(beadsDir, "", url, false, false, true)
+		}},
+		{"bd bootstrap", func(beadsDir, url string) error {
+			return finalizeSyncedBootstrap(beadsDir, url, configfile.DefaultConfig(), "beads")
+		}},
+	}
+	warning := fmt.Sprintf(remoteAdoptCredentialsWarning, plainRemoteURL)
+	for _, w := range writes {
+		for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+			t.Run(fmt.Sprintf("%s/credentials=%v", w.name, url == credentialedRemoteURL), func(t *testing.T) {
+				beadsDir := newBeadsDir(t, "# Beads Config\n")
+				var err error
+				stderr := captureStderr(t, func() { err = w.write(beadsDir, url) })
+				if err != nil {
+					t.Fatalf("%s: %v", w.name, err)
+				}
+				wantWarnings := 0
+				if url == credentialedRemoteURL {
+					wantWarnings = 1
+				}
+				if got := strings.Count(stderr, warning); got != wantWarnings {
+					t.Errorf("stderr has %d credentials warnings, want %d:\n%s", got, wantWarnings, stderr)
+				}
+				if strings.Contains(stderr, remoteURLCredential) {
+					t.Errorf("stderr prints the URL's credentials:\n%s", stderr)
+				}
+				if got := config.GetStringFromDir(beadsDir, "sync.remote"); got != url {
+					t.Errorf("sync.remote = %q, want %q", got, url)
+				}
+			})
+		}
+	}
+
+	t.Run("bd init leaves an existing sync.remote as it is, and says nothing", func(t *testing.T) {
+		beadsDir := newBeadsDir(t, "sync:\n  remote: "+credentialedRemoteURL+"\n")
+		var err error
+		stderr := captureStderr(t, func() { err = persistInitSyncRemote(beadsDir, "", plainRemoteURL, false, false, true) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stderr != "" {
+			t.Errorf("stderr = %q, want nothing: init wrote nothing", stderr)
+		}
+	})
+}
+
+// TestDoltRemoteAddGitOriginTextsNameTheURLWithoutCredentials covers the two
+// texts `bd dolt remote add` prints for a URL that is the git origin: the
+// refusal, and the warning --allow-git-origin proceeds with. Each names the
+// URL exactly as it names the same URL without credentials; with
+// --allow-git-origin, a URL with credentials adds only the credentials
+// warning.
+func TestDoltRemoteAddGitOriginTextsNameTheURLWithoutCredentials(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allow-git-origin=%v", allow), func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				dir := remoteWriteWorkspace(t, true)
+				runGitCommand(t, dir, "remote", "add", "origin", url)
+				saveAndRestoreGlobals(t)
+				resetCommandContext()
+				savedJSON := jsonOutput
+				t.Cleanup(func() { jsonOutput = savedJSON })
+				jsonOutput = false
+				config.ResetForTesting()
+				t.Cleanup(config.ResetForTesting)
+				if err := config.Initialize(); err != nil {
+					t.Fatalf("config.Initialize: %v", err)
+				}
+				if err := doltRemoteAddCmd.Flags().Set("allow-git-origin", fmt.Sprint(allow)); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = doltRemoteAddCmd.Flags().Set("allow-git-origin", "false") })
+				store = &recordingRemoteStore{}
+				var err error
+				stdout, stderr := captureStdio(t, func() { err = doltRemoteAddCmd.RunE(doltRemoteAddCmd, []string{"origin", url}) })
+				if (err == nil) != allow {
+					t.Fatalf("bd dolt remote add (allow-git-origin=%v) = %v\n%s%s", allow, err, stdout, stderr)
+				}
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("the output prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			with := strings.Replace(out[credentialedRemoteURL], fmt.Sprintf(remoteAddCredentialsWarning, plainRemoteURL), "", 1)
+			if with != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// initRemoteStore is the store bd init wires its Dolt remote through: no
+// remote yet, and an AddRemote that fails with addErr when it is set.
+type initRemoteStore struct {
+	recordingRemoteStore
+	addErr error
+}
+
+func (s *initRemoteStore) HasRemote(context.Context, string) (bool, error) { return false, nil }
+
+func (s *initRemoteStore) AddRemote(ctx context.Context, name, url string) error {
+	if s.addErr != nil {
+		return s.addErr
+	}
+	return s.recordingRemoteStore.AddRemote(ctx, name, url)
+}
+
+// TestConfigureInitDoltRemoteNamesTheURLWithoutCredentials covers bd init's
+// "Configured Dolt remote: origin → <url>" line and its warning when adding
+// the remote fails with an error that repeats the URL: each names the URL
+// exactly as it names the same URL without credentials. The remote itself is
+// added with the URL as given.
+func TestConfigureInitDoltRemoteNamesTheURLWithoutCredentials(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("add fails=%v", fail), func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				st := &initRemoteStore{}
+				if fail {
+					st.addErr = fmt.Errorf("remote origin at %s is unreachable", url)
+				}
+				stdout, stderr := captureStdio(t, func() { configureInitDoltRemote(context.Background(), st, url, false) })
+				if !fail && (len(st.added) != 1 || st.added[0].URL != url) {
+					t.Errorf("AddRemote calls = %+v, want one at %q", st.added, url)
+				}
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("the output prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// TestRepoListNamesRemoteURLsWithoutCredentials covers `bd repo list`, text
+// and --json, for an additional repository given by a remote URL: it lists
+// exactly as the same URL without credentials.
+func TestRepoListNamesRemoteURLsWithoutCredentials(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", asJSON), func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				dir := remoteWriteWorkspace(t, false)
+				if err := os.WriteFile(filepath.Join(dir, ".beads", "config.yaml"), []byte("issue-prefix: tst\nrepos:\n  additional:\n    - \""+url+"\"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				saveAndRestoreGlobals(t)
+				resetCommandContext()
+				savedJSON := jsonOutput
+				t.Cleanup(func() { jsonOutput = savedJSON })
+				jsonOutput = asJSON
+				config.ResetForTesting()
+				t.Cleanup(config.ResetForTesting)
+				if err := config.Initialize(); err != nil {
+					t.Fatalf("config.Initialize: %v", err)
+				}
+				var err error
+				stdout, stderr := captureStdio(t, func() { err = repoListCmd.RunE(repoListCmd, nil) })
+				if err != nil {
+					t.Fatalf("bd repo list: %v\n%s%s", err, stdout, stderr)
+				}
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("bd repo list prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// failingRemoteAddStore is a store whose AddRemote fails with an error that
+// repeats the URL, as a Dolt error can.
+type failingRemoteAddStore struct{ recordingRemoteStore }
+
+func (s *failingRemoteAddStore) AddRemote(_ context.Context, name, url string) error {
+	return fmt.Errorf("remote %s at %s already exists", name, url)
+}
+
+// TestDoltRemoteAddErrorNamesTheURLWithoutCredentials covers `bd dolt remote
+// add` failing with a store error that repeats the URL, text and --json: the
+// error names the URL exactly as it names the same URL without credentials.
+func TestDoltRemoteAddErrorNamesTheURLWithoutCredentials(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", asJSON), func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				remoteWriteWorkspace(t, true)
+				saveAndRestoreGlobals(t)
+				resetCommandContext()
+				savedJSON := jsonOutput
+				t.Cleanup(func() { jsonOutput = savedJSON })
+				jsonOutput = asJSON
+				config.ResetForTesting()
+				t.Cleanup(config.ResetForTesting)
+				if err := config.Initialize(); err != nil {
+					t.Fatalf("config.Initialize: %v", err)
+				}
+				store = &failingRemoteAddStore{}
+				var err error
+				stdout, stderr := captureStdio(t, func() { err = doltRemoteAddCmd.RunE(doltRemoteAddCmd, []string{"origin", url}) })
+				if err == nil {
+					t.Fatalf("bd dolt remote add succeeded with a failing store:\n%s%s", stdout, stderr)
+				}
+				out[url] = stdout + stderr
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("the error prints the URL's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
 	}
 }

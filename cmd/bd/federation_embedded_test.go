@@ -82,6 +82,25 @@ func TestFormatFederationPeerListJSONPreservesLegacyKeys(t *testing.T) {
 	}
 }
 
+// TestFormatFederationPeerListJSONNamesURLsWithoutCredentials pins that
+// `bd federation list-peers --json` names a peer's URL without credentials,
+// as bd prints every remote URL: a URL with them formats exactly as the same
+// URL without them.
+func TestFormatFederationPeerListJSONNamesURLsWithoutCredentials(t *testing.T) {
+	format := func(url string) string {
+		raw, err := json.Marshal(formatFederationPeerListJSON([]storage.RemoteInfo{{Name: "town-beta", URL: url}}))
+		if err != nil {
+			t.Fatalf("marshal federation peer JSON: %v", err)
+		}
+		return string(raw)
+	}
+	with := format("https://peer-user:cred-7d2f-not-real@town-beta.example.com/beads")
+	without := format("https://town-beta.example.com/beads")
+	if strings.Contains(with, "cred-7d2f-not-real") || with != without {
+		t.Fatalf("formatted JSON for a URL with credentials = %s, want %s", with, without)
+	}
+}
+
 // TestEmbeddedFederationPeers and TestEmbeddedFederationStatus were split
 // from TestEmbeddedFederation (originally ~282s, measured under
 // --config=embedded) into 2 top-level tests over disjoint subtest groups,
