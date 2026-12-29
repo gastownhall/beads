@@ -7,7 +7,7 @@
 }:
 buildGoModule {
   pname = "beads";
-  version = "1.5.0-rc.2";
+  version = "1.5.0-rc.3";
 
   src = self;
 

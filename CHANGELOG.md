@@ -7,6 +7,248 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0-rc.3] - 2026-12-29
+
+Third release candidate for 1.5.0. It adds no schema migration, so upgrading
+from 1.5.0-rc.2 is a binary swap; coming from 1.4.x, the consented migration
+and the [1.5.0-rc.1] and [1.5.0-rc.2] **Upgrade notes** still apply, as
+amended below. It adds seven fixes, each merged on `main` first and
+cherry-picked onto `release/1.5.0`: a short bd command keeps `GOMAXPROCS` at 4
+or below; the remote-migrate stops name the pull that adopts or syncs instead
+of `bd bootstrap` ([#8982](https://github.com/gastownhall/beads/issues/8982),
+[#8995](https://github.com/gastownhall/beads/issues/8995)); a claim handed to
+another worker can be reclaimed again
+([#8996](https://github.com/gastownhall/beads/issues/8996)); `bd auth status`
+reports the saved login it sends
+([#9004](https://github.com/gastownhall/beads/issues/9004)); `bd remote
+logout` leaves the URL signed out with a clear error
+([#9005](https://github.com/gastownhall/beads/issues/9005)); an embedded pull
+refusal names the fetch that works when the pull skipped a peer-backed
+`origin`; and bd prints remote URLs without their credentials and warns when
+it records one that has them. No command, flag or help text changed since
+rc.2. The backport PRs are #9015 (of #9009), #9022 (of #9019), #9024 (of
+#9023), #9028 (of #9011), #9029 (of #9021), #9033 (of #9025) and #9035 (of
+#9020); #9017 (of #9016), #9027 (of #9010) and #9032 (of #9031) change tests
+only and carry no entry.
+
+### Upgrade notes
+
+Coming from 1.5.0-rc.2, only these items are new.
+
+- **Short commands run on at most four Ps.** Every bd command except a
+  long-running server now keeps `GOMAXPROCS` at most 4 for its whole run, the
+  watch, follow and stream modes (`bd list --watch`, `bd show --watch`,
+  `bd events tail --follow`, `bd pull`) included. `bd serve` and the
+  database proxy bd spawns (`db-proxy-child`) keep the runtime default. A
+  command that needs more parallelism takes an explicit `GOMAXPROCS`, which
+  still wins when Go honors it; a value Go ignores (empty, non-numeric, zero
+  or negative) does not lift the bound. The bound is applied in the process,
+  so the Dolt `sql-server` or database proxy that bd spawns does not inherit
+  it.
+- **The remote-migrate stops name the pull that adopts or syncs, not
+  `bd bootstrap`.** For a clone with unpushed commits or uncommitted changes,
+  the stop now says to run `bd dolt pull` with the bd release the clone was
+  upgraded from, which merges the migrated database with the clone's own
+  work, and to save a copy with that release first; in proxied-server mode
+  that pull runs on the server host, and under `dolt.local-only` with
+  `BD_DOLT_LOCAL_ONLY=false`
+  ([#8982](https://github.com/gastownhall/beads/issues/8982)). Under
+  `dolt.local-only`, the stop for a clone behind its remote names
+  `BD_DOLT_LOCAL_ONLY=false bd dolt pull`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)). In embedded
+  mode, when the pull skipped fetching an `origin` that is also a federation
+  peer with stored credentials, the refusal says so and names the fetch that
+  works: `bd federation status --peer origin` with the bd release the
+  database was last used with, then `bd dolt pull`.
+- **Tools that read those stops' `--json` options:** the adopt option of the
+  plain adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off now
+  carries an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. A tool that runs an option's
+  `commands` must handle an empty list. No key or the shape of the block
+  changes.
+- **`bd auth status` reports the saved login it sends**
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)): with a login
+  that `bd remote login` saved for the server's URL, `--json` reports
+  `active` as `saved_login` with a `saved_login` object, and a saved login
+  that every request would fail on is an error (exit 1). A script that reads
+  `active` or the exit status should expect both.
+- **Remote URLs in bd's output no longer show credentials.** The sync
+  remote, Dolt and federation remotes, the git origin and upstream, and
+  multi-repo remote URLs are printed without credentials everywhere bd shows
+  them, `--json` included; the URL bd stores is unchanged. When bd records a
+  URL that may contain credentials as `sync.remote` in a `.beads/config.yaml`
+  that git tracks, it now says so on stderr and suggests supplying them
+  through the environment or a git credential helper.
+- **Gas City:** rc.3 changes no command, flag or help text, so a bd
+  inventory generated from 1.5.0-rc.2 still matches.
+- **Release candidate testers:** 1.5.0-rc.3 is published as a GitHub
+  prerelease only. Homebrew, npm, PyPI and the `install.sh` and `install.ps1`
+  scripts stay on 1.4.2 until 1.5.0 ships.
+
+### Fixed
+
+- **A short `bd` command no longer starts a thread per CPU.** bd ran package
+  initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
+  has before the command ran. Garbage collection and parallel work then
+  started up to about 60 OS threads in a single `bd list` on a 192-CPU host,
+  against about 10 on 4 Ps, in the same wall time. A 192-CPU host running
+  ~500 concurrent bd processes exhausted its systemd slice's task limit, and
+  thread creation failed in the process supervising them. Every command
+  except a long-running server now keeps `GOMAXPROCS` at most 4 for its
+  whole run. `bd serve` and the database proxy bd spawns (`db-proxy-child`)
+  get the runtime default, as before; the watch, follow and stream modes
+  (`list --watch`, `show --watch`, `events tail --follow`, `pull`) keep the
+  bound. An explicit `GOMAXPROCS` that Go honours still wins; a value Go
+  ignores (empty, non-numeric, zero or negative) does not lift the bound.
+  The bound is applied in the process, not written to the environment, so a
+  Dolt `sql-server` or database proxy that bd spawns does not inherit it.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
+
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **In embedded mode, a `bd dolt pull` refusal no longer asks for a fetch it
+  skipped to be fixed.** The pull's open does not fetch an `origin` that is
+  also a federation peer with stored credentials, and every pull skips it the
+  same way. The refusal now says so and names the fetch that works: run
+  `bd federation status --peer origin` with the bd release the database was
+  last used with, then `bd dolt pull` again (`refresh_error` under `--json`
+  says the fetch was skipped). The note for a failed fetch is unchanged.
+
+- **The remote-migrate stop for a clone behind its remote names a pull that
+  runs under `dolt.local-only`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).** Under
+  `dolt.local-only` the stop said to run `bd dolt pull`, which prints
+  `Nothing to pull.` there, so following it led back to the same stop. It now
+  names `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, as the adopt stops do, in its
+  text, its `--json` option, `expected` and `hint`, and the upgrade notice
+  (`... --global` under `--global`). No key or the shape of the `--json` block
+  changes, and without `dolt.local-only` the stop is unchanged.
+
+- **The remote-migrate `--json` options and agent directive no longer send a
+  clone that has a database to `bd bootstrap`.** The adopt option of the plain
+  adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off ran
+  `bd bootstrap`, which never replaces an existing database, and the plain
+  adopt `hint` and `expected` described a destructive re-clone. Those options
+  now carry an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. No key or the shape of the block
+  changes. The fork-skew option is unchanged.
+
+- **The remote-migrate stop shown with the smart gate off no longer ends on
+  `bd bootstrap` for a clone that has a database.** `bd bootstrap` never
+  replaces an existing database, so that remedy did nothing where it was
+  printed, and pushing first is refused once the remote holds the migration.
+  With `BD_SMART_GATE=0` the stop names `bd dolt pull` with the bd release the
+  clone was upgraded from, as the plain adopt stop does. Its first line is
+  unchanged.
+
+- **The remote-migrate stop for a clone with work of its own names a pull
+  that adopts the migration.** When another clone had migrated and pushed
+  the remote and this clone had unpushed commits or uncommitted changes (such
+  as the commit `bd init --remote` leaves), the stop said to run
+  `bd bootstrap`, which never replaces an existing database, and to push
+  first, which is refused once the remote holds the migration. It now says to
+  run `bd dolt pull` with the bd release the clone was upgraded from, which
+  merges the migrated database with the clone's own work, and to save a copy
+  with that release first: the pull runs on the server host in proxied-server
+  mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
+  line is unchanged. The notice printed on the first command after an upgrade
+  names the same pull for this stop instead of `bd bootstrap`, and under
+  `--global` the hint after the stop names that pull with `--global` instead
+  of a migrate step; the `--json` risk and hint give the older release's
+  export and pull the same flag. The adopt-fast-forward stop, when the remote
+  is not at this bd's schema, names the same older release's pull, which
+  fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
+
+- **bd prints a remote URL without its credentials, and warns when it
+  records one that has them.** `bd dolt remote add origin <url>`, `bd init`,
+  `bd bootstrap`, and `bd dolt push` or `bd sync` adopting the git origin
+  record the URL as `sync.remote` in `.beads/config.yaml`, which git tracks;
+  when the URL may contain credentials, they now say so on stderr (where git
+  tracks the file: not in a stealth workspace) and suggest supplying them
+  through the environment or a git credential helper. The sync remote, Dolt
+  and federation remotes, the git origin and upstream, and multi-repo remote
+  URLs are printed without credentials everywhere bd shows them, `--json`
+  included (for example `bd dolt remote add`, `bd dolt remote list`,
+  `bd context`, `bd config get` and `validate`, the adoption prompt and
+  refusal, and init and bootstrap). The URL is still stored as given.
+
+### Known issues
+
+The [1.5.0-rc.2] **Known issues** still apply, with these changes:
+
+Fixed:
+
+- **The remote-migrate stop for a clone with unpushed commits or uncommitted
+  changes names the pull that adopts the migration**
+  ([#8982](https://github.com/gastownhall/beads/issues/8982)): `bd dolt pull`
+  with the bd release the clone was upgraded from, which merges the migrated
+  database with the clone's own work, instead of `bd bootstrap` (see
+  **Fixed**). That pull, rc.2's workaround, is how such a clone takes the
+  migration.
+- **A claim handed to another worker can be reclaimed again**
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)), an issue rc.2
+  did not list (see **Fixed**).
+- **Under `dolt.local-only`, the stop for a clone behind its remote names a
+  pull that runs there**, `BD_DOLT_LOCAL_ONLY=false bd dolt pull`: the first
+  part of [#8995](https://github.com/gastownhall/beads/issues/8995) (see
+  **Fixed**).
+
+Still open:
+
+- **`bd dolt pull` on a shared server can exit 1 after it has adopted a
+  remote's migration** when another client writes to the same database
+  during the pull. The adoption succeeded and nothing is lost, but the error
+  reads like a failed migration ("failed to commit pending changes before
+  pull", or "pre-existing dirty tables changed during schema migration"). Run
+  `bd dolt commit`, then `bd dolt pull` again. A clearer message is planned
+  ([#8983](https://github.com/gastownhall/beads/issues/8983)).
+
+Newly listed:
+
+- **With `dolt.auto-push=true`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull` also
+  pushes in that run.** The prefix lifts local-only for the whole command,
+  auto-push included, not only for the pull. Leave `dolt.auto-push` off (the
+  default) on a local-only clone, or push deliberately
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).
+
 ## [1.5.0-rc.2] - 2026-12-28
 
 Second release candidate for 1.5.0. It adds no schema migration, so

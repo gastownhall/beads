@@ -231,6 +231,18 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.5.0-rc.3",
+		Date:    "2026-12-29",
+		Changes: []string{
+			"RC: third candidate for 1.5.0: rc.2 plus seven fixes, each merged on main first and cherry-picked onto release/1.5.0. No new migration: upgrading from 1.5.0-rc.2 is a binary swap; from 1.4.x the consented migration and every 1.5.0-rc.1 and rc.2 entry still apply, as amended here. No command, flag or help text changed since rc.2, so a bd inventory generated from 1.5.0-rc.2 still matches. Published as a GitHub prerelease only: Homebrew, npm, PyPI and the install scripts stay on 1.4.2.",
+			"UPGRADE: every bd command except a long-running server keeps GOMAXPROCS at most 4 for its whole run, watch, follow and stream modes included; bd serve and the database proxy bd spawns (db-proxy-child) keep the runtime default. An explicit GOMAXPROCS that Go honors still wins, and the bound is not passed to the Dolt sql-server or database proxy bd spawns.",
+			"UPGRADE: the remote-migrate stops name the pull that adopts or syncs instead of bd bootstrap: a clone with unpushed commits or uncommitted changes is told to run 'bd dolt pull' with the bd release it was upgraded from, which merges the migrated database with its own work (on the server host in proxied-server mode; with BD_DOLT_LOCAL_ONLY=false under dolt.local-only), and under dolt.local-only the stop for a clone behind its remote names 'BD_DOLT_LOCAL_ONLY=false bd dolt pull' (#8982, #8995). The adopt options in those stops' --json blocks now carry an empty commands list, because bd cannot name the older release: a tool that runs an option's commands must handle an empty list. In embedded mode, a pull refusal that skipped fetching a federation-peer origin names 'bd federation status --peer origin' with the release the database was last used with, then 'bd dolt pull'.",
+			"CHANGE: 'bd auth status --json' reports active as saved_login, with a saved_login object, when a login that 'bd remote login' saved for the server's URL is what bd sends, and a saved login that every request would fail on is an error (exit 1) (#9004). bd prints the sync remote, Dolt and federation remotes, the git origin and upstream, and multi-repo remote URLs without their credentials everywhere it shows them, --json included; the stored URL is unchanged. When it records a URL that may contain credentials as sync.remote in a git-tracked .beads/config.yaml, it says so on stderr and suggests the environment or a git credential helper.",
+			"FIX: a short command no longer starts a thread per CPU; the remote-migrate stops and their --json options no longer send a clone that has a database to bd bootstrap (#8982, #8995); a claim handed to another worker gets the missing lease, so bd reclaim can take it back (#8996); bd auth status reports the saved login it sends (#9004); bd remote logout leaves the URL signed out with a clear error, and a repeated logout succeeds (#9005).",
+			"KNOWN: the 1.5.0-rc.2 known issues still apply, except #8982 (fixed: the stop names the pull with the release the clone was upgraded from). Still open: #8983 ('bd dolt pull' on a shared server can exit 1 after it adopted a remote's migration when another client writes during the pull; the adoption succeeded and nothing is lost: run 'bd dolt commit', then 'bd dolt pull' again). Newly listed: #8995 (with dolt.auto-push=true, 'BD_DOLT_LOCAL_ONLY=false bd dolt pull' also pushes in that run: leave dolt.auto-push off on a local-only clone, or push deliberately).",
+		},
+	},
+	{
 		Version: "1.5.0-rc.2",
 		Date:    "2026-12-28",
 		Changes: []string{
