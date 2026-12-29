@@ -7457,6 +7457,12 @@ bd repo remove
     | An entry an older version stored as a relative path is removed only by the
     | spelling it was stored under.
     |
+    | An entry whose URL holds credentials is also removed by the name 'bd repo
+    | list' prints for it, which leaves the credentials out. An entry stored under
+    | that name is removed first. When none is stored under it and two different
+    | entries are listed under it, nothing is removed, and the entry to remove is
+    | named by its URL as config.yaml holds it.
+    |
     | This command also removes any previously-hydrated issues from the database
     | that came from the removed repository.
 
