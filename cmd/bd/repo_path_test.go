@@ -694,6 +694,50 @@ func TestRepoPathRelativeLegacyEntryMatchesByExactSpellingOnly(t *testing.T) {
 	}
 }
 
+// TestRepoPathNotFoundErrorLeavesCredentialsOut pins that the "repository not
+// found" error names a URL without the credentials it was typed with, whether
+// or not an entry for that repository is stored under other credentials, and
+// that a local path is still named as typed.
+func TestRepoPathNotFoundErrorLeavesCredentialsOut(t *testing.T) {
+	const stored = "https://x-access-token:storedtok@127.0.0.1:1/org/other"
+	for _, tc := range []struct {
+		name string
+		arg  string
+		want string
+	}{
+		{"a URL no entry has", "https://x-access-token:typedtok@127.0.0.1:1/org/absent", "repository not found: https://127.0.0.1:1/org/absent\n"},
+		{"a stored repository under another token", "https://x-access-token:typedtok@127.0.0.1:1/org/other", "repository not found: https://127.0.0.1:1/org/other\n"},
+		{"a user name alone", "https://typedtok@127.0.0.1:1/org/absent", "repository not found: https://127.0.0.1:1/org/absent\n"},
+		{"a local path", "no-such-directory", "repository not found: no-such-directory\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRepoPathWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			w.writeAdditional(t, stored)
+			t.Chdir(w.primary)
+
+			var err error
+			stderr := captureStderr(t, func() {
+				err = repoRemoveCmd.RunE(repoRemoveCmd, []string{tc.arg})
+			})
+			if err == nil || !strings.HasSuffix(stderr, tc.want) {
+				t.Fatalf("repo remove %s: err %v, stderr %q; want it to end %q", tc.arg, err, stderr, tc.want)
+			}
+			for _, secret := range []string{"typedtok", "storedtok"} {
+				if strings.Contains(stderr, secret) {
+					t.Fatalf("repo remove %s: stderr %q holds the credential %q", tc.arg, stderr, secret)
+				}
+			}
+			if len(fake.deleted) != 0 {
+				t.Fatalf("deleted source repos %q, want none", fake.deleted)
+			}
+			if got := w.additional(t); len(got) != 1 || got[0] != stored {
+				t.Fatalf("repos.additional = %q, want the stored entry kept", got)
+			}
+		})
+	}
+}
+
 // TestRepoPathTildeEntryMatchesItsDirectory pins that a ~ entry and the
 // absolute path of the directory it names are one repository, in both
 // directions, and that remove deletes by the stored spelling.

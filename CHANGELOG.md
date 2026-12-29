@@ -2285,6 +2285,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configured with `--proxied-server-idle-timeout 0` also runs its proxy with
   `-1ns`; that proxy is not an orphan.
 
+- **`bd repo remove` leaves credentials out of its "repository not found"
+  error ([#9042](https://github.com/gastownhall/beads/issues/9042)).** When
+  the argument was a URL typed with credentials that matched no configured
+  repository, the error repeated it as typed, so the token went to stderr and
+  from there to a CI log or an agent's transcript. The error now names the URL
+  the way `bd repo list` prints it. A local path is named as typed.
+
 - **`bd dolt pull` adopts a remote that another clone already migrated
   ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
   installed the new bd before pulling the designated migrator's push could not
