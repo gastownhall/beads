@@ -2118,6 +2118,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
 - **A supplied-but-empty label pattern, or migration `--label`, `--id` or
   `--ids-file`, is an error.** `bd list --label-pattern ""`, `bd ready
   --label-regex ""` and `bd migrate issues --from A --to B --label "" --yes`
@@ -2131,18 +2152,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blank ones and remove duplicates before the candidate scan, so `--label
   " frontend "` matches `frontend`, and an id named in both `--id` and
   `--ids-file` counts once (#6636).
-
-- **`bd auth status` reports the saved login it sends
-  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
-  `bd remote login` saved for the server's URL is sent ahead of the
-  credential ladder, but `bd auth status` reported the ladder's rung, and
-  `--check` sent the saved login while naming that rung. It now reports the
-  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
-  object giving its `scope` and `state`), marks the ladder's configured rungs
-  as not reached, and names the saved login when the server refuses it. A
-  saved login that every request would fail on is reported as an error (exit
-  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
-  the ladder's credential is reported and sent, as before.
 
 - **`bd remote logout` leaves the URL signed out with a clear error
   ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
