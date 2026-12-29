@@ -106,9 +106,9 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 | **npm** | JS/Node.js projects | `npm update -g @beads/bd` | Node.js | Convenient if npm is your ecosystem |
 | **bun** | JS/Bun.js projects | `bun install -g --trust @beads/bd` | Bun.js | Convenient if bun is your ecosystem |
 | **Install script** | Quick setup, CI/CD | Re-run script | curl, bash | Good for automation and one-liners |
-| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.27.3+ | **Server-mode only** (no embedded Dolt) |
-| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.3+, C compiler | Full embedded-Dolt support |
-| **From source** | Contributors only | [Build and install v1.4.0](#from-source) | Go, git | Full control, can modify code |
+| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.27.5+ | **Server-mode only** (no embedded Dolt) |
+| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.5+, C compiler | Full embedded-Dolt support |
+| **From source** | Contributors only | [Build and install v1.4.1](#from-source) | Go, git | Full control, can modify code |
 | **AUR (Arch)** | Arch Linux users | `yay -Syu` | yay/paru | Community-maintained |
 
 **TL;DR:** Use Homebrew if available. Use npm if you're in a Node.js environment. Use the script for quick one-off installs or CI.
@@ -182,7 +182,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 
 **From source**:
 ```bash
-git clone --branch v1.4.0 https://github.com/gastownhall/beads
+git clone --branch v1.4.1 https://github.com/gastownhall/beads
 cd beads
 make build
 sudo mv bd /usr/local/bin/
@@ -262,7 +262,7 @@ half natively:
 Beads ships with native Windows support—no MSYS or MinGW required.
 
 **Prerequisites:**
-- For Go builds only, [Go 1.27.3+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
+- For Go builds only, [Go 1.27.5+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
 - Git for Windows
 
 **Via PowerShell script**:
@@ -293,7 +293,7 @@ Go passes GCC-style CGO flags; use a MinGW/MSYS2 toolchain, set `CC`, or set
 
 **From source**:
 ```pwsh
-git clone --branch v1.4.0 https://github.com/gastownhall/beads
+git clone --branch v1.4.1 https://github.com/gastownhall/beads
 cd beads
 make build
 Move-Item bd.exe $env:USERPROFILE\AppData\Local\Microsoft\WindowsApps\
@@ -469,7 +469,7 @@ See [Claude Code Plugin](/integrations/claude-code-plugin) for alternative insta
 
 ## Updating bd
 
-Upgrade checklist for Beads 1.4.0. Migration is one-way. Stop writers and [check the upgrade instructions](/getting-started/upgrading) first, especially for shared servers.
+Upgrade checklist for Beads 1.4.1. Migration is one-way. Stop writers and [check the upgrade instructions](/getting-started/upgrading) first, especially for shared servers.
 
 1. With your current `bd`, sync remote-backed databases before installing the
    new binary:
@@ -533,7 +533,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 ```bash
 cd beads
 git fetch --tags
-git switch --detach v1.4.0
+git switch --detach v1.4.1
 make build
 sudo mv bd /usr/local/bin/
 ```

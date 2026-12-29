@@ -1,6 +1,6 @@
 # bd — Complete Command Reference
 
-Reference for bd v1.4.0. Generated from `bd help --all`.
+Reference for bd v1.4.1. Generated from `bd help --all`.
 
 ## Table of Contents
 
@@ -146,6 +146,7 @@ Reference for bd v1.4.0. Generated from `bd help --all`.
   - [bd dolt pull](#bd-dolt-pull) — Pull commits from Dolt remote
   - [bd dolt push](#bd-dolt-push) — Push commits to Dolt remote
   - [bd dolt remote](#bd-dolt-remote) — Manage Dolt remotes
+  - [bd dolt secure-root](#bd-dolt-secure-root) — Give an existing proxied-server workspace's Dolt root account a password
   - [bd dolt set](#bd-dolt-set) — Set a Dolt configuration value
   - [bd dolt show](#bd-dolt-show) — Show current Dolt configuration with connection status
   - [bd dolt start](#bd-dolt-start) — Start the Dolt SQL server for this project
@@ -414,7 +415,7 @@ Closing a molecule's last open step also closes the molecule's root, with
 the reason "all steps complete", when the root is a poured molecule, a wisp,
 or an epic labeled "template"; any other epic stays open as close-eligible
 work. A root that would refuse its own close (an open blocker, a pin, another
-assignee) stays open with a warning, and the step's close stands. Under
+actor's claim) stays open with a warning, and the step's close stands. Under
 --json, the step's entry names the closed root (auto_closed_molecule) or the
 refusal (molecule_auto_close_refusal). --continue claims the next ready step
 in the molecule for you; add --no-auto to only show it.
@@ -435,7 +436,7 @@ bd close [id...] [flags]
       --no-auto                      With --continue, show next step but don't claim it
   -r, --reason string                Reason for closing
       --reason-file string           Read close reason from file (use - for stdin)
-      --session string               Claude Code session ID (or set CLAUDE_SESSION_ID env var)
+      --session string               Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)
       --suggest-next                 Show newly unblocked issues after closing
 ```
 
@@ -1938,7 +1939,7 @@ bd update [id...] [flags]
       --persistent                   Mark issue as persistent (promote wisp to regular issue)
   -p, --priority string              Priority (0-4 or P0-P4, 0=highest)
       --remove-label strings         Remove labels (repeatable)
-      --session string               Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)
+      --session string               Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)
       --set-labels strings           Set labels, replacing all existing (repeatable)
       --set-metadata stringArray     Set metadata key=value (repeatable, e.g., --set-metadata team=platform)
       --spec-id string               Link to specification document
@@ -3654,17 +3655,23 @@ variables name the server they are for, host[:port]=value (for example
 BEADS_HTTP_TOKEN=bd.example.com=&lt;token&gt;); a bare value is refused, since it
 would be sent to whatever server the workspace's http_target.json names.
 
---allow-plaintext IS recorded on disk, in the sidecar alongside the server
-url: once granted here, a credential may cross this one server in the clear
-on every later command too, not only this one, without re-passing the flag
-or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
-DIFFERENT url starts that grant over; it is never carried forward to a
-server it was not given for.
+--allow-plaintext lets THIS command's handshake send a credential to a
+non-loopback server over plain http. It is not recorded: the sidecar lives in
+the workspace, where a repository can ship one, so nothing in it can waive
+transport security. Every later command against that server needs
+BEADS_HTTP_ALLOW_INSECURE from your shell environment, either scoped to the
+server (BEADS_HTTP_ALLOW_INSECURE=bd.example.com:8080, or a bare host for any
+port) or =1 for every server. Loopback means localhost, 127.0.0.0/8 and ::1;
+0.0.0.0 and [::] are bind addresses, not loopback.
+
+--ca-file must name a file you own outside this workspace and its
+repository (and not under /proc or /dev); a CA that cannot meet that is
+configured with BEADS_HTTP_CA_FILE instead.
 
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
-  bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bd.example.com --ca-file ~/bd-ca.pem  # trust only this CA
   bd connect --clear                                       # forget the server, restoring the previous backend
 
 
@@ -3675,7 +3682,7 @@ bd connect [url] [flags]
 **Flags:**
 
 ```
-      --allow-plaintext            allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server
+      --allow-plaintext            allow this connect's handshake over plain http to a non-loopback host; not recorded — later commands need BEADS_HTTP_ALLOW_INSECURE
       --ca-file string             trust ONLY this PEM file for this server (resolved and recorded as an absolute path)
       --clear                      remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json
       --expect-project-id string   pin the workspace identity the server must present at every handshake
@@ -4001,6 +4008,32 @@ bd dolt remote reset-data <name> [flags]
 
 ```
   -y, --yes   Skip the confirmation prompt (required in non-interactive use)
+```
+
+#### bd dolt secure-root
+
+Give the Dolt root account of an existing proxied-server workspace a password.
+
+bd sets a root password on the Dolt server of a proxied-server workspace it
+creates. A workspace an older bd created keeps its passwordless root account,
+so older bd keeps working on it: any local user who can reach the server's
+loopback port can connect to it as root. This command opts such a workspace
+in. It stops the workspace's server if it is running, creates a random
+password in root_password in the server root (mode 0600), and sets it on the
+root account in the server's privileges file, with the server stopped. The
+next bd command starts the server again. Running it again changes nothing.
+
+Run it only once every bd that uses the workspace, and Gas City if it runs
+it, is 1.4.1 or later (Gas City 1.5.2 or later): older bd cannot open the
+workspace after that. The way back is printed when it finishes.
+
+It applies to proxied-server workspaces whose server bd runs, with a server
+root of their own. It refuses embedded, server and shared-server mode, a
+proxied workspace with an external Dolt server, and a proxied workspace whose
+root is the shared server's data directory.
+
+```
+bd dolt secure-root
 ```
 
 #### bd dolt set
@@ -5680,6 +5713,13 @@ comments of any open / in-progress bead. This protects ADR / decision /
 verification trails that downstream beads still cite. Use
 --ignore-references to override (e.g., when bulk-decommissioning a
 retired label across the rig).
+
+Also skips closed beads a live bead still depends on through a parent-child,
+tracks or blocks edge: a closed epic whose child is still open, a closed bead
+a live convoy tracks, a closed blocker of a live bead. Live means any status
+that is not done. When any are held back, --json reports the count as
+live_dependent_skipped. --ignore-references does not turn this off; to remove
+such a bead on purpose use `bd delete`.
 
 To delete closed ephemeral beads (wisps, transient molecules) use
 `bd purge` instead.

@@ -278,7 +278,7 @@ In server mode, data is managed by the external `dolt sql-server`.
 
 ## Migrating databases
 
-[Back up before upgrading](/getting-started/upgrading). In Beads 1.4.0, `bd migrate schema` grants consent for a one-way migration. Only the designated operator should run it.
+[Back up before upgrading](/getting-started/upgrading). In Beads 1.4.1, `bd migrate schema` grants consent for a one-way migration. Only the designated operator should run it.
 
 ```bash
 # Inspect migration plan (AI agents)
@@ -308,7 +308,7 @@ bd admin compact --analyze --json
 bd admin compact --apply --id bd-42 --summary summary.txt
 ```
 
-In server mode, [back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) and preview permanent deletions with `bd admin cleanup --dry-run`. Embedded mode does not support `bd admin cleanup` in 1.4.0.
+In server mode, [back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) and preview permanent deletions with `bd admin cleanup --dry-run`. Embedded mode does not support `bd admin cleanup` in 1.4.1.
 
 **When to compact:**
 - Database file > 10MB with many old closed issues

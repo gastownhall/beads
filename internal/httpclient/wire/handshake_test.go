@@ -85,11 +85,13 @@ func TestConcurrentHandshakesStillFetchOnce(t *testing.T) {
 
 func TestAFailedHandshakeIsNotCached(t *testing.T) {
 	// A server that was down when the first post-baseline command ran must not
-	// poison the rest of the process.
+	// poison the rest of the process. It stays down through the handshake's
+	// bounded retry of the read.
+	stubReadRetry(t, noJitter)
 	var attempts int
 	c, _ := newTestClient(t, Options{}, nil, func(w http.ResponseWriter, _ *http.Request) {
 		attempts++
-		if attempts == 1 {
+		if attempts <= MaxReadAttempts {
 			problemJSON(w, 503, `{"status":503,"code":"db_unavailable"}`)
 			return
 		}

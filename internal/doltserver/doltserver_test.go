@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
+	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
@@ -2674,7 +2675,7 @@ func TestStartupProofUsesReadyLineWithoutListenerOwnership(t *testing.T) {
 	if got, ok := findLogLevel(args); !ok || got != "info" {
 		t.Fatalf("buildDoltServerArgs log level = %q, want info (args %v)", got, args)
 	}
-	body, err := buildDoltServerYAMLConfig("127.0.0.1", 3308, 0, false, "/tmp/.doltcfg", "/tmp/dolt-server-files")
+	body, err := buildDoltServerYAMLConfig("127.0.0.1", 3308, 0, false, "/tmp/.doltcfg", "/tmp/dolt-server-files", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2750,7 +2751,7 @@ func TestVerifyRemotesAPIState(t *testing.T) {
 // (TestLifecycle_ManagedServerConfinesSQLFileAccess checks the running
 // server, in the same tier).
 func TestBuildDoltServerYAMLConfig(t *testing.T) {
-	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 8081, false, "/tmp/some/.doltcfg", "/tmp/some/dolt-server-files")
+	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 8081, false, "/tmp/some/.doltcfg", "/tmp/some/dolt-server-files", true)
 	if err != nil {
 		t.Fatalf("buildDoltServerYAMLConfig: %v", err)
 	}
@@ -2794,23 +2795,67 @@ func TestBuildDoltServerYAMLConfig(t *testing.T) {
 	}
 }
 
-// TestFlagLaunchInfoNamesWhatTheFlagLaunchLoses pins the line Start prints
-// when it launches with command-line flags: the dolt that reaches it is one
+// TestFlagLaunchInfoNamesWhatTheProbeDecides pins the line Start prints
+// when it could not confirm the dolt version: the dolt that reaches it is one
 // whose version bd could not read (an old one is refused first), so the line
-// must not call it old, and it must say that secure_file_priv is not set,
-// which docs/architecture/dolt.md tells users to expect.
-func TestFlagLaunchInfoNamesWhatTheFlagLaunchLoses(t *testing.T) {
+// must not call it old. The server is still launched from its generated
+// config, so the line must not say secure_file_priv is unset.
+func TestFlagLaunchInfoNamesWhatTheProbeDecides(t *testing.T) {
 	line := flagLaunchInfo("/opt/dolt/bin/dolt")
-	for _, want := range []string{"/opt/dolt/bin/dolt", MinDoltVersionForArchiveLevelConfig, "could not confirm", "zstd archives", "secure_file_priv is not set"} {
+	for _, want := range []string{"/opt/dolt/bin/dolt", MinDoltVersionForArchiveLevelConfig, "could not confirm", "zstd archives", "archive_level"} {
 		if !strings.Contains(line, want) {
-			t.Errorf("flag-launch line lacks %q:\n%s", want, line)
+			t.Errorf("info line lacks %q:\n%s", want, line)
 		}
 	}
-	if strings.Contains(line, "predates") {
-		t.Errorf("flag-launch line calls the dolt old, but an old dolt never reaches it:\n%s", line)
+	for _, not := range []string{"predates", "secure_file_priv is not set", "command-line flags"} {
+		if strings.Contains(line, not) {
+			t.Errorf("info line says %q:\n%s", not, line)
+		}
 	}
 	if !strings.HasSuffix(line, "\n") || strings.Count(line, "\n") != 1 {
-		t.Errorf("flag-launch line is not one line:\n%q", line)
+		t.Errorf("info line is not one line:\n%q", line)
+	}
+}
+
+// TestBuildDoltServerYAMLConfig_DoublesADollar: Dolt expands placeholders in
+// the config, so a '$' in the directory is written doubled and read back as
+// itself.
+func TestBuildDoltServerYAMLConfig_DoublesADollar(t *testing.T) {
+	const dir = "/home/a$b${X}/files"
+	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 0, false, "/tmp/.doltcfg", dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := servercfg.YamlConfigFromFile(filesys.LocalFS, path)
+	if err != nil {
+		t.Fatalf("dolt cannot read the config: %v\n%s", err, body)
+	}
+	if got := cfg.SystemVars()["secure_file_priv"]; got != dir {
+		t.Errorf("dolt reads secure_file_priv = %v, want %s", got, dir)
+	}
+}
+
+// TestBuildDoltServerYAMLConfig_WithoutArchiveLevelStillConfines: when the
+// version probe fails, the generated config leaves out archive_level and
+// still sets secure_file_priv.
+func TestBuildDoltServerYAMLConfig_WithoutArchiveLevelStillConfines(t *testing.T) {
+	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 0, false, "/tmp/some/.doltcfg", "/tmp/some/dolt-server-files", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "archive_level") {
+		t.Errorf("config carries archive_level:\n%s", body)
+	}
+	cfg, err := servercfg.NewYamlConfig(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.SystemVars()["secure_file_priv"]; got != "/tmp/some/dolt-server-files" {
+		t.Errorf("secure_file_priv = %v, want /tmp/some/dolt-server-files", got)
 	}
 }
 
@@ -2818,7 +2863,7 @@ func TestFlagLaunchInfoNamesWhatTheFlagLaunchLoses(t *testing.T) {
 // YAML config's log level the same way buildDoltServerArgs does for the
 // CLI-flag form.
 func TestBuildDoltServerYAMLConfig_DebugLogLevel(t *testing.T) {
-	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 0, true, "/tmp/some/.doltcfg", "/tmp/some/dolt-server-files")
+	body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 0, true, "/tmp/some/.doltcfg", "/tmp/some/dolt-server-files", true)
 	if err != nil {
 		t.Fatalf("buildDoltServerYAMLConfig: %v", err)
 	}
