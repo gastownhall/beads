@@ -2118,16 +2118,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`bd hooks install --shared` no longer copies hooks from external Beads
-  storage into `.beads-hooks/`
-  ([#7023](https://github.com/gastownhall/beads/issues/7023)).** When
-  `BEADS_DIR` or `.beads/redirect` put the storage outside the repository,
-  switching from `--beads` to `--shared` copied the storage's hooks into the
-  committed directory. They now stay in the storage, as hooks in an
-  in-repository `.beads/hooks/` already did. A hook of your own that lives only
-  in the storage's `hooks/` therefore does not run after `--shared`.
-  `bd hooks install --beads` also reports the directory it set
-  `core.hooksPath` to, instead of `.beads/hooks`.
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
 
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
@@ -3493,6 +3510,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editing hooks or resetting `core.hooksPath`, leaves symlinked hooks alone,
   and restores a legacy `.backup` only when it is a regular file, so a
   symlink or directory never becomes the hook (#7889, #8070, from @Wenjix).
+
+- **`bd hooks install --shared` no longer copies hooks from external Beads
+  storage into `.beads-hooks/`
+  ([#7023](https://github.com/gastownhall/beads/issues/7023)).** When
+  `BEADS_DIR` or `.beads/redirect` put the storage outside the repository,
+  switching from `--beads` to `--shared` copied the storage's hooks into the
+  committed directory. They now stay in the storage, as hooks in an
+  in-repository `.beads/hooks/` already did. A hook of your own that lives only
+  in the storage's `hooks/` therefore does not run after `--shared`.
+  `bd hooks install --beads` also reports the directory it set
+  `core.hooksPath` to, instead of `.beads/hooks`.
 
 - **`bd delete --cascade` and `bd admin cleanup --cascade` now delete only
   parent-child descendants** (GH#6301). The cascade used to follow every

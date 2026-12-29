@@ -323,16 +323,21 @@ URL: `bd remote login https://example.org/issues --with-token`.
 
 That login belongs to the URL, not to the directory: bd sends it to that URL
 from every directory connected to it, including a cloned repository whose
-`.beads/http_target.json` names the URL. Such a file cannot send the token
-anywhere else or weaken TLS for it (a `ca_file` it names must lie outside
-the workspace and its repository), as with the credentials file's
-`[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
+`.beads/http_target.json` names the URL. `bd auth status` reports it as the
+credential bd sends there, ahead of the credential ladder (in `--json`,
+`active` is `saved_login`, with a `saved_login` object). Such a file cannot
+send the token anywhere else or weaken TLS for it (a `ca_file` it names must
+lie outside the workspace and its repository), as with the credentials
+file's `[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
 show and remove it from any directory, connected or not. `bd remote logout
 URL` also removes every login at that URL that no registered name uses,
 such as one `bd remote remove` had to keep, and reports how many
 (`alsoRemoved` in JSON); `bd remote whoami URL` counts them
 (`unboundLogins`). A logout with no NAME in a `bd connect URL` directory
-removes only the connection's own login.
+removes only the connection's own login. Once the URL's own login is logged
+out, requests to the URL send no credential and fail with an error that names
+`bd remote login URL`, which then works from any directory, until a new login
+is saved; logging out again succeeds.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
