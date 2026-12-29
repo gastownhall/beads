@@ -4048,6 +4048,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included (for example `bd dolt remote add`, `bd dolt remote list`,
   `bd context`, `bd config get` and `validate`, the adoption prompt and
   refusal, and init and bootstrap). The URL is still stored as given.
+- **`bd repo add` warns when it records a URL that may contain credentials
+  ([#9045](https://github.com/gastownhall/beads/issues/9045)).** The URL is
+  stored as given under `repos.additional` in `.beads/config.yaml`, which git
+  tracks, while every line the command prints leaves the credentials out, so
+  nothing said that a token was now in a tracked file. `bd repo add` now says
+  so on stderr, in text and `--json` output, as the writes of `sync.remote`
+  do: only where git tracks the file (not in a stealth workspace or outside a
+  repository), and naming the URL without its credentials. The URL is still
+  stored as given.
 - **`bd dolt remote reset-data` no longer leaves a git-backed remote without
   its Dolt data when the workspace pushes through a Dolt sql-server.** It
   deleted the remote's Dolt data refs and then force-pushed through the
