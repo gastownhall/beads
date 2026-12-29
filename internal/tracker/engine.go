@@ -1001,6 +1001,7 @@ func (e *Engine) fetchPrelinkedIssues(ctx context.Context, fetched []TrackerIssu
 	// decided on its own history: one missing row says nothing about the
 	// next issue's.
 	unverified := unverifiedLinks{lastSync: *lastSync}
+	changedRefs, listed := e.externalRefsChangedSince(ctx, *lastSync)
 	for _, local := range localIssues {
 		if local == nil || local.ExternalRef == nil {
 			continue
@@ -1008,6 +1009,12 @@ func (e *Engine) fetchPrelinkedIssues(ctx context.Context, fetched []TrackerIssu
 		ref := strings.TrimSpace(*local.ExternalRef)
 		if ref == "" || !e.Tracker.IsExternalRef(ref) {
 			continue
+		}
+		// The wisps table is not versioned, so the list says nothing about it.
+		if listed && !local.Ephemeral && !local.NoHistory {
+			if _, ok := changedRefs[local.ID]; !ok {
+				continue
+			}
 		}
 		changedAfterLastSync, historyUnknown, err := e.externalRefChangedAfter(ctx, local, ref, *lastSync)
 		if err != nil {
@@ -1106,6 +1113,26 @@ func (e *Engine) warnUnverifiedLinks(u unverifiedLinks) {
 	}
 	e.warn("%s: cannot verify the links of %d issue(s) changed since the last sync (%s): %s. Their history at that sync is missing (bd compact or bd flatten rewrote it, an issue was renamed, or changes were committed after that sync), so the pull did not treat them as newly linked, and the conflict checks decided their content. If one of them was linked to another remote issue since that sync, %s.",
 		e.Tracker.DisplayName(), len(u.ids), u.lastSync.UTC().Format(time.RFC3339), names, advice)
+}
+
+// externalRefsChangedSince lists the issues whose external_ref may have
+// changed after lastSync. listed is false when the store cannot tell, and
+// every linked issue then needs its own externalRefChangedAfter.
+func (e *Engine) externalRefsChangedSince(ctx context.Context, lastSync time.Time) (ids map[string]struct{}, listed bool) {
+	querier, ok := externalRefHistoryQuerier(e.Store)
+	if !ok {
+		return nil, false
+	}
+	lister, ok := querier.(storage.ExternalRefChangeLister)
+	if !ok {
+		return nil, false
+	}
+	ids, listed, err := lister.ExternalRefsChangedSince(ctx, lastSync)
+	if err != nil {
+		e.warn("Checking every linked issue for a changed link: %v", err)
+		return nil, false
+	}
+	return ids, listed
 }
 
 // externalRefChangedAfter reports whether local's external_ref differed

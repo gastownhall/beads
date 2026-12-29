@@ -41,3 +41,13 @@ type ExternalRefHistoryQuerier interface {
 	// NULL. A query failure returns err, never found=false.
 	PreviousExternalRef(ctx context.Context, issueID string, asOf time.Time) (ref string, found bool, err error)
 }
+
+// ExternalRefChangeLister is an optional capability of an
+// ExternalRefHistoryQuerier: it narrows the issues worth a
+// PreviousExternalRef lookup in one read.
+type ExternalRefChangeLister interface {
+	// ExternalRefsChangedSince returns the IDs of issues whose external_ref
+	// differs from the most recent commit at or before asOf, including issues
+	// that commit does not hold. ok is false when there is no such commit.
+	ExternalRefsChangedSince(ctx context.Context, asOf time.Time) (ids map[string]struct{}, ok bool, err error)
+}

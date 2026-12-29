@@ -9,11 +9,14 @@ package tracker
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/testutil"
@@ -445,5 +448,119 @@ func compactAt(t *testing.T, ctx context.Context, store *dolt.DoltStore, boundar
 	}
 	if err := store.Compact(ctx, log[0].hash, log[boundary].hash, log[len(log)-1].hash, boundary, recent); err != nil {
 		t.Fatalf("Compact: %v", err)
+	}
+}
+
+type linkHistoryStore interface {
+	storage.DoltStorage
+	storage.IssueLifecycleStore
+	storage.ExternalRefHistoryQuerier
+	storage.ExternalRefChangeLister
+}
+
+type lookupRecorder struct {
+	linkHistoryStore
+	lookups []string
+}
+
+func (s *lookupRecorder) PreviousExternalRef(ctx context.Context, id string, asOf time.Time) (string, bool, error) {
+	s.lookups = append(s.lookups, id)
+	return s.linkHistoryStore.PreviousExternalRef(ctx, id, asOf)
+}
+
+func openEmbeddedTestStore(tb testing.TB) *embeddeddolt.EmbeddedDoltStore {
+	tb.Helper()
+	store, err := embeddeddolt.Open(tb.Context(), filepath.Join(tb.TempDir(), ".beads"), "links", "main")
+	if err != nil {
+		tb.Fatalf("Open embedded store: %v", err)
+	}
+	tb.Cleanup(func() { _ = store.Close() })
+	if err := store.SetConfig(tb.Context(), "issue_prefix", "bd"); err != nil {
+		tb.Fatalf("SetConfig(issue_prefix): %v", err)
+	}
+	return store
+}
+
+// TestPullLooksUpOnlyChangedLinks relinks an issue by importing a row whose
+// updated_at predates last_sync, so only history shows the link is new.
+func TestPullLooksUpOnlyChangedLinks(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) linkHistoryStore{
+		"embedded": func(t *testing.T) linkHistoryStore { return openEmbeddedTestStore(t) },
+		"server":   func(t *testing.T) linkHistoryStore { return newTestStore(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			store := &lookupRecorder{linkHistoryStore: open(t)}
+			old := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+			for _, issue := range []*types.Issue{
+				linkedIssue("bd-same", "EXT-1", "same", old, old),
+				linkedIssue("bd-imported", "EXT-2", "imported", old, old),
+			} {
+				if err := store.CreateIssue(ctx, issue, "tester"); err != nil {
+					t.Fatalf("CreateIssue(%s): %v", issue.ID, err)
+				}
+			}
+			if err := store.Commit(ctx, "link issues"); err != nil {
+				t.Fatalf("Commit: %v", err)
+			}
+			time.Sleep(1200 * time.Millisecond)
+			lastSync := time.Now().UTC()
+			if err := store.SetLocalMetadata(ctx, "test.last_sync", lastSync.Format(time.RFC3339Nano)); err != nil {
+				t.Fatalf("SetLocalMetadata: %v", err)
+			}
+			time.Sleep(1200 * time.Millisecond)
+
+			row := linkedIssue("bd-imported", "EXT-3", "imported", old, old.Add(time.Hour))
+			if err := store.CreateIssuesWithFullOptions(ctx, []*types.Issue{row}, "tester",
+				storage.BatchCreateOptions{SkipPrefixValidation: true, RejectStaleUpserts: true}); err != nil {
+				t.Fatalf("import: %v", err)
+			}
+
+			mock, _ := newOverlapTracker(staleRemote("EXT-1", old), staleRemote("EXT-3", old))
+			if _, err := NewEngine(mock, store, "tester").Sync(ctx, SyncOptions{Pull: true}); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if want := []string{"bd-imported"}; !slices.Equal(store.lookups, want) {
+				t.Errorf("history lookups = %v, want %v", store.lookups, want)
+			}
+			for id, want := range map[string]string{"bd-same": "same", "bd-imported": "stale remote title EXT-3"} {
+				if got, err := store.GetIssue(ctx, id); err != nil || got.Title != want {
+					t.Errorf("GetIssue(%s) = %+v, %v, want title %q", id, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkPullUnchangedLinks measures an incremental pull that finds nothing
+// new: 200 linked issues, each committed on its own, in an embedded store.
+// Set BEADS_TEST_EMBEDDED_DOLT=1 to run.
+func BenchmarkPullUnchangedLinks(b *testing.B) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		b.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt benchmarks")
+	}
+	ctx := b.Context()
+	store := openEmbeddedTestStore(b)
+	old := time.Now().UTC().Add(-time.Hour)
+	for i := range 200 {
+		issue := linkedIssue(fmt.Sprintf("bd-%d", i), fmt.Sprintf("EXT-%d", i), "linked", old, old)
+		if err := store.CreateIssue(ctx, issue, "bench"); err != nil {
+			b.Fatalf("CreateIssue: %v", err)
+		}
+		if err := store.Commit(ctx, "link "+issue.ID); err != nil {
+			b.Fatalf("Commit: %v", err)
+		}
+	}
+	mock, _ := newOverlapTracker()
+
+	for b.Loop() {
+		b.StopTimer()
+		if err := store.SetLocalMetadata(ctx, "test.last_sync", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			b.Fatalf("SetLocalMetadata: %v", err)
+		}
+		b.StartTimer()
+		if _, err := NewEngine(mock, store, "bench").Sync(ctx, SyncOptions{Pull: true}); err != nil {
+			b.Fatalf("Sync: %v", err)
+		}
 	}
 }
