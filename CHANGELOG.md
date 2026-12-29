@@ -2118,6 +2118,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The remote-migrate stop for a clone behind its remote names a pull that
+  runs under `dolt.local-only`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).** Under
+  `dolt.local-only` the stop said to run `bd dolt pull`, which prints
+  `Nothing to pull.` there, so following it led back to the same stop. It now
+  names `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, as the adopt stops do, in its
+  text, its `--json` option, `expected` and `hint`, and the upgrade notice
+  (`... --global` under `--global`). No key or the shape of the `--json` block
+  changes, and without `dolt.local-only` the stop is unchanged.
+
+- **The remote-migrate `--json` options and agent directive no longer send a
+  clone that has a database to `bd bootstrap`.** The adopt option of the plain
+  adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off ran
+  `bd bootstrap`, which never replaces an existing database, and the plain
+  adopt `hint` and `expected` described a destructive re-clone. Those options
+  now carry an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. No key or the shape of the block
+  changes. The fork-skew option is unchanged.
+
+- **The remote-migrate stop shown with the smart gate off no longer ends on
+  `bd bootstrap` for a clone that has a database.** `bd bootstrap` never
+  replaces an existing database, so that remedy did nothing where it was
+  printed, and pushing first is refused once the remote holds the migration.
+  With `BD_SMART_GATE=0` the stop names `bd dolt pull` with the bd release the
+  clone was upgraded from, as the plain adopt stop does. Its first line is
+  unchanged.
+
+- **The remote-migrate stop for a clone with work of its own names a pull
+  that adopts the migration.** When another clone had migrated and pushed
+  the remote and this clone had unpushed commits or uncommitted changes (such
+  as the commit `bd init --remote` leaves), the stop said to run
+  `bd bootstrap`, which never replaces an existing database, and to push
+  first, which is refused once the remote holds the migration. It now says to
+  run `bd dolt pull` with the bd release the clone was upgraded from, which
+  merges the migrated database with the clone's own work, and to save a copy
+  with that release first: the pull runs on the server host in proxied-server
+  mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
+  line is unchanged. The notice printed on the first command after an upgrade
+  names the same pull for this stop instead of `bd bootstrap`, and under
+  `--global` the hint after the stop names that pull with `--global` instead
+  of a migrate step; the `--json` risk and hint give the older release's
+  export and pull the same flag. The adopt-fast-forward stop, when the remote
+  is not at this bd's schema, names the same older release's pull, which
+  fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
+
 - **A claim handed to another worker can be reclaimed again
   ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
   in-progress issue over with `bd update --assignee` drops the old holder's

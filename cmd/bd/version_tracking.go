@@ -436,11 +436,35 @@ func noticeSharedMigrateRefusal(err error) {
 		// the verb consent deliberately does not unlock this arm. Where
 		// `bd dolt pull` adopts, it is named instead of `bd bootstrap`, which
 		// never replaces an existing database (gastownhall/beads#8974).
-		if !proxied && gateErr.AdoptsByPull() {
+		//
+		// The plain adopt stop is a clone with work of its own, which this
+		// bd's pull does not merge across a migration. The pull that adopts
+		// it is the older release's, as the stop's own block says
+		// (schema.RemoteMigrateGateError.OlderReleasePull); a proxied-server
+		// workspace refuses that pull, so it runs on the server host.
+		olderPull := gateErr.OlderReleasePull()
+		if globalFlag {
+			olderPull += " --global"
+		}
+		switch {
+		case !proxied && gateErr.AdoptsByPull():
 			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", adoptPull) +
 				remoteSyncOffClause(gateErr)
-		} else {
-			remedy = "Another clone has already migrated this database — adopt it with 'bd bootstrap' rather than migrating here."
+		case proxied:
+			// The plain adopt stop, and the adopt-ff stop, whose pull this
+			// proxied-server workspace refuses: the older release's pull on
+			// the server host, as their blocks say.
+			remedy = fmt.Sprintf("Another clone has already migrated this database — adopt it by running '%s' with the bd release this clone was upgraded from on the server host, from a workspace with direct access to the database (this proxied-server workspace refuses it), rather than migrating here.", olderPull)
+		case gateErr.Decision == "adopt":
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this bd could not confirm a fast-forward to it (this clone may have unpushed commits or uncommitted changes) — run '%s' with the bd release this clone was upgraded from rather than migrating here.", olderPull) +
+				remoteSyncOffClause(gateErr)
+		default:
+			// The adopt-ff stop where this bd's pull does not adopt: the
+			// remote is not at this bd's schema, so the pull's open stops on
+			// the same refusal. The release this clone was upgraded from
+			// fast-forwards it, as the stop's block says.
+			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it, but not with this bd: the remote is not at its schema — run '%s' with the bd release this clone was upgraded from rather than migrating here.", olderPull) +
+				remoteSyncOffClause(gateErr)
 		}
 	case "fork-skew":
 		remedy = "This database and its remote already applied different content for the same migration (#4259) — run 'bd doctor' and follow its migration-content-skew guidance; do not migrate."
@@ -457,11 +481,15 @@ func noticeSharedMigrateRefusal(err error) {
 			// never a forced migrate — not even the consent step a shared
 			// store needs afterwards, which the next refused command names
 			// once there is nothing left to pull.
+			// Under dolt.local-only the pull is the one that syncs anyway
+			// (adoptPull), as the stop's own block says
+			// (gastownhall/beads#8995); otherwise adoptPull is the plain pull.
 			if proxied {
-				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
 			} else {
-				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
 			}
+			remedy += remoteSyncOffClause(gateErr)
 		} else {
 			// The blunt remote-backed stop, including the shared-store
 			// first-mover suppression. Its full block names the designated-
