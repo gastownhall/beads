@@ -258,12 +258,17 @@ the server host. If the remote-migrate gate stops the designated migrator's
 If an embedded clone already runs 1.5 when the migrated database reaches the
 remote, bd fast-forwards it to that database by itself when its last fetch
 already saw it and nothing local would be lost, and directs you to adopt it
-when something would be. bd 1.5 cannot fetch for it, because it refuses
-`bd dolt pull` too while 0075 is pending. So if the clone's last fetch came
-before the migrator's push, it still looks level with its remote: it prints
-the line below and refuses with the consent message. Do not consent on that
-clone. Run `bd dolt pull` there with 1.4.x, then use 1.5 again. Without a
-1.4.x binary, follow
+when something would be. If the clone's last fetch came before the
+migrator's push, it still looks level with its remote: it prints the line
+below and refuses with the consent message. Do not consent on that clone. Run
+`bd dolt pull` there instead. In embedded and server mode alike, the 1.5 pull
+fetches first and, when the clone has no unpushed commits and no uncommitted
+changes, fast-forwards it to the migrated database. A clone with commits or
+changes of its own stops with the adopt message, and the pull moves nothing;
+a clone set up with `bd init --remote` can hold an unpushed `bd init` commit.
+That message names `bd bootstrap`, which does not replace an existing
+database. On such a clone, run `bd dolt pull` with 1.4.x, then use 1.5 again.
+Without a 1.4.x binary, follow
 [upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
 
 On an embedded clone that is level with its remote, a command other than
