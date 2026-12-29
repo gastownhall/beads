@@ -2118,32 +2118,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`bd gc`, `bd admin cleanup` and the stale-closed-issues `bd doctor --fix`
-  no longer delete a closed bead that a live bead still depends on.** The
-  three delete closed beads outside the sweep that `bd prune` and `bd purge`
-  run, and none of them asked for the protection those two have, so each
-  deleted the closed parent of an open child, the closed blocker of an open
-  bead and a closed bead an open one tracks, and left the live bead with no
-  edge. Each now keeps every closed bead that a bead in any status that is not
-  done depends on through a `parent-child`, `tracks` or `blocks` edge,
-  directly or through another closed bead it would have deleted. Each runs the
-  walk `bd prune` runs (`issueops.SweepRequest.ProtectLiveDependents`) over
-  its own candidates, so what it keeps follows from those candidates and is
-  not promised to match what `bd prune` keeps: `bd gc` and `bd admin cleanup`
-  select closed wisps as well as durable beads, where `bd prune` selects the
-  durable tier alone. Each prints one line with
-  the count when it kept any, and `bd gc --json` and `bd admin cleanup --json`
-  report it as `live_dependent_skipped`. A failed read of the protection fails
-  the command before it deletes anything, and so does a store that cannot
-  make the read. `bd admin cleanup --cascade` starts only from the beads it
-  selected, so it never starts from a kept one, but the descendants it reaches
-  are not checked against the hold-backs: it deletes every parent-child
-  descendant of a selected bead whatever its status. The decay of `bd gc` in
-  proxied-server mode does not keep them yet, and the `bd doctor` check still
-  counts them among the stale closed issues. `bd delete`
-  removes such a bead on purpose. When pinned beads and the hold-backs keep
-  every old closed bead, `bd gc` says none is left to delete rather than that
-  there are none.
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
 
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
@@ -2199,6 +2209,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same requests and return the same answers as before. A
   metadata-filtered count costs one or two extra count requests, and a
   metadata-filtered claim takes the listing-and-claim path described above.
+
+- **`bd gc`, `bd admin cleanup` and the stale-closed-issues `bd doctor --fix`
+  no longer delete a closed bead that a live bead still depends on.** The
+  three delete closed beads outside the sweep that `bd prune` and `bd purge`
+  run, and none of them asked for the protection those two have, so each
+  deleted the closed parent of an open child, the closed blocker of an open
+  bead and a closed bead an open one tracks, and left the live bead with no
+  edge. Each now keeps every closed bead that a bead in any status that is not
+  done depends on through a `parent-child`, `tracks` or `blocks` edge,
+  directly or through another closed bead it would have deleted. Each runs the
+  walk `bd prune` runs (`issueops.SweepRequest.ProtectLiveDependents`) over
+  its own candidates, so what it keeps follows from those candidates and is
+  not promised to match what `bd prune` keeps: `bd gc` and `bd admin cleanup`
+  select closed wisps as well as durable beads, where `bd prune` selects the
+  durable tier alone. Each prints one line with
+  the count when it kept any, and `bd gc --json` and `bd admin cleanup --json`
+  report it as `live_dependent_skipped`. A failed read of the protection fails
+  the command before it deletes anything, and so does a store that cannot
+  make the read. `bd admin cleanup --cascade` starts only from the beads it
+  selected, so it never starts from a kept one, but the descendants it reaches
+  are not checked against the hold-backs: it deletes every parent-child
+  descendant of a selected bead whatever its status. The decay of `bd gc` in
+  proxied-server mode does not keep them yet, and the `bd doctor` check still
+  counts them among the stale closed issues. `bd delete`
+  removes such a bead on purpose. When pinned beads and the hold-backs keep
+  every old closed bead, `bd gc` says none is left to delete rather than that
+  there are none.
 
 - **`bd serve` no longer leaves its database proxy running after it exits
   ([#8985](https://github.com/gastownhall/beads/issues/8985)).** On a
