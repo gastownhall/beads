@@ -2118,6 +2118,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The remote-migrate stop for a clone with work of its own names a pull
+  that adopts the migration.** When another clone had migrated and pushed
+  the remote and this clone had unpushed commits or uncommitted changes (such
+  as the commit `bd init --remote` leaves), the stop said to run
+  `bd bootstrap`, which never replaces an existing database, and to push
+  first, which is refused once the remote holds the migration. It now says to
+  run `bd dolt pull` with the bd release the clone was upgraded from, which
+  merges the migrated database with the clone's own work, and to save a copy
+  with that release first: the pull runs on the server host in proxied-server
+  mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
+  line is unchanged.
+
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
   has before the command ran. Garbage collection and parallel work then

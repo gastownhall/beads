@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/DATA-DOG/go-sqlmock"
 )
@@ -730,7 +731,10 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 		} {
 			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 67, 1
 			e.RemoteSyncDisabled = true
-			if msg := e.UserMessage(); strings.Contains(msg, "dolt.local-only") {
+			// The plain adopt stop's text adopts by pulling with the older
+			// release, which reads dolt.local-only too, so it names the
+			// override (TestPlainAdoptStopBody). Its options are pinned here.
+			if msg := e.UserMessage(); e.Decision != gateDecisionAdopt && strings.Contains(msg, "dolt.local-only") {
 				t.Errorf("%s: names turning remote sync back on, though it does not adopt by pulling:\n%s", name, msg)
 			}
 			for _, o := range e.Options() {
@@ -738,6 +742,166 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 					t.Errorf("%s: option %s runs %q", name, o.ID, LocalOnlyPullCommand)
 				}
 			}
+		}
+	})
+}
+
+// plainAdoptHeader is the plain adopt stop's summary line, pinned byte for
+// byte: TestPlainAdoptStopBody changes the guidance under it, and the line
+// that names the stop must stay as it is.
+const plainAdoptHeader = "refusing to migrate a remote-backed database (v66 -> v74): the remote is already migrated — adopt it instead of migrating here (#4259)\n"
+
+// plainAdoptBodyUnshared is the plain adopt stop's body in embedded mode and
+// on a server bd runs for this one workspace, pinned byte for byte.
+const plainAdoptBodyUnshared = "\n" +
+	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
+	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
+	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
+	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  (`<older bd> export --all -o backup.jsonl`):\n" +
+	"        <older bd> dolt pull\n" +
+	"  That pull merges the migrated database with this clone's own work and\n" +
+	"  migrates nothing itself. Use this bd from then on: the older release\n" +
+	"  refuses the database once it holds the newer schema.\n" +
+	"  Without the older release, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// plainAdoptBodyShared is the body on a shared server (or one bd does not
+// run): the unshared body plus the co-resident consequence.
+const plainAdoptBodyShared = "\n" +
+	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
+	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
+	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
+	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  (`<older bd> export --all -o backup.jsonl`):\n" +
+	"        <older bd> dolt pull\n" +
+	"  That pull merges the migrated database with this clone's own work and\n" +
+	"  migrates nothing itself. Use this bd from then on: the older release\n" +
+	"  refuses the database once it holds the newer schema.\n" +
+	"  This database is served to co-resident bd clients, so the merged schema is\n" +
+	"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n" +
+	"  Without the older release, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// plainAdoptBodyLocalOnly is the unshared body under dolt.local-only, where
+// the older release's plain pull fetches nothing.
+const plainAdoptBodyLocalOnly = "\n" +
+	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+	"  adopt the remote's migrated database instead. This clone has unpushed\n" +
+	"  commits or uncommitted changes, so this bd cannot fast-forward it: its\n" +
+	"  `bd dolt pull` stops on this same refusal. Pull with the bd release you\n" +
+	"  upgraded from, after saving a copy with it if you want one\n" +
+	"  (`<older bd> export --all -o backup.jsonl`). Remote sync is off for this\n" +
+	"  project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
+	"  syncs for that run only and leaves the setting as it is:\n" +
+	"        BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull\n" +
+	"  That pull merges the migrated database with this clone's own work and\n" +
+	"  migrates nothing itself. Use this bd from then on: the older release\n" +
+	"  refuses the database once it holds the newer schema.\n" +
+	"  Without the older release, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// plainAdoptBodyProxied is the body in proxied-server mode, whose front door
+// refuses `bd dolt pull` on every release.
+const plainAdoptBodyProxied = "\n" +
+	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+	"  adopt the remote's migrated database instead, by pulling it with the bd\n" +
+	"  release you upgraded from, after saving a copy with it if you want one\n" +
+	"  (`<older bd> export --all -o backup.jsonl`). The pull cannot be run from\n" +
+	"  here: this workspace is in proxied-server mode, which refuses `bd dolt pull`\n" +
+	"  at the front door (proxy.dolt_pull.unsupported). Run it where the database\n" +
+	"  lives: on the server host, from a workspace with direct access to that\n" +
+	"  database:\n" +
+	"        <older bd> dolt pull\n" +
+	"  That pull merges the migrated database with this clone's own work and\n" +
+	"  migrates nothing itself. Use this bd from then on: the older release\n" +
+	"  refuses the database once it holds the newer schema.\n" +
+	"  This database is served to co-resident bd clients, so the merged schema is\n" +
+	"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n" +
+	"  Without the older release, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// TestPlainAdoptStopBody pins the plain adopt stop in every mode that prints
+// it. Its remedy used to be `bd bootstrap`, which never replaces an existing
+// database (gastownhall/beads#8974), and "push first", which cannot work once
+// the remote holds the migration: this bd's push stops on this refusal and the
+// older release's is rejected as a non-fast-forward. It now names the pull
+// with the release this clone used before, which merges the migrated database
+// with the clone's own work. The summary line is unchanged.
+func TestPlainAdoptStopBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		e    RemoteMigrateGateError
+		want string
+	}{
+		{name: "embedded, or a server bd runs for this workspace", e: RemoteMigrateGateError{}, want: plainAdoptBodyUnshared},
+		{name: "shared server", e: RemoteMigrateGateError{Shared: true}, want: plainAdoptBodyShared},
+		{name: "proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true}, want: plainAdoptBodyProxied},
+		{name: "dolt.local-only", e: RemoteMigrateGateError{RemoteSyncDisabled: true}, want: plainAdoptBodyLocalOnly},
+		{
+			name: "dolt.local-only, shared server",
+			e:    RemoteMigrateGateError{Shared: true, RemoteSyncDisabled: true},
+			want: strings.Replace(plainAdoptBodyLocalOnly,
+				"  Without the older release",
+				"  This database is served to co-resident bd clients, so the merged schema is\n"+
+					"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"+
+					"  Without the older release", 1),
+		},
+		{
+			// The pull runs on the server host, not under this workspace's
+			// settings, so the proxied body names no override.
+			name: "dolt.local-only, proxied-server",
+			e:    RemoteMigrateGateError{Shared: true, Proxied: true, RemoteSyncDisabled: true},
+			want: plainAdoptBodyProxied,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.e
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 74, 8
+			e.Decision = gateDecisionAdopt
+			msg := e.UserMessage()
+			if got := e.Error() + "\n"; got != plainAdoptHeader {
+				t.Errorf("summary line changed:\n got: %q\nwant: %q", got, plainAdoptHeader)
+			}
+			for _, phrase := range []string{"refusing to migrate a remote-backed database", "the remote is already migrated"} {
+				if !strings.Contains(e.Error(), phrase) {
+					t.Errorf("summary line lost %q: %s", phrase, e.Error())
+				}
+			}
+			if want := plainAdoptHeader + tc.want; msg != want {
+				t.Errorf("UserMessage changed.\n got:\n%s\nwant:\n%s", msg, want)
+			}
+			// None of these adopts an existing clone in this state.
+			for _, dead := range []string{"bd bootstrap", "Push first", "bd dolt push", "re-clon", "\n        bd dolt pull\n"} {
+				if strings.Contains(msg, dead) {
+					t.Errorf("the stop still names %q:\n%s", dead, msg)
+				}
+			}
+			// The copy step names the older release, which reads its own
+			// schema: this bd's export refuses one that lacks columns its
+			// reads select. And no release is named by number.
+			for _, unwanted := range []string{"`bd export", "1.4.x", "nothing to migrate"} {
+				if strings.Contains(msg, unwanted) {
+					t.Errorf("the stop names %q:\n%s", unwanted, msg)
+				}
+			}
+			for _, line := range strings.Split(msg[len(plainAdoptHeader):], "\n") {
+				if n := utf8.RuneCountInString(line); n > 80 {
+					t.Errorf("line is %d columns wide, want at most 80: %q", n, line)
+				}
+			}
+		})
+	}
+
+	// Notes still follow the body: a failed fetch on the pull's own open is
+	// what says the stop may predate the remote's latest state.
+	t.Run("notes follow the body", func(t *testing.T) {
+		e := RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 74, Pending: 8, Decision: gateDecisionAdopt,
+			RefreshError: "could not fetch origin"}
+		if got, want := e.UserMessage(), plainAdoptHeader+plainAdoptBodyUnshared+e.Notes(); got != want || e.Notes() == "" {
+			t.Errorf("UserMessage = %q, want the body followed by the refresh note %q", got, e.Notes())
 		}
 	})
 }
