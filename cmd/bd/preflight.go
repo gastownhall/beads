@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 )
 
 // CheckResult represents the result of a single preflight check.
@@ -437,7 +439,7 @@ func runFmtCheck() CheckResult {
 
 func runFmtCheckAt(root string) CheckResult {
 	gofmt := selectGofmt(root)
-	result := CheckResult{Name: "Formatting", Command: gofmt.command + " -l .", Dir: root}
+	result := CheckResult{Name: "Formatting", Command: gofmtCommand(runtime.GOOS, gofmt.path), Dir: root}
 	// The note leads the output so that truncation cannot drop it.
 	note := ""
 	if gofmt.fallback != "" {
@@ -459,14 +461,14 @@ func runFmtCheckAt(root string) CheckResult {
 	if err != nil {
 		// A formatter that never started has no output of its own.
 		if len(output) == 0 {
-			output = []byte(err.Error())
+			output = []byte(remedy.PrintedError(err).Error())
 		}
 		result.Output = note + string(output)
 		return result
 	}
 
 	if unformatted := strings.TrimSpace(string(output)); unformatted != "" {
-		result.Output = fmt.Sprintf("%sUnformatted files:\n%s\nRun: %s -w .", note, unformatted, gofmt.command)
+		result.Output = fmt.Sprintf("%sUnformatted files:\n%s\n%s", note, unformatted, gofmtRepair(runtime.GOOS, gofmt.path))
 		return result
 	}
 
@@ -479,7 +481,6 @@ func runFmtCheckAt(root string) CheckResult {
 // gofmtChoice is the formatter preflight runs for one project root.
 type gofmtChoice struct {
 	path     string // executable to run
-	command  string // how the reported command and repair advice name it
 	fallback string // why the project's toolchain could not supply it
 }
 
@@ -488,9 +489,9 @@ type gofmtChoice struct {
 // does for this repository, and otherwise the one on PATH.
 func selectGofmt(root string) gofmtChoice {
 	if override := os.Getenv("GOFMT"); override != "" {
-		return gofmtChoice{path: override, command: quoteExecutable(override)}
+		return gofmtChoice{path: override}
 	}
-	choice := gofmtChoice{path: "gofmt", command: "gofmt"}
+	choice := gofmtChoice{path: "gofmt"}
 	if !fileExists(root, "go.mod") && !fileExists(root, "go.work") {
 		return choice
 	}
@@ -499,13 +500,14 @@ func selectGofmt(root string) gofmtChoice {
 		choice.fallback = err.Error()
 		return choice
 	}
-	return gofmtChoice{path: path, command: quoteExecutable(path)}
+	return gofmtChoice{path: path}
 }
 
 // pinnedGoToolchain returns the toolchain that root's go.mod pins, or "" to
 // leave the choice to Go. A toolchain directive pins. A go directive is only a
 // minimum, except in Beads, which is checked at exactly that version when it
-// has no toolchain directive.
+// has no toolchain directive. go.work is not read, so a go.mod pin also holds
+// in a workspace that names a newer toolchain.
 func pinnedGoToolchain(root string) string {
 	data, err := os.ReadFile(filepath.Join(root, "go.mod")) //nolint:gosec // path is constructed internally (repo root + fixed filename)
 	if err != nil {
@@ -567,12 +569,55 @@ func toolchainGofmt(root, pin string) (string, error) {
 	return path, nil
 }
 
-// quoteExecutable quotes an executable path that a shell would otherwise split.
-func quoteExecutable(path string) string {
-	if strings.ContainsAny(path, " \t") {
-		return `"` + path + `"`
+// formatterWord spells the formatter's path as the first word of a command
+// printed for goos. When the shells there would not all read it back unchanged
+// it reports false, and returns the path escaped, to be named and not pasted.
+func formatterWord(goos, path string) (string, bool) {
+	// Git Bash reads an unquoted backslash as an escape, so a Windows drive path
+	// is spelled with forward slashes.
+	if goos == "windows" && len(path) > 2 && path[1] == ':' && path[2] == '\\' {
+		path = strings.ReplaceAll(path, `\`, "/")
 	}
-	return path
+	if goos != "windows" {
+		// Go keeps a downloaded toolchain under a toolchain@version directory,
+		// which needs no quoting.
+		if remedy.IsPlainWord(strings.ReplaceAll(path, "/toolchain@", "/toolchain-")) {
+			return path, true
+		}
+		// Double quotes where they keep the path literal, as for any path with a
+		// space. ShellWord single-quotes or refuses the rest.
+		if remedy.PrintsAsItself(path) && !strings.ContainsAny(path, "\"\u201c\u201d\u201e$`\\!") {
+			return `"` + path + `"`, true
+		}
+	}
+	if word, ok := remedy.ShellWord(goos, path); ok {
+		return word, true
+	}
+	return remedy.EscapedValue(path), false
+}
+
+// gofmtCommand is the formatting check's command as preflight reports it.
+func gofmtCommand(goos, path string) string {
+	word, ok := formatterWord(goos, path)
+	if !ok {
+		return "no pasteable command for formatter " + word
+	}
+	return word + " -l ."
+}
+
+// gofmtRepair is the advice to rewrite files with the formatter at path.
+// cmd.exe and Git Bash run a quoted path as it is, PowerShell only after the
+// call operator, and no one line suits all three, so Windows gets both.
+func gofmtRepair(goos, path string) string {
+	word, ok := formatterWord(goos, path)
+	if !ok {
+		return "No command to paste: a shell would not read this formatter path back unchanged. Rewrite the files with -w using " + word
+	}
+	advice := "Run: " + word + " -w ."
+	if goos == "windows" && strings.HasPrefix(word, `"`) {
+		advice += "\nIn PowerShell: & " + word + " -w ."
+	}
+	return advice
 }
 
 // runBeadsPollutionCheck detects .beads/issues.jsonl modifications vs merge base.

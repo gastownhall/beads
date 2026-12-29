@@ -2187,7 +2187,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `go.mod` or `go.work` at its root it now runs the `gofmt` of the selected
   toolchain (a `toolchain` directive in `go.mod` pins it; outside Beads itself
   a `go` directive alone stays a minimum), and both the reported command and
-  the repair advice name that executable. `GOFMT` overrides the choice.
+  the repair advice name that executable. `GOFMT` overrides the choice. On
+  Windows a drive path is printed with forward slashes, and a quoted one comes
+  with a second repair line for PowerShell. A path that a shell would not read
+  back unchanged is named escaped, with no command to paste. `go.work`
+  toolchain lines do not override a pin in `go.mod`.
   Preflight never downloads a toolchain: if the project's is not available on
   the host, the check uses the `PATH` `gofmt` and reports a warning instead of
   a plain pass.

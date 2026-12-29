@@ -525,7 +525,7 @@ func TestRunFmtCheckAtUsesProjectSelectedGofmt(t *testing.T) {
 			host := installPreflightFormatters(t)
 			reportUnformatted(t, host.pathGofmt, "path-verdict.go")
 			root := writeMarkerDir(t, map[string]string{tt.file: tt.content})
-			command := `"` + host.sdkGofmt + `"`
+			command := `"` + filepath.ToSlash(host.sdkGofmt) + `"`
 
 			result := runFmtCheckAt(root)
 			if !result.Passed || result.Warning {
@@ -570,7 +570,7 @@ func TestRunFmtCheckAtHonorsGofmtOverride(t *testing.T) {
 		t.Fatalf("result = %#v, want a clean pass", result)
 	}
 	requireFormatterRun(t, host, override, root)
-	if want := `"` + override + `" -l .`; result.Command != want {
+	if want := `"` + filepath.ToSlash(override) + `" -l .`; result.Command != want {
 		t.Fatalf("reported command = %q, want %q", result.Command, want)
 	}
 	if _, err := os.Stat(host.goMarker); !errors.Is(err, os.ErrNotExist) {
@@ -657,6 +657,119 @@ func TestRunFmtCheckAtWithoutGoProjectKeepsPathGofmt(t *testing.T) {
 	requireFormatterRun(t, host, host.pathGofmt, root)
 	if _, err := os.Stat(host.goMarker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a project without go.mod must not consult go: %v", err)
+	}
+}
+
+// The goos argument lets every platform check what Windows users are told.
+func TestGofmtRepairCommandPerPlatform(t *testing.T) {
+	const cache = "/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5."
+	tests := []struct {
+		name, goos, path, word string
+		powerShell             bool
+	}{
+		{"windows without spaces", "windows", `C:\sdk\go1.27.5\bin\gofmt.exe`,
+			"C:/sdk/go1.27.5/bin/gofmt.exe", false},
+		{"windows with spaces", "windows", `C:\Program Files\Go\bin\gofmt.exe`,
+			`"C:/Program Files/Go/bin/gofmt.exe"`, true},
+		{"windows parentheses", "windows", `C:\Program Files (x86)\Go\bin\gofmt.exe`,
+			`"C:/Program Files (x86)/Go/bin/gofmt.exe"`, true},
+		{"windows downloaded toolchain", "windows", `C:\Users\dev\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.5.windows-amd64\bin\gofmt.exe`,
+			`"C:/Users/dev` + cache + `windows-amd64/bin/gofmt.exe"`, true},
+		{"windows apostrophe", "windows", `C:\Users\O'Brien\go\bin\gofmt.exe`,
+			`"C:/Users/O'Brien/go/bin/gofmt.exe"`, true},
+		{"windows typographic apostrophe", "windows", "C:\\Users\\O\u2019Connor\\go\\bin\\gofmt.exe",
+			"\"C:/Users/O\u2019Connor/go/bin/gofmt.exe\"", true},
+		{"windows PATH gofmt", "windows", "gofmt", "gofmt", false},
+		{"windows relative override", "windows", `tools\gofmt.exe`, `"tools\gofmt.exe"`, true},
+		{"linux without spaces", "linux", "/usr/local/go/bin/gofmt", "/usr/local/go/bin/gofmt", false},
+		{"linux downloaded toolchain", "linux", "/home/dev" + cache + "linux-amd64/bin/gofmt",
+			"/home/dev" + cache + "linux-amd64/bin/gofmt", false},
+		{"linux with spaces", "linux", "/opt/go sdk/bin/gofmt", `"/opt/go sdk/bin/gofmt"`, false},
+		{"linux apostrophe", "linux", "/home/o'brien/go/bin/gofmt", `"/home/o'brien/go/bin/gofmt"`, false},
+		{"linux typographic apostrophe", "linux", "/home/o\u2019connor/bin/gofmt",
+			"\"/home/o\u2019connor/bin/gofmt\"", false},
+		{"linux dollar", "linux", "/opt/$x/gofmt", "'/opt/$x/gofmt'", false},
+		{"linux backtick", "linux", "/opt/`x`/gofmt", "'/opt/`x`/gofmt'", false},
+		{"linux typographic double quote", "linux", "/opt/\u201cx\u201d/gofmt", "'/opt/\u201cx\u201d/gofmt'", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := gofmtCommand(tt.goos, tt.path), tt.word+" -l ."; got != want {
+				t.Errorf("command = %q, want %q", got, want)
+			}
+			want := "Run: " + tt.word + " -w ."
+			if tt.powerShell {
+				want += "\nIn PowerShell: & " + tt.word + " -w ."
+			}
+			if got := gofmtRepair(tt.goos, tt.path); got != want {
+				t.Errorf("repair = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A path the shells would expand, split or end a quote at is named escaped, and
+// no command is offered for it.
+func TestGofmtRepairOffersNoCommandForUnquotablePath(t *testing.T) {
+	tests := []struct {
+		name, goos, path, escaped string
+	}{
+		{"windows dollar", "windows", `C:\a\$x\gofmt.exe`, `"C:/a/\x24x/gofmt.exe"`},
+		{"windows backtick", "windows", "C:\\a\\`x`\\gofmt.exe", `"C:/a/\x60x\x60/gofmt.exe"`},
+		{"windows percent", "windows", `C:\a\%x%\gofmt.exe`, `"C:/a/\x25x\x25/gofmt.exe"`},
+		{"windows typographic double quote", "windows", "C:\\a\\\u201cx\u201d\\gofmt.exe", `"C:/a/\u201cx\u201d/gofmt.exe"`},
+		{"windows ampersand", "windows", `C:\R&D tools\gofmt.exe`, `"C:/R\x26D tools/gofmt.exe"`},
+		{"windows line break", "windows", "C:\\a\nb\\gofmt.exe", `"C:/a\nb/gofmt.exe"`},
+		{"windows UNC", "windows", `\\host\share\gofmt.exe`, `"\\\\host\\share\\gofmt.exe"`},
+		{"linux escape sequence", "linux", "/a/\x1b[2K/gofmt", `"/a/\x1b[2K/gofmt"`},
+		{"linux carriage return", "linux", "/a/b\rc/gofmt", `"/a/b\rc/gofmt"`},
+		{"linux apostrophe and dollar", "linux", "/a/o'$x/gofmt", `"/a/o\x27\x24x/gofmt"`},
+		{"linux typographic apostrophe and backtick", "linux", "/a/\u2019`x`/gofmt", `"/a/\u2019\x60x\x60/gofmt"`},
+		{"linux backslash", "linux", `C:\sdk\gofmt`, `"C:\\sdk\\gofmt"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := gofmtCommand(tt.goos, tt.path), "no pasteable command for formatter "+tt.escaped; got != want {
+				t.Errorf("command = %q, want %q", got, want)
+			}
+			want := "No command to paste: a shell would not read this formatter path back unchanged. Rewrite the files with -w using " + tt.escaped
+			if got := gofmtRepair(tt.goos, tt.path); got != want {
+				t.Errorf("repair = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The check still runs a formatter it cannot spell, and repeats its path nowhere.
+func TestRunFmtCheckAtRunsButNeverPastesUnquotableGofmt(t *testing.T) {
+	host := installPreflightFormatters(t)
+	override := preflightExecutable(filepath.Join(t.TempDir(), "o'$x sdk"), "gofmt")
+	if err := os.MkdirAll(filepath.Dir(override), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(host.pathGofmt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFMT", override)
+	reportUnformatted(t, override, "bad.go")
+	root := writeMarkerDir(t, map[string]string{"go.mod": "module example.com/app\n\ngo 1.26\n"})
+
+	result := runFmtCheckAt(root)
+	if result.Passed || !strings.Contains(result.Output, "bad.go") {
+		t.Fatalf("result = %#v, want bad.go reported", result)
+	}
+	requireFormatterRun(t, host, override, root)
+	for _, field := range []string{result.Command, result.Output} {
+		if strings.Contains(field, "$x") || strings.Contains(field, "Run: ") {
+			t.Errorf("%q offers the unquotable path as a command", field)
+		}
+		if !strings.Contains(field, `o\x27\x24x sdk`) {
+			t.Errorf("%q does not name the formatter escaped", field)
+		}
 	}
 }
 
