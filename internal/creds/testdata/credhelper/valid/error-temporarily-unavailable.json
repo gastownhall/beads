@@ -1,0 +1,6 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialError",
+  "error": "temporarily_unavailable",
+  "error_description": "backend unreachable"
+}

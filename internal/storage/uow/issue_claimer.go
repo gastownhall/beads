@@ -74,7 +74,14 @@ func (c *issueClaimer) Claim(ctx context.Context, request publicops.ClaimRequest
 			// The idempotent re-claim: the CAS matched no row because there
 			// was nothing to change. An empty commit message tells
 			// RunTxResult to skip the commit, so a polling caller cannot mint
-			// an empty storage commit per call.
+			// an empty storage commit per call. A lease granted to a claim that
+			// had none is the exception: it is saved with the plain SQL COMMIT,
+			// which records no history.
+			if claimed.LeaseGranted {
+				if err := uw.Commit(ctx, ""); err != nil {
+					return publicops.ClaimResult{}, "", err
+				}
+			}
 			return publicops.ClaimResult{Issue: issue}, "", nil
 		}
 		return publicops.ClaimResult{Issue: issue, Changed: true}, storageissueops.ClaimCommitMessage(request.IssueID, request.Actor), nil

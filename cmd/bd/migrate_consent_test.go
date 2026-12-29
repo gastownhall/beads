@@ -159,6 +159,30 @@ func TestHandleMigrateConsentJSON_GlobalRetarget(t *testing.T) {
 	}
 }
 
+// TestHandleMigrateConsentJSON_RefreshError: a `bd dolt pull` whose own fetch
+// failed can be refused by the migration-consent check rather than by the
+// remote-migrate gate (gastownhall/beads#8974). The --json block reports the
+// failure as a field of its own block, as the gate's does
+// (remote_migrate_gate.refresh_error), and only when there is one.
+func TestHandleMigrateConsentJSON_RefreshError(t *testing.T) {
+	orig := globalFlag
+	globalFlag = false
+	t.Cleanup(func() { globalFlag = orig })
+
+	const failure = "could not fetch origin: remote unreachable"
+	parsed, _ := renderMigrateConsentJSON(t, &schema.MigrateConsentError{
+		CurrentVersion: 65, LatestVersion: 69, Pending: 4, RefreshError: failure,
+	})
+	if got := parsed["migrate_consent"].(map[string]interface{})["refresh_error"]; got != failure {
+		t.Errorf("migrate_consent.refresh_error = %v, want %q", got, failure)
+	}
+
+	parsed, _ = renderMigrateConsentJSON(t, &schema.MigrateConsentError{CurrentVersion: 65, LatestVersion: 69, Pending: 4})
+	if got, ok := parsed["migrate_consent"].(map[string]interface{})["refresh_error"]; ok {
+		t.Errorf("migrate_consent.refresh_error = %v on a refusal with no fetch failure; want it absent", got)
+	}
+}
+
 // TestRenderTypedOpenErrorMigrateConsentText covers the human path: the full
 // UserMessage, plus the --global verb when the invocation targeted the global
 // database, since the message itself cannot know which database was refused.
