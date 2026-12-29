@@ -193,7 +193,7 @@ func authSavedLoginFor(base *url.URL) *authSavedLogin {
 		return nil
 	}
 	if _, ok := logins.Accounts[logins.Default]; !ok {
-		return failed(scope, errors.New("no login for account at this endpoint, run bd remote login again"))
+		return failed(scope, urlSignedOut(base))
 	}
 	return &authSavedLogin{Scope: scope, State: httpclient.StateConfigured}
 }
