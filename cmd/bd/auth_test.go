@@ -1094,7 +1094,7 @@ func TestAuthStatusReportsABrokenSavedLogin(t *testing.T) {
 	if err := book.save(file); err != nil {
 		t.Fatal(err)
 	}
-	const why = "no login for account at this endpoint, run bd remote login again"
+	why := "signed out of " + srv.URL + "; run bd remote login " + srv.URL
 	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
 	r.mustNotPrint(t, authSavedBearer, authEnvBearer)
 	if r.code != 1 || !strings.Contains(r.stdout, "Credential:  error in the saved login for "+scope+" (bd remote login): "+why) || strings.Contains(r.stdout, "Check:") {
