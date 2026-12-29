@@ -2828,7 +2828,7 @@ func TestCloneFromRemoteServerPortFollowsTheCaller(t *testing.T) {
 		}},
 		{name: "bd init --server --external", want: legacy, clone: func() error {
 			initCfg := initTimeCloneConfig(true, "", 0, "", "", "clone_port")
-			return cloneFromRemoteWithMode(t.Context(), beadsDir, remote, "clone_port", initCfg, remoteCloneExternalServer)
+			return cloneFromRemoteWithMode(t.Context(), beadsDir, remote, "clone_port", "", initCfg, remoteCloneExternalServer)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3417,15 +3417,15 @@ func TestSyncActionClonesWhereTheRigsCommandsLook(t *testing.T) {
 				remoteCloneViaServer, remoteCloneViaEmbedded, remoteCloneIntoDataDir, openSyncedWarmupStore = origServer, origEmbedded, origDataDir, origOpen
 				schema.SetLocalMigrateConsent(false)
 			})
-			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _ string) error {
+			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _, _ string) error {
 				clonedDataDir = doltDir
 				return nil
 			}
-			remoteCloneViaServer = func(_ context.Context, _, _ string, ep bootstrapServerProbeConfig) error {
+			remoteCloneViaServer = func(_ context.Context, _, _, _ string, ep bootstrapServerProbeConfig) error {
 				cloned = &ep
 				return nil
 			}
-			remoteCloneViaEmbedded = func(context.Context, string, string, string) error {
+			remoteCloneViaEmbedded = func(context.Context, string, string, string, string) error {
 				clonedEmbedded = true
 				return nil
 			}
@@ -3552,7 +3552,7 @@ func TestSyncActionFailsWhenTheWarmupRefusesDolt(t *testing.T) {
 		remoteCloneViaEmbedded, openSyncedWarmupStore = origEmbedded, origOpen
 		schema.SetLocalMigrateConsent(false)
 	})
-	remoteCloneViaEmbedded = func(context.Context, string, string, string) error { return nil }
+	remoteCloneViaEmbedded = func(context.Context, string, string, string, string) error { return nil }
 	plan := BootstrapPlan{Action: "sync", BeadsDir: beadsDir, Database: "rig_floor", SyncRemote: "file:///nonexistent/remote"}
 
 	refusal := doltversion.CheckRequired(doltversion.MustParse("2.5.1"), "dolt sql-server at 127.0.0.1:3307", true)
@@ -3591,7 +3591,7 @@ func TestCloneViaServerRefusesBelowRequiredMin(t *testing.T) {
 	raiseRequiredMinForTest(t)
 	ep := bootstrapServerProbeConfig{host: "127.0.0.1", port: testDoltServerPort, user: "root"}
 
-	err := cloneViaServer(t.Context(), "file:///nonexistent/remote", uniqueTestDBName(t), ep)
+	err := cloneViaServer(t.Context(), "file:///nonexistent/remote", uniqueTestDBName(t), "", ep)
 	if !errors.Is(err, doltversion.ErrBelowRequiredMin) {
 		t.Fatalf("cloneViaServer = %v, want ErrBelowRequiredMin before the clone", err)
 	}

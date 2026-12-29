@@ -82,11 +82,11 @@ func TestBootstrapNeverDialsAnUnresolvedServerPort(t *testing.T) {
 			dataDirClones := []string{}
 			origServer, origDataDir := remoteCloneViaServer, remoteCloneIntoDataDir
 			t.Cleanup(func() { remoteCloneViaServer, remoteCloneIntoDataDir = origServer, origDataDir })
-			remoteCloneViaServer = func(_ context.Context, _, _ string, ep bootstrapServerProbeConfig) error {
+			remoteCloneViaServer = func(_ context.Context, _, _, _ string, ep bootstrapServerProbeConfig) error {
 				serverClones = append(serverClones, ep.dsn())
 				return nil
 			}
-			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _ string) error {
+			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _, _ string) error {
 				dataDirClones = append(dataDirClones, doltDir)
 				return nil
 			}
@@ -285,7 +285,7 @@ func TestBootstrapClonesIntoTheDirectoryBDsServerServes(t *testing.T) {
 			var cloned []string
 			orig := remoteCloneIntoDataDir
 			t.Cleanup(func() { remoteCloneIntoDataDir = orig })
-			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _ string) error {
+			remoteCloneIntoDataDir = func(_ context.Context, doltDir, _, _, _ string) error {
 				cloned = append(cloned, doltDir)
 				return nil
 			}

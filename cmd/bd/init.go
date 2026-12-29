@@ -1185,6 +1185,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// --non-interactive nor --json is consent, and JSON never prompts.
 		adoptConsent := initAdoptionConsent{assumeYes: assumeYes}
 		adoptInteractive := !nonInteractive && !jsonOutput
+		// Set when the safety decision proceeds with a divergence the user
+		// authorized, by destroy token or by the confirmation above; the
+		// data-ref guard then takes an existing ref without asking again.
+		remoteDivergenceAuthorized := false
 
 		// Cross-boundary safety (bd-q83 / ADR 0002): check remote state
 		// BEFORE any filesystem side-effects so a refusal exits cleanly.
@@ -1224,7 +1228,9 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				// home is not the project's, so its origin is not this
 				// workspace's remote (see guardInitInHomeDir).
 				if originURL, err := gitOriginGetURL(); err == nil && originURL != "" {
-					earlySyncURL = normalizeRemoteURL(originURL)
+					// Spelled as the late check spells it, so a consent recorded
+					// against this URL is honored there.
+					earlySyncURL = gitOriginDoltURL(originURL, resolveSyncRemoteRef())
 					earlyDerived = true
 					hasData, probeErr := gitOriginHasDoltDataRefStatus()
 					earlyProbeUnknown = probeErr != nil
@@ -1625,6 +1631,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				if err != nil {
 					return err
 				}
+				remoteDivergenceAuthorized = remoteDivergenceAuthorized || (!bootstrap && decision.Action == ActionProceedWithDivergence)
 				syncFromRemote = bootstrap
 				if !bootstrap && decision.Action == ActionNoRemoteData && !quiet {
 					// Skipping the clone (because the probe came back clean)
@@ -1636,7 +1643,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		} else if syncRemoteSource == initSyncRemoteNone && !skipDerivedRemote && !stealth && !keepHomeClean && isGitRepo() && !isBareGitRepo() {
 			// keepHomeClean: as in the early remote check above.
 			if originURL, err := gitOriginGetURL(); err == nil && originURL != "" {
-				syncURL = normalizeRemoteURL(originURL)
+				syncURL = gitOriginDoltURL(originURL, resolveSyncRemoteRef())
 				syncURLFromGitOrigin = true
 				hasData, probeErr := gitOriginHasDoltDataRefStatus()
 				remoteHasDoltData, lateProbeNote = resolveRemoteHasDoltDataProbe(syncURL, hasData, probeErr)
@@ -1670,6 +1677,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				if err != nil {
 					return err
 				}
+				remoteDivergenceAuthorized = remoteDivergenceAuthorized || (!bootstrap && decision.Action == ActionProceedWithDivergence)
 				if bootstrap {
 					if probeErr != nil {
 						// The fail-closed UNKNOWN kept the refusal gate shut
@@ -1964,7 +1972,20 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// it to the remotesapi client — the #4421 storm, one leg further down
 		// (#5743).
 		if shouldWriteInitDoltRemote(doltCfg.Gateway, syncURL, syncFromRemote, syncURLFromConfig, syncURLFromGitOrigin, isDoltLocalOnly()) {
-			configureInitDoltRemote(ctx, store, doltRemoteURL(syncURL), quiet)
+			// The ref is decided against the routed URL: a forge URL without
+			// .git is not git-backed for dolt as written, but its git+ form is.
+			// Unless the database was just cloned from that ref, which proves
+			// it holds Dolt data, a ref under refs/heads/ or refs/tags/ is
+			// checked against the repository first, as bd dolt remote add checks
+			// it: the origin probe above reports a branch holding source as
+			// found, and the clone of it is what reported no Dolt data. A
+			// divergence the user authorized above counts as consent to take an
+			// existing ref; the default branch is refused either way.
+			routed := doltRemoteURL(syncURL)
+			ref := syncRemoteRefForURL(routed)
+			if bootstrappedFromRemote || guardInitDoltRemoteRef(routed, ref, !nonInteractive, remoteDivergenceAuthorized, confirmGitDataRefTarget) {
+				configureInitDoltRemote(ctx, store, routed, ref, quiet)
+			}
 		}
 
 		// === CONFIGURATION METADATA (Pattern A: Fatal) ===
@@ -3811,7 +3832,7 @@ func shouldWriteInitDoltRemote(gateway bool, syncURL string, syncFromRemote, syn
 // failure (empty on success) so the caller can tell the user why.
 func resolveRemoteHasDoltDataProbe(syncURL string, hasData bool, err error) (bool, string) {
 	if err != nil {
-		return true, fmt.Sprintf("could not verify refs/dolt/data on %s (%s); treating remote as having Dolt history", remedy.PrintedValue(syncURL), remedy.PrintedText(err.Error()))
+		return true, fmt.Sprintf("could not verify %s on %s (%s); treating remote as having Dolt history", storage.EffectiveGitDataRef(resolveSyncRemoteRef()), remedy.PrintedValue(redactRemoteURL(syncURL)), remedy.PrintedText(err.Error()))
 	}
 	return hasData, ""
 }
@@ -3930,19 +3951,27 @@ func confirmInitRemoteAdoption(ctx context.Context, in io.Reader, closer io.Clos
 	return answer == "y" || answer == "yes", nil
 }
 
-func configureInitDoltRemote(ctx context.Context, store storage.DoltStorage, syncURL string, quiet bool) {
+// configureInitDoltRemote wires the Dolt origin remote at syncURL on the git
+// data ref ref ("" = refs/dolt/data). An existing origin is left alone: after
+// a clone, Dolt has already recorded the remote, ref included.
+func configureInitDoltRemote(ctx context.Context, store storage.DoltStorage, syncURL, ref string, quiet bool) {
 	hasRemote, _ := store.HasRemote(ctx, "origin")
 	if hasRemote {
 		return
 	}
-	if err := store.AddRemote(ctx, "origin", syncURL); err != nil {
+	if err := store.AddRemoteWithRef(ctx, "origin", syncURL, ref); err != nil {
 		// The error can repeat sync.remote, which a cloned repository commits.
 		fmt.Fprintf(os.Stderr, "Warning: failed to add remote 'origin': %s\n", remedy.PrintedMessage(err))
 		return
 	}
-	if !quiet {
-		fmt.Printf("  %s Configured Dolt remote: origin → %s\n", ui.RenderPass("✓"), remedy.PrintedValue(syncURL))
+	if quiet {
+		return
 	}
+	if ref != "" {
+		fmt.Printf("  %s Configured Dolt remote: origin → %s (ref %s)\n", ui.RenderPass("✓"), remedy.PrintedValue(redactRemoteURL(syncURL)), remedy.PrintedValue(ref))
+		return
+	}
+	fmt.Printf("  %s Configured Dolt remote: origin → %s\n", ui.RenderPass("✓"), remedy.PrintedValue(redactRemoteURL(syncURL)))
 }
 
 func printInitNoDoltRemoteWarning(withExportNote bool) {
@@ -4153,7 +4182,7 @@ func initCloneFromRemote(ctx context.Context, beadsDir, remoteURL, dbName string
 				mode = remoteCloneCLI
 			}
 		}
-		return cloneFromRemoteWithMode(ctx, beadsDir, remoteURL, dbName, cloneCfg, mode)
+		return cloneFromRemoteWithMode(ctx, beadsDir, remoteURL, dbName, syncRemoteRefForURL(remoteURL), cloneCfg, mode)
 	})
 }
 

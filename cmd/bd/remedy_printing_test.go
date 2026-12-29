@@ -430,7 +430,7 @@ func TestRemedyValuesEscapeLineBreaks(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(doltDir, "beads", ".dolt"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			err := cloneIntoOwnedDataDir(context.Background(), doltDir, "https://example.com/r"+hostileLine+".git", "beads")
+			err := cloneIntoOwnedDataDir(context.Background(), doltDir, "https://example.com/r"+hostileLine+".git", "beads", "")
 			if err == nil {
 				t.Fatal("cloneIntoOwnedDataDir cloned into a data directory that holds a database")
 			}

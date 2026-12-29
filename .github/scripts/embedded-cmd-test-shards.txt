@@ -41,6 +41,7 @@
 100 8 TestEmbeddedMaxRowsListLimitInteraction
 
 100 9 TestEmbeddedChildrenConcurrent
+100 9 TestEmbeddedGitDataRefOriginProbeFollowsRef
 
 100 10 TestEmbeddedCreateScalarAndRelationships
 100 10 TestEmbeddedDoctorExportCheckLeavesTheWorkspaceUntouched
@@ -182,6 +183,7 @@
 100 36 TestEmbeddedAutoPruneLeavesAnUnboundedJournalAlone
 100 36 TestEmbeddedDoltRemoteResetData_UnknownRemote
 100 36 TestEmbeddedGateConcurrent
+100 36 TestEmbeddedGitDataRefRefChangeNeedsYesWithoutTerminal
 100 36 TestEmbeddedUnclaimIfAssigneeCLIDifferentSpelling
 
 100 37 TestEmbeddedAutoPruneBoundsTheJournalAfterAMutatingCommand
@@ -326,11 +328,13 @@
 100 62 TestEmbeddedAutoPruneDoesNotRunForReadOnlyCommands
 100 62 TestEmbeddedDoltRemoteResetData_GitBacked
 100 62 TestEmbeddedGateCheckSkipsTemplateGates
+100 62 TestEmbeddedGitDataRefBootstrapWiresFreshDatabaseOnRef
 100 62 TestEmbeddedReadyBlockersAndLabels
 100 62 TestEmbeddedUnclaimIfAssigneeCLI
 
 100 63 TestEmbeddedDepAndLinkBatchAutoCommitDoesNotAdvanceHead
 100 63 TestEmbeddedGateCheckLimitCountsOnlyLiveGates
+100 63 TestEmbeddedGitDataRefRemoteAddPushesToRefAndBootstrapReadsIt
 100 63 TestEmbeddedIfRevisionDeletePreflightGoneParentIsPreconditionFailed
 100 63 TestEmbeddedListPageEdges
 

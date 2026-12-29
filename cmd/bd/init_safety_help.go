@@ -26,9 +26,10 @@ FLAG SURFACE
 
   bd init                       Mint a new identity. Bootstraps from
                                 --remote or sync.remote if it has
-                                refs/dolt/data. A remote derived from git
-                                origin with refs/dolt/data is adopted only
-                                with consent: bd init asks once, and
+                                refs/dolt/data (or sync.remote-ref, when
+                                set). A remote derived from git origin
+                                with Dolt data on that ref is adopted
+                                only with consent: bd init asks once, and
                                 refuses (exit 1) when it cannot ask.
 
   bd init --yes                 Consent to adopting git origin's Dolt

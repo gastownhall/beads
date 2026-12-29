@@ -164,7 +164,7 @@ func TestInitRemoteCloneGoesWhereTheStoreOpens(t *testing.T) {
 			})
 			var cloned, users []string
 			cli := false
-			remoteCloneViaCLI = func(context.Context, string, string, string) error {
+			remoteCloneViaCLI = func(context.Context, string, string, string, string) error {
 				cli = true
 				return nil
 			}
@@ -177,7 +177,7 @@ func TestInitRemoteCloneGoesWhereTheStoreOpens(t *testing.T) {
 				return ep.serverLocation()
 			}
 			probes := 0
-			remoteCloneViaServer = func(_ context.Context, _, _ string, ep bootstrapServerProbeConfig) error {
+			remoteCloneViaServer = func(_ context.Context, _, _, _ string, ep bootstrapServerProbeConfig) error {
 				cloned = append(cloned, dialed(ep))
 				users = append(users, ep.user)
 				return nil
@@ -338,11 +338,11 @@ func TestInitRemoteCloneOnAConfigPort(t *testing.T) {
 			})
 			cli := false
 			var cloned []string
-			remoteCloneViaCLI = func(context.Context, string, string, string) error {
+			remoteCloneViaCLI = func(context.Context, string, string, string, string) error {
 				cli = true
 				return nil
 			}
-			remoteCloneViaServer = func(_ context.Context, _, _ string, ep bootstrapServerProbeConfig) error {
+			remoteCloneViaServer = func(_ context.Context, _, _, _ string, ep bootstrapServerProbeConfig) error {
 				cloned = append(cloned, ep.serverLocation())
 				return nil
 			}
