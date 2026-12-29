@@ -195,6 +195,36 @@ func UpsertLeaseInTx(ctx context.Context, tx DBTX, id, holder string, now time.T
 	return nil
 }
 
+// GrantMissingLeaseInTx leases the live claim actor already holds on an issue
+// when no lease row of actor's exists, and reports whether it did. A generic
+// update that hands a claim over deletes the old holder's lease and grants none
+// (bd-9hpgf), so the new holder's idempotent re-claim is where its lease
+// starts. A lease actor already holds is left alone: only a heartbeat renews.
+//
+// It writes the lease row alone. The re-claim promises Changed false and no
+// persisted mutation (issueops.Claimer), so unlike a heartbeat's re-arm it does
+// not remint row_lock, and a release or handoff committing concurrently can
+// leave this row behind. RenewLeaseInTx refuses and deletes such an orphan.
+// After a handoff, the next holder's claim or heartbeat replaces it; until one
+// of them runs, an expired orphan lets reclaim reopen the issue.
+//
+// The caller has verified the live claim in this transaction, and that the
+// issue is not a wisp.
+func GrantMissingLeaseInTx(ctx context.Context, tx DBTX, id, actor string, now time.Time) (bool, error) {
+	var holder string
+	err := tx.QueryRowContext(ctx, `SELECT holder FROM leases WHERE issue_id = ?`, id).Scan(&holder)
+	switch {
+	case err == nil && actorMatches(holder, actor):
+		return false, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return false, fmt.Errorf("read lease for %s: %w", id, err)
+	}
+	if err := UpsertLeaseInTx(ctx, tx, id, actor, now, leaseTTL(ctx)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // DeleteLeaseInTx removes the lease row for an issue, if any. Call from every
 // path that ends or transfers a claim (see the UpsertLeaseInTx invariant).
 // Deleting a lease that does not exist is a no-op, so callers may invoke it

@@ -173,6 +173,7 @@ var roleContractCases = []roleContract{
 		RunClaimerRefusesAWispIDAsNotFound,
 		RunClaimerRefusesIncompleteRequestsAndAnAbsentIDWithoutTouchingState,
 		RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone,
+		RunClaimerLeasesAClaimThatHasNoLease,
 		RunClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween,
 		RunClaimerRefusalMessagesCarryTheirFragments,
 	),

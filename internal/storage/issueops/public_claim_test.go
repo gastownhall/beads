@@ -168,6 +168,13 @@ func TestExecuteClaimReportsTheStateThatLostTheCAS(t *testing.T) {
 	}
 }
 
+// expectLeaseHolderRead mocks the re-claim's look at the lease its claim holds.
+func expectLeaseHolderRead(mock sqlmock.Sqlmock, id, holder string) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT holder FROM leases WHERE issue_id = ?")).
+		WithArgs(id).
+		WillReturnRows(sqlmock.NewRows([]string{"holder"}).AddRow(holder))
+}
+
 // TestExecuteClaimIdempotentReclaimStagesNothing: the holder re-claiming its
 // own in-progress issue is a success that wrote nothing, so it must stage no
 // table — an empty set is what tells the store to skip the version-control
@@ -179,6 +186,7 @@ func TestExecuteClaimIdempotentReclaimStagesNothing(t *testing.T) {
 	expectClaimableRead(mock, id, claimActor, types.StatusInProgress)
 	mock.ExpectExec(`(?s)UPDATE issues\s+SET assignee`).WillReturnResult(sqlmock.NewResult(0, 0))
 	expectClaimStateRead(mock, id, claimActor, types.StatusInProgress)
+	expectLeaseHolderRead(mock, id, claimActor)
 	// The post-state snapshot the result carries.
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + IssueSelectColumns + " FROM issues " + sqlbuild.LeaseJoin("issues") + " WHERE id = ?")).
 		WithArgs(id).
@@ -205,6 +213,41 @@ func TestExecuteClaimIdempotentReclaimStagesNothing(t *testing.T) {
 	}
 }
 
+// TestExecuteClaimLeasesAHeldClaimThatHasNoLease: a claim handed over by a plain
+// update holds no lease, so the new holder's re-claim grants one. It writes the
+// lease row and nothing else, so it still reports no change and stages no table.
+func TestExecuteClaimLeasesAHeldClaimThatHasNoLease(t *testing.T) {
+	_, mock, tx := beginMockTx(t)
+
+	const id = "bd-1"
+	expectClaimableRead(mock, id, claimActor, types.StatusInProgress)
+	mock.ExpectExec(`(?s)UPDATE issues\s+SET assignee`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectClaimStateRead(mock, id, claimActor, types.StatusInProgress)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT holder FROM leases WHERE issue_id = ?")).
+		WithArgs(id).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(`INSERT INTO leases`).
+		WithArgs(id, claimActor, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + IssueSelectColumns + " FROM issues " + sqlbuild.LeaseJoin("issues") + " WHERE id = ?")).
+		WithArgs(id).
+		WillReturnRows(claimIssueRow(id, claimActor, types.StatusInProgress))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT label FROM labels WHERE issue_id = ? ORDER BY label")).
+		WithArgs(id).
+		WillReturnRows(sqlmock.NewRows([]string{"label"}))
+
+	result, tables, err := ExecuteClaim(context.Background(), tx, publicops.ClaimRequest{Actor: claimActor, IssueID: id})
+	if err != nil {
+		t.Fatalf("ExecuteClaim: %v", err)
+	}
+	if result.Changed || len(tables) != 0 {
+		t.Errorf("a re-claim that only granted a lease reported Changed %t and staged %v", result.Changed, tables)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
 // TestExecuteClaimIdempotentReclaimAcrossSpellingStagesNothing pins ga-v2k49
 // (the ga-wzl83/ga-5ksp5 follow-up steveyegge's #5438 review enumerated): the
 // idempotent re-claim above must also hold when the caller's actor and the
@@ -220,6 +263,7 @@ func TestExecuteClaimIdempotentReclaimAcrossSpellingStagesNothing(t *testing.T) 
 	expectClaimableRead(mock, id, storedAssignee, types.StatusInProgress)
 	mock.ExpectExec(`(?s)UPDATE issues\s+SET assignee`).WillReturnResult(sqlmock.NewResult(0, 0))
 	expectClaimStateRead(mock, id, storedAssignee, types.StatusInProgress)
+	expectLeaseHolderRead(mock, id, storedAssignee)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + IssueSelectColumns + " FROM issues " + sqlbuild.LeaseJoin("issues") + " WHERE id = ?")).
 		WithArgs(id).
 		WillReturnRows(claimIssueRow(id, storedAssignee, types.StatusInProgress))
