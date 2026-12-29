@@ -246,7 +246,11 @@ proxied-server workspace use `bd migrate schema --force`.
 #### Remote-backed databases
 
 Consent on one clone only, the designated migrator, and publish with
-`bd dolt push`. Every other clone takes the migrated database instead, as in
+`bd dolt push`. Before the migrator migrates, every other clone pushes its
+local commits, such as the commit `bd init --remote` makes, and the migrator
+pulls them, so each of those clones can later fast-forward to the migrated
+database with `bd dolt pull`. Every other clone takes the migrated database
+instead, as in
 [Remote-backed databases and multiple clones](#remote-backed-databases-and-multiple-clones):
 `bd dolt pull` with 1.4.x, then install 1.5 straight away. The pull brings
 schema v75 and the repaired flags, so nothing is pending and that clone needs
@@ -264,10 +268,12 @@ below and refuses with the consent message. Do not consent on that clone. Run
 `bd dolt pull` there instead. In embedded and server mode alike, the 1.5 pull
 fetches first and, when the clone has no unpushed commits and no uncommitted
 changes, fast-forwards it to the migrated database. A clone with commits or
-changes of its own stops with the adopt message, and the pull moves nothing;
-a clone set up with `bd init --remote` can hold an unpushed `bd init` commit.
-That message names `bd bootstrap`, which does not replace an existing
-database. On such a clone, run `bd dolt pull` with 1.4.x, then use 1.5 again.
+changes of its own stops with the adopt message, and the pull moves nothing.
+A clone set up with `bd init --remote` has commits of its own until it pushes
+the `bd init` commit that command makes. On such a clone, run `bd dolt pull`
+with 1.4.x, then use 1.5 again. Earlier 1.5 pre-releases name `bd bootstrap`
+in that message; it does not replace an existing database, so the route there
+is the same 1.4.x pull.
 Without a 1.4.x binary, follow
 [upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
 
