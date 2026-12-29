@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
 
@@ -117,9 +118,9 @@ func (u *doltRemoteUseCaseImpl) UpdateRemote(ctx context.Context, name, url stri
 	if err := u.remoteRepo.AddRemoteWithRef(ctx, name, url, newRef); err != nil {
 		if oldURL != "" {
 			if restoreErr := u.remoteRepo.AddRemoteWithRef(ctx, name, oldURL, oldRef); restoreErr != nil {
-				return fmt.Errorf("UpdateRemote %s: add: %w (restoring previous URL %s also failed: %v)", name, err, oldURL, restoreErr)
+				return doltremote.RedactError(fmt.Errorf("UpdateRemote %s: add: %w (restoring previous URL %s also failed: %v)", name, err, oldURL, restoreErr))
 			}
-			return fmt.Errorf("UpdateRemote %s: add: %w (previous URL %s restored)", name, err, oldURL)
+			return doltremote.RedactError(fmt.Errorf("UpdateRemote %s: add: %w (previous URL %s restored)", name, err, oldURL))
 		}
 		return fmt.Errorf("UpdateRemote %s: add: %w", name, err)
 	}

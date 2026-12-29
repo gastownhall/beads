@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
@@ -281,7 +282,7 @@ func (s *EmbeddedDoltStore) verifyPeerRemoteURL(ctx context.Context, peer, store
 		return fmt.Errorf("resolve remote URL for peer %s: %w", remedy.PrintedValue(peer), err)
 	}
 	if liveURL != storedURL {
-		return fmt.Errorf("remote %s points at %q but federation peer %s stored its credentials for %q; refusing to send stored credentials to a diverged URL. Remove and re-add the peer to rebind it", remedy.PrintedValue(peer), liveURL, remedy.PrintedValue(peer), storedURL)
+		return fmt.Errorf("remote %s points at %q but federation peer %s stored its credentials for %q; refusing to send stored credentials to a diverged URL. Remove and re-add the peer to rebind it", remedy.PrintedValue(peer), doltremote.Redact(liveURL), remedy.PrintedValue(peer), doltremote.Redact(storedURL))
 	}
 	return nil
 }
