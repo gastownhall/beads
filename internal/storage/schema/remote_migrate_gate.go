@@ -994,9 +994,30 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 	}
 	switch e.Decision {
 	case gateDecisionAdopt:
-		return "Adopt, do NOT migrate: the remote is already migrated, so migrating here would fork it (#4259). " +
-			"Adoption re-clones and replaces the local database (unpushed local work is lost), so it is a destructive " +
-			"operator decision — surface remote_migrate_gate.options to the operator, do NOT auto-run bd bootstrap."
+		// No command this bd runs adopts this clone (Options), so the route
+		// is said here: the older release's pull, as the stop's text says.
+		d := "Adopt, do NOT migrate: the remote is already migrated, so migrating here would fork it (#4259). "
+		if e.Proxied {
+			d += "No command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
+				"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. The adopt is " +
+				"`bd dolt pull` run on the server host, from a workspace with direct access to the database, with the bd " +
+				"release this clone was upgraded from"
+		} else {
+			d += "No command this bd runs adopts this clone: it has unpushed commits or uncommitted changes, so this bd's " +
+				"`bd dolt pull` stops on this refusal, and `bd bootstrap` never replaces an existing database. The adopt is " +
+				"`bd dolt pull` run with the bd release this clone was upgraded from"
+			if e.RemoteSyncDisabled {
+				d += " (as `" + e.OlderReleasePull() + "`: this project sets dolt.local-only, so a plain pull fetches nothing)"
+			}
+		}
+		d += ", which merges the migrated database with this clone's own work and can stop on conflicts to resolve; the " +
+			"older release refuses the database afterwards. That is why the adopt option in remote_migrate_gate.options " +
+			"carries no command. It is an operator decision: surface it to the operator rather than running anything yourself"
+		if e.Shared {
+			d += "; on this shared server the merged schema is promoted for every co-resident client, and clients still on " +
+				"an older bd will refuse the database until upgraded (#5920)"
+		}
+		return d + "."
 	case gateDecisionAdoptFastForward:
 		if e.AdoptsByPull() {
 			d := "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
@@ -1016,11 +1037,13 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 			}
 			return d
 		}
+		// Where this bd's pull does not adopt, nothing this bd runs does
+		// (Options), so the route is said here.
 		return "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
 			"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
-			"uncommitted changes discarded) — unlike a typical adopt. Still surface remote_migrate_gate.options to " +
-			"the operator rather than auto-running bd bootstrap; the current adopt mechanism is unchanged until an " +
-			"automatic fast-forward lands (#4259 follow-up)."
+			"uncommitted changes discarded). " + strings.ToUpper(e.olderReleaseFastForwardRoute()[:1]) +
+			e.olderReleaseFastForwardRoute()[1:] + ". That is why the adopt-fast-forward option in " +
+			"remote_migrate_gate.options carries no command. Surface it to the operator rather than running anything yourself."
 	case gateDecisionForkSkew:
 		return "Do NOT migrate: this clone and the remote already applied different content for migration(s) " +
 			FormatMigrationVersions(e.SkewVersions) + " — the schema has forked (#4259) and migrating cannot un-fork it. " +
@@ -1066,11 +1089,19 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 	if e.Shared {
 		sharedRisk = "; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 	}
+	// The adopt option for a clone that no pull this bd runs adopts: the plain
+	// adopt stop (a clone with work of its own) and the blunt stop with the
+	// smart gate opted out. The `bd bootstrap` it used to run never replaces an
+	// existing database, and the pull that does adopt is the older release's
+	// (OlderReleasePull), a binary this process cannot name. So the option
+	// carries no command, and its risk says the route, as the proxied adopt
+	// option already does. The proxied blunt option keeps its own risk text.
+	reCloneRisk := "re-clones and replaces the local database; push or export unpushed work first or it is lost" + sharedRisk
 	adopt := GateOption{
 		ID:       "adopt",
 		When:     "another machine has already migrated and pushed",
-		Commands: []string{"bd bootstrap"},
-		Risk:     "re-clones and replaces the local database; push or export unpushed work first or it is lost" + sharedRisk,
+		Commands: []string{},
+		Risk:     e.olderReleaseAdoptRisk() + sharedRisk,
 	}
 	// #6575: exactly ONE option, and it is the pull. The blunt pair below is
 	// actively wrong in this state — its forced migrate is the bug, its
@@ -1155,10 +1186,17 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		if e.Shared {
 			ffRisk = "nothing local is discarded (this clone's history is a strict ancestor of the remote's), but on this shared server the adopted schema is promoted for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 		}
-		ffCommands := []string{"bd bootstrap"}
+		// Where this bd's pull does not adopt (the remote is not at this bd's
+		// schema), nothing this bd runs does: `bd bootstrap` never replaces an
+		// existing database, and the pull that fast-forwards the clone is the
+		// older release's, a binary this process cannot name. So the option
+		// carries no command, and its risk says the route.
+		ffCommands := []string{}
 		if e.AdoptsByPull() {
 			ffCommands = e.adoptPullCommands() // gastownhall/beads#8974; see AdoptsByPull
 			ffRisk += e.adoptPullRisk()
+		} else {
+			ffRisk += "; " + e.olderReleaseFastForwardRoute()
 		}
 		return []GateOption{{
 			ID:       "adopt-fast-forward",
@@ -1195,7 +1233,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		return []GateOption{migrate}
 	default:
 		if e.Proxied {
-			return e.proxiedBluntOptions(adopt.Risk)
+			return e.proxiedBluntOptions(reCloneRisk)
 		}
 		if e.AdoptsByPull() {
 			// gastownhall/beads#8974: the pull is what adopts an existing
@@ -1217,6 +1255,58 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 			adopt,
 		}
 	}
+}
+
+// olderReleaseAdoptRisk is the adopt option's risk where no pull this bd runs
+// adopts (Options): the plain adopt stop, and the blunt stop with the smart
+// gate opted out. It names the route the stop's text names, the older
+// release's pull (OlderReleasePull), which the option cannot carry as a
+// command: an option's commands are ones this bd can run.
+func (e *RemoteMigrateGateError) olderReleaseAdoptRisk() string {
+	const saveCopy = "after saving a copy with it (`<older bd> export --all -o backup.jsonl`)"
+	if e.Proxied {
+		return "no command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
+			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the server " +
+			"host, from a workspace with direct access to the database, with the bd release this clone was upgraded from, " +
+			saveCopy + ": `<older bd> dolt pull` merges the migrated database with this clone's own work and can stop on " +
+			"conflicts to resolve. The older release refuses the database once it holds the newer schema"
+	}
+	why, work := "it has unpushed commits or uncommitted changes", "this clone's own work"
+	if e.IsBluntStop() {
+		why, work = "the smart gate is off ("+SmartGateEnv+"=0)", "any work of this clone's own"
+	}
+	return "no command this bd runs adopts this clone: " + why + ", so this bd's `bd dolt pull` stops on this same " +
+		"refusal, and `bd bootstrap` never replaces an existing database. Adopt it with the bd release this clone was " +
+		"upgraded from, " + saveCopy + ": `" + e.OlderReleasePull() + "` merges the migrated database with " + work +
+		" and can stop on conflicts to resolve. The older release refuses the database once it holds the newer schema" +
+		e.olderReleasePullRisk()
+}
+
+// olderReleaseFastForwardRoute is the adopt-fast-forward option's route where
+// this bd's pull does not adopt: the remote is not at this bd's schema
+// (PullFastForwards), so the pull that fast-forwards the clone is the one the
+// release it was upgraded from runs, which has nothing to migrate.
+func (e *RemoteMigrateGateError) olderReleaseFastForwardRoute() string {
+	if e.Proxied {
+		return "no command this workspace runs adopts it: it is in proxied-server mode, which refuses `bd dolt pull` " +
+			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the " +
+			"server host, from a workspace with direct access to the database, with the bd release this clone was upgraded " +
+			"from: `<older bd> dolt pull` fast-forwards it to the remote"
+	}
+	return "no command this bd runs adopts it: the remote is not at this bd's schema, so this bd's `bd dolt pull` stops " +
+		"on this same refusal, and `bd bootstrap` never replaces an existing database. Adopt it with the bd release this " +
+		"clone was upgraded from: `" + e.OlderReleasePull() + "` fast-forwards it to the remote, and the older release " +
+		"refuses the database afterwards" + e.olderReleasePullRisk()
+}
+
+// olderReleasePullRisk is what the older release's pull adds to a risk under
+// dolt.local-only: the BD_DOLT_LOCAL_ONLY=false prefix OlderReleasePull
+// carries makes that one pull reach the remote, leaving the setting as it is.
+func (e *RemoteMigrateGateError) olderReleasePullRisk() string {
+	if !e.RemoteSyncDisabled || e.Proxied {
+		return ""
+	}
+	return "; this project sets dolt.local-only, and the " + localOnlyPullOverride + " prefix makes that one pull reach the remote anyway, leaving the setting as it is"
 }
 
 // proxiedBluntOptions is the blunt stop's migrate-or-adopt pair for a

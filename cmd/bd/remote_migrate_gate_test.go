@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 
@@ -543,4 +544,113 @@ func TestRenderTypedOpenError(t *testing.T) {
 			t.Errorf("nothing should be printed for an untyped error, got:\n%s", out)
 		}
 	})
+}
+
+// TestHandleRemoteMigrateGateJSON_NoBootstrapForAnExistingClone covers the
+// --json blocks of the stops whose adopt option ran `bd bootstrap` for a clone
+// that has a database: the plain adopt stop in each mode, the
+// adopt-fast-forward stop where this bd's pull does not adopt, and the blunt
+// stop with the smart gate opted out. Bootstrap never replaces an existing
+// database, so those options now carry no command and the route is in their
+// risk and in the hint. Only values change: the block keeps every key, each
+// option keeps id, when, commands and risk, and commands stays a list.
+func TestHandleRemoteMigrateGateJSON_NoBootstrapForAnExistingClone(t *testing.T) {
+	t.Setenv("BD_JSON_ENVELOPE", "")
+	origGlobal := globalFlag
+	globalFlag = false
+	defer func() { globalFlag = origGlobal }()
+
+	render := func(t *testing.T, gate *schema.RemoteMigrateGateError) map[string]interface{} {
+		t.Helper()
+		origStderr := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = w
+		handleRemoteMigrateGateJSON(gate)
+		_ = w.Close()
+		os.Stderr = origStderr
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, r); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+		var parsed map[string]interface{}
+		if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+			t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+		}
+		return parsed
+	}
+	keys := func(m map[string]interface{}) string {
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return strings.Join(ks, ",")
+	}
+	const topKeys = "error,hint,remote_migrate_gate,schema_version"
+	const decisionKeys = "current_version,decision,docs,expected,human_decision_required,latest_version,observed,options,pending,severity"
+	const bluntKeys = "current_version,docs,expected,fallback_reason,human_decision_required,latest_version,observed,options,pending,severity"
+
+	for _, tc := range []struct {
+		name     string
+		gate     *schema.RemoteMigrateGateError
+		gateKeys string
+		ids      string
+	}{
+		{name: "plain adopt", gate: &schema.RemoteMigrateGateError{Decision: "adopt"}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "plain adopt, shared server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "plain adopt, proxied-server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true, Proxied: true}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "plain adopt, dolt.local-only", gate: &schema.RemoteMigrateGateError{Decision: "adopt", RemoteSyncDisabled: true}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "adopt-ff off this bd's schema", gate: &schema.RemoteMigrateGateError{Decision: "adopt-ff"}, gateKeys: decisionKeys, ids: "adopt-fast-forward"},
+		{name: "blunt, smart gate opted out", gate: &schema.RemoteMigrateGateError{FallbackReason: "opted-out"}, gateKeys: bluntKeys, ids: "migrate,adopt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.gate.CurrentVersion, tc.gate.LatestVersion, tc.gate.Pending = 66, 74, 8
+			parsed := render(t, tc.gate)
+			if got := keys(parsed); got != topKeys {
+				t.Errorf("top-level keys = %s, want %s", got, topKeys)
+			}
+			obj, ok := parsed["remote_migrate_gate"].(map[string]interface{})
+			if !ok {
+				t.Fatalf("remote_migrate_gate key missing or wrong type: %T", parsed["remote_migrate_gate"])
+			}
+			if got := keys(obj); got != tc.gateKeys {
+				t.Errorf("remote_migrate_gate keys = %s, want %s", got, tc.gateKeys)
+			}
+			if exp, _ := obj["expected"].(string); strings.Contains(exp, "re-clone") {
+				t.Errorf("expected still describes a re-clone: %q", exp)
+			}
+			rawOpts, _ := obj["options"].([]interface{})
+			var ids []string
+			for _, ro := range rawOpts {
+				o, ok := ro.(map[string]interface{})
+				if !ok {
+					t.Fatalf("option wrong type: %T", ro)
+				}
+				if got := keys(o); got != "commands,id,risk,when" {
+					t.Errorf("option keys = %s, want commands,id,risk,when", got)
+				}
+				id, _ := o["id"].(string)
+				ids = append(ids, id)
+				cmds, ok := o["commands"].([]interface{})
+				if !ok {
+					t.Fatalf("option %s commands = %#v, want a list", id, o["commands"])
+				}
+				for _, c := range cmds {
+					if s, _ := c.(string); strings.Contains(s, "bd bootstrap") {
+						t.Errorf("option %s runs %q, which never replaces an existing database", id, s)
+					}
+				}
+			}
+			if got := strings.Join(ids, ","); got != tc.ids {
+				t.Errorf("option ids = %s, want %s", got, tc.ids)
+			}
+			if hint, _ := parsed["hint"].(string); hint != tc.gate.AgentDirective() || strings.Contains(hint, "auto-run bd bootstrap") {
+				t.Errorf("hint = %q, want the directive without bd bootstrap as the route", hint)
+			}
+		})
+	}
 }

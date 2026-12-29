@@ -114,8 +114,8 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		// human/text path (printGlobalDatabaseConsentHint,
 		// noticeSharedMigrateRefusal) and name the --global verb when this
 		// invocation targeted the global database. `bd bootstrap`, which the
-		// plain adopt and fork-skew arms still name, is not retargeted:
-		// --global does not rewrite it. `bd dolt pull` is (see below).
+		// fork-skew arm still names, is not retargeted: --global does not
+		// rewrite it. `bd dolt pull` is (see below).
 		sharedConsent := schema.SharedConsentCommand
 		if globalFlag {
 			sharedConsent = schema.SharedConsentCommandGlobal
@@ -201,7 +201,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		case "adopt":
 			gate["decision"] = "adopt"
 			gate["observed"] = "the remote is already migrated; migrating here would fork it"
-			gate["expected"] = "adopt the remote's migrated database (destructive re-clone — operator decision)"
+			gate["expected"] = "adopt the remote's migrated database with the bd release this clone was upgraded from, whose bd dolt pull merges this clone's own work (operator decision)"
 		case "shared-no-remote":
 			// #5920: no remote at all, so the migrate-or-adopt framing above
 			// does not apply — there is one shared copy and the only question

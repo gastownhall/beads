@@ -2118,6 +2118,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The remote-migrate `--json` options and agent directive no longer send a
+  clone that has a database to `bd bootstrap`.** The adopt option of the plain
+  adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off ran
+  `bd bootstrap`, which never replaces an existing database, and the plain
+  adopt `hint` and `expected` described a destructive re-clone. Those options
+  now carry an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. No key or the shape of the block
+  changes. The fork-skew option is unchanged.
+
 - **The remote-migrate stop shown with the smart gate off no longer ends on
   `bd bootstrap` for a clone that has a database.** `bd bootstrap` never
   replaces an existing database, so that remedy did nothing where it was

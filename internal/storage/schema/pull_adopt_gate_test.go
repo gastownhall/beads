@@ -490,13 +490,13 @@ func TestAdoptsByPull(t *testing.T) {
 			default:
 				// With the smart gate opted out this bd's pull cannot adopt,
 				// and bd bootstrap never replaces an existing database, so the
-				// stop names the older release's pull. Its --json option is
-				// not part of that text change.
+				// stop names the older release's pull. That pull's binary is
+				// not one this bd can name, so its option carries no command.
 				if !strings.Contains(msg, "\n        "+olderReleasePullCommand+"\n") || strings.Contains(msg, "bd bootstrap") || strings.Contains(msg, "\n        bd dolt pull\n") {
 					t.Errorf("with the smart gate opted out the stop must name the older release's pull:\n%s", msg)
 				}
-				if len(adoptCmds) != 1 || adoptCmds[0] != "bd bootstrap" {
-					t.Errorf("adopt option commands = %v, want [bd bootstrap]", adoptCmds)
+				if adoptCmds == nil || len(adoptCmds) != 0 {
+					t.Errorf("adopt option commands = %#v, want an empty list", adoptCmds)
 				}
 			}
 		})
@@ -982,5 +982,97 @@ func TestOptedOutBluntStopBody(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNoOptionSendsAnExistingCloneToBootstrap covers the --json options and
+// agent directives of the stops whose adopt option ran `bd bootstrap` for a
+// clone that has a database: the plain adopt stop, the adopt-fast-forward
+// stop where this bd's pull does not adopt, and the blunt stop with the
+// smart gate opted out. Bootstrap never replaces an existing database, and
+// the pull that adopts is the older release's, so those options carry no
+// command, and the route is in their risk and in the directive. Only values
+// change: every option keeps its id, and commands stays a list. The fork-skew
+// option is the one that still names bootstrap; its route is the fork
+// recovery's, which is pinned elsewhere.
+func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		e    RemoteMigrateGateError
+		// ids are the option ids, unchanged by this fix.
+		ids []string
+		// noCommand is the option that carries no command, and route what
+		// its risk and the directive must say.
+		noCommand string
+		route     []string
+	}{
+		{name: "plain adopt", e: RemoteMigrateGateError{Decision: gateDecisionAdopt},
+			ids: []string{"adopt"}, noCommand: "adopt", route: []string{"the bd release this clone was upgraded from", "`<older bd> dolt pull`"}},
+		{name: "plain adopt, shared server", e: RemoteMigrateGateError{Decision: gateDecisionAdopt, Shared: true},
+			ids: []string{"adopt"}, noCommand: "adopt", route: []string{"the bd release this clone was upgraded from", "co-resident"}},
+		{name: "plain adopt, dolt.local-only", e: RemoteMigrateGateError{Decision: gateDecisionAdopt, RemoteSyncDisabled: true},
+			ids: []string{"adopt"}, noCommand: "adopt", route: []string{"`" + localOnlyPullOverride + " <older bd> dolt pull`"}},
+		{name: "plain adopt, proxied-server", e: RemoteMigrateGateError{Decision: gateDecisionAdopt, Shared: true, Proxied: true},
+			ids: []string{"adopt"}, noCommand: "adopt", route: []string{"server host", "proxy.dolt_pull.unsupported", "the bd release this clone was upgraded from"}},
+		{name: "adopt-ff off this bd's schema", e: RemoteMigrateGateError{Decision: gateDecisionAdoptFastForward},
+			ids: []string{"adopt-fast-forward"}, noCommand: "adopt-fast-forward", route: []string{"the bd release this clone was upgraded from", "fast-forwards it"}},
+		{name: "adopt-ff off this bd's schema, shared server", e: RemoteMigrateGateError{Decision: gateDecisionAdoptFastForward, Shared: true},
+			ids: []string{"adopt-fast-forward"}, noCommand: "adopt-fast-forward", route: []string{"the bd release this clone was upgraded from"}},
+		{name: "adopt-ff, proxied-server", e: RemoteMigrateGateError{Decision: gateDecisionAdoptFastForward, Shared: true, Proxied: true, PullFastForwards: true},
+			ids: []string{"adopt-fast-forward"}, noCommand: "adopt-fast-forward", route: []string{"server host"}},
+		{name: "blunt, smart gate opted out", e: RemoteMigrateGateError{FallbackReason: fallbackReasonOptedOut},
+			ids: []string{"migrate", "adopt"}, noCommand: "adopt", route: []string{SmartGateEnv + "=0", "the bd release this clone was upgraded from"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.e
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 74, 8
+			var ids []string
+			for _, o := range e.Options() {
+				ids = append(ids, o.ID)
+				if o.Commands == nil {
+					t.Errorf("option %s: commands is nil, which encodes as null; it must stay a list", o.ID)
+				}
+				for _, c := range o.Commands {
+					if strings.Contains(c, "bd bootstrap") || strings.Contains(c, "<") {
+						t.Errorf("option %s runs %q: an existing clone is never adopted by bd bootstrap, and a command must be runnable", o.ID, c)
+					}
+				}
+				if o.ID != tc.noCommand {
+					continue
+				}
+				if len(o.Commands) != 0 {
+					t.Errorf("option %s commands = %q, want none: no command this bd runs adopts this clone", o.ID, o.Commands)
+				}
+				for _, want := range tc.route {
+					if !strings.Contains(o.Risk, want) {
+						t.Errorf("option %s risk is missing %q: %s", o.ID, want, o.Risk)
+					}
+				}
+			}
+			if !slices.Equal(ids, tc.ids) {
+				t.Errorf("option ids = %q, want %q", ids, tc.ids)
+			}
+			d := e.AgentDirective()
+			for _, unwanted := range []string{"auto-run bd bootstrap", "auto-running bd bootstrap", "re-clones and replaces"} {
+				if strings.Contains(d, unwanted) {
+					t.Errorf("AgentDirective still names %q:\n%s", unwanted, d)
+				}
+			}
+			if e.Decision != "" && !strings.Contains(d, "the bd release this clone was upgraded from") {
+				t.Errorf("AgentDirective does not name the route:\n%s", d)
+			}
+		})
+	}
+
+	// The fork-skew option and the proxied blunt adopt option are not part of
+	// this change; their values are pinned as they were.
+	fork := (&RemoteMigrateGateError{Decision: gateDecisionForkSkew, SkewVersions: []int{70}}).Options()
+	if len(fork) != 1 || fork[0].ID != "reconcile-fork" || !slices.Equal(fork[0].Commands, []string{"bd export --all -o backup.jsonl", "bd bootstrap"}) {
+		t.Errorf("fork-skew options changed: %+v", fork)
+	}
+	proxied := (&RemoteMigrateGateError{Shared: true, Proxied: true, FallbackReason: fallbackReasonSharedStore}).Options()
+	if len(proxied) != 2 || proxied[1].ID != "adopt-on-server-host" ||
+		proxied[1].Risk != "re-clones and replaces the local database; push or export unpushed work first or it is lost; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded" {
+		t.Errorf("proxied blunt options changed: %+v", proxied)
 	}
 }
