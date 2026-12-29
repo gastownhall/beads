@@ -2124,8 +2124,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lease. When the new holder then ran `bd update --claim`, bd answered
   success but granted no lease, so if that worker died before its first
   heartbeat, `bd reclaim` never took the issue back. The claim now grants the
-  missing lease, on every backend. It still reports no change, records no
-  history, and does not renew a lease the holder already has.
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
 
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
