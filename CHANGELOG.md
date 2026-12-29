@@ -384,6 +384,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd kv set` reads its value from `--stdin` or `--file`.** Until now the
+  value could only be the second argument, so every value was shown in the
+  machine's process list while the command ran, and a long or many-line value
+  had to be quoted through the shell. `bd kv set KEY --stdin` reads it from
+  standard input and drops every trailing newline; `bd kv set KEY --file
+  PATH` stores the file's content as it is, and `--file -` reads standard
+  input that way. `bd kv set KEY VALUE` is unchanged, and the command still
+  prints the value it stored. Refused, with nothing written: a value given
+  both ways, a key with no value, an empty `--file` path, and an input with
+  nothing in it, because `bd kv get` reports an empty value as not set and a
+  producer that failed ahead of the pipe would otherwise erase the key.
+
 - **Named remotes: `bd remote` keeps personal HTTP and BDP services under a
   name, with their own logins.** `bd remote add NAME URL` registers a
   service in your user `config.yaml` without contacting it (`--protocol

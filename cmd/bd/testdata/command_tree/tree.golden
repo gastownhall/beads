@@ -4915,7 +4915,7 @@ bd kv list
   flag --prefix type=string default="" usage="list only keys starting with this prefix (filtered in SQL where supported)"
 
 bd kv set
-  use: "set <key> <value>"
+  use: "set <key> [value]"
   short: "Set a key-value pair"
   hidden: false
   runnable: true
@@ -4925,10 +4925,22 @@ bd kv set
     | This is useful for storing flags, environment variables, or other
     | user-defined data that persists across sessions.
     |
+    | The value is the second argument, or the text read with --stdin or --file.
+    | An argument is shown in the machine's process list while the command runs,
+    | so read a value that is long, spans lines, or should stay out of that list
+    | from stdin or a file. --stdin drops every trailing newline; --file stores
+    | the content as it is, and "--file -" reads stdin that way. An input with
+    | nothing in it is refused and the key keeps its value. Either way the
+    | command prints the value it stored.
+    |
     | Examples:
     |   bd kv set feature_flag true
     |   bd kv set api_endpoint https://api.example.com
     |   bd kv set max_retries 3
+    |   git log -1 --format=%B | bd kv set last_commit_message --stdin
+    |   bd kv set release_notes --file notes.txt
+  flag --file type=string default="" annotations={cobra_annotation_mutually_exclusive=["stdin file"]} usage="Read the value from file"
+  flag --stdin type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["stdin file"]} usage="Read the value from stdin"
 
 bd label
   use: "label"

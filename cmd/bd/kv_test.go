@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -227,6 +229,133 @@ func TestValidateKVKey(t *testing.T) {
 				if err != nil {
 					t.Errorf("Unexpected error for key %q: %v", tc.key, err)
 				}
+			}
+		})
+	}
+}
+
+// TestKVSetValue pins where "kv set" takes its value from: the positional
+// argument as it is, or --stdin / --file, and never two of them at once.
+func TestKVSetValue(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "value.txt")
+	if err := os.WriteFile(filePath, []byte("from file\nsecond line\n"), 0o600); err != nil {
+		t.Fatalf("writing the value file: %v", err)
+	}
+
+	emptyPath := filepath.Join(t.TempDir(), "empty.txt")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatalf("writing the empty file: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		src     textSources
+		want    string
+		wantErr string
+	}{
+		{name: "positional", args: []string{"k", "v"}, want: "v"},
+		{name: "positional empty is kept", args: []string{"k", ""}, want: ""},
+		{name: "positional blank is kept", args: []string{"k", "  "}, want: "  "},
+		{name: "positional newline is kept", args: []string{"k", "v\n"}, want: "v\n"},
+		{
+			name: "stdin drops the trailing newline only",
+			args: []string{"k"},
+			src:  textSources{stdin: strings.NewReader("line one\nline two\r\n")},
+			want: "line one\nline two",
+		},
+		{
+			name: "stdin drops every trailing newline",
+			args: []string{"k"},
+			src:  textSources{stdin: strings.NewReader("a\n\n\n")},
+			want: "a",
+		},
+		{
+			name: "stdin blank is kept",
+			args: []string{"k"},
+			src:  textSources{stdin: strings.NewReader("  \n")},
+			want: "  ",
+		},
+		{
+			name: "stdin wins over a positional field of the sources",
+			args: []string{"k"},
+			src:  textSources{stdin: strings.NewReader("piped"), positional: []string{"stray"}},
+			want: "piped",
+		},
+		{
+			name:    "stdin empty is refused",
+			args:    []string{"k"},
+			src:     textSources{stdin: strings.NewReader("")},
+			wantErr: "the value read with --stdin is empty",
+		},
+		{
+			name:    "stdin of newlines only is refused",
+			args:    []string{"k"},
+			src:     textSources{stdin: strings.NewReader("\n\r\n")},
+			wantErr: "the value read with --stdin is empty",
+		},
+		{
+			name:    "file empty is refused",
+			args:    []string{"k"},
+			src:     textSources{filePath: emptyPath},
+			wantErr: "the value read with --file is empty",
+		},
+		{
+			name:    "positional empty with stdin",
+			args:    []string{"k", ""},
+			src:     textSources{stdin: strings.NewReader("other")},
+			wantErr: "cannot combine a positional value",
+		},
+		{
+			name: "file is verbatim",
+			args: []string{"k"},
+			src:  textSources{filePath: filePath},
+			want: "from file\nsecond line\n",
+		},
+		{
+			name:    "file that is missing",
+			args:    []string{"k"},
+			src:     textSources{filePath: filePath + ".absent"},
+			wantErr: "failed to open file",
+		},
+		{
+			name:    "no value at all",
+			args:    []string{"k"},
+			wantErr: "no value provided",
+		},
+		{
+			name:    "positional with stdin",
+			args:    []string{"k", "v"},
+			src:     textSources{stdin: strings.NewReader("other")},
+			wantErr: "cannot combine a positional value",
+		},
+		{
+			name:    "positional with file",
+			args:    []string{"k", "v"},
+			src:     textSources{filePath: filePath},
+			wantErr: "cannot combine a positional value",
+		},
+		{
+			name:    "stdin with file",
+			args:    []string{"k"},
+			src:     textSources{stdin: strings.NewReader("a"), filePath: filePath},
+			wantErr: "cannot combine --stdin with --file",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := kvSetValue(tt.args, tt.src)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("kvSetValue error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("kvSetValue: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("kvSetValue = %q, want %q", got, tt.want)
 			}
 		})
 	}

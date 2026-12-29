@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -125,6 +126,84 @@ func TestEmbeddedKV(t *testing.T) {
 		out := bdKV(t, bd, dir, "get", "special")
 		if !strings.Contains(out, "hello world with spaces") {
 			t.Errorf("expected value with spaces: %s", out)
+		}
+	})
+
+	// The value never rides argv on these two paths: it is read from the
+	// pipe or the file, and stored whole.
+	t.Run("kv_set_stdin", func(t *testing.T) {
+		cmd := exec.Command(bd, "kv", "set", "frompipe", "--stdin")
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		cmd.Stdin = strings.NewReader("line one\nline two\n")
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		if err != nil {
+			t.Fatalf("bd kv set --stdin failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		if got := bdKVListJSON(t, bd, dir, "--prefix", "frompipe")["frompipe"]; got != "line one\nline two" {
+			t.Errorf("value read from stdin = %q, want %q", got, "line one\nline two")
+		}
+	})
+
+	t.Run("kv_set_file", func(t *testing.T) {
+		valueFile := filepath.Join(t.TempDir(), "value.txt")
+		if err := os.WriteFile(valueFile, []byte("kept as written\n"), 0o600); err != nil {
+			t.Fatalf("writing the value file: %v", err)
+		}
+		bdKV(t, bd, dir, "set", "fromfile", "--file", valueFile)
+		if got := bdKVListJSON(t, bd, dir, "--prefix", "fromfile")["fromfile"]; got != "kept as written\n" {
+			t.Errorf("value read from the file = %q, want %q", got, "kept as written\n")
+		}
+	})
+
+	// "--file -" is stdin read verbatim, and a pipe with nothing in it must
+	// not erase what the key holds: "kv get" reports an empty value as not set.
+	t.Run("kv_set_empty_input_keeps_the_value", func(t *testing.T) {
+		setFromStdin := func(input string, args ...string) (string, error) {
+			cmd := exec.Command(bd, append([]string{"kv", "set", "keep"}, args...)...)
+			cmd.Dir = dir
+			cmd.Env = bdEnv(dir)
+			cmd.Stdin = strings.NewReader(input)
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		if out, err := setFromStdin("precious\n", "--file", "-"); err != nil {
+			t.Fatalf("bd kv set --file - failed: %v\n%s", err, out)
+		}
+		if got := bdKVListJSON(t, bd, dir, "--prefix", "keep")["keep"]; got != "precious\n" {
+			t.Fatalf("value read with --file - = %q, want %q", got, "precious\n")
+		}
+		for _, args := range [][]string{{"--stdin"}, {"--file", "-"}} {
+			out, err := setFromStdin("", args...)
+			if err == nil {
+				t.Errorf("bd kv set keep %v with empty stdin succeeded:\n%s", args, out)
+			}
+			if !strings.Contains(out, "is empty") {
+				t.Errorf("bd kv set keep %v: expected the empty input to be named: %s", args, out)
+			}
+			if got := bdKVListJSON(t, bd, dir, "--prefix", "keep")["keep"]; got != "precious\n" {
+				t.Errorf("after an empty %v the key holds %q, want %q", args, got, "precious\n")
+			}
+		}
+	})
+
+	t.Run("kv_set_value_sources_conflict", func(t *testing.T) {
+		out := bdKVFail(t, bd, dir, "set", "twice", "positional", "--stdin")
+		if !strings.Contains(out, "cannot combine a positional value") {
+			t.Errorf("expected the conflict to be named: %s", out)
+		}
+		out = bdKVFail(t, bd, dir, "set", "novalue")
+		if !strings.Contains(out, "no value provided") {
+			t.Errorf("expected the missing value to be named: %s", out)
+		}
+		out = bdKVFail(t, bd, dir, "set", "emptypath", "positional", "--file", "")
+		if !strings.Contains(out, "--file needs a path") {
+			t.Errorf("expected the empty --file path to be named: %s", out)
+		}
+		for _, key := range []string{"twice", "novalue", "emptypath"} {
+			if got, ok := bdKVListJSON(t, bd, dir, "--prefix", key)[key]; ok {
+				t.Errorf("a refused set stored %s = %q", key, got)
+			}
 		}
 	})
 

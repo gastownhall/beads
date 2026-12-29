@@ -220,20 +220,78 @@ Examples:
   bd kv list                 # List all key-value pairs`,
 }
 
+// kvSetValue resolves the value "kv set" stores: the positional argument, or
+// the text read from --stdin or --file. args holds the key and, when given,
+// the value; src carries the two flags, and its positional field is not read.
+// A positional value is taken as it is, an empty or blank one included, as
+// before the flags existed. With a flag the value comes from textFromSources,
+// so --stdin loses its trailing newlines and --file is verbatim. An input
+// that yields no bytes is refused: "kv get" reports an empty value as not
+// set, so a producer that failed ahead of the pipe would otherwise erase the
+// key and exit 0. A positional value beside either flag is refused rather
+// than dropped.
+func kvSetValue(args []string, src textSources) (string, error) {
+	fromInput := src.stdin != nil || src.filePath != ""
+	if len(args) > 1 {
+		if fromInput {
+			return "", fmt.Errorf("cannot combine a positional value with --stdin or --file")
+		}
+		return args[1], nil
+	}
+	if !fromInput {
+		return "", fmt.Errorf("no value provided (pass it after the key, or use --stdin or --file)")
+	}
+	value, _, err := textFromSources(textSources{stdin: src.stdin, filePath: src.filePath})
+	if err != nil {
+		return "", err
+	}
+	if value == "" {
+		flag := "--stdin"
+		if src.filePath != "" {
+			flag = "--file"
+		}
+		return "", fmt.Errorf("the value read with %s is empty; the key is left as it was (to store an empty value, pass \"\" after the key)", flag)
+	}
+	return value, nil
+}
+
+// kvSetSources reads the --stdin and --file flags of "kv set". An explicit
+// empty --file is refused here: cmdTextSources reads an empty path as no flag
+// at all, which would let a positional value beside it through and would
+// report a lone key as having no value source.
+func kvSetSources(cmd *cobra.Command) (textSources, error) {
+	if cmd.Flags().Changed("file") {
+		if path, _ := cmd.Flags().GetString("file"); path == "" {
+			return textSources{}, fmt.Errorf("--file needs a path (\"-\" reads stdin)")
+		}
+	}
+	return cmdTextSources(cmd, nil), nil
+}
+
 // kvSetCmd sets a key-value pair
 var kvSetCmd = &cobra.Command{
-	Use:   "set <key> <value>",
+	Use:   "set <key> [value]",
 	Short: "Set a key-value pair",
 	Long: `Set a key-value pair in the beads key-value store.
 
 This is useful for storing flags, environment variables, or other
 user-defined data that persists across sessions.
 
+The value is the second argument, or the text read with --stdin or --file.
+An argument is shown in the machine's process list while the command runs,
+so read a value that is long, spans lines, or should stay out of that list
+from stdin or a file. --stdin drops every trailing newline; --file stores
+the content as it is, and "--file -" reads stdin that way. An input with
+nothing in it is refused and the key keeps its value. Either way the
+command prints the value it stored.
+
 Examples:
   bd kv set feature_flag true
   bd kv set api_endpoint https://api.example.com
-  bd kv set max_retries 3`,
-	Args:          cobra.ExactArgs(2),
+  bd kv set max_retries 3
+  git log -1 --format=%B | bd kv set last_commit_message --stdin
+  bd kv set release_notes --file notes.txt`,
+	Args:          cobra.RangeArgs(1, 2),
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -250,7 +308,14 @@ Examples:
 		if err := validateKVKey(key); err != nil {
 			return HandleErrorRespectJSON("invalid key: %v", err)
 		}
-		value := args[1]
+		src, err := kvSetSources(cmd)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		value, err := kvSetValue(args, src)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 
 		if usesProxiedServer() {
 			return runKVSetProxiedServer(rootCtx, key, value)
@@ -419,6 +484,7 @@ Examples:
 
 func init() {
 	kvListCmd.Flags().StringVar(&kvListPrefix, "prefix", "", "list only keys starting with this prefix (filtered in SQL where supported)")
+	registerTextSourceFlags(kvSetCmd, "the value")
 
 	// Register all kv subcommands under kvCmd
 	kvCmd.AddCommand(kvSetCmd)
