@@ -492,6 +492,59 @@ func TestImportDryRunRenderingCountsRetiredRows(t *testing.T) {
 	}
 }
 
+// TestImportOutcomeTextKeepsStaleNoteBesideDedup pins the text line of a real
+// import that both dropped --dedup title matches and stale-skipped rows. A
+// real import's Skipped holds only the stale rows (the dry run alone seeds it
+// with the dedup matches), so the stale note must not have the dedup matches
+// taken out of it.
+func TestImportOutcomeTextKeepsStaleNoteBesideDedup(t *testing.T) {
+	oldJSON := jsonOutput
+	jsonOutput = false
+	t.Cleanup(func() { jsonOutput = oldJSON })
+
+	const staleNoteSuffix = " stale skipped; use --allow-stale to restore older rows)"
+	for _, tc := range []struct {
+		name      string
+		dedupHits int
+		staleIDs  []string
+		wantStale string
+		wantDedup string
+	}{
+		{name: "as many dedup matches as stale rows", dedupHits: 1, staleIDs: []string{"bd-s1"}, wantStale: "(1" + staleNoteSuffix, wantDedup: "(1 duplicates skipped)"},
+		{name: "more dedup matches than stale rows", dedupHits: 3, staleIDs: []string{"bd-s1"}, wantStale: "(1" + staleNoteSuffix, wantDedup: "(3 duplicates skipped)"},
+		{name: "fewer dedup matches than stale rows", dedupHits: 1, staleIDs: []string{"bd-s1", "bd-s2"}, wantStale: "(2" + staleNoteSuffix, wantDedup: "(1 duplicates skipped)"},
+		{name: "stale rows and no dedup", dedupHits: 0, staleIDs: []string{"bd-s1", "bd-s2"}, wantStale: "(2" + staleNoteSuffix},
+		{name: "dedup matches and no stale rows", dedupHits: 2, wantDedup: "(2 duplicates skipped)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Build the result as both import routes do.
+			result := importResultJSON{Source: "in.jsonl", DedupHits: tc.dedupHits}
+			applyImportOutcome(&result, &ImportResult{Skipped: len(tc.staleIDs), StaleSkippedIDs: tc.staleIDs})
+
+			text := captureStderr(t, func() {
+				if err := renderImportOutcome(result, "in.jsonl", tc.dedupHits); err != nil {
+					t.Errorf("renderImportOutcome: %v", err)
+				}
+			})
+
+			if tc.wantStale == "" {
+				if strings.Contains(text, "stale skipped") {
+					t.Errorf("text = %q, want no stale note", text)
+				}
+			} else if !strings.Contains(text, tc.wantStale) {
+				t.Errorf("text = %q, want it to contain %q", text, tc.wantStale)
+			}
+			if tc.wantDedup == "" {
+				if strings.Contains(text, "duplicates skipped") {
+					t.Errorf("text = %q, want no duplicates note", text)
+				}
+			} else if !strings.Contains(text, tc.wantDedup) {
+				t.Errorf("text = %q, want it to contain %q", text, tc.wantDedup)
+			}
+		})
+	}
+}
+
 func TestImportRowChangeSummary(t *testing.T) {
 	local := &types.Issue{
 		Title: "t", Status: types.StatusClosed, Priority: 1,

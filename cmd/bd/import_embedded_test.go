@@ -267,6 +267,33 @@ func TestEmbeddedImportUpsertAndPrefixSync(t *testing.T) {
 			t.Errorf("issue_prefix after import: got %q, want %q", val, "bd")
 		}
 	})
+
+	t.Run("stale_note_beside_dedup", func(t *testing.T) {
+		// One row matches an open issue's title (--dedup drops it) and one is
+		// an older snapshot of a stored row (the stale guard skips it). The
+		// text line must name both.
+		dir, _, _ := bdInit(t, bd, "--prefix", "imsd")
+
+		id := bdCreateSilent(t, bd, dir, "Live local row")
+
+		jsonlPath := filepath.Join(t.TempDir(), "dedup-stale.jsonl")
+		now := time.Now().UTC()
+		old := now.Add(-30 * 24 * time.Hour)
+		writeJSONLFile(t, jsonlPath, []types.Issue{
+			{ID: id, Title: "Older snapshot title", Status: types.StatusOpen, IssueType: types.TypeTask, CreatedAt: old, UpdatedAt: old},
+			{ID: "imsd-dup1", Title: "Live local row", Status: types.StatusOpen, IssueType: types.TypeTask, CreatedAt: now, UpdatedAt: now},
+		})
+
+		out := bdImport(t, bd, dir, "--dedup", jsonlPath)
+		for _, want := range []string{
+			"(1 duplicates skipped)",
+			"(1 stale skipped; use --allow-stale to restore older rows)",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("import --dedup report = %q, want it to contain %q", out, want)
+			}
+		}
+	})
 }
 
 func TestEmbeddedImportConcurrent(t *testing.T) {

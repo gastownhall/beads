@@ -569,7 +569,11 @@ func renderImportOutcome(result importResultJSON, source string, dedupHits int) 
 	if dedupHits > 0 {
 		fmt.Fprintf(os.Stderr, " (%d duplicates skipped)", dedupHits) //nolint:gosec // G705: stderr, not a browser context
 	}
-	if staleSkipped := result.Skipped - dedupHits; staleSkipped > 0 {
+	// Count the stale rows from their ids, as the dry run does. On a real
+	// import result.Skipped holds only the stale rows, so taking dedupHits
+	// out of it dropped this note whenever --dedup matched at least as
+	// many rows as the stale guard skipped.
+	if staleSkipped := len(result.StaleSkippedIDs); staleSkipped > 0 {
 		fmt.Fprintf(os.Stderr, " (%d stale skipped; use --allow-stale to restore older rows)", staleSkipped) //nolint:gosec // G705: stderr, not a browser context
 	}
 	if result.Unchanged > 0 {

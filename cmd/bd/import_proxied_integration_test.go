@@ -434,6 +434,30 @@ func TestProxiedServerImport(t *testing.T) {
 			t.Errorf("title after stale import = %q, want local row kept", got)
 		}
 
+		// With --dedup dropping a title match in the same file, the report
+		// still names the stale row: the dedup matches are not part of the
+		// stale count.
+		dedupStaleFixture := importFixtureJSONL(t, []*types.Issue{{
+			ID: created.ID, Title: "Older snapshot title", Status: types.StatusOpen,
+			IssueType: types.TypeTask, Priority: 4, CreatedAt: old, UpdatedAt: old,
+		}, {
+			ID: "impc-dup1", Title: "Live local row", Status: types.StatusOpen,
+			IssueType: types.TypeTask, Priority: 2, CreatedAt: when, UpdatedAt: when,
+		}})
+		dedupStalePath := filepath.Join(p.dir, "dedup-stale.jsonl")
+		if err := os.WriteFile(dedupStalePath, []byte(dedupStaleFixture), 0o644); err != nil {
+			t.Fatalf("write dedup-stale fixture: %v", err)
+		}
+		report = bdProxiedImport(t, bd, p.dir, "--dedup", dedupStalePath)
+		for _, want := range []string{
+			"(1 duplicates skipped)",
+			"(1 stale skipped; use --allow-stale to restore older rows)",
+		} {
+			if !strings.Contains(report, want) {
+				t.Errorf("import --dedup report = %q, want it to contain %q", report, want)
+			}
+		}
+
 		// --allow-stale deliberately restores the older snapshot.
 		_ = bdProxiedImport(t, bd, p.dir, "--allow-stale", stalePath)
 		if got := proxiedImportQueryString(t, db, "SELECT title FROM issues WHERE id = ?", created.ID); got != "Older snapshot title" {
