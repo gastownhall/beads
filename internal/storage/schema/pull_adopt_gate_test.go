@@ -2,6 +2,8 @@ package schema
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -1074,5 +1076,130 @@ func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
 	if len(proxied) != 2 || proxied[1].ID != "adopt-on-server-host" ||
 		proxied[1].Risk != "re-clones and replaces the local database; push or export unpushed work first or it is lost; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded" {
 		t.Errorf("proxied blunt options changed: %+v", proxied)
+	}
+}
+
+// dataBehindPlainSHA256 is the SHA-256 of the data-behind stop's whole payload
+// without dolt.local-only (dataBehindPayload), per storage mode and shape,
+// taken from the code before the stop learned that setting. Before then the
+// local-only payloads hashed the same as these.
+var dataBehindPlainSHA256 = map[string]string{
+	"unshared/fast-forward": "7dab21736463857fecc3b0ab745c707de1182d94c961b223487429f7b8fb0cd3",
+	"unshared/diverged":     "20410d19eeeb5ae4e620b43816227d45ebb137d8f1648e4ba52c64a2bd611b4a",
+	"shared/fast-forward":   "135f2aef7c34a2a72cba48d4b88a2de59a93364ccd3ba9191582f11dfb8700b4",
+	"shared/diverged":       "ffc3e1841bf966b2267c6b983f638f765b08dbd772b81a5982613332eaec4c39",
+	"proxied/fast-forward":  "65a2c2555630e210bd94711ffbb87ac76a7651f086b782f618b976aefd108585",
+	"proxied/diverged":      "7a25c85855e9474a349139bf61b0dc5e13b8be732a011c098df0ddcdd643bf44",
+}
+
+// dataBehindPayload is everything the data-behind stop says: its text block,
+// its agent directive and its options, NUL-separated.
+func dataBehindPayload(t *testing.T, e RemoteMigrateGateError) string {
+	t.Helper()
+	opts, err := json.Marshal(e.Options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.UserMessage() + "\x00" + e.AgentDirective() + "\x00" + string(opts)
+}
+
+// TestDataBehindStopUnderLocalOnly covers the data-behind stop under
+// dolt.local-only (gastownhall/beads#8995) in every storage mode it reaches:
+// embedded and a server bd runs for this workspace (unshared), a shared
+// server, and proxied-server mode, where the pull runs on the server host. A
+// plain pull prints "Nothing to pull." under that setting, so the stop's
+// remedy was a loop. It now names the pull that syncs anyway in its text
+// block, its note, its directive and its option, and differs from the plain
+// stop by exactly that. The plain stop is unchanged.
+func TestDataBehindStopUnderLocalOnly(t *testing.T) {
+	for _, mode := range []struct {
+		name, key       string
+		shared, proxied bool
+	}{
+		{name: "embedded", key: "unshared"},
+		{name: "server bd runs for this workspace", key: "unshared"},
+		{name: "shared server", key: "shared", shared: true},
+		{name: "proxied-server", key: "proxied", shared: true, proxied: true},
+	} {
+		for _, diverged := range []bool{false, true} {
+			shape := "fast-forward"
+			if diverged {
+				shape = "diverged"
+			}
+			t.Run(mode.name+"/"+shape, func(t *testing.T) {
+				plain := RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 74, Pending: 8,
+					FallbackReason: fallbackReasonDataBehind, DataDiverged: diverged, Shared: mode.shared, Proxied: mode.proxied}
+				lo := plain
+				lo.RemoteSyncDisabled = true
+
+				if got, want := fmt.Sprintf("%x", sha256.Sum256([]byte(dataBehindPayload(t, plain)))), dataBehindPlainSHA256[mode.key+"/"+shape]; got != want {
+					t.Errorf("the plain stop changed (payload sha256 %s, want %s):\n%s", got, want, dataBehindPayload(t, plain))
+				}
+				if plain.DataBehindPull() != DataBehindRemedyCommand || lo.DataBehindPull() != LocalOnlyPullCommand {
+					t.Errorf("DataBehindPull = %q / %q, want %q / %q", plain.DataBehindPull(), lo.DataBehindPull(), DataBehindRemedyCommand, LocalOnlyPullCommand)
+				}
+
+				msg := lo.UserMessage()
+				for _, want := range []string{
+					"\n        " + LocalOnlyPullCommand + "\n",
+					"Remote sync is off for this project\n  (dolt.local-only=true), so a plain pull fetches nothing",
+					"Run `" + LocalOnlyPullCommand + "`",
+				} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("the local-only stop is missing %q:\n%s", want, msg)
+					}
+				}
+				if strings.Contains(msg, "\n        "+DataBehindRemedyCommand+"\n") {
+					t.Errorf("the local-only stop still prescribes the plain pull, which fetches nothing:\n%s", msg)
+				}
+				if d := lo.AgentDirective(); !strings.Contains(d, "The remedy is `"+LocalOnlyPullCommand+"`") || !strings.Contains(d, "dolt.local-only=true") {
+					t.Errorf("the local-only directive does not name the pull that syncs:\n%s", d)
+				}
+				opts, plainOpts := lo.Options(), plain.Options()
+				if len(opts) != len(plainOpts) {
+					t.Fatalf("options = %+v, want the %d options of the plain stop", opts, len(plainOpts))
+				}
+				for i := range opts {
+					if opts[i].ID != plainOpts[i].ID || opts[i].When != plainOpts[i].When {
+						t.Errorf("option %d changed id or precondition: %+v, want %+v", i, opts[i], plainOpts[i])
+					}
+					if i > 0 && (opts[i].Risk != plainOpts[i].Risk || !slices.Equal(opts[i].Commands, plainOpts[i].Commands)) {
+						t.Errorf("option %s changed: %+v, want %+v", opts[i].ID, opts[i], plainOpts[i])
+					}
+				}
+				if !slices.Equal(opts[0].Commands, []string{LocalOnlyPullCommand}) || !strings.Contains(opts[0].Risk, "dolt.local-only") {
+					t.Errorf("the pull option = %+v, want it to run %q and say why", opts[0], LocalOnlyPullCommand)
+				}
+
+				// It differs from the plain stop by exactly the pull it names.
+				back := strings.NewReplacer(
+					"  Pull first — that is the whole remedy. Remote sync is off for this project\n"+
+						"  (dolt.local-only=true), so a plain pull fetches nothing; this one syncs for\n"+
+						"  that run only and leaves the setting as it is:\n",
+					"  Pull first — that is the whole remedy:\n",
+					"  finish before retrying (the same pull with `--strategy ours|theirs` decides\n"+
+						"  them in bulk on embedded storage; `bd conflicts resolve` on a server store).\n",
+					"  finish before retrying (`bd dolt pull --strategy ours|theirs` decides them\n"+
+						"  in bulk on embedded storage; `bd conflicts resolve` on a server store).\n",
+					LocalOnlyPullCommand, DataBehindRemedyCommand,
+				).Replace(msg)
+				if back != plain.UserMessage() {
+					t.Errorf("the local-only stop differs from the plain one by more than its pull:\n got:\n%s\nwant:\n%s", back, plain.UserMessage())
+				}
+				// Every line this text adds fits in 80 columns.
+				plainLines := map[string]bool{}
+				for _, line := range strings.Split(plain.UserMessage(), "\n") {
+					plainLines[line] = true
+				}
+				for _, line := range strings.Split(msg, "\n") {
+					if plainLines[line] || strings.HasPrefix(line, "  Smart gate") {
+						continue
+					}
+					if n := utf8.RuneCountInString(line); n > 80 {
+						t.Errorf("line is %d columns wide, want at most 80: %q", n, line)
+					}
+				}
+			})
+		}
 	}
 }

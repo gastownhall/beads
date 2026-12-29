@@ -286,6 +286,20 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 	return e != nil && e.Decision == "" && e.FallbackReason == fallbackReasonDataBehind
 }
 
+// DataBehindPull is the data-behind stop's remedy as the stop names it:
+// DataBehindRemedyCommand, or under dolt.local-only (RemoteSyncDisabled)
+// LocalOnlyPullCommand, the pull that syncs anyway. A plain pull prints
+// "Nothing to pull." there and leaves the clone behind, so naming it sent the
+// operator back to this same stop (gastownhall/beads#8995). The proxied
+// variant names the same command for the server host, where it is harmless
+// when that workspace does not set dolt.local-only.
+func (e *RemoteMigrateGateError) DataBehindPull() string {
+	if e.RemoteSyncDisabled {
+		return LocalOnlyPullCommand
+	}
+	return DataBehindRemedyCommand
+}
+
 // IsBluntStop reports whether this refusal is the blunt #4515 stop: no smart
 // gate decision, and not the #6575 data-behind stop, which shares its empty
 // Decision but has a remedy of its own. The blunt stop's designated-migrator
@@ -446,9 +460,9 @@ func (e *RemoteMigrateGateError) fallbackReasonNote() string {
 		// operator to type here the command the paragraph above just said the
 		// front door refuses. Gate it the same way dataBehindBody and
 		// Options() already do.
-		remedy := "Run `" + DataBehindRemedyCommand + "` first, then retry"
+		remedy := "Run `" + e.DataBehindPull() + "` first, then retry"
 		if e.Proxied {
-			remedy = "Run `" + DataBehindRemedyCommand + "` on the server host first (this workspace is in proxied-server mode, which refuses it — proxy.dolt_pull.unsupported), then retry here"
+			remedy = "Run `" + e.DataBehindPull() + "` on the server host first (this workspace is in proxied-server mode, which refuses it — proxy.dolt_pull.unsupported), then retry here"
 		}
 		why = "this clone is behind the remote in data commits it has not pulled, so it is not the first-mover it looks like on schema alone — migrating in place would diverge from those commits, and can leave every later `bd dolt pull` refusing to merge (#6575, #6368). " + remedy + ": this clone is then the true first-mover it looked like"
 		// Only promise the retry resolves itself where it actually does. On a
@@ -490,15 +504,32 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 		"  migration moves a tracked table onto Dolt's ignore plane (0062's `events`),\n" +
 		"  every later `" + DataBehindRemedyCommand + "` refuses to merge and this clone can no longer\n" +
 		"  fetch the commits it was already behind on (#6575, #6368).\n" +
-		"\n" +
-		"  Pull first — that is the whole remedy:\n" +
-		"        " + DataBehindRemedyCommand + "\n"
+		"\n"
+	// Under dolt.local-only a plain pull fetches nothing, so the remedy is the
+	// pull that syncs anyway (DataBehindPull), worded as the adopt stops word
+	// it (gastownhall/beads#8995).
+	if e.RemoteSyncDisabled {
+		body += "" +
+			"  Pull first — that is the whole remedy. Remote sync is off for this project\n" +
+			"  (dolt.local-only=true), so a plain pull fetches nothing; this one syncs for\n" +
+			"  that run only and leaves the setting as it is:\n"
+	} else {
+		body += "  Pull first — that is the whole remedy:\n"
+	}
+	body += "        " + e.DataBehindPull() + "\n"
 	if e.DataDiverged {
+		strategy := "" +
+			"  finish before retrying (`" + DataBehindRemedyCommand + " --strategy ours|theirs` decides them\n" +
+			"  in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+		if e.RemoteSyncDisabled {
+			strategy = "" +
+				"  finish before retrying (the same pull with `--strategy ours|theirs` decides\n" +
+				"  them in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+		}
 		body += "" +
 			"  This clone also has commits of its own, so the pull MERGES rather than\n" +
 			"  fast-forwards. If it reports conflicts, resolve them and let the pull\n" +
-			"  finish before retrying (`" + DataBehindRemedyCommand + " --strategy ours|theirs` decides them\n" +
-			"  in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+			strategy
 	} else {
 		body += "" +
 			"  This clone has no commits of its own, so the pull is a pure fast-forward:\n" +
@@ -959,8 +990,12 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 	if e.IsDataBehind() {
 		d := "Pull, do NOT migrate: this clone is level with the remote on schema but is missing commits the remote " +
 			"has, so the pending migration would land on a history without them and can wedge every later " +
-			"`" + DataBehindRemedyCommand + "` (#6575, #6368). The remedy is `" + DataBehindRemedyCommand + "`, which is in " +
+			"`" + DataBehindRemedyCommand + "` (#6575, #6368). The remedy is `" + e.DataBehindPull() + "`, which is in " +
 			"remote_migrate_gate.options as the single option."
+		if e.RemoteSyncDisabled {
+			d += " Remote sync is off for this project (dolt.local-only=true), so a plain pull fetches nothing; the " +
+				"prefix syncs that one pull and leaves the setting as it is."
+		}
 		if e.DataDiverged {
 			d += " This clone also has commits of its own, so that pull MERGES rather than fast-forwards and may " +
 				"report conflicts to resolve before it completes — surface a conflict outcome to the operator " +
@@ -1115,8 +1150,11 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		risk := "none — a pure fast-forward; this clone has no commits of its own, so nothing local is merged or discarded"
 		when := "always, for this stop: this clone is behind the remote and must pull before it may migrate"
 		if e.DataDiverged {
-			risk = "this clone also has commits of its own, so the pull MERGES; it can report conflicts that must be resolved before it completes (bd dolt pull --strategy ours|theirs on embedded storage, bd conflicts resolve on a server store). Nothing is discarded without that resolution"
+			risk = "this clone also has commits of its own, so the pull MERGES; it can report conflicts that must be resolved before it completes (" + e.DataBehindPull() + " --strategy ours|theirs on embedded storage, bd conflicts resolve on a server store). Nothing is discarded without that resolution"
 		}
+		// Under dolt.local-only the command carries the override
+		// (DataBehindPull), and the risk says so as the adopt options do.
+		risk += e.adoptPullRisk()
 		id := "pull-first"
 		if e.Proxied {
 			// An option an agent can read as runnable-here is the harm on this
@@ -1132,7 +1170,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		pull := GateOption{
 			ID:       id,
 			When:     when,
-			Commands: []string{DataBehindRemedyCommand},
+			Commands: []string{e.DataBehindPull()},
 			Risk:     risk,
 		}
 		if e.Shared {

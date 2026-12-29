@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -652,5 +653,156 @@ func TestHandleRemoteMigrateGateJSON_NoBootstrapForAnExistingClone(t *testing.T)
 				t.Errorf("hint = %q, want the directive without bd bootstrap as the route", hint)
 			}
 		})
+	}
+}
+
+// dataBehindCLIPlainSHA256 is the SHA-256 of the data-behind stop's CLI
+// surfaces without dolt.local-only (dataBehindCLIPayload), per --global,
+// storage mode and shape, taken from the code before the stop learned that
+// setting. Before then the local-only surfaces hashed the same as these.
+var dataBehindCLIPlainSHA256 = map[string]string{
+	"global=false/unshared/fast-forward": "02294fbea56654fd717837dc4d82324b8b68ca96fc09d02ca9cebb45e7e45281",
+	"global=false/unshared/diverged":     "75a59630a3f8b5ac06e85e92ca8bb69b26fe40c68495de929b47dbbbcad44603",
+	"global=false/shared/fast-forward":   "00bd6af19c329cbcbdf79d9a700ceb058141d367165dd2ceeee7dcf19373c03e",
+	"global=false/shared/diverged":       "b0f40264a01e13965bd05aef230f9426d2337d4cd3363e6521255e09226a79d3",
+	"global=false/proxied/fast-forward":  "72c61c4605f12cf7c1561516c8875ce67b33703f268c59f6482ba8307da4ecf8",
+	"global=false/proxied/diverged":      "f126de5c7e7f9e6326137969d6ef497a7a9ce12c106461100d4fc523eaad9aa3",
+	"global=true/unshared/fast-forward":  "51942fd58f796d6474897c86660f41ec7ec80ae46566ee3fd76fdcbf3efff640",
+	"global=true/unshared/diverged":      "217ca3dae06bc1d851fe347c9a63d673f73218c7e0918f2268664005e2d2087d",
+	"global=true/shared/fast-forward":    "c0a48bfe8c6cda9b774e30339357ebdf99f572526902d392b3af8a87995f8d03",
+	"global=true/shared/diverged":        "65155b25b7ab205deb2655b3465e5d63a6f12e096fab8ce0f7c9f0693d4ba751",
+	"global=true/proxied/fast-forward":   "1854100b6061e7cece73107590f84f68fec207908aaed053ecc706b90cb6730e",
+	"global=true/proxied/diverged":       "44a7ce215a0d14224dad8d68f1d2826d7993aff742944a8aa01904de0f071ccf",
+}
+
+// dataBehindCLIPayload renders the data-behind stop's CLI surfaces: the
+// --json block, the upgrade notice and the --global hint.
+func dataBehindCLIPayload(t *testing.T, e *schema.RemoteMigrateGateError) (jsonBlock, notice, hint string) {
+	t.Helper()
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	handleRemoteMigrateGateJSON(e)
+	_ = w.Close()
+	os.Stderr = origStderr
+	var buf bytes.Buffer
+	if _, err := io.Copy(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	var h bytes.Buffer
+	printGlobalDatabaseConsentHint(&h, e)
+	return buf.String(), captureNoticeStderr(t, func() { noticeSharedMigrateRefusal(e) }), h.String()
+}
+
+// jsonShape lists every path in a JSON document with its type, so two blocks
+// can be compared for keys and shape regardless of their values.
+func jsonShape(v interface{}, path string, out map[string]string) {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		out[path] = "object"
+		for k, val := range x {
+			jsonShape(val, path+"."+k, out)
+		}
+	case []interface{}:
+		out[path] = "array"
+		for _, val := range x {
+			jsonShape(val, path+"[]", out)
+		}
+	default:
+		out[path] = fmt.Sprintf("%T", v)
+	}
+}
+
+// TestDataBehindCLIUnderLocalOnly covers the data-behind stop's CLI surfaces
+// under dolt.local-only (gastownhall/beads#8995), in every storage mode and
+// with and without --global: the --json option runs the pull that syncs
+// anyway, `expected` and the upgrade notice name it, and the --global hint
+// aims that pull at the global database. The block keeps its keys and shape,
+// and without dolt.local-only every surface is unchanged.
+func TestDataBehindCLIUnderLocalOnly(t *testing.T) {
+	pinJSONOutput(t, false)
+	t.Setenv("BD_JSON_ENVELOPE", "")
+	// The upgrade notice names this binary's version, so the surfaces are
+	// rendered at a fixed one: 1.4.1, the version this source carried when the
+	// hashes above were taken. A release branch carries another.
+	origVersion := Version
+	Version = "1.4.1"
+	t.Cleanup(func() { Version = origVersion })
+	origGlobal := globalFlag
+	defer func() { globalFlag = origGlobal }()
+	for _, global := range []bool{false, true} {
+		for _, mode := range []struct {
+			name            string
+			shared, proxied bool
+		}{{"unshared", false, false}, {"shared", true, false}, {"proxied", true, true}} {
+			for _, diverged := range []bool{false, true} {
+				shape := "fast-forward"
+				if diverged {
+					shape = "diverged"
+				}
+				key := fmt.Sprintf("global=%v/%s/%s", global, mode.name, shape)
+				t.Run(key, func(t *testing.T) {
+					globalFlag = global
+					plain := &schema.RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 74, Pending: 8, FallbackReason: "data-behind",
+						DataDiverged: diverged, Shared: mode.shared, Proxied: mode.proxied}
+					lo := *plain
+					lo.RemoteSyncDisabled = true
+
+					pj, pn, ph := dataBehindCLIPayload(t, plain)
+					if got := fmt.Sprintf("%x", sha256.Sum256([]byte(pj+"\x00"+pn+"\x00"+ph))); got != dataBehindCLIPlainSHA256[key] {
+						t.Errorf("the plain stop's CLI surfaces changed (sha256 %s, want %s):\n%s\n%s\n%s", got, dataBehindCLIPlainSHA256[key], pj, pn, ph)
+					}
+
+					lj, ln, lh := dataBehindCLIPayload(t, &lo)
+					var pDoc, lDoc map[string]interface{}
+					if err := json.Unmarshal([]byte(pj), &pDoc); err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal([]byte(lj), &lDoc); err != nil {
+						t.Fatal(err)
+					}
+					pShape, lShape := map[string]string{}, map[string]string{}
+					jsonShape(pDoc, "", pShape)
+					jsonShape(lDoc, "", lShape)
+					if fmt.Sprint(pShape) != fmt.Sprint(lShape) {
+						t.Errorf("the --json keys or shape changed:\n plain: %v\n local-only: %v", pShape, lShape)
+					}
+
+					pull, wantCmd := schema.LocalOnlyPullCommand, schema.LocalOnlyPullCommand
+					if global {
+						wantCmd = globalLocalOnlyPullCommand
+					}
+					gate, _ := lDoc["remote_migrate_gate"].(map[string]interface{})
+					opts, _ := gate["options"].([]interface{})
+					first, _ := opts[0].(map[string]interface{})
+					if cmds, _ := first["commands"].([]interface{}); len(cmds) != 1 || cmds[0] != wantCmd {
+						t.Errorf("the pull option runs %v, want [%s]", first["commands"], wantCmd)
+					}
+					if exp, _ := gate["expected"].(string); !strings.Contains(exp, "`"+pull+"`") {
+						t.Errorf("expected = %q, want it to name %s", exp, pull)
+					}
+					if hint, _ := lDoc["hint"].(string); !strings.Contains(hint, "`"+pull+"`") {
+						t.Errorf("hint = %q, want it to name %s", hint, pull)
+					}
+					noticePull := pull
+					if global {
+						noticePull += " --global"
+					}
+					if !strings.Contains(ln, "'"+noticePull+"'") || !strings.Contains(ln, "dolt.local-only=true") || strings.Contains(ln, "'"+schema.DataBehindRemedyCommand) {
+						t.Errorf("the notice must name '%s' and say why:\n%s", noticePull, ln)
+					}
+					if global && !mode.proxied && !strings.Contains(lh, globalLocalOnlyPullCommand) {
+						t.Errorf("the --global hint must name %s:\n%s", globalLocalOnlyPullCommand, lh)
+					}
+					if !global && lh != "" {
+						t.Errorf("a hint printed without --global:\n%s", lh)
+					}
+				})
+			}
+		}
 	}
 }

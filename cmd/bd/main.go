@@ -516,8 +516,10 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// whichever database it selects, and the bare one moves the project's.
 	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
 		pull := globalPullCommand
-		if e.AdoptsByPull() && e.RemoteSyncDisabled {
-			// The adopting pull under dolt.local-only (gastownhall/beads#8974).
+		if e.RemoteSyncDisabled {
+			// The pull under dolt.local-only, the adopting one
+			// (gastownhall/beads#8974) and the data-behind one
+			// (gastownhall/beads#8995) alike.
 			pull = globalLocalOnlyPullCommand
 		}
 		fmt.Fprintf(w,

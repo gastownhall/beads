@@ -2118,6 +2118,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The remote-migrate stop for a clone behind its remote names a pull that
+  runs under `dolt.local-only`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).** Under
+  `dolt.local-only` the stop said to run `bd dolt pull`, which prints
+  `Nothing to pull.` there, so following it led back to the same stop. It now
+  names `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, as the adopt stops do, in its
+  text, its `--json` option, `expected` and `hint`, and the upgrade notice
+  (`... --global` under `--global`). No key or the shape of the `--json` block
+  changes, and without `dolt.local-only` the stop is unchanged.
+
 - **The remote-migrate `--json` options and agent directive no longer send a
   clone that has a database to `bd bootstrap`.** The adopt option of the plain
   adopt stop, of the adopt-fast-forward stop when this bd's pull cannot

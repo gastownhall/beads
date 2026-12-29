@@ -86,12 +86,16 @@ func humanDecisionRequired(e *schema.RemoteMigrateGateError) bool {
 // alone would hand such a reader a command its own front door refuses
 // (proxy.dolt_pull.unsupported). Kept out of handleRemoteMigrateGateJSON so
 // the qualifier does not add another branch to that already-deep switch.
-func dataBehindExpectedField(proxied bool) string {
+//
+// It names the stop's own remedy (schema.RemoteMigrateGateError.DataBehindPull):
+// under dolt.local-only that is the pull that syncs anyway, since a plain pull
+// fetches nothing there (gastownhall/beads#8995).
+func dataBehindExpectedField(e *schema.RemoteMigrateGateError) string {
 	const tail = "; the migration is only allowed once this clone has nothing left to pull"
-	if proxied {
-		return "run `" + schema.DataBehindRemedyCommand + "` on the machine that hosts this database first — this workspace is in proxied-server mode, where it is refused (proxy.dolt_pull.unsupported)" + tail
+	if e.Proxied {
+		return "run `" + e.DataBehindPull() + "` on the machine that hosts this database first — this workspace is in proxied-server mode, where it is refused (proxy.dolt_pull.unsupported)" + tail
 	}
-	return "run `" + schema.DataBehindRemedyCommand + "` first" + tail
+	return "run `" + e.DataBehindPull() + "` first" + tail
 }
 
 // handleRemoteMigrateGateJSON renders the #4259 remote-migrate gate error as a
@@ -256,7 +260,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 					gate["data_behind_shape"] = "fast-forward"
 				}
 				gate["observed"] = observed
-				gate["expected"] = dataBehindExpectedField(e.Proxied)
+				gate["expected"] = dataBehindExpectedField(e)
 				// The docs pointer is set once above alongside the blunt
 				// observed/expected pair, and has to move with them: the section it
 				// names tells the reader `bd dolt pull` is refused on every

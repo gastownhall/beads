@@ -473,11 +473,15 @@ func noticeSharedMigrateRefusal(err error) {
 			// never a forced migrate — not even the consent step a shared
 			// store needs afterwards, which the next refused command names
 			// once there is nothing left to pull.
+			// Under dolt.local-only the pull is the one that syncs anyway
+			// (adoptPull), as the stop's own block says
+			// (gastownhall/beads#8995); otherwise adoptPull is the plain pull.
 			if proxied {
-				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
 			} else {
-				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", pull)
+				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
 			}
+			remedy += remoteSyncOffClause(gateErr)
 		} else {
 			// The blunt remote-backed stop, including the shared-store
 			// first-mover suppression. Its full block names the designated-
