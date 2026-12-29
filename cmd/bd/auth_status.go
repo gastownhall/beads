@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -122,11 +123,98 @@ type authStatusReport struct {
 	TargetSource  string `json:"target_source"` // "argument" or "workspace"
 	TargetFile    string `json:"target_file,omitempty"`
 	httpclient.LadderStatus
+	// SavedLogin is the login bd sends instead of the ladder's credential,
+	// when one is saved for the server's URL (Active is then
+	// authRungSavedLogin).
+	SavedLogin *authSavedLogin `json:"saved_login,omitempty"`
 	// PlaintextRefused: the credential would be refused before it is sent
 	// (plain http, not loopback, no grant).
 	PlaintextRefused bool             `json:"plaintext_refused,omitempty"`
 	Error            string           `json:"error,omitempty"`
 	Check            *authCheckResult `json:"check,omitempty"`
+}
+
+// authRungSavedLogin is the report's Active when bd sends the login
+// bd remote login saved for the server's URL: every request to that URL
+// takes it ahead of the ladder, so no rung is reached.
+const authRungSavedLogin = "saved_login"
+
+// authSavedLogin is the saved login bd sends to the server, as bd auth
+// status reports it. It never holds the bearer.
+type authSavedLogin struct {
+	// Scope is the URL the login was saved for, scheme://host:port/path; ""
+	// when the login book fails before a scope is found.
+	Scope string `json:"scope,omitempty"`
+	// State is httpclient.StateConfigured, or httpclient.StateError when
+	// every request to the server fails on the login (Error says why).
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
+// name is how the report and a refusal name the login.
+func (l *authSavedLogin) name() string {
+	if l.Scope == "" {
+		return "the saved login"
+	}
+	return "the saved login for " + l.Scope
+}
+
+// authSavedLoginFor reports the saved login bd sends to base ahead of the
+// ladder, or nil when it sends none there and the ladder applies. It follows
+// personalBearer, which every request's provider consults, for a command that
+// selects no named remote (bd auth status selects none): with
+// BD_NO_PERSONAL_REMOTES set nothing is sent from the login book; a login book
+// that cannot be read, or a URL default that names an account the book no
+// longer holds, fails every request. It reads the login book, never a bearer.
+func authSavedLoginFor(base *url.URL) *authSavedLogin {
+	if ambientRemotesOff() {
+		return nil
+	}
+	failed := func(scope string, err error) *authSavedLogin {
+		return &authSavedLogin{Scope: scope, State: httpclient.StateError, Error: err.Error()}
+	}
+	file, err := loginFile()
+	if err != nil {
+		return failed("", err)
+	}
+	book, err := loadLoginBook(file)
+	if err != nil {
+		return failed("", err)
+	}
+	if len(book.Scopes) == 0 {
+		return nil
+	}
+	scope, err := httpclient.LoginScope(base)
+	if err != nil {
+		return failed("", err)
+	}
+	logins := book.Scopes[scope]
+	if logins == nil || logins.Default == "" {
+		return nil
+	}
+	if _, ok := logins.Accounts[logins.Default]; !ok {
+		return failed(scope, urlSignedOut(base))
+	}
+	return &authSavedLogin{Scope: scope, State: httpclient.StateConfigured}
+}
+
+// authBehindSavedLogin is st with the saved login ahead of it: the login is
+// the active source, every configured or broken rung is shadowed, and the
+// error, if any, is the login's (a broken rung is never reached).
+func authBehindSavedLogin(st httpclient.LadderStatus, login *authSavedLogin) httpclient.LadderStatus {
+	st.Active, st.Err = authRungSavedLogin, nil
+	if login.State == httpclient.StateError {
+		st.Err = errors.New(login.Error)
+	}
+	rungs := make([]httpclient.RungStatus, len(st.Rungs))
+	copy(rungs, st.Rungs)
+	for i := range rungs {
+		if rungs[i].State == httpclient.StateConfigured || rungs[i].State == httpclient.StateError {
+			rungs[i].Shadowed = true
+		}
+	}
+	st.Rungs = rungs
+	return st
 }
 
 type authCheckResult struct {
@@ -158,11 +246,17 @@ func authCheckRequest(target httpclient.Target) string {
 	}
 }
 
-// authCheck performs the --check request through the default ladder, the
-// same dial every command makes. It returns the bearer values it sent, so
-// the caller can remove them from anything the server echoes.
-func authCheck(ctx context.Context, target httpclient.Target) (sent []string, err error) {
+// authCheck performs the --check request through the default provider, the
+// same dial every command makes: the saved login when one is sent (login is
+// then its report), else the ladder. It returns the bearer values it sent,
+// so the caller can remove them from anything the server echoes.
+func authCheck(ctx context.Context, target httpclient.Target, login *authSavedLogin) (sent []string, err error) {
 	rec := &recordingProvider{inner: httpclient.NewBearerProvider(target.BaseURL)}
+	if login != nil {
+		// The provider sends the saved login, which the ladder's source
+		// reporting cannot name: a refusal names the login.
+		rec.source = login.name()
+	}
 	conn, err := httpclient.DialWith(target, rec, httpclient.DialOptions{
 		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
 	})
@@ -177,13 +271,15 @@ func authCheck(ctx context.Context, target httpclient.Target) (sent []string, er
 	return rec.values(), err
 }
 
-// recordingProvider is the default ladder, recording each bearer it sets.
-// It forwards the ladder's refresh and source reporting, but not its
+// recordingProvider is the default provider, recording each bearer it sets.
+// It forwards the provider's refresh and source reporting (source, when set,
+// names the saved login the provider sends), but not its
 // UnauthenticatedHint: inside --check that hint would point at --check.
 type recordingProvider struct {
-	inner *httpclient.BearerProvider
-	mu    sync.Mutex
-	sent  []string
+	inner  *httpclient.BearerProvider
+	source string
+	mu     sync.Mutex
+	sent   []string
 }
 
 func (r *recordingProvider) Authorize(ctx context.Context, req *http.Request) error {
@@ -204,7 +300,12 @@ func (r *recordingProvider) RefreshChallenge(ctx context.Context, info wire.Refr
 	return r.inner.RefreshChallenge(ctx, info)
 }
 
-func (r *recordingProvider) Source() string { return r.inner.Source() }
+func (r *recordingProvider) Source() string {
+	if r.source != "" {
+		return r.source
+	}
+	return r.inner.Source()
+}
 
 func (r *recordingProvider) values() []string {
 	r.mu.Lock()
@@ -242,6 +343,10 @@ func runAuthStatus(ctx context.Context, stdout, stderr io.Writer, opts authStatu
 	if opts.URL == "" {
 		rep.TargetSource, rep.TargetFile = "workspace", from
 	}
+	if login := authSavedLoginFor(target.BaseURL); login != nil {
+		rep.SavedLogin = login
+		rep.LadderStatus = authBehindSavedLogin(rep.LadderStatus, login)
+	}
 	code := authExitOK
 	if rep.Err != nil {
 		rep.Error = rep.Err.Error()
@@ -259,7 +364,7 @@ func runAuthStatus(ctx context.Context, stdout, stderr io.Writer, opts authStatu
 	}
 	if opts.Check && rep.Error == "" {
 		cctx, cancel := context.WithTimeout(ctx, authCheckTimeout)
-		sent, err := authCheck(cctx, target)
+		sent, err := authCheck(cctx, target, rep.SavedLogin)
 		cancel()
 		rep.Check = authCheckResultFor(err, sent)
 		rep.Check.Request = authCheckRequest(target)
@@ -325,8 +430,19 @@ func printAuthStatus(w io.Writer, rep authStatusReport) {
 	} else {
 		fmt.Fprintf(w, "Server:      %s\n", rep.Origin)
 	}
-	fmt.Fprintf(w, "Credential:  %s\n", authActiveLine(rep.LadderStatus))
-	fmt.Fprintln(w, "Ladder (the first configured rung is used):")
+	if l := rep.SavedLogin; l != nil {
+		if l.State == httpclient.StateError {
+			fmt.Fprintf(w, "Credential:  error in %s (bd remote login): %s\n", l.name(), l.Error)
+			// Nothing is sent: every request fails on the login first.
+			fmt.Fprintln(w, "Ladder (not reached: every request fails on the saved login first):")
+		} else {
+			fmt.Fprintf(w, "Credential:  %s (bd remote login)\n", l.name())
+			fmt.Fprintln(w, "Ladder (not reached: the saved login is sent instead):")
+		}
+	} else {
+		fmt.Fprintf(w, "Credential:  %s\n", authActiveLine(rep.LadderStatus))
+		fmt.Fprintln(w, "Ladder (the first configured rung is used):")
+	}
 	var warnings []string
 	for i, r := range rep.Rungs {
 		mark := ""
@@ -360,6 +476,8 @@ func printAuthStatus(w io.Writer, rep authStatusReport) {
 	switch {
 	case rep.PlaintextRefused:
 		fmt.Fprintf(w, "Error: %s\n", rep.Error)
+	case rep.Error != "" && rep.SavedLogin != nil:
+		fmt.Fprintln(w, "Error: bd fails every request to this server until the saved login is fixed.")
 	case rep.Error != "":
 		fmt.Fprintf(w, "Error: bd fails every request to this server until the %s rung is fixed.\n", authRungName(authActiveRung(rep.LadderStatus)))
 	}
