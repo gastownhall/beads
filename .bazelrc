@@ -344,6 +344,11 @@ test:doltserver-cmd --norun_validations
 # eviction) and policy-conformant with sole-run semantics; the eviction
 # allowlist in pr_risk_bazel_coverage_test.go records the new line.
 build:dolt-int --@rules_go//go/config:tags=gms_pure_go,integration
+# The union's own one-wave budget (TestBazelDoltIntFitsTheJobsBudget): remote
+# exec's --jobs=64 plus //internal/doltserver:doltserver_dolt_test.
+# Not a member's line (bazelDoltIntNonMemberLines in
+# scripts/bazel_dolt_int_test.go). --jobs is in no action key.
+test:dolt-int --jobs=65
 test:dolt-int --@rules_go//go/config:race
 test:dolt-int --test_tag_filters=dolt-server-integration,dolt-server-cmd
 test:dolt-int --build_tests_only

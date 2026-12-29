@@ -2,6 +2,7 @@ package schema
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -202,6 +203,125 @@ type FastForwardAdopter struct {
 	// invoking FastForward and falls back to the destructive smartAdopt
 	// directive instead of attempting (and failing) the write.
 	ReadOnly bool
+
+	// Refresh, when set, brings the cached remote-tracking ref of the named
+	// remote up to date (a fetch, never a merge) right before the smart
+	// router reads it (gastownhall/beads#8974). Only `bd dolt pull`'s own
+	// open wires it. That pull fetches anyway, but only after its open, and
+	// its open is where this gate runs: a clone whose last fetch predates
+	// the migrator's push still sees the remote at its own schema, so the
+	// router calls it a first-mover and the open refuses (blunt on a shared
+	// store, the migration-consent refusal elsewhere) before the pull can
+	// see the migration it was run to adopt. It runs only once the gate
+	// would otherwise fire, so a pull with nothing pending fetches once, as
+	// before. A failed refresh changes nothing: routing then reads the
+	// cached ref, exactly as every other open does, and a refusal carries
+	// the failure (RemoteMigrateGateError.RefreshError). A Refresh that
+	// does not fetch at all, because the remote is a federation peer with
+	// stored credentials, returns ErrRefreshSkippedForPeer, and a refusal
+	// then also names that peer (RefreshSkippedPeer).
+	Refresh func(ctx context.Context, db DBConn, remote string) error
+
+	// ExplicitPull marks an adopter built for `bd dolt pull`'s own open
+	// (gastownhall/beads#8974). The operator asked to take the remote's
+	// history, and on a shared store that is the consent the auto
+	// fast-forward otherwise lacks (#5920): the smartAdoptFastForward arm
+	// then executes there as it does on an owned store, under the same
+	// preconditions (no content skew, local HEAD a strict ancestor with a
+	// clean working set, the remote exactly at this binary's latest, the
+	// TOCTOU re-check, a --ff-only merge). Nothing else changes: the
+	// first-mover auto-migrate stays suppressed, because a pull is not
+	// consent to migrate this database in place.
+	ExplicitPull bool
+
+	// refreshFailure is why the last Refresh failed (refreshCachedRemoteRef),
+	// or "" when it succeeded or never ran. The gate puts it on its own
+	// refusals, and AnnotateConsentRefusal on the one a gate that passed
+	// leaves to MigrateUp (gastownhall/beads#8974).
+	refreshFailure string
+	// refreshSkippedPeer is the remote the last Refresh did not fetch
+	// because it is a federation peer with stored credentials
+	// (ErrRefreshSkippedForPeer), or "". It travels with refreshFailure.
+	refreshSkippedPeer string
+}
+
+// ErrRefreshSkippedForPeer is what a FastForwardAdopter.Refresh returns when
+// it does not fetch the remote at all: the remote is a federation peer with
+// stored credentials, which the open running the gate cannot use before the
+// database is open (embedded mode's `bd dolt pull`). Unlike a failed fetch,
+// nothing can be fixed for the next pull, whose open skips the fetch the same
+// way, so a refusal names the fetch that does work instead
+// (MigrateConsentError.RefreshSkippedPeer,
+// RemoteMigrateGateError.RefreshSkippedPeer).
+var ErrRefreshSkippedForPeer = errors.New("fetch skipped: the remote is a federation peer with stored credentials, which bd cannot use before the database is open")
+
+// AnnotateConsentRefusal copies why this adopter's last Refresh failed onto
+// the migration-consent refusal in err, if err holds one
+// (MigrateConsentError.RefreshError, gastownhall/beads#8974). A pull's open
+// whose fetch failed, or was skipped, can pass the gate on its last fetch (the
+// first-mover arm of an unshared store) and then be refused by MigrateUp's
+// consent check instead of the gate. That refusal is all the operator sees,
+// so each store calls this on MigrateUp's error: without it nothing says the
+// pull could not fetch, which is why it did not adopt. A nil adopter, an
+// adopter whose Refresh succeeded or never ran, and any other error are left
+// as they are.
+func (a *FastForwardAdopter) AnnotateConsentRefusal(err error) {
+	if a == nil || a.refreshFailure == "" {
+		return
+	}
+	var consentErr *MigrateConsentError
+	if errors.As(err, &consentErr) {
+		consentErr.RefreshError = a.refreshFailure
+		consentErr.RefreshSkippedPeer = a.refreshSkippedPeer
+	}
+}
+
+// skippedPeer is the remote this adopter's last Refresh skipped
+// (refreshSkippedPeer). A nil adopter skipped none.
+func (a *FastForwardAdopter) skippedPeer() string {
+	if a == nil {
+		return ""
+	}
+	return a.refreshSkippedPeer
+}
+
+// explicitPull reports whether adopt was built for `bd dolt pull`'s own open
+// (FastForwardAdopter.ExplicitPull). A nil adopter is not.
+func explicitPull(adopt *FastForwardAdopter) bool {
+	return adopt != nil && adopt.ExplicitPull
+}
+
+// refreshCachedRemoteRef runs the adopter's Refresh, if one is wired, for the
+// remote the smart router is about to read (gastownhall/beads#8974), and
+// returns what went wrong, or "" when nothing did (including when no Refresh
+// is wired). A failure changes nothing else: the router then decides from the
+// cached ref, which is what it does on every open without a Refresh. The
+// failure is not printed here: the gate carries it on its refusal
+// (RemoteMigrateGateError.RefreshError), and the adopter keeps it for the
+// consent refusal a gate that passed leaves to MigrateUp
+// (AnnotateConsentRefusal), so the text block notes it and the --json block
+// reports it as a field, instead of a stray line on stderr ahead of the JSON.
+// A fetch the Refresh skipped for a federation peer (ErrRefreshSkippedForPeer)
+// is recorded as skipped, with the peer, rather than as failed, so the note
+// names the fetch that works instead of asking for this one to be fixed.
+func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) string {
+	if adopt == nil || adopt.Refresh == nil {
+		return ""
+	}
+	if remoteName == "" {
+		remoteName = smartGateDefaultRemote
+	}
+	adopt.refreshFailure = ""
+	adopt.refreshSkippedPeer = ""
+	if err := adopt.Refresh(ctx, db, remoteName); err != nil {
+		if errors.Is(err, ErrRefreshSkippedForPeer) {
+			adopt.refreshFailure = fmt.Sprintf("did not fetch %[1]s: %[1]s is a federation peer with stored credentials, which bd cannot use before the database is open", remoteName)
+			adopt.refreshSkippedPeer = remoteName
+		} else {
+			adopt.refreshFailure = fmt.Sprintf("could not fetch %s: %v", remoteName, err)
+		}
+	}
+	return adopt.refreshFailure
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case
@@ -475,8 +595,18 @@ func smartGateAllowMigrate(pending int, current int) {
 // succeeds, which itself only ever executes once remoteMax == latest (see
 // routeSmartGate's atLatest gate) — so the printed "->v%d" is always the
 // binary's latest, matching what actually landed.
-func smartGateNotifyFastForward(current, latest int) {
+//
+// On a shared store (reachable only through `bd dolt pull`,
+// FastForwardAdopter.ExplicitPull) the adopted schema is now every
+// co-resident client's, so the line says what that does to the ones still on
+// an older bd (#5920).
+func smartGateNotifyFastForward(current, latest int, shared bool) {
 	fmt.Fprintf(os.Stderr,
 		"Smart gate (%s): fast-forwarded to remote's migrated schema (v%d->v%d), nothing discarded (#4259).\n",
 		SmartGateEnv, current, latest)
+	if shared {
+		fmt.Fprint(os.Stderr,
+			"  This database is served to co-resident bd clients: any still on an older bd\n"+
+				"  will refuse it until they are upgraded (#5920).\n")
+	}
 }

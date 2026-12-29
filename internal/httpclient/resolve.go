@@ -104,7 +104,7 @@ func (s *Store) SearchIssues(ctx context.Context, query string, filter types.Iss
 	case encode.SearchExactIDs:
 		return s.getIssuesByExactID(ctx, plan.IDs)
 	case encode.SearchParentWalk:
-		return s.walkDescendants(ctx, plan)
+		return s.walkDescendants(ctx, plan, newMetadataFilter(filter.HasMetadataKey, filter.MetadataFields))
 	}
 	return nil, s.unsupported("SearchIssues")
 }
@@ -173,12 +173,26 @@ func (s *Store) getIssuesByExactID(ctx context.Context, ids []string) ([]*types.
 // the caller — storage.WalkDescendants, findAllDescendants' walk for a store
 // without storage.DescendantSearcher, re-parents the filter at every level —
 // so this answers one level.
-func (s *Store) walkDescendants(ctx context.Context, plan encode.SearchPlan) ([]*types.Issue, error) {
+//
+// metadata is the filter's metadata members, nil when it has none
+// (gastownhall/beads#8991). The walk crosses every row the level holds, so the
+// check is on all of them: when every row matches, the server applied the
+// filter (or nothing it would have left out was there), and the answer stands.
+// A row that does not match proves the server ignored it, and only then is the
+// level walked again with the filter applied to every row and without the
+// brief projection, which may lack the metadata the check reads. Against bd
+// serve that second walk never happens.
+func (s *Store) walkDescendants(ctx context.Context, plan encode.SearchPlan, metadata *metadataFilter) ([]*types.Issue, error) {
 	// Not projected: a descendant walk hands its rows back as whole issues, and
 	// a caller of the hierarchy has no way to learn a body was withheld.
 	rows, err := s.fetchIssuePages(ctx, plan.Params, false, 0, 0, "", nil)
 	if err != nil {
 		return nil, err
+	}
+	if !metadata.admitsAllRows(rows) {
+		if rows, err = s.fetchIssuePages(ctx, withoutBrief(plan.Params), false, 0, 0, "", metadata.admitsRow); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]*types.Issue, 0, len(rows))
 	for _, row := range rows {
