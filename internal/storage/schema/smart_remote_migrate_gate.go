@@ -216,7 +216,10 @@ type FastForwardAdopter struct {
 	// would otherwise fire, so a pull with nothing pending fetches once, as
 	// before. A failed refresh changes nothing: routing then reads the
 	// cached ref, exactly as every other open does, and a refusal carries
-	// the failure (RemoteMigrateGateError.RefreshError).
+	// the failure (RemoteMigrateGateError.RefreshError). A Refresh that
+	// does not fetch at all, because the remote is a federation peer with
+	// stored credentials, returns ErrRefreshSkippedForPeer, and a refusal
+	// then also names that peer (RefreshSkippedPeer).
 	Refresh func(ctx context.Context, db DBConn, remote string) error
 
 	// ExplicitPull marks an adopter built for `bd dolt pull`'s own open
@@ -236,7 +239,21 @@ type FastForwardAdopter struct {
 	// refusals, and AnnotateConsentRefusal on the one a gate that passed
 	// leaves to MigrateUp (gastownhall/beads#8974).
 	refreshFailure string
+	// refreshSkippedPeer is the remote the last Refresh did not fetch
+	// because it is a federation peer with stored credentials
+	// (ErrRefreshSkippedForPeer), or "". It travels with refreshFailure.
+	refreshSkippedPeer string
 }
+
+// ErrRefreshSkippedForPeer is what a FastForwardAdopter.Refresh returns when
+// it does not fetch the remote at all: the remote is a federation peer with
+// stored credentials, which the open running the gate cannot use before the
+// database is open (embedded mode's `bd dolt pull`). Unlike a failed fetch,
+// nothing can be fixed for the next pull, whose open skips the fetch the same
+// way, so a refusal names the fetch that does work instead
+// (MigrateConsentError.RefreshSkippedPeer,
+// RemoteMigrateGateError.RefreshSkippedPeer).
+var ErrRefreshSkippedForPeer = errors.New("fetch skipped: the remote is a federation peer with stored credentials, which bd cannot use before the database is open")
 
 // AnnotateConsentRefusal copies why this adopter's last Refresh failed onto
 // the migration-consent refusal in err, if err holds one
@@ -255,7 +272,17 @@ func (a *FastForwardAdopter) AnnotateConsentRefusal(err error) {
 	var consentErr *MigrateConsentError
 	if errors.As(err, &consentErr) {
 		consentErr.RefreshError = a.refreshFailure
+		consentErr.RefreshSkippedPeer = a.refreshSkippedPeer
 	}
+}
+
+// skippedPeer is the remote this adopter's last Refresh skipped
+// (refreshSkippedPeer). A nil adopter skipped none.
+func (a *FastForwardAdopter) skippedPeer() string {
+	if a == nil {
+		return ""
+	}
+	return a.refreshSkippedPeer
 }
 
 // explicitPull reports whether adopt was built for `bd dolt pull`'s own open
@@ -274,6 +301,9 @@ func explicitPull(adopt *FastForwardAdopter) bool {
 // consent refusal a gate that passed leaves to MigrateUp
 // (AnnotateConsentRefusal), so the text block notes it and the --json block
 // reports it as a field, instead of a stray line on stderr ahead of the JSON.
+// A fetch the Refresh skipped for a federation peer (ErrRefreshSkippedForPeer)
+// is recorded as skipped, with the peer, rather than as failed, so the note
+// names the fetch that works instead of asking for this one to be fixed.
 func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, adopt *FastForwardAdopter) string {
 	if adopt == nil || adopt.Refresh == nil {
 		return ""
@@ -282,8 +312,14 @@ func refreshCachedRemoteRef(ctx context.Context, db DBConn, remoteName string, a
 		remoteName = smartGateDefaultRemote
 	}
 	adopt.refreshFailure = ""
+	adopt.refreshSkippedPeer = ""
 	if err := adopt.Refresh(ctx, db, remoteName); err != nil {
-		adopt.refreshFailure = fmt.Sprintf("could not fetch %s: %v", remoteName, err)
+		if errors.Is(err, ErrRefreshSkippedForPeer) {
+			adopt.refreshFailure = fmt.Sprintf("did not fetch %[1]s: %[1]s is a federation peer with stored credentials, which bd cannot use before the database is open", remoteName)
+			adopt.refreshSkippedPeer = remoteName
+		} else {
+			adopt.refreshFailure = fmt.Sprintf("could not fetch %s: %v", remoteName, err)
+		}
 	}
 	return adopt.refreshFailure
 }
