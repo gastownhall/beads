@@ -2130,6 +2130,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
   the ladder's credential is reported and sent, as before.
 
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
+
 - **A short `bd` command no longer starts a thread per CPU.** bd ran package
   initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
   has before the command ran. Garbage collection and parallel work then
