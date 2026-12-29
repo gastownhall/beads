@@ -537,7 +537,7 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	if e != nil && (e.Decision == "adopt" || (e.Decision == "adopt-ff" && !e.AdoptsByPull())) {
 		fmt.Fprintf(w,
 			"\n  This command targeted the global database (--global), so run the\n"+
-				"  older release's pull with the same flag:\n"+
+				"  older release's pull, and any export before it, with the same flag:\n"+
 				"        %s --global\n",
 			e.OlderReleasePull())
 		return

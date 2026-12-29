@@ -89,6 +89,10 @@ const localOnlyPullOverride = "BD_DOLT_LOCAL_ONLY=false"
 // placeholder that the stop's text describes.
 const olderReleasePullCommand = "<older bd> dolt pull"
 
+// olderReleaseExportCommand is the copy the plain adopt stop suggests saving
+// with the older release before its pull (plainAdoptBody).
+const olderReleaseExportCommand = "<older bd> export --all -o backup.jsonl"
+
 // adoptRecoveryURL is the upgrade-recovery section (docs/recovery/upgrade.md,
 // "Another clone already migrated") that the plain adopt stop names for an
 // operator who no longer has the older release.
@@ -913,6 +917,24 @@ func (e *RemoteMigrateGateError) OlderReleasePull() string {
 	}
 	return olderReleasePullCommand
 }
+
+// OlderReleaseCommandsGlobal aims the older release's commands named in s, a
+// stop's risk or directive, at the global database: its export and its pull
+// (OlderReleasePull). A refusal raised under --global refused the global
+// database, and --global is a root flag in the older release too, so without
+// it those commands act on the project database. The stops that name them
+// carry no command for them (an option's commands are ones this bd runs), so
+// their text is the only place to aim them.
+func OlderReleaseCommandsGlobal(s string) string {
+	return olderReleaseGlobal.Replace(s)
+}
+
+var olderReleaseGlobal = strings.NewReplacer(
+	olderReleasePullCommand+"`", olderReleasePullCommand+" --global`",
+	olderReleaseExportCommand+"`", olderReleaseExportCommand+" --global`",
+	// The plain adopt directive (AgentDirective) names the same pull in words.
+	"The adopt is `bd dolt pull` run", "The adopt is `bd dolt pull --global` run",
+)
 
 // bluntAdoptBullet is the blunt body's adopt route. It is `bd dolt pull`
 // wherever that adopts (AdoptsByPull, gastownhall/beads#8974): `bd bootstrap`

@@ -656,6 +656,105 @@ func TestHandleRemoteMigrateGateJSON_NoBootstrapForAnExistingClone(t *testing.T)
 	}
 }
 
+// TestHandleRemoteMigrateGateJSON_OlderReleaseUnderGlobal pins the older
+// release's commands under --global. The stops that adopt with them name them
+// in their hint and risk only (their options carry no command), so under
+// --global every one of them must carry the flag, which aims them at the
+// global database the refusal is about. Without --global nothing changes.
+func TestHandleRemoteMigrateGateJSON_OlderReleaseUnderGlobal(t *testing.T) {
+	t.Setenv("BD_JSON_ENVELOPE", "")
+	origGlobal := globalFlag
+	defer func() { globalFlag = origGlobal }()
+
+	render := func(t *testing.T, gate *schema.RemoteMigrateGateError) (hint string, opts []map[string]interface{}) {
+		t.Helper()
+		origStderr := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = w
+		handleRemoteMigrateGateJSON(gate)
+		_ = w.Close()
+		os.Stderr = origStderr
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, r); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+		var parsed map[string]interface{}
+		if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+			t.Fatalf("json.Unmarshal stderr: %v\nstderr was: %s", err, buf.String())
+		}
+		hint, _ = parsed["hint"].(string)
+		obj, _ := parsed["remote_migrate_gate"].(map[string]interface{})
+		raw, _ := obj["options"].([]interface{})
+		for _, ro := range raw {
+			o, ok := ro.(map[string]interface{})
+			if !ok {
+				t.Fatalf("option wrong type: %T", ro)
+			}
+			opts = append(opts, o)
+		}
+		return hint, opts
+	}
+
+	for _, tc := range []struct {
+		name string
+		gate *schema.RemoteMigrateGateError
+	}{
+		{name: "plain adopt", gate: &schema.RemoteMigrateGateError{Decision: "adopt"}},
+		{name: "plain adopt, shared server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true}},
+		{name: "plain adopt, proxied-server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true, Proxied: true}},
+		{name: "plain adopt, dolt.local-only", gate: &schema.RemoteMigrateGateError{Decision: "adopt", RemoteSyncDisabled: true}},
+		{name: "adopt-ff off this bd's schema", gate: &schema.RemoteMigrateGateError{Decision: "adopt-ff"}},
+		{name: "adopt-ff off this bd's schema, dolt.local-only", gate: &schema.RemoteMigrateGateError{Decision: "adopt-ff", RemoteSyncDisabled: true}},
+		{name: "blunt, smart gate opted out", gate: &schema.RemoteMigrateGateError{FallbackReason: "opted-out"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.gate.CurrentVersion, tc.gate.LatestVersion, tc.gate.Pending = 66, 74, 8
+			want := tc.gate.Options()
+
+			globalFlag = false
+			hint, opts := render(t, tc.gate)
+			if hint != tc.gate.AgentDirective() {
+				t.Errorf("without --global the hint changed:\n got %q\nwant %q", hint, tc.gate.AgentDirective())
+			}
+			if len(opts) != len(want) {
+				t.Fatalf("%d options, want %d", len(opts), len(want))
+			}
+			for i, o := range opts {
+				if risk, _ := o["risk"].(string); risk != want[i].Risk {
+					t.Errorf("without --global option %s's risk changed:\n got %q\nwant %q", want[i].ID, risk, want[i].Risk)
+				}
+			}
+
+			globalFlag = true
+			hint, opts = render(t, tc.gate)
+			text := hint
+			for i, o := range opts {
+				risk, _ := o["risk"].(string)
+				text += "\n" + risk
+				// Only the text moves: an option that runs nothing still runs nothing.
+				if cmds, ok := o["commands"].([]interface{}); !ok || (len(want[i].Commands) == 0 && len(cmds) != 0) {
+					t.Errorf("under --global option %s's commands = %#v, want %d", want[i].ID, o["commands"], len(want[i].Commands))
+				}
+			}
+			for _, cmd := range []string{"<older bd> dolt pull", "<older bd> export --all -o backup.jsonl"} {
+				if n, aimed := strings.Count(text, cmd), strings.Count(text, cmd+" --global"); n != aimed {
+					t.Errorf("under --global %d of %d %q lack the flag:\n%s", n-aimed, n, cmd, text)
+				}
+			}
+			if strings.Contains(text, "The adopt is `bd dolt pull` run") {
+				t.Errorf("under --global the hint still names the older release's pull without the flag:\n%s", text)
+			}
+			if !strings.Contains(text, "dolt pull --global`") {
+				t.Errorf("under --global no pull is aimed at the global database:\n%s", text)
+			}
+		})
+	}
+}
+
 // dataBehindCLIPlainSHA256 is the SHA-256 of the data-behind stop's CLI
 // surfaces without dolt.local-only (dataBehindCLIPayload), per --global,
 // storage mode and shape, taken from the code before the stop learned that

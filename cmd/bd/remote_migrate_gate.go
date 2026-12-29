@@ -109,7 +109,14 @@ func dataBehindExpectedField(e *schema.RemoteMigrateGateError) string {
 // migrator" precondition and annotated with its risk, so the agent surfaces a
 // human decision instead of auto-running it.
 func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
-	outer := buildJSONError(e.Error(), e.AgentDirective())
+	directive := e.AgentDirective()
+	if globalFlag {
+		// The adopt routes that no command of this bd's takes name the older
+		// release's commands in their text only, and under --global those
+		// need the flag as much as this bd's pull does.
+		directive = schema.OlderReleaseCommandsGlobal(directive)
+	}
+	outer := buildJSONError(e.Error(), directive)
 	if m, ok := outer.(map[string]interface{}); ok {
 		// The shared-no-remote consent verb is the one command in this block
 		// that is target-scoped: under --global the refused open aimed at
@@ -146,8 +153,11 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 
 		opts := make([]map[string]interface{}, 0, len(e.Options()))
 		for _, o := range e.Options() {
-			commands := o.Commands
+			commands, risk := o.Commands, o.Risk
 			if globalFlag {
+				// The older release's commands, which an option names in its
+				// risk only, aim at the same database.
+				risk = schema.OlderReleaseCommandsGlobal(risk)
 				// The runnable command deliberately lives inside the option, not
 				// in the top-level hint, so an agent that extracts it
 				// programmatically must get the --global verb too — fixing only
@@ -185,7 +195,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 				"id":       o.ID,
 				"when":     o.When,
 				"commands": commands,
-				"risk":     o.Risk,
+				"risk":     risk,
 			})
 		}
 		gate := map[string]interface{}{
