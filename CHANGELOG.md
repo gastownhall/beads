@@ -3944,6 +3944,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server may serve it (a server you run over `.beads/dolt` on a unix
   socket, `::1` or TLS); the error now says bd cannot confirm that it does.
   The exit status and the `bd dolt remote add` remedy are unchanged.
+- **`bd dolt remote add origin <url>`, and `bd dolt push` or `bd sync`
+  adopting the git origin, warn when the URL they record carries
+  credentials.** They record it as `sync.remote` in `.beads/config.yaml`,
+  which git tracks, and commit that file. The warning is on stderr, names the
+  URL without the credentials, and suggests supplying them through the
+  environment or a git credential helper. The URL is still recorded and
+  committed as given, and stdout, `--json` included, is unchanged.
 - **`bd dolt remote reset-data` no longer leaves a git-backed remote without
   its Dolt data when the workspace pushes through a Dolt sql-server.** It
   deleted the remote's Dolt data refs and then force-pushed through the

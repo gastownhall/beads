@@ -688,6 +688,7 @@ func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, po
 	}
 	fmt.Fprintln(os.Stderr, "Committing .beads/config.yaml (sync.remote) under your git identity.")
 	commitBeadsConfigForActiveRepo(ctx, "bd: update sync.remote")
+	warnAdoptedRemoteURLCredentials(remoteURL)
 	return true, nil
 }
 
@@ -2182,6 +2183,7 @@ var doltRemoteAddCmd = &cobra.Command{
 			}
 			if isGitRepo() {
 				commitBeadsConfig("bd: update sync.remote")
+				warnCommittedRemoteURLCredentials(name, url)
 			}
 		}
 

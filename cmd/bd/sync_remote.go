@@ -9,6 +9,7 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/doltremote"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/remotecache"
 )
 
@@ -90,6 +91,38 @@ func commitBeadsConfigForActiveRepo(ctx context.Context, msg string) {
 			fmt.Fprintf(os.Stderr, "Warning: failed to commit config change: %v\n", err)
 		}
 	}
+}
+
+// The two warnings below follow the writes that record a remote URL as
+// sync.remote in .beads/config.yaml and commit it. The URL is recorded as
+// given, so a URL with credentials in it (https://user:token@host/..., which
+// CI setups commonly use) puts them in a file git tracks. Each warning names
+// the URL only as redactRemoteURL spells it, and stays silent for a URL that
+// redactRemoteURL leaves as it is. Both print on stderr in every output mode
+// (WarnError), so --json stdout is unchanged.
+
+// warnCommittedRemoteURLCredentials is `bd dolt remote add`'s warning, printed
+// once it has recorded url, the URL of the remote name, as sync.remote and
+// committed config.yaml.
+func warnCommittedRemoteURLCredentials(name, url string) {
+	redacted := redactRemoteURL(url)
+	if redacted == url {
+		return
+	}
+	WarnError("the URL for %s (%s) contains credentials. bd records it as sync.remote in .beads/config.yaml, which git tracks, and commits that file, so the credentials are now in your git history. Use a URL without credentials and supply them through the environment or a git credential helper.",
+		name, remedy.PrintedValue(redacted))
+}
+
+// warnAdoptedRemoteURLCredentials is the warning for the git origin URL that
+// `bd dolt push` (or `bd sync`) adopted, printed once it has recorded url as
+// sync.remote and committed config.yaml.
+func warnAdoptedRemoteURLCredentials(url string) {
+	redacted := redactRemoteURL(url)
+	if redacted == url {
+		return
+	}
+	WarnError("bd recorded origin's URL (%s) as sync.remote in .beads/config.yaml, which git tracks, and the URL contains credentials. Use a URL without credentials and supply them through the environment or a git credential helper.",
+		remedy.PrintedValue(redacted))
 }
 
 // normalizeRemoteURL converts a remote URL to a Dolt-compatible format.
