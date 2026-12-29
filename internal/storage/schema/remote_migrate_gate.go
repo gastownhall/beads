@@ -832,9 +832,12 @@ func (e *RemoteMigrateGateError) OlderReleasePull() string {
 // wherever that adopts (AdoptsByPull, gastownhall/beads#8974): `bd bootstrap`
 // never replaces an existing database, so the re-clone it names only works
 // after the local database is moved aside, and on a shared server it fails
-// with "database exists". With the smart gate opted out the pull cannot adopt
-// either, so that stop keeps the re-clone. Under dolt.local-only the bullet
-// names the pull that syncs anyway (adoptPullCommands).
+// with "database exists". With the smart gate opted out this bd's pull cannot
+// adopt either, since its open does not route, so that stop names the older
+// release's pull, as the plain adopt stop does (OlderReleasePull); pushing
+// first is refused there too once the remote holds the migration. Under
+// dolt.local-only the bullet names the pull that syncs anyway
+// (adoptPullCommands, OlderReleasePull).
 func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 	if e.AdoptsByPull() {
 		bullet := "" +
@@ -858,14 +861,23 @@ func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 		}
 		return bullet
 	}
-	return "" +
-		"    • Another machine has already migrated: adopt its database instead of\n" +
-		"      migrating here — re-clone from the remote so you receive the migrated\n" +
-		"      schema:\n" +
-		"        bd bootstrap\n" +
-		"      Re-cloning replaces your local database: any local issues you have not\n" +
-		"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
-		"      (`bd export --all -o backup.jsonl`) before re-cloning.\n"
+	bullet := "" +
+		"    • Another machine has already migrated and pushed: adopt its database\n" +
+		"      instead of migrating here. With the smart gate off this bd's pull\n" +
+		"      cannot adopt it, so pull with the bd release you upgraded from, after\n" +
+		"      saving a copy with it if you want one\n"
+	if e.RemoteSyncDisabled {
+		bullet += "" +
+			"      (`<older bd> export --all -o backup.jsonl`). Remote sync is off for\n" +
+			"      this project (dolt.local-only=true), so a plain pull fetches nothing;\n" +
+			"      this one syncs for that run only and leaves the setting as it is:\n"
+	} else {
+		bullet += "      (`<older bd> export --all -o backup.jsonl`):\n"
+	}
+	return bullet +
+		"        " + e.OlderReleasePull() + "\n" +
+		"      That pull brings this clone the migrated database, merging any work of\n" +
+		"      its own, and migrates nothing itself.\n"
 }
 
 // proxiedBluntBody is the blunt #4515 body for a proxied-server workspace

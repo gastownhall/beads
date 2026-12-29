@@ -488,8 +488,12 @@ func TestAdoptsByPull(t *testing.T) {
 					t.Errorf("a proxied workspace refuses the pull; it must not be prescribed here (commands %v):\n%s", adoptCmds, msg)
 				}
 			default:
-				if !strings.Contains(msg, "\n        bd bootstrap\n") || strings.Contains(msg, "\n        bd dolt pull\n") {
-					t.Errorf("with the smart gate opted out the pull cannot adopt; the stop keeps the re-clone:\n%s", msg)
+				// With the smart gate opted out this bd's pull cannot adopt,
+				// and bd bootstrap never replaces an existing database, so the
+				// stop names the older release's pull. Its --json option is
+				// not part of that text change.
+				if !strings.Contains(msg, "\n        "+olderReleasePullCommand+"\n") || strings.Contains(msg, "bd bootstrap") || strings.Contains(msg, "\n        bd dolt pull\n") {
+					t.Errorf("with the smart gate opted out the stop must name the older release's pull:\n%s", msg)
 				}
 				if len(adoptCmds) != 1 || adoptCmds[0] != "bd bootstrap" {
 					t.Errorf("adopt option commands = %v, want [bd bootstrap]", adoptCmds)
@@ -731,10 +735,12 @@ func TestAdoptByPullUnderLocalOnly(t *testing.T) {
 		} {
 			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 67, 1
 			e.RemoteSyncDisabled = true
-			// The plain adopt stop's text adopts by pulling with the older
-			// release, which reads dolt.local-only too, so it names the
-			// override (TestPlainAdoptStopBody). Its options are pinned here.
-			if msg := e.UserMessage(); e.Decision != gateDecisionAdopt && strings.Contains(msg, "dolt.local-only") {
+			// The plain adopt stop's text, and the opted-out stop's, adopt by
+			// pulling with the older release, which reads dolt.local-only
+			// too, so they name the override (TestPlainAdoptStopBody,
+			// TestOptedOutBluntStopBody). Their options are pinned here.
+			namesOlderReleasePull := e.Decision == gateDecisionAdopt || e.FallbackReason == fallbackReasonOptedOut
+			if msg := e.UserMessage(); !namesOlderReleasePull && strings.Contains(msg, "dolt.local-only") {
 				t.Errorf("%s: names turning remote sync back on, though it does not adopt by pulling:\n%s", name, msg)
 			}
 			for _, o := range e.Options() {
@@ -904,4 +910,77 @@ func TestPlainAdoptStopBody(t *testing.T) {
 			t.Errorf("UserMessage = %q, want the body followed by the refresh note %q", got, e.Notes())
 		}
 	})
+}
+
+// optedOutBluntBody is the blunt stop's body with the smart gate opted out
+// (BD_SMART_GATE=0), pinned byte for byte. This bd's pull cannot adopt there,
+// and the re-clone it used to name, `bd bootstrap`, never replaces an
+// existing database, so its adopt bullet names the older release's pull.
+const optedOutBluntBody = "\n" +
+	"  This database syncs with a remote. Applying schema migrations on more than\n" +
+	"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
+	"  merge — the break is silent and unrecoverable.\n" +
+	"\n" +
+	"  Choose one:\n" +
+	"    • You are the designated migrator (only ONE machine should be): migrate,\n" +
+	"      then publish the migrated database to the remote:\n" +
+	"        bd migrate schema --force\n" +
+	"        (or BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema in scripted/CI use)\n" +
+	"        bd dolt push\n" +
+	"    • Another machine has already migrated and pushed: adopt its database\n" +
+	"      instead of migrating here. With the smart gate off this bd's pull\n" +
+	"      cannot adopt it, so pull with the bd release you upgraded from, after\n" +
+	"      saving a copy with it if you want one\n" +
+	"      (`<older bd> export --all -o backup.jsonl`):\n" +
+	"        <older bd> dolt pull\n" +
+	"      That pull brings this clone the migrated database, merging any work of\n" +
+	"      its own, and migrates nothing itself.\n" +
+	"\n" +
+	"  Several machines on one remote? Only ONE migrates. Get every other clone\n" +
+	"  fully in sync on its current binary, then after the migrator pushes run\n" +
+	"  `bd dolt pull` on each before upgrading it — its upgrade then has nothing\n" +
+	"  to migrate and needs no re-clone.\n"
+
+// TestOptedOutBluntStopBody pins the blunt stop with the smart gate opted
+// out, whose adopt bullet named `bd bootstrap` for a clone that has a
+// database. Its summary line is unchanged.
+func TestOptedOutBluntStopBody(t *testing.T) {
+	const header = "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)\n"
+	localOnly := strings.Replace(optedOutBluntBody,
+		"      (`<older bd> export --all -o backup.jsonl`):\n"+
+			"        <older bd> dolt pull\n",
+		"      (`<older bd> export --all -o backup.jsonl`). Remote sync is off for\n"+
+			"      this project (dolt.local-only=true), so a plain pull fetches nothing;\n"+
+			"      this one syncs for that run only and leaves the setting as it is:\n"+
+			"        BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull\n", 1)
+	for _, tc := range []struct {
+		name string
+		e    RemoteMigrateGateError
+		body string
+	}{
+		{name: "smart gate opted out", e: RemoteMigrateGateError{FallbackReason: fallbackReasonOptedOut}, body: optedOutBluntBody},
+		{name: "smart gate opted out, dolt.local-only", e: RemoteMigrateGateError{FallbackReason: fallbackReasonOptedOut, RemoteSyncDisabled: true}, body: localOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.e
+			e.CurrentVersion, e.LatestVersion, e.Pending = 66, 74, 8
+			if got := e.Error() + "\n"; got != header {
+				t.Errorf("summary line changed:\n got: %q\nwant: %q", got, header)
+			}
+			msg := e.UserMessage()
+			if want := header + tc.body + e.Notes(); msg != want {
+				t.Errorf("UserMessage changed.\n got:\n%s\nwant:\n%s", msg, want)
+			}
+			for _, dead := range []string{"bd bootstrap", "Push first", "re-clone from the remote", "`bd export", "1.4.x", "nothing to migrate"} {
+				if strings.Contains(msg, dead) {
+					t.Errorf("the stop still names %q:\n%s", dead, msg)
+				}
+			}
+			for _, line := range strings.Split(tc.body, "\n") {
+				if n := utf8.RuneCountInString(line); n > 80 {
+					t.Errorf("line is %d columns wide, want at most 80: %q", n, line)
+				}
+			}
+		})
+	}
 }
