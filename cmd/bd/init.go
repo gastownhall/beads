@@ -1713,13 +1713,13 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				// Nothing was dialed: no port names the server to clone
 				// into, and the store would refuse it too. The advice is
 				// the store open's for that server: name the port.
-				fmt.Fprintf(os.Stderr, "Error: failed to clone remote %q: %v\n\n%s", syncURL, dolt.ErrUnresolvedServerPort, advice)
+				fmt.Fprintf(os.Stderr, "Error: failed to clone remote %q: %v\n\n%s", redactRemoteURL(syncURL), dolt.ErrUnresolvedServerPort, advice)
 				return &exitError{Code: 1}
 			} else if err != nil {
 				// The clone error is bd's own and repeats sync.remote, which
 				// a cloned repository commits: it is spelled by the remedy
 				// printer's backstop, as bd's error printers spell theirs.
-				fmt.Fprintf(os.Stderr, "Error: failed to clone remote %q: %s\n", syncURL, remedy.PrintedText(err.Error()))
+				fmt.Fprintf(os.Stderr, "Error: failed to clone remote %q: %s\n", redactRemoteURL(syncURL), remedy.PrintedText(scrubURLCredentials(err.Error())))
 				// A refused Dolt names its own remedy; the URL is not at fault.
 				if !errors.Is(err, doltversion.ErrBelowRequiredMin) {
 					fmt.Fprintf(os.Stderr, "Hint: verify the URL is reachable and any credentials are valid, or omit --remote to initialize a fresh local database.\n")
@@ -1749,7 +1749,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 					if held != nil {
 						fmt.Print(initCloneTargetHeldLine(dbName, held, syncURL))
 					} else {
-						fmt.Printf("  %s Bootstrapped from remote: %s\n", ui.RenderPass("✓"), remedy.PrintedValue(syncURL))
+						fmt.Printf("  %s Bootstrapped from remote: %s\n", ui.RenderPass("✓"), remedy.PrintedValue(redactRemoteURL(syncURL)))
 					}
 				}
 			}
@@ -3811,7 +3811,7 @@ func shouldWriteInitDoltRemote(gateway bool, syncURL string, syncFromRemote, syn
 // failure (empty on success) so the caller can tell the user why.
 func resolveRemoteHasDoltDataProbe(syncURL string, hasData bool, err error) (bool, string) {
 	if err != nil {
-		return true, fmt.Sprintf("could not verify refs/dolt/data on %s (%s); treating remote as having Dolt history", remedy.PrintedValue(syncURL), remedy.PrintedText(err.Error()))
+		return true, fmt.Sprintf("could not verify refs/dolt/data on %s (%s); treating remote as having Dolt history", remedy.PrintedValue(redactRemoteURL(syncURL)), remedy.PrintedText(err.Error()))
 	}
 	return hasData, ""
 }
@@ -3836,7 +3836,7 @@ func handleRemoteSafetyDecision(decision RemoteSafetyDecision, prefix, syncURL, 
 		if decision.Reason == "authorized-divergence" && term.IsTerminal(int(os.Stdin.Fd())) && destroyToken == "" && !*confirmed {
 			expected := FormatDestroyToken(prefix)
 			fmt.Fprintf(os.Stderr, "\n%s You are about to discard the remote's Dolt history.\n\n", ui.RenderWarn("WARNING:"))
-			fmt.Fprintf(os.Stderr, "  Remote: %s\n", remedy.PrintedValue(syncURL))
+			fmt.Fprintf(os.Stderr, "  Remote: %s\n", remedy.PrintedValue(redactRemoteURL(syncURL)))
 			fmt.Fprintf(os.Stderr, "  Type %q to confirm: ", expected)
 			scanner := bufio.NewScanner(os.Stdin)
 			scanner.Scan()
@@ -3937,11 +3937,11 @@ func configureInitDoltRemote(ctx context.Context, store storage.DoltStorage, syn
 	}
 	if err := store.AddRemote(ctx, "origin", syncURL); err != nil {
 		// The error can repeat sync.remote, which a cloned repository commits.
-		fmt.Fprintf(os.Stderr, "Warning: failed to add remote 'origin': %s\n", remedy.PrintedMessage(err))
+		fmt.Fprintf(os.Stderr, "Warning: failed to add remote 'origin': %s\n", remedy.PrintedText(scrubURLCredentials(err.Error())))
 		return
 	}
 	if !quiet {
-		fmt.Printf("  %s Configured Dolt remote: origin → %s\n", ui.RenderPass("✓"), remedy.PrintedValue(syncURL))
+		fmt.Printf("  %s Configured Dolt remote: origin → %s\n", ui.RenderPass("✓"), remedy.PrintedValue(redactRemoteURL(syncURL)))
 	}
 }
 
@@ -3956,7 +3956,7 @@ func printInitNoDoltRemoteWarning(withExportNote bool) {
 		// As in warnJSONLWithoutDoltRemote: the URL is the git origin, set
 		// by whoever cloned the repository, so it goes into the command only
 		// as one shell word.
-		url, note := remedy.CommandArg(runtime.GOOS, normalizeRemoteURL(originURL), "<url>")
+		url, note := remedy.CommandArg(runtime.GOOS, redactRemoteURL(normalizeRemoteURL(originURL)), "<url>")
 		fmt.Fprintf(os.Stderr, "    %s%s\n", ui.RenderAccent("bd dolt remote add origin "+url), note)
 		fmt.Fprintf(os.Stderr, "    %s\n\n", ui.RenderAccent("bd dolt push"))
 		return
@@ -4193,7 +4193,7 @@ func (e *initCloneTargetHeldError) Error() string {
 // the remedy printer, as the server and the remote are.
 func initCloneTargetHeldLine(dbName string, held *initCloneTargetHeldError, syncURL string) string {
 	return fmt.Sprintf("  %s Database %s already exists on the Dolt server at %s; using it rather than cloning %s\n",
-		ui.RenderPass("✓"), remedy.PrintedValue(dbName), remedy.PrintedValue(held.location), remedy.PrintedValue(syncURL))
+		ui.RenderPass("✓"), remedy.PrintedValue(dbName), remedy.PrintedValue(held.location), remedy.PrintedValue(redactRemoteURL(syncURL)))
 }
 
 // initCloneTargetHoldsDatabase reports whether the server bd init clones
@@ -4572,7 +4572,7 @@ func initSummaryServerAddr(beadsDir, serverHost string, serverPort int) string {
 
 func persistInitSyncRemote(beadsDir, initRemote, syncURL string, syncFromRemote, syncURLFromConfig, syncURLFromGitOrigin bool) error {
 	if initRemote != "" {
-		return config.SetYamlConfigInDir(beadsDir, "sync.remote", initRemote)
+		return recordInitSyncRemote(beadsDir, initRemote)
 	}
 	if !shouldWireInitRemote(syncURL, syncFromRemote, syncURLFromConfig, syncURLFromGitOrigin) {
 		return nil
@@ -4580,7 +4580,18 @@ func persistInitSyncRemote(beadsDir, initRemote, syncURL string, syncFromRemote,
 	if existing := config.GetStringFromDir(beadsDir, "sync.remote"); existing != "" {
 		return nil
 	}
-	return config.SetYamlConfigInDir(beadsDir, "sync.remote", syncURL)
+	return recordInitSyncRemote(beadsDir, syncURL)
+}
+
+// recordInitSyncRemote writes url as sync.remote in beadsDir's config.yaml
+// and, when url carries credentials and git tracks the file, says so
+// (warnRecordedRemoteURLCredentialsIn).
+func recordInitSyncRemote(beadsDir, url string) error {
+	if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", url); err != nil {
+		return err
+	}
+	warnRecordedRemoteURLCredentialsIn(beadsDir, url)
+	return nil
 }
 
 func isEmptyRemoteCloneError(err error) bool {

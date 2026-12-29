@@ -336,3 +336,33 @@ func TestDatabaseNotFoundNamesConfiguredValuesEscaped(t *testing.T) {
 		t.Errorf("databaseNotFoundError does not name sync.remote escaped:\n%q", msg)
 	}
 }
+
+// TestRemoteURLsInErrorsCarryNoCredentials pins that two errors that name the
+// sync remote, or repeat what dolt printed about it, carry no credentials: the
+// missing-database error's tip and a failed clone's output.
+func TestRemoteURLsInErrorsCarryNoCredentials(t *testing.T) {
+	const credential = "cred-91c3-not-real"
+	const with = "https://x-access-token:" + credential + "@example.com/org/repo"
+	const without = "https://example.com/org/repo"
+
+	notFound := func(syncRemote string) string {
+		return databaseNotFoundError(&Config{Database: "beads", ServerHost: "127.0.0.1", ServerPort: 3307, BeadsDir: t.TempDir(), SyncRemote: syncRemote}).Error()
+	}
+	if got, want := notFound(with), notFound(without); got != want || strings.Contains(got, credential) {
+		t.Errorf("databaseNotFoundError with a credentialed sync.remote =\n%s\nwant\n%s", got, want)
+	}
+
+	output := func(url string) []byte {
+		return []byte("cloning " + url + "\nfatal: unable to access '" + url + "/': The requested URL returned error: 403")
+	}
+	for _, tc := range []struct {
+		cleaned    bool
+		cleanupErr error
+	}{{true, nil}, {false, nil}, {false, errors.New("file busy")}, {true, errors.New("file busy")}} {
+		got := formatFailedCloneTargetError(errors.New("exit status 1"), output(with), "/tmp/target", tc.cleaned, tc.cleanupErr).Error()
+		want := formatFailedCloneTargetError(errors.New("exit status 1"), output(without), "/tmp/target", tc.cleaned, tc.cleanupErr).Error()
+		if got != want || strings.Contains(got, credential) {
+			t.Errorf("failed clone error (cleaned=%v, cleanupErr=%v) =\n%s\nwant\n%s", tc.cleaned, tc.cleanupErr, got, want)
+		}
+	}
+}
