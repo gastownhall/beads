@@ -19,6 +19,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/steveyegge/beads/internal/config"
 
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/testutil/integration"
@@ -1059,7 +1060,10 @@ func TestLifecycle_ManagedServerConfinesSQLFileAccess(t *testing.T) {
 	db := connectMySQL(t, state.Port)
 	defer db.Close()
 
-	filesDir := filepath.Join(beadsDir, doltserver.ServerFilesDirName)
+	filesDir, err := doltsecure.Dir(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var priv string
 	if err := db.QueryRow("SELECT @@global.secure_file_priv").Scan(&priv); err != nil {
 		t.Fatalf("SELECT @@global.secure_file_priv: %v", err)
@@ -1130,13 +1134,13 @@ func TestLifecycle_ManagedServerConfinesSQLFileAccess(t *testing.T) {
 // config file, and the generated config names two directories under the
 // workspace: secure_file_priv, the one directory SQL may use for files, and
 // cfg_dir, where the server keeps its users and grants (privileges.db).
-// Written as they are, a path with "$$" or ${NAME} sends both to the
-// directory Dolt reads the text as, and a ${NAME} whose variable is unset
-// or empty stops the server from starting. Each case that names another directory
+// Written as it is, a path with "$$" or ${NAME} sends a directory to the
+// one Dolt reads the text as, and a ${NAME} whose variable is unset or empty
+// stops the server from starting. Each case that names another directory
 // has that directory beside the workspace (other), as a second checkout
-// would be: there the unescaped config starts a server that keeps its users
-// in the other workspace and confines SQL to the other workspace's files,
-// and says nothing. A lone "$" is the control: Dolt leaves it alone.
+// would be: there a cfg_dir written as it is starts a server that keeps its
+// users in the other workspace, and says nothing. A lone "$" is the control:
+// Dolt leaves it alone.
 //
 // The subtests are named in words because t.TempDir puts the subtest's name
 // in the path, and a "$" there would be a second one in every path.
@@ -1176,7 +1180,10 @@ func TestLifecycle_ManagedServerConfigSurvivesADollarInThePath(t *testing.T) {
 			db := connectMySQL(t, state.Port)
 			defer db.Close()
 
-			filesDir := filepath.Join(beadsDir, doltserver.ServerFilesDirName)
+			filesDir, err := doltsecure.Dir(beadsDir)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var priv string
 			if err := db.QueryRow("SELECT @@global.secure_file_priv").Scan(&priv); err != nil {
 				t.Fatalf("SELECT @@global.secure_file_priv: %v", err)
@@ -1200,5 +1207,59 @@ func TestLifecycle_ManagedServerConfigSurvivesADollarInThePath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLifecycle_ManagedServerConfinedWhenDoltVersionFails: a `dolt version`
+// that fails (or times out) only costs the generated config its
+// archive_level. The server is still launched from that config, so it is
+// confined to secure_file_priv; before, Start launched it with command-line
+// flags and it was not confined at all.
+func TestLifecycle_ManagedServerConfinedWhenDoltVersionFails(t *testing.T) {
+	beadsDir := setupLifecycleTestDir(t)
+	reg := integration.NewProcessRegistry(t)
+	real, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapDir := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'transient failure' >&2; exit 1; fi\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(wrapDir, "dolt"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: the wrapper must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	state, err := doltserver.Start(beadsDir)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if p, err := os.FindProcess(state.PID); err == nil {
+		reg.Register(p)
+	}
+	t.Cleanup(func() { _ = doltserver.Stop(beadsDir) })
+	db := connectMySQL(t, state.Port)
+	defer db.Close()
+
+	filesDir, err := doltsecure.Dir(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var priv string
+	if err := db.QueryRow("SELECT @@global.secure_file_priv").Scan(&priv); err != nil {
+		t.Fatalf("SELECT @@global.secure_file_priv: %v", err)
+	}
+	if priv != filesDir {
+		t.Fatalf("@@global.secure_file_priv = %q, want %q", priv, filesDir)
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got sql.NullString
+	if err := db.QueryRow("SELECT LOAD_FILE(?)", secret).Scan(&got); err != nil {
+		t.Fatalf("LOAD_FILE(%s): %v", secret, err)
+	}
+	if got.Valid {
+		t.Errorf("LOAD_FILE(%s) = %q, want NULL", secret, got.String)
 	}
 }

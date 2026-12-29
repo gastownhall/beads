@@ -2281,6 +2281,8 @@ type SweepRequest struct {
 	Pattern *string `json:"pattern,omitempty"`
 
 	// ProtectLiveDependents Skip a closed candidate that a LIVE (not-done) bead depends on through a parent/child, tracks, or blocks edge, so closing a dependent's dependency does not erase the row a live bead still points at. Protection is TRANSITIVE and crosses the ephemeral/durable plane boundary. Behind the `issues.sweep.liveDependents` behavior token: an older server answers `unknown_parameter` for this name.
+	//
+	// It defaults on, on every tier, for the reason `protect_referenced` does: `bd prune` and `bd purge` ask for it on every run and have no flag that turns it off, so a caller that omits the member must not delete the closed parent of an open bead that neither command deletes. Sending `protect_live_dependents: false` buys the unprotected sweep. Not every server that advertises the token has this default: 1.4.0-rc.1 through 1.4.0-rc.4, and any later release cut without this change, read an absent member as `false`. No capability tells the two apart (only `bd_version` does, as for any behavioral change tied to a release), so a caller that depends on either answer sends the member.
 	ProtectLiveDependents *bool `json:"protect_live_dependents,omitempty"`
 
 	// ProtectReferenced Skip candidates whose id is CITED — as a literal, at word boundaries — in the description, notes or comments of any bead that is not done, so a decision trail a live bead still points at is not deleted out from under it.
@@ -2345,7 +2347,7 @@ type SweepSkips struct {
 	// ClosedAtOrAfterCutoff Candidates whose close timestamp did not satisfy `closed_before`. See `not_closed`.
 	ClosedAtOrAfterCutoff int `json:"closed_at_or_after_cutoff"`
 
-	// LiveDependent Candidates protected by `protect_live_dependents`. Always 0 when that member is false or absent. Present only behind the `issues.sweep.liveDependents` behavior token.
+	// LiveDependent Candidates protected by `protect_live_dependents`. Always 0 when that member is false; an absent member is `true`. Present only behind the `issues.sweep.liveDependents` behavior token.
 	LiveDependent *int `json:"live_dependent,omitempty"`
 
 	// NotClosed Candidates the tier query returned that the recheck found were not closed. A NON-ZERO VALUE HERE IS A DEFENSE FIRING, not a normal outcome: the query asked for exactly the beads this excludes.

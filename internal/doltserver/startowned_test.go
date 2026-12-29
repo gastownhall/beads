@@ -29,6 +29,7 @@ const (
 	testFakeDoltReadyEnv    = "BEADS_TEST_FAKE_DOLT_READY"
 	testFakeDoltLaunchesEnv = "BEADS_TEST_FAKE_DOLT_LAUNCHES"
 	testFakeDoltVersionEnv  = "BEADS_TEST_FAKE_DOLT_VERSION"
+	testFakeDoltEnvFileEnv  = "BEADS_TEST_FAKE_DOLT_ENVFILE"
 	// testFakeDoltDelay is the fake dolt's startup time. It is longer than
 	// the 200ms "did it exit immediately?" check Start used to rely on, which
 	// is the window that let a foreign listener's greeting pass as ready.
@@ -382,6 +383,33 @@ func assertNoStateFiles(t *testing.T, beadsDir string) {
 	}
 }
 
+// TestStart_PassesTheOperatorsDoltRootVars drives the real server-mode Start
+// with a fake dolt that records the DOLT_ROOT_PASSWORD and DOLT_ROOT_HOST it
+// was launched with. Only proxied-server mode has a managed root password in
+// this release, so a server-mode or shared-server start must launch dolt with
+// the operator's own values, which Dolt uses to secure the root account it
+// creates. (An earlier draft started every server-mode server without them.)
+func TestStart_PassesTheOperatorsDoltRootVars(t *testing.T) {
+	beadsDir, _ := fakeStartWorkspace(t)
+	envFile := filepath.Join(t.TempDir(), "dolt-env")
+	t.Setenv(testFakeDoltEnvFileEnv, envFile)
+	t.Setenv("DOLT_ROOT_PASSWORD", "operator-secret")
+	t.Setenv("DOLT_ROOT_HOST", "%")
+
+	if _, err := startForTest(t, beadsDir); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("the fake dolt did not record its environment: %v", err)
+	}
+	for _, want := range []string{"DOLT_ROOT_PASSWORD=operator-secret\n", "DOLT_ROOT_HOST=%\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("dolt sql-server was launched without %q; it saw:\n%s", strings.TrimSpace(want), got)
+		}
+	}
+}
+
 // TestStart_RefusesDoltBelowRequiredMin drives the real Start with a fake
 // dolt that reports a release below doltversion.RequiredMin: Start refuses
 // the binary before it launches a sql-server on it, naming the binary and the
@@ -403,15 +431,15 @@ func TestStart_RefusesDoltBelowRequiredMin(t *testing.T) {
 	assertNoStateFiles(t, beadsDir)
 }
 
-// TestStart_SaysWhatAFlagLaunchGoesWithout drives the real Start with a fake
-// dolt whose `dolt version` prints nothing bd can read as a version. Start
-// cannot confirm that such a dolt accepts the generated config, so it
-// launches with command-line flags, and the server then runs without the two
-// things only the config sets (auto-GC's archive level and
-// secure_file_priv). The Info line on stderr is the only place bd says so:
-// TestFlagLaunchInfoNamesWhatTheFlagLaunchLoses pins its text, and this pins
+// TestStart_SaysWhenItCouldNotConfirmTheDoltVersion drives the real Start
+// with a fake dolt whose `dolt version` prints nothing bd can read as a
+// version. Start cannot confirm that such a dolt accepts
+// auto_gc_behavior.archive_level, so it launches from a generated config
+// that leaves the key out and still sets secure_file_priv. The Info line on
+// stderr is the only place bd says so:
+// TestFlagLaunchInfoNamesWhatTheProbeDecides pins its text, and this pins
 // that Start prints it, and that it prints it for that launch alone.
-func TestStart_SaysWhatAFlagLaunchGoesWithout(t *testing.T) {
+func TestStart_SaysWhenItCouldNotConfirmTheDoltVersion(t *testing.T) {
 	const infoStart = "Info: bd could not confirm that the dolt at "
 
 	t.Run("unreadable version", func(t *testing.T) {
@@ -430,11 +458,15 @@ func TestStart_SaysWhatAFlagLaunchGoesWithout(t *testing.T) {
 		if got := launchedPorts(t, launches); len(got) != 1 || got[0] != strconv.Itoa(state.Port) {
 			t.Fatalf("launches = %v, want one on the port Start returned, %d", got, state.Port)
 		}
-		if _, statErr := os.Stat(doltServerConfigPath(beadsDir)); !os.IsNotExist(statErr) {
-			t.Fatalf("Start wrote %s (stat error %v); want a launch with command-line flags", doltServerConfigPath(beadsDir), statErr)
+		config, readErr := os.ReadFile(doltServerConfigPath(beadsDir))
+		if readErr != nil {
+			t.Fatalf("Start wrote no generated config: %v", readErr)
+		}
+		if strings.Contains(string(config), "archive_level") || !strings.Contains(string(config), "secure_file_priv") {
+			t.Errorf("generated config: want secure_file_priv and no archive_level\n%s", config)
 		}
 		if want := flagLaunchInfo(doltBin); strings.Count(stderr, want) != 1 {
-			t.Errorf("stderr holds the flag-launch Info line %d time(s), want once\nwant line: %sstderr:\n%s", strings.Count(stderr, want), want, stderr)
+			t.Errorf("stderr holds the Info line %d time(s), want once\nwant line: %sstderr:\n%s", strings.Count(stderr, want), want, stderr)
 		}
 	})
 
@@ -446,11 +478,15 @@ func TestStart_SaysWhatAFlagLaunchGoesWithout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if _, statErr := os.Stat(doltServerConfigPath(beadsDir)); statErr != nil {
-			t.Fatalf("Start wrote no generated config: %v", statErr)
+		config, readErr := os.ReadFile(doltServerConfigPath(beadsDir))
+		if readErr != nil {
+			t.Fatalf("Start wrote no generated config: %v", readErr)
+		}
+		if !strings.Contains(string(config), "archive_level") {
+			t.Errorf("generated config leaves out archive_level for a dolt whose version bd read:\n%s", config)
 		}
 		if strings.Contains(stderr, infoStart) {
-			t.Errorf("stderr holds the flag-launch Info line for a launch from the generated config:\n%s", stderr)
+			t.Errorf("stderr holds the Info line for a dolt whose version bd read:\n%s", stderr)
 		}
 	})
 }

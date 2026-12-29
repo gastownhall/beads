@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/lockfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
 	"github.com/steveyegge/beads/internal/testutil"
 )
@@ -87,10 +88,18 @@ func newExternalRediscoveryFixture(t *testing.T) *rediscoveryFixture {
 }
 
 // open runs the provider open both constructors share, with a resolver over
-// this fixture's counted discovery.
+// this fixture's counted discovery. A managed fixture's server requires the
+// root password stored in its root, as NewDoltServerUOWProvider presents it;
+// the external upstream's root has none.
 func (f *rediscoveryFixture) open(ctx context.Context, t *testing.T, ep proxy.Endpoint, database string) *doltSQLProvider {
 	t.Helper()
-	provider, err := openAndInitSchema(ctx, proxy.DataNetwork, ep, f.backend, database, "root", "", "", false, "",
+	password := ""
+	if f.backend == "" {
+		var err error
+		password, err = server.EnsureRootPassword(f.rootDir, "")
+		require.NoError(t, err)
+	}
+	provider, err := openAndInitSchema(ctx, proxy.DataNetwork, ep, f.backend, database, "root", password, "", false, "",
 		providerOptions{}, newProxyEndpointResolver(f.discover))
 	require.NoError(t, err)
 	p, ok := provider.(*doltSQLProvider)
