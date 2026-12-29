@@ -104,11 +104,17 @@ type EmbeddedDoltStore struct {
 // (RemoteMigrateGateError.AdoptsByPull, gastownhall/beads#8974): its open
 // fetches and fast-forwards a clone with nothing of its own to lose, while
 // `bd bootstrap` never replaces an existing database. With the smart gate
-// opted out the pull cannot adopt, so that stop keeps `bd bootstrap`. Under
-// dolt.local-only a plain pull fetches nothing, so the bullet names the pull
-// that syncs anyway (RemoteSyncDisabled, schema.LocalOnlyPullCommand).
+// opted out this bd's pull cannot adopt, so that stop names the pull with the
+// bd release the clone used before (RemoteMigrateGateError.OlderReleasePull),
+// as the stop's own block does. Under dolt.local-only a plain pull fetches
+// nothing, so the bullet names the pull that syncs anyway (RemoteSyncDisabled,
+// schema.LocalOnlyPullCommand).
 func lenientSharedGateGuidance(gateErr *schema.RemoteMigrateGateError) string {
-	adopt := "    • every other clone (another already migrated): bd bootstrap\n"
+	adopt := "    • every other clone (another already migrated and pushed), with the bd\n" +
+		"      release it used before: " + gateErr.OlderReleasePull() + "\n"
+	if gateErr.RemoteSyncDisabled {
+		adopt += "      (remote sync is off here; the prefix syncs that one pull)\n"
+	}
 	if gateErr.AdoptsByPull() {
 		adopt = "    • every other clone (another already migrated and pushed): bd dolt pull\n"
 		if gateErr.RemoteSyncDisabled {
