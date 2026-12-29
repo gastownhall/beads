@@ -189,6 +189,14 @@ type RemoteMigrateGateError struct {
 	// every open that does not refresh.
 	RefreshError string
 
+	// RefreshSkippedPeer names the remote when that fetch did not run at all,
+	// rather than failed: the remote is a federation peer with stored
+	// credentials, which the pull cannot use before the database is open
+	// (ErrRefreshSkippedForPeer). RefreshError says so too. The next pull
+	// skips the fetch the same way, so the guidance names the fetch that
+	// works instead of asking for this one to be fixed. Empty otherwise.
+	RefreshSkippedPeer string
+
 	// RemoteSyncDisabled records that remote sync is off for the command
 	// that hit this stop (dolt.local-only, SetRemoteSyncDisabled). A plain
 	// `bd dolt pull` then fetches nothing, so a stop that adopts by pulling
@@ -390,7 +398,19 @@ func (e *RemoteMigrateGateError) UserMessage() string {
 // body does not drop these diagnostics with it (bd-1z1pc).
 func (e *RemoteMigrateGateError) Notes() string {
 	msg := e.fallbackReasonNote()
-	if e.RefreshError != "" {
+	// "with bd 1.3 or later": bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer
+	// with DOLT_REMOTE_USER/PASSWORD instead of the stored pair.
+	if e.RefreshSkippedPeer != "" {
+		msg += fmt.Sprintf("\n"+
+			"  Note: this command did not fetch %[1]s: %[1]s is a federation peer with\n"+
+			"  stored credentials, which bd cannot use before the database is open, so\n"+
+			"  this stop reflects the last fetch, and running `bd dolt pull` again will\n"+
+			"  not fetch either. To adopt a migration another clone pushed, fetch %[1]s\n"+
+			"  with the bd release this database was last used with (with bd 1.3 or\n"+
+			"  later, `bd federation status --peer %[1]s` fetches it with the stored\n"+
+			"  credentials), then run `bd dolt pull` again with this release.\n",
+			e.RefreshSkippedPeer)
+	} else if e.RefreshError != "" {
 		msg += "\n" +
 			"  Note: this command " + e.RefreshError + ", so this stop reflects\n" +
 			"  the last successful fetch. Adopting a migration another clone pushed\n" +
@@ -752,7 +772,11 @@ func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
 			"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
 			"      otherwise it stops without merging and says why.\n"
-		if e.RefreshError != "" {
+		if e.RefreshSkippedPeer != "" {
+			bullet += "" +
+				"      This pull did not fetch the remote (see the note below), and running\n" +
+				"      it again will not fetch either.\n"
+		} else if e.RefreshError != "" {
 			bullet += "" +
 				"      This pull could not fetch the remote just now (see the note below),\n" +
 				"      and it cannot adopt until it can.\n"
@@ -1298,12 +1322,15 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 	// a fast-forward). Meaningless unless fallbackReason is data-behind.
 	dataDiverged := false
 	// refreshErr is why the pull's own open could not refresh the cached ref
-	// (gastownhall/beads#8974); every refusal below carries it.
+	// (gastownhall/beads#8974); every refusal below carries it, and
+	// refreshSkippedPeer, the peer whose fetch it skipped, with it.
 	refreshErr := ""
+	refreshSkippedPeer := ""
 	if SmartGateEnabled() {
 		// `bd dolt pull`'s own open refreshes the ref it is about to read
 		// (gastownhall/beads#8974); every other open reads it as cached.
 		refreshErr = refreshCachedRemoteRef(ctx, db, remoteName, adopt)
+		refreshSkippedPeer = adopt.skippedPeer()
 		decision, skew, ref, atLatest := routeSmartGate(ctx, db, current, latest, remoteName, adopt)
 		switch decision {
 		case smartAutoMigrate:
@@ -1328,6 +1355,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				Decision:        gateDecisionAdopt,
 
 				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartAdoptFastForward:
 			// mybd-ae1i piece 3 (+ follow-up fix): turn a detected
@@ -1374,6 +1402,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 					Decision:        gateDecisionAdopt,
 
 					RemoteSyncDisabled: remoteSyncDisabled,
+					RefreshSkippedPeer: refreshSkippedPeer,
 				}
 			}
 			// Disqualified from auto-execution — read-only store, no
@@ -1396,6 +1425,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				PullFastForwards: atLatest,
 
 				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartForkSkew:
 			return &RemoteMigrateGateError{
@@ -1409,6 +1439,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				SkewVersions:    skew,
 
 				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartDataBehind, smartDataDiverged:
 			// gastownhall/beads#6575: schema parity held but this clone is
@@ -1466,6 +1497,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 		UnrecognizedSmartGateEnv: unrecognizedSmartGateEnv,
 		DataDiverged:             dataDiverged,
 		RemoteSyncDisabled:       remoteSyncDisabled,
+		RefreshSkippedPeer:       refreshSkippedPeer,
 	}
 }
 

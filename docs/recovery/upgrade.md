@@ -34,8 +34,12 @@ the server, so upgrade them first. If the pull stops with a refusal instead,
 first rule out what another pull fixes: a failed fetch (the refusal says so),
 remote sync turned off by `dolt.local-only` (pull with
 `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which leaves the setting as it is),
-or a remote that a different bd release migrated (install that release). A
-clone with work of its own needs the steps below.
+or a remote that a different bd release migrated (install that release). In
+embedded mode a pull does not fetch an `origin` that is also a federation peer
+with stored credentials, and the refusal says so: run
+`bd federation status --peer origin` with the bd release the database was last
+used with, which with bd 1.3 or later fetches it with the stored credentials,
+then pull again. A clone with work of its own needs the steps below.
 
 If both clones migrated independently, a pull can fail with
 `cannot merge because table dependencies has different primary keys in its common ancestor`.
