@@ -203,8 +203,10 @@ func UpsertLeaseInTx(ctx context.Context, tx DBTX, id, holder string, now time.T
 //
 // It writes the lease row alone. The re-claim promises Changed false and no
 // persisted mutation (issueops.Claimer), so unlike a heartbeat's re-arm it does
-// not remint row_lock, and a release committing concurrently can leave this row
-// behind. RenewLeaseInTx refuses and deletes such an orphan.
+// not remint row_lock, and a release or handoff committing concurrently can
+// leave this row behind. RenewLeaseInTx refuses and deletes such an orphan.
+// After a handoff, the next holder's claim or heartbeat replaces it; until one
+// of them runs, an expired orphan lets reclaim reopen the issue.
 //
 // The caller has verified the live claim in this transaction, and that the
 // issue is not a wisp.
