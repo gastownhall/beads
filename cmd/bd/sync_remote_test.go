@@ -260,9 +260,9 @@ const remoteURLCredential = "cred-9f3kq-not-real"
 const (
 	// remoteAddCredentialsWarning is `bd dolt remote add`'s warning, for the
 	// URL as redactRemoteURL spells it.
-	remoteAddCredentialsWarning = "Warning: the URL for origin (%s) contains credentials. bd records it as sync.remote in .beads/config.yaml, which git tracks, and commits that file, so the credentials are now in your git history. Use a URL without credentials and supply them through the environment or a git credential helper.\n"
+	remoteAddCredentialsWarning = "Warning: the URL for origin (%s) may contain credentials. bd records it as sync.remote in .beads/config.yaml, which git tracks, and commits that file, so any credentials in it are now in your git history. Use a URL without credentials and supply them through the environment or a git credential helper.\n"
 	// remoteAdoptCredentialsWarning is the git-origin adoption's warning.
-	remoteAdoptCredentialsWarning = "Warning: bd recorded origin's URL (%s) as sync.remote in .beads/config.yaml, which git tracks, and the URL contains credentials. Use a URL without credentials and supply them through the environment or a git credential helper.\n"
+	remoteAdoptCredentialsWarning = "Warning: bd recorded origin's URL (%s) as sync.remote in .beads/config.yaml, which git tracks, and the URL may contain credentials. Use a URL without credentials and supply them through the environment or a git credential helper.\n"
 )
 
 // TestRemoteURLCredentialsWarnings pins what both warnings detect and print:
@@ -463,10 +463,11 @@ func TestDoltRemoteAddWarnsWhenTheURLItCommitsHasCredentials(t *testing.T) {
 	}
 }
 
-// TestDoltRemoteAddWithoutACommitDoesNotWarn covers the two adds after which
-// git has no copy of the URL to warn about: outside a git repository bd
-// records sync.remote but commits nothing, and a remote other than origin is
-// not recorded as sync.remote at all.
+// TestDoltRemoteAddWithoutACommitDoesNotWarn covers the adds after which git
+// has no copy of the URL to warn about: outside a git repository, and in a
+// stealth workspace (whose .beads git ignores), bd records sync.remote but
+// commits nothing, and a remote other than origin is not recorded as
+// sync.remote at all.
 func TestDoltRemoteAddWithoutACommitDoesNotWarn(t *testing.T) {
 	url := "https://x-access-token:" + remoteURLCredential + "@example.com/org/repo.git"
 
@@ -475,6 +476,18 @@ func TestDoltRemoteAddWithoutACommitDoesNotWarn(t *testing.T) {
 		_, stderr := runDoltRemoteAdd(t, &recordingRemoteStore{}, false, "origin", url)
 		if stderr != "" {
 			t.Errorf("stderr = %q, want nothing: bd commits nothing outside a git repository", stderr)
+		}
+		assertSyncRemoteRecorded(t, dir, url, false)
+	})
+
+	t.Run("a stealth workspace", func(t *testing.T) {
+		dir := remoteWriteWorkspace(t, true)
+		if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte(".beads/\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr := runDoltRemoteAdd(t, &recordingRemoteStore{}, false, "origin", url)
+		if stderr != "" {
+			t.Errorf("stderr = %q, want nothing: git ignores a stealth workspace's .beads, so bd commits nothing", stderr)
 		}
 		assertSyncRemoteRecorded(t, dir, url, false)
 	})
@@ -793,9 +806,14 @@ func TestConfigPrintsSyncRemoteWithoutCredentials(t *testing.T) {
 // URL carries credentials, naming the URL without them, and records the URL as
 // given; without credentials it says nothing.
 func TestInitAndBootstrapWarnWhenTheURLTheyRecordHasCredentials(t *testing.T) {
+	// newBeadsDir makes a beads dir inside a git repository, as init and
+	// bootstrap write it: the warnings speak of a file git tracks.
 	newBeadsDir := func(t *testing.T, configYAML string) string {
 		t.Helper()
-		beadsDir := filepath.Join(t.TempDir(), ".beads")
+		root := t.TempDir()
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+		initBareGitRepoForTest(t, root)
+		beadsDir := filepath.Join(root, ".beads")
 		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -840,6 +858,44 @@ func TestInitAndBootstrapWarnWhenTheURLTheyRecordHasCredentials(t *testing.T) {
 				}
 				if got := config.GetStringFromDir(beadsDir, "sync.remote"); got != url {
 					t.Errorf("sync.remote = %q, want %q", got, url)
+				}
+			})
+		}
+	}
+
+	// Where git does not track config.yaml, neither warning's claim holds:
+	// a stealth workspace ignores .beads, and a directory outside a
+	// repository has no git history. The URL is still recorded as given.
+	for _, where := range []string{"a stealth workspace", "outside a git repository"} {
+		for _, w := range writes {
+			t.Run(where+"/"+w.name, func(t *testing.T) {
+				var beadsDir string
+				if where == "a stealth workspace" {
+					beadsDir = newBeadsDir(t, "# Beads Config\n")
+					if err := os.WriteFile(filepath.Join(filepath.Dir(beadsDir), ".git", "info", "exclude"), []byte(".beads/\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					root := t.TempDir()
+					t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+					beadsDir = filepath.Join(root, ".beads")
+					if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("# Beads Config\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var err error
+				stderr := captureStderr(t, func() { err = w.write(beadsDir, credentialedRemoteURL) })
+				if err != nil {
+					t.Fatalf("%s: %v", w.name, err)
+				}
+				if stderr != "" {
+					t.Errorf("stderr = %q, want nothing: git does not track config.yaml here", stderr)
+				}
+				if got := config.GetStringFromDir(beadsDir, "sync.remote"); got != credentialedRemoteURL {
+					t.Errorf("sync.remote = %q, want %q", got, credentialedRemoteURL)
 				}
 			})
 		}
@@ -1032,4 +1088,140 @@ func TestDoltRemoteAddErrorNamesTheURLWithoutCredentials(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDoltRemoteAddWhoseCommitFailsClaimsNoCommit covers `bd dolt remote add
+// origin <url>` in a git repository where git takes config.yaml but the commit
+// fails: the warning says git tracks the file, as it does, and claims no
+// commit.
+func TestDoltRemoteAddWhoseCommitFailsClaimsNoCommit(t *testing.T) {
+	dir := remoteWriteWorkspace(t, true)
+	// A commit that has to be signed by a program that always fails.
+	runGitCommand(t, dir, "config", "commit.gpgsign", "true")
+	runGitCommand(t, dir, "config", "gpg.program", "false")
+	_, stderr := runDoltRemoteAdd(t, &recordingRemoteStore{}, false, "origin", credentialedRemoteURL)
+	if want := fmt.Sprintf(remoteAdoptCredentialsWarning, plainRemoteURL); !strings.Contains(stderr, want) {
+		t.Errorf("stderr =\n%s\nwant the warning that claims no commit:\n%s", stderr, want)
+	}
+	if strings.Contains(stderr, "commits that file") || strings.Contains(stderr, remoteURLCredential) {
+		t.Errorf("stderr claims a commit, or prints the URL's credentials:\n%s", stderr)
+	}
+	assertSyncRemoteRecorded(t, dir, credentialedRemoteURL, false)
+}
+
+// TestConfigValidateNamesFederationRemoteWithoutCredentials covers
+// `bd config validate` (validateSyncConfig) for a federation.remote that fails
+// validation, malformed or outside federation.allowed-remote-patterns: each
+// issue names the URL exactly as it names the same URL without credentials.
+func TestConfigValidateNamesFederationRemoteWithoutCredentials(t *testing.T) {
+	const cred = "x-access-token:" + remoteURLCredential + "@"
+	for _, tc := range []struct{ name, yaml string }{
+		{"malformed", "federation:\n  remote: \"https://%s127.0.0.1:9x/org/repo.git\"\n"},
+		{"outside the allowed patterns", "federation:\n  remote: \"https://%s127.0.0.1:9/org/repo.git\"\n  allowed-remote-patterns:\n    - \"dolthub://myorg/*\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := map[string]string{}
+			for _, userinfo := range []string{cred, ""} {
+				dir := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".beads", "config.yaml"), []byte(fmt.Sprintf(tc.yaml, userinfo)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				issues[userinfo] = strings.Join(validateSyncConfig(dir), "\n")
+			}
+			if strings.Contains(issues[cred], remoteURLCredential) {
+				t.Errorf("bd config validate prints the URL's credentials:\n%s", issues[cred])
+			}
+			if issues[cred] != issues[""] || !strings.Contains(issues[""], "federation.remote") {
+				t.Errorf("issues =\n%s\nwant\n%s", issues[cred], issues[""])
+			}
+		})
+	}
+}
+
+// forkConfigStore is the store autoConfigureForkContributor reads the
+// recorded routing.contributor from.
+type forkConfigStore struct {
+	storage.DoltStorage
+	routing string
+}
+
+func (s *forkConfigStore) GetConfig(_ context.Context, key string) (string, error) {
+	if key == "routing.contributor" {
+		return s.routing, nil
+	}
+	return "", nil
+}
+
+// TestForkUpstreamPrintedWithoutCredentials covers the lines bd init prints
+// for a fork's git upstream (promptForkExclude, and autoConfigureForkContributor
+// with --role=maintainer, with routing already recorded, and with routing set
+// in config.yaml): each names the upstream exactly as it names the same URL
+// without credentials.
+func TestForkUpstreamPrintedWithoutCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T) string
+	}{
+		{"the fork-exclude prompt", func(t *testing.T) string {
+			var out string
+			withStdin(t, "n\n", func() {
+				out, _ = captureStdio(t, func() { _, _ = promptForkExclude(detectedUpstream(t), false) })
+			})
+			return out
+		}},
+		{"--role=maintainer", func(t *testing.T) string {
+			out, _ := captureStdio(t, func() { _ = autoConfigureForkContributor(context.Background(), nil, false, "maintainer") })
+			return out
+		}},
+		{"routing already recorded", func(t *testing.T) string {
+			out, _ := captureStdio(t, func() {
+				_ = autoConfigureForkContributor(context.Background(), &forkConfigStore{routing: "~/planning"}, false, "")
+			})
+			return out
+		}},
+		{"routing set in config.yaml", func(t *testing.T) string {
+			beadsDir := os.Getenv("BEADS_DIR")
+			if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("routing:\n  contributor: ~/planning\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config.ResetForTesting()
+			t.Cleanup(config.ResetForTesting)
+			if err := config.Initialize(); err != nil {
+				t.Fatalf("config.Initialize: %v", err)
+			}
+			out, _ := captureStdio(t, func() {
+				_ = autoConfigureForkContributor(context.Background(), &forkConfigStore{}, false, "")
+			})
+			return out
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := map[string]string{}
+			for _, url := range []string{credentialedRemoteURL, plainRemoteURL} {
+				dir := remoteWriteWorkspace(t, true)
+				runGitCommand(t, dir, "remote", "add", "upstream", url)
+				out[url] = tc.run(t)
+			}
+			if strings.Contains(out[credentialedRemoteURL], remoteURLCredential) {
+				t.Errorf("the output prints the upstream's credentials:\n%s", out[credentialedRemoteURL])
+			}
+			if out[credentialedRemoteURL] != out[plainRemoteURL] || !strings.Contains(out[plainRemoteURL], plainRemoteURL) {
+				t.Errorf("output =\n%s\nwant\n%s", out[credentialedRemoteURL], out[plainRemoteURL])
+			}
+		})
+	}
+}
+
+// detectedUpstream is the upstream URL bd init detects in the current
+// repository, as it hands it to promptForkExclude.
+func detectedUpstream(t *testing.T) string {
+	t.Helper()
+	isFork, upstream := detectForkSetup()
+	if !isFork {
+		t.Fatal("fixture: no upstream remote detected")
+	}
+	return upstream
 }

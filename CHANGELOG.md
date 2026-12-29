@@ -3948,13 +3948,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records one that has them.** `bd dolt remote add origin <url>`, `bd init`,
   `bd bootstrap`, and `bd dolt push` or `bd sync` adopting the git origin
   record the URL as `sync.remote` in `.beads/config.yaml`, which git tracks;
-  when it carries credentials, they now say so on stderr and suggest
-  supplying them through the environment or a git credential helper. The
-  sync remote, Dolt and federation remotes, the git origin and multi-repo
-  remote URLs are printed without credentials everywhere bd shows them,
-  `--json` included (for example `bd dolt remote add`, `bd dolt remote list`,
-  `bd context`, `bd config get`, the adoption prompt and refusal, and init
-  and bootstrap). The URL is still stored as given.
+  when the URL may contain credentials, they now say so on stderr (where git
+  tracks the file: not in a stealth workspace) and suggest supplying them
+  through the environment or a git credential helper. The sync remote, Dolt
+  and federation remotes, the git origin and upstream, and multi-repo remote
+  URLs are printed without credentials everywhere bd shows them, `--json`
+  included (for example `bd dolt remote add`, `bd dolt remote list`,
+  `bd context`, `bd config get` and `validate`, the adoption prompt and
+  refusal, and init and bootstrap). The URL is still stored as given.
 - **`bd dolt remote reset-data` no longer leaves a git-backed remote without
   its Dolt data when the workspace pushes through a Dolt sql-server.** It
   deleted the remote's Dolt data refs and then force-pushed through the

@@ -4584,12 +4584,13 @@ func persistInitSyncRemote(beadsDir, initRemote, syncURL string, syncFromRemote,
 }
 
 // recordInitSyncRemote writes url as sync.remote in beadsDir's config.yaml
-// and, when url carries credentials, says so (warnRecordedRemoteURLCredentials).
+// and, when url carries credentials and git tracks the file, says so
+// (warnRecordedRemoteURLCredentialsIn).
 func recordInitSyncRemote(beadsDir, url string) error {
 	if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", url); err != nil {
 		return err
 	}
-	warnRecordedRemoteURLCredentials(url)
+	warnRecordedRemoteURLCredentialsIn(beadsDir, url)
 	return nil
 }
 

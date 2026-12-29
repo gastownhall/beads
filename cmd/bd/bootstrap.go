@@ -1745,7 +1745,7 @@ func finalizeSyncedBootstrap(beadsDir, syncRemote string, cfg *configfile.Config
 		if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", syncRemote); err != nil {
 			return fmt.Errorf("persist sync.remote to config.yaml: %w", err)
 		}
-		warnRecordedRemoteURLCredentials(syncRemote)
+		warnRecordedRemoteURLCredentialsIn(beadsDir, syncRemote)
 	}
 
 	return nil
