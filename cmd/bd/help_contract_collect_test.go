@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
@@ -288,7 +290,23 @@ func helpContractRoute(root *cobra.Command, words []string) string {
 	return found.CommandPath()
 }
 
-const helpContractHelperEnv = "BD_HELP_CONTRACT_HELPER_OUT"
+const (
+	helpContractHelperEnv = "BD_HELP_CONTRACT_HELPER_OUT"
+	// helpContractHelperHangEnv makes the helper hang instead of rendering,
+	// for TestHelpContractHelperDeadline.
+	helpContractHelperHangEnv = "BD_HELP_CONTRACT_HELPER_HANG"
+	// helpContractHelperMargin is how long before the test's own deadline
+	// the helper is killed: time to report it, with its output, before
+	// -test.timeout ends the whole binary. With less than twice that left,
+	// the helper gets half of what is left.
+	helpContractHelperMargin = 30 * time.Second
+	// helpContractHelperLimit bounds the helper when the test has no
+	// deadline (-test.timeout=0). It renders the tree in a few seconds.
+	helpContractHelperLimit = 10 * time.Minute
+	// helpContractHelperWaitDelay bounds the wait for the helper's output
+	// once it is killed.
+	helpContractHelperWaitDelay = 5 * time.Second
+)
 
 var helpContractLive struct {
 	once sync.Once
@@ -302,11 +320,15 @@ var helpContractLive struct {
 // command's inherited flags into its own flag set and adds cobra's --help
 // flag to it, and tests sharing this binary read those flag sets (see
 // goldenLocalFlags), so this process never renders the whole tree. The child
-// reads its help from a pipe with no color forced, as a parsing tool does.
+// reads its help from a pipe with no color forced, as a parsing tool does, and
+// is killed at helpContractHelperDeadline, so a hung child cannot outlive the
+// test.
 func helpContractLiveTree(t *testing.T) helpContractTree {
 	t.Helper()
 	helpContractLive.once.Do(func() {
-		helpContractLive.tree, helpContractLive.err = runHelpContractHelper()
+		ctx, cancel := context.WithDeadline(context.Background(), helpContractHelperDeadline(t))
+		defer cancel()
+		helpContractLive.tree, helpContractLive.err = runHelpContractHelper(ctx)
 	})
 	if helpContractLive.err != nil {
 		t.Fatalf("collect the bd command tree: %v", helpContractLive.err)
@@ -314,7 +336,28 @@ func helpContractLiveTree(t *testing.T) helpContractTree {
 	return helpContractLive.tree
 }
 
-func runHelpContractHelper() (helpContractTree, error) {
+// helpContractHelperDeadline is when the helper process is killed: the test's
+// deadline less helpContractHelperMargin, or helpContractHelperLimit from now
+// when the test has no deadline.
+func helpContractHelperDeadline(t *testing.T) time.Time {
+	deadline, ok := t.Deadline()
+	return helpContractHelperDeadlineAt(time.Now(), deadline, ok)
+}
+
+func helpContractHelperDeadlineAt(now, deadline time.Time, ok bool) time.Time {
+	if !ok {
+		return now.Add(helpContractHelperLimit)
+	}
+	margin := helpContractHelperMargin
+	if left := deadline.Sub(now); left < 2*margin {
+		margin = left / 2
+	}
+	return deadline.Add(-margin)
+}
+
+// runHelpContractHelper runs TestHelpContractHelperProcess in a child of this
+// test binary, killed when ctx ends, with extraEnv added to its environment.
+func runHelpContractHelper(ctx context.Context, extraEnv ...string) (helpContractTree, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return helpContractTree{}, err
@@ -325,18 +368,23 @@ func runHelpContractHelper() (helpContractTree, error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	outPath := filepath.Join(dir, "tree.json")
-	cmd := exec.Command(exe, "-test.run=^TestHelpContractHelperProcess$")
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelpContractHelperProcess$")
+	cmd.WaitDelay = helpContractHelperWaitDelay
 	var env []string
 	for _, kv := range bazeltest.ShardFreeEnv(os.Environ()) {
-		if k, _, _ := strings.Cut(kv, "="); k == "CLICOLOR_FORCE" || k == helpContractHelperEnv {
+		if k, _, _ := strings.Cut(kv, "="); k == "CLICOLOR_FORCE" || k == helpContractHelperEnv || k == helpContractHelperHangEnv {
 			continue
 		}
 		env = append(env, kv)
 	}
-	cmd.Env = append(env, helpContractHelperEnv+"="+outPath)
+	cmd.Env = append(append(env, helpContractHelperEnv+"="+outPath), extraEnv...)
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			deadline, _ := ctx.Deadline()
+			return helpContractTree{}, fmt.Errorf("helper process killed at its deadline %s (%v): %w\n%s", deadline.Format(time.RFC3339), ctxErr, err, output.String())
+		}
 		return helpContractTree{}, fmt.Errorf("helper process: %w\n%s", err, output.String())
 	}
 	data, err := os.ReadFile(outPath)
@@ -357,6 +405,9 @@ func TestHelpContractHelperProcess(t *testing.T) {
 	out := os.Getenv(helpContractHelperEnv)
 	if out == "" {
 		return
+	}
+	if os.Getenv(helpContractHelperHangEnv) == "1" {
+		time.Sleep(time.Hour)
 	}
 	enterOrdinaryWorkspaceForGolden(t)
 	primeCommandTreeForGolden()

@@ -5,14 +5,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 // helpContractFixture is a small command tree shaped like bd's and rendered
@@ -229,6 +235,15 @@ func helpContractCases() []helpContractCase {
 	}})
 	add(helpContractCase{name: "flag usage line starting with a dash", rule: helpContractRuleRendered, want: "continuation line", mutate: func(f helpContractFixture) {
 		f.list.Flags().String("mode", "", "Output mode, one of:\n- text\n- json")
+	}})
+	add(helpContractCase{name: "wrapped flag description reads as a header", rule: helpContractRuleRendered, want: `the Flags block's continuation line reads as the "Usage:" section header`, mutate: func(f helpContractFixture) {
+		f.list.Flags().String("mode", "", "Output mode, text or json\nUsage:")
+	}})
+	add(helpContractCase{name: "wrapped flag description starts a flag table", rule: helpContractRuleRendered, want: `the Flags block's continuation line reads as the "Flags:" section header`, mutate: func(f helpContractFixture) {
+		f.list.Flags().String("mode", "", "Output mode\nFlags: text or json")
+	}})
+	add(helpContractCase{name: "wrapped persistent flag description reads as a header", rule: helpContractRuleRendered, want: `bd list: the Global Flags block's continuation line reads as the "Global Flags:" section header`, mutate: func(f helpContractFixture) {
+		f.root.PersistentFlags().String("profile", "", "Profile to use\n  Global Flags:")
 	}})
 	add(helpContractCase{name: "escape sequences in piped help", rule: helpContractRuleRendered, want: "terminal escape sequences", plain: true, mutate: func(f helpContractFixture) {
 		f.root.SetHelpFunc(func(c *cobra.Command, args []string) {
@@ -524,5 +539,142 @@ require (
 			}
 			t.Logf("reports: %s", got[0])
 		})
+	}
+}
+
+// TestHelpContractModuleOverridesCaught runs the MODULE.bazel and
+// gazelle.go.work checks on the real files, which pass, and on copies with one
+// entry added in the repo's own syntax that pins, overrides, replaces or
+// patches cobra or pflag: each must fail, naming the entry and its line.
+func TestHelpContractModuleOverridesCaught(t *testing.T) {
+	root := bazeltest.RepoRoot(t)
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	moduleBazel, gowork := read("MODULE.bazel"), read("gazelle.go.work")
+	if got := helpContractModuleBazelProblems(moduleBazel); len(got) > 0 {
+		t.Fatalf("the real MODULE.bazel: %q", got)
+	}
+	if got := helpContractWorkProblems([]byte(gowork)); len(got) > 0 {
+		t.Fatalf("the real gazelle.go.work: %q", got)
+	}
+	// The entry is added after a blank line, below the real file's last line.
+	line := strings.Count(moduleBazel, "\n") + 2
+	at := fmt.Sprintf("MODULE.bazel line %d: ", line)
+	for _, tc := range []struct{ name, entry, want string }{
+		{"go_deps.module_override patching cobra", `go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//third_party/patches:cobra_usage.patch"],
+    path = "github.com/spf13/cobra",
+)`, at + `go_deps.module_override names ["cobra"]`},
+		{"a patch named after pflag on another module", `go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//third_party/patches:dolt_pflag_usage.patch"],
+    path = "github.com/dolthub/dolt/go",
+)`, at + `go_deps.module_override names ["pflag"]`},
+		{"go_deps.gazelle_override of pflag", `go_deps.gazelle_override(
+    directives = ["gazelle:exclude flag.go"],
+    path = "github.com/spf13/pflag",
+)`, at + `go_deps.gazelle_override names ["pflag"]`},
+		{"go_deps.archive_override of cobra", `go_deps.archive_override(
+    path = "github.com/spf13/cobra",
+    strip_prefix = "cobra-1.11.0",
+    urls = ["https://example.com/cobra-1.11.0.zip"],
+)`, at + `go_deps.archive_override names ["cobra"]`},
+		{"go_deps.module pinning pflag", `go_deps.module(
+    path = "github.com/spf13/pflag",
+    sum = "h1:AAAA",
+    version = "v1.0.11",
+)`, at + `go_deps.module names ["pflag"]`},
+		{"single_version_override of a cobra module", `single_version_override(
+    module_name = "cobra",
+    patch_strip = 1,
+    patches = ["//third_party/patches:cobra.patch"],
+    version = "1.11.0",
+)`, at + `single_version_override names ["cobra"]`},
+		{"archive_override of a pflag module", `archive_override(
+    module_name = "pflag",
+    urls = ["https://example.com/pflag.zip"],
+)`, at + `archive_override names ["pflag"]`},
+		{"override_repo replacing go_deps' cobra", `override_repo(
+    go_deps,
+    com_github_spf13_cobra = "cobra_fork",
+)`, at + `override_repo names ["cobra"]`},
+		{"another extension's use_repo of cobra", `use_repo(forks, "com_github_spf13_cobra")`, at + `use_repo names ["cobra"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := helpContractModuleBazelProblems(moduleBazel + "\n" + tc.entry + "\n")
+			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) || !strings.Contains(got[0], "breaks downstream help-tree compatibility checks and needs a coordinated release") {
+				t.Fatalf("problems = %q, want one starting %q and naming the coordinated release", got, tc.want)
+			}
+			t.Logf("reports: %s", got[0])
+		})
+	}
+	// Comments, and brackets or "#" inside strings, are not statements.
+	quiet := moduleBazel + `
+go_deps.module_override(
+    # cobra and pflag are not touched here
+    patch_strip = 1,
+    patches = ["//third_party/patches:x_tools_#2)].patch"],
+    path = "golang.org/x/tools",
+)
+`
+	if got := helpContractModuleBazelProblems(quiet); len(got) > 0 {
+		t.Errorf("a comment naming cobra was read as part of a statement: %q", got)
+	}
+
+	for _, tc := range []struct{ name, gowork, want string }{
+		{"replace cobra with a local copy", gowork + "\nreplace github.com/spf13/cobra => ../cobra\n", "gazelle.go.work replaces github.com/spf13/cobra with ../cobra"},
+		{"replace pflag with a fork", gowork + "\nreplace github.com/spf13/pflag v1.0.10 => github.com/example/pflag v1.0.10\n", "gazelle.go.work replaces github.com/spf13/pflag with github.com/example/pflag v1.0.10"},
+		{"a third module joins the graph", strings.Replace(gowork, "./tools/nogo", "./tools/nogo\n\t./tools/other", 1), `gazelle.go.work joins ["." "./tools/nogo" "./tools/other"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := helpContractWorkProblems([]byte(tc.gowork))
+			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) {
+				t.Fatalf("problems = %q, want one starting %q", got, tc.want)
+			}
+			t.Logf("reports: %s", got[0])
+		})
+	}
+}
+
+// TestHelpContractHelperDeadline holds the helper process to its deadline: a
+// helper that hangs is killed when its context ends, and the error says so.
+// helpContractHelperDeadlineAt leaves the test helpContractHelperMargin to
+// report it, or half of what is left when less remains.
+func TestHelpContractHelperDeadline(t *testing.T) {
+	const timeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	_, err := runHelpContractHelper(ctx, helpContractHelperHangEnv+"=1")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "helper process killed at its deadline") {
+		t.Fatalf("a hanging helper returned %v after %v; want it killed at its deadline", err, elapsed)
+	}
+	if limit := timeout + helpContractHelperWaitDelay + 10*time.Second; elapsed > limit {
+		t.Fatalf("killing the hanging helper took %v, more than %v", elapsed, limit)
+	}
+	t.Logf("reports after %v: %s", elapsed.Round(time.Millisecond), strings.SplitN(err.Error(), "\n", 2)[0])
+
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		deadline time.Time
+		ok       bool
+		want     time.Time
+	}{
+		{"no test deadline", time.Time{}, false, now.Add(helpContractHelperLimit)},
+		{"time to spare", now.Add(10 * time.Minute), true, now.Add(10*time.Minute - helpContractHelperMargin)},
+		{"little time left", now.Add(40 * time.Second), true, now.Add(20 * time.Second)},
+	} {
+		if got := helpContractHelperDeadlineAt(now, tc.deadline, tc.ok); !got.Equal(tc.want) {
+			t.Errorf("%s: the helper's deadline is %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

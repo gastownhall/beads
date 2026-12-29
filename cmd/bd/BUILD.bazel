@@ -1604,7 +1604,9 @@ go_test(
         ":compact_gc_fixture",
         ":go_srcs",
         ":preflight_go_fixture",
+        "//:MODULE.bazel",
         "//:bd_test_files",
+        "//:gazelle.go.work",
         "//:go.mod",
         "//:go_srcs",
         "//cmd/bd/doctor:go_srcs",
@@ -1721,6 +1723,7 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@land_charm_lipgloss_v2//:lipgloss",
         "@org_golang_x_mod//modfile",
+        "@org_golang_x_mod//module",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_term//:term",
     ] + select({

@@ -601,9 +601,10 @@ func helpContractBlockProblems(section string, has bool, got string, wantHas boo
 
 // helpContractHeadProblems checks a flag block read from the help: every
 // entry starts with a head a reader can parse, the heads name exactly the
-// block's visible flags, once each and with their shorthands, no other line
-// starts with a dash once trimmed (a reader that trims lines would take it for
-// a flag), and the help flag's entry is cobra's "-h, --help".
+// block's visible flags, once each and with their shorthands, no wrapped
+// description line reads as a section header or starts with a dash once
+// trimmed (a reader that trims lines would take it for a header or a flag),
+// and the help flag's entry is cobra's "-h, --help".
 func helpContractHeadProblems(c helpContractCommand, section, block string, inherited bool) []helpContractFinding {
 	visible := map[string]helpContractFlag{}
 	for _, f := range c.Flags {
@@ -618,6 +619,12 @@ func helpContractHeadProblems(c helpContractCommand, section, block string, inhe
 			continue
 		}
 		if !strings.HasPrefix(line, "  -") && !strings.HasPrefix(line, "      --") {
+			// A wrapped flag description. A reader that trims lines takes it
+			// for a header, or a flag, by its trimmed text: it is held to the
+			// rules for Long text.
+			if h, ok := helpContractSectionHeader(line); ok {
+				out = append(out, helpContractProblem("the %s block's continuation line reads as the %q section header: %q", section, h, line))
+			}
 			if strings.HasPrefix(strings.TrimSpace(line), "-") {
 				out = append(out, helpContractProblem("the %s block's continuation line %q starts with a dash", section, line))
 			}
