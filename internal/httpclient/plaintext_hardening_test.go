@@ -530,3 +530,66 @@ func TestDialOptionsForTargetAppliesSidecarSpellingCheck(t *testing.T) {
 		t.Errorf("DialWith(DialOptionsForTarget) with an unclean sidecar ca_file = %v, want the refusal", err)
 	}
 }
+
+// TestTrustRootVetsASidecarTargetLikeTheDial: a caller that builds its own
+// transport (bd's shared connection probe) asks CAFromSidecar whether the CA
+// is a sidecar's, and TrustRoot gives the dial's own decision on it before
+// anything is read or sent: a ca_file that reaches the workspace or its
+// repository is refused, the user's own CA outside it is trusted, and
+// BEADS_HTTP_CA_FILE takes over from a refused ca_file as it does on a dial.
+func TestTrustRootVetsASidecarTargetLikeTheDial(t *testing.T) {
+	clearCAEnvironment(t)
+	repo := secureTempDir(t)
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	beadsDir := filepath.Join(repo, "sub", ".beads")
+	inWorkspace := filepath.Join(beadsDir, "ca.pem")
+	writePEMAt(t, inWorkspace)
+	inRepo := filepath.Join(repo, "certs", "ca.pem")
+	writePEMAt(t, inRepo)
+	for _, caFile := range []string{inWorkspace, inRepo, beadsDir + "/./ca.pem", inWorkspace + " "} {
+		writeSidecarJSON(t, beadsDir, "https://beads.example", caFile)
+		target, err := LoadTarget(beadsDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !CAFromSidecar(target) {
+			t.Errorf("CAFromSidecar(sidecar ca_file %q) = false", caFile)
+		}
+		if _, _, err := TrustRoot(target); err == nil || !strings.Contains(err.Error(), "will not trust it") {
+			t.Errorf("TrustRoot(sidecar ca_file %q) = %v, want the dial's refusal", caFile, err)
+		}
+	}
+
+	outside := filepath.Join(secureTempDir(t), "ca.pem")
+	writePEMAt(t, outside)
+	writeSidecarJSON(t, beadsDir, "https://beads.example", outside)
+	target, err := LoadTarget(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, setting, err := TrustRoot(target); err != nil || path != outside || setting != "ca_file" {
+		t.Errorf("TrustRoot(the user's own ca_file) = %q, %q, %v", path, setting, err)
+	}
+
+	writeSidecarJSON(t, beadsDir, "https://beads.example", inWorkspace)
+	target, err = LoadTarget(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(CAFileEnv, "beads.example="+outside)
+	if path, setting, err := TrustRoot(target); err != nil || path != outside || setting != CAFileEnv {
+		t.Errorf("TrustRoot with %s over a refused ca_file = %q, %q, %v", CAFileEnv, path, setting, err)
+	}
+	clearCAEnvironment(t)
+
+	// A CA a caller names in code (a --ca-file, a personal registration) is
+	// not a sidecar's; no CA at all is the system roots.
+	if CAFromSidecar(Target{BaseURL: target.BaseURL, CAFile: outside}) {
+		t.Error("CAFromSidecar(a Target built in code) = true")
+	}
+	if path, setting, err := TrustRoot(Target{BaseURL: target.BaseURL}); path != "" || setting != "" || err != nil {
+		t.Errorf("TrustRoot(no CA) = %q, %q, %v, want the system roots", path, setting, err)
+	}
+}

@@ -87,6 +87,9 @@ func TestMigrationCorpusBazelTargetsMatchVersionsSh(t *testing.T) {
 	if got, want := sortedSet(starlarkList(t, build, "_DOLT_RUNTIME")), sortedSet(server, wisp); !slices.Equal(got, want) {
 		t.Errorf("tests/migration _DOLT_RUNTIME = %v, want HISTORICAL_DOLT_VERSIONS + WISP_PLANE_VERSIONS %v", got, want)
 	}
+	if got, want := sortedSet(starlarkList(t, build, "_SERVER_DOLT")), sortedSet(server); !slices.Equal(got, want) {
+		t.Errorf("tests/migration _SERVER_DOLT = %v, want HISTORICAL_DOLT_VERSIONS %v", got, want)
+	}
 	if m := regexp.MustCompile(`(?m)^_SOURCE_TAG = "([^"]+)"$`).FindStringSubmatch(build); m == nil || m[1] != sqlite[0] {
 		t.Errorf("tests/migration _SOURCE_TAG = %v, want SOURCE_TAG_SQLITE_VERSION %s", m, sqlite[0])
 	}
@@ -166,8 +169,11 @@ func TestMigrationCorpusCatalogDigestsMatchStrictPins(t *testing.T) {
 	}
 }
 
-// The external Dolt runtime the server-Dolt and wisp-plane lanes run is the
-// one versions.sh pins: same release, same archive digest.
+// The external Dolt runtime the server-Dolt lanes run is the one versions.sh
+// pins: same release, same archive digest. The pin is the server-Dolt corpus
+// host's only. The wisp-plane lanes read a store with an oracle at least as
+// new as the Dolt the source embeds, which that pin is not for 1.4.x
+// (GH#8965), so tests/migration gives them the hermetic Dolt instead.
 func TestMigrationDoltRuntimeMatchesVersionsSh(t *testing.T) {
 	root := sourceRepoRoot(t)
 	versions := readPolicyFile(t, root, "scripts/migration-test/lib/versions.sh")
@@ -183,5 +189,17 @@ func TestMigrationDoltRuntimeMatchesVersionsSh(t *testing.T) {
 	d := regexp.MustCompile(`(?s)"` + regexp.QuoteMeta(version) + `": \{\s*"linux-amd64": "([0-9a-f]{64})",`).FindStringSubmatch(bzl)
 	if d == nil || d[1] != digest {
 		t.Errorf("tools/bazel/dolt.bzl DOLT_SHA256[%q][linux-amd64] = %v, want %s", version, d, digest)
+	}
+
+	defs := readPolicyFile(t, root, "tests/migration/defs.bzl")
+	for _, want := range []string{
+		`_DOLT_RUNTIME_LABEL = "@dolt_test_runtime_linux_amd64//:dolt"`,
+		`_DOLT_ORACLE_LABEL = "@dolt_linux_amd64//:dolt"`,
+		"if v in server_dolt:\n            data.append(_DOLT_RUNTIME_LABEL)\n            env[\"DOLT_BIN\"]",
+		"elif v in dolt_runtime:\n            data.append(_DOLT_ORACLE_LABEL)\n            env[\"DOLT_ORACLE_BIN\"]",
+	} {
+		if !strings.Contains(defs, want) {
+			t.Errorf("tests/migration/defs.bzl does not give the server-Dolt lanes the pinned runtime and the wisp-plane lanes the hermetic oracle: missing %q", want)
+		}
 	}
 }

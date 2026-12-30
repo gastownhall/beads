@@ -91,6 +91,17 @@ type OpenOpts struct {
 	// request-MAC control handshake, and gets ErrPreUpgradeProxyRunning
 	// instead.
 	ResolveExecutable func() (string, error)
+
+	// HeldByOpener keeps a proxy this open spawns up for as long as the
+	// opening process lives, whatever its idleness (gastownhall/beads#8985).
+	// The child is started with the opener's process identity (--owner-pid,
+	// --owner-birth; ProxyOpts.Owner) and does not idle out while that
+	// process verifies alive and the root still publishes the proxy. Once
+	// the opener is gone, IdleTimeout applies as usual, so an opener that
+	// exits by any means, SIGKILL included, does not leave the proxy running
+	// forever the way IdleTimeoutNever does. It is consulted only on the
+	// spawn path: adopting a running proxy never changes what holds it.
+	HeldByOpener bool
 }
 
 // ErrNoProxyExecutable reports that no proxy is running for the root and
@@ -701,6 +712,11 @@ func forkExecChild(rootDir string, opts OpenOpts, port int, stopEpoch string, lo
 	if err != nil {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("capture spawning process identity: %w", err)
+	}
+	if opts.HeldByOpener {
+		// The same identity the spawn marker records: this process, which
+		// the child stays up for (OpenOpts.HeldByOpener).
+		cmd.Args = append(cmd.Args, "--owner-pid", strconv.Itoa(os.Getpid()), "--owner-birth", string(birth))
 	}
 	marker := spawnMarker{
 		Schema:      1,

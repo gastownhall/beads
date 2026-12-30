@@ -95,7 +95,37 @@ const defaultListLimit = 50
 // only keys this function writes are `limit` and `cursor`, which the encoder
 // table already assigns to the pager (the cursor is reserved on the listIssues
 // table, and the parent-walk table says the pager owns the per-page limit).
+//
+// A METADATA FILTER (gastownhall/beads#8991) is checked on the answer, not
+// assumed. The request goes out exactly as it would without one, on whichever
+// leg it would take, so against a server that applies the filter — bd serve —
+// the requests and the answer are what they always were. Every row the answer
+// carries is then checked against the filter. When all of them match, the
+// page is the one a server applying the filter answers, because each leg's
+// rows are a prefix of its order and a prefix made only of matching rows is
+// also the prefix of the matching rows; only has_more can then count rows
+// such a server would have filtered out. When one does not match, the server
+// ignored the filter, and the listing is answered again by the walk with the
+// filter applied to every row it fetches (walkIssuesWith): never the pushdown
+// leg, whose server-side LIMIT such a server applies before the filter it
+// never runs, and never brief rows, which may lack the metadata the check
+// reads.
 func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.ListRequest) (issueops.IssuePage, error) {
+	page, err := s.walkIssuesWith(ctx, params, req, nil)
+	if err != nil {
+		return issueops.IssuePage{}, err
+	}
+	metadata := newMetadataFilter(req.HasMetadataKey, req.MetadataFields)
+	if metadata.admitsAllRows(page.Items) {
+		return page, nil
+	}
+	return s.walkIssuesWith(ctx, withoutBrief(params), req, metadata.admitsRow)
+}
+
+// walkIssuesWith is walkIssues' pager. extra, when not nil, is a further rule
+// every fetched row must pass, as the keyset position's is (keysetFilter); a
+// request carrying one never takes the pushdown leg.
+func (s *Store) walkIssuesWith(ctx context.Context, params url.Values, req issueops.ListRequest, extra func(*types.IssueWithCounts) bool) (issueops.IssuePage, error) {
 	limit := defaultListLimit
 	if req.Limit != nil {
 		limit = *req.Limit
@@ -112,7 +142,7 @@ func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.
 		return issueops.IssuePage{Items: wireRows(body.Items, req.Brief), HasMore: body.HasMore}, nil
 	}
 
-	keep := keysetFilter(req)
+	keep := bothRowFilters(keysetFilter(req), extra)
 	// The walk can stop early only when the rows arrive in the order the caller
 	// asked for; anything else has to see every row before it knows which ones
 	// the page keeps.
@@ -138,8 +168,9 @@ func (s *Store) walkIssues(ctx context.Context, params url.Values, req issueops.
 	//                 would buy nothing but a larger skew surface, so the one
 	//                 request family that predates the parameter keeps sending
 	//                 no parameter.
-	//   keep == nil — no caller-supplied keyset position. keysetFilter returns
-	//                 nil for exactly that, so asking IT rather than restating
+	//   keep == nil — no caller-supplied keyset position and no extra rule
+	//                 (walkIssues' metadata fallback). keysetFilter returns nil
+	//                 for exactly the first, so asking IT rather than restating
 	//                 its condition is what keeps the two from drifting. The
 	//                 filter discards from what the walk FETCHED, and run
 	//                 against a page some other order truncated it drops rows
@@ -398,6 +429,38 @@ func (s *Store) fetchIssuePages(
 		kept = []*types.IssueWithCounts{}
 	}
 	return kept, nil
+}
+
+// bothRowFilters admits the rows both a and b admit, where a nil filter admits
+// every row.
+func bothRowFilters(a, b func(*types.IssueWithCounts) bool) func(*types.IssueWithCounts) bool {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return func(row *types.IssueWithCounts) bool { return a(row) && b(row) }
+}
+
+// withoutBrief returns params without the `brief` projection, for the
+// fallback read of a request whose rows failed its metadata filter
+// (gastownhall/beads#8991). bd serve's brief rows carry metadata, but a server
+// that ignores the metadata filter may also project it away, and a row without
+// metadata matches nothing: the re-filter would then empty an answer it was
+// only meant to narrow. The rows keep the caller's brief marking, so a caller
+// is never told it got more than it asked for.
+func withoutBrief(params url.Values) url.Values {
+	if params.Get("brief") == "" {
+		return params
+	}
+	out := url.Values{}
+	for key, values := range params {
+		if key != "brief" {
+			out[key] = values
+		}
+	}
+	return out
 }
 
 func listRequest(query url.Values) wire.Request {

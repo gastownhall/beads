@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -79,6 +80,25 @@ func TestFormatFederationPeerListJSONPreservesLegacyKeys(t *testing.T) {
 	}
 	if strings.Contains(body, `"name"`) || strings.Contains(body, `"url"`) {
 		t.Fatalf("formatted JSON should not expose lowercase RemoteInfo storage tags, got %s", body)
+	}
+}
+
+// TestFormatFederationPeerListJSONNamesURLsWithoutCredentials pins that
+// `bd federation list-peers --json` names a peer's URL without credentials,
+// as bd prints every remote URL: a URL with them formats exactly as the same
+// URL without them.
+func TestFormatFederationPeerListJSONNamesURLsWithoutCredentials(t *testing.T) {
+	format := func(url string) string {
+		raw, err := json.Marshal(formatFederationPeerListJSON([]storage.RemoteInfo{{Name: "town-beta", URL: url}}))
+		if err != nil {
+			t.Fatalf("marshal federation peer JSON: %v", err)
+		}
+		return string(raw)
+	}
+	with := format("https://peer-user:cred-7d2f-not-real@town-beta.example.com/beads")
+	without := format("https://town-beta.example.com/beads")
+	if strings.Contains(with, "cred-7d2f-not-real") || with != without {
+		t.Fatalf("formatted JSON for a URL with credentials = %s, want %s", with, without)
 	}
 }
 
@@ -348,4 +368,42 @@ func TestEmbeddedFederationConcurrent(t *testing.T) {
 		t.Errorf("expected at least 1 successful add-peer, got %d", successes)
 	}
 	t.Logf("%d/%d federation workers succeeded", successes, numWorkers)
+}
+
+// failingPeerStore is a store whose AddRemote fails with an error that
+// repeats the URL, as a Dolt error can.
+type failingPeerStore struct{ storage.DoltStorage }
+
+func (failingPeerStore) AddRemote(_ context.Context, name, url string) error {
+	return fmt.Errorf("remote %s at %s is malformed", name, url)
+}
+
+// TestFederationAddPeerErrorNamesTheURLWithoutCredentials pins that
+// `bd federation add-peer` reports a failed add naming the URL without its
+// credentials, text and --json: the error for a URL with them is exactly the
+// error for the same URL without.
+func TestFederationAddPeerErrorNamesTheURLWithoutCredentials(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", asJSON), func(t *testing.T) {
+			saveAndRestoreGlobals(t)
+			resetCommandContext()
+			savedJSON, savedCtx, savedUser := jsonOutput, rootCtx, federationUser
+			t.Cleanup(func() { jsonOutput, rootCtx, federationUser = savedJSON, savedCtx, savedUser })
+			jsonOutput, rootCtx, federationUser = asJSON, context.Background(), ""
+			store = failingPeerStore{}
+			out := map[string]string{}
+			for _, url := range []string{"https://peer-user:cred-1f9a-not-real@town-beta.example.com/beads", "https://town-beta.example.com/beads"} {
+				var err error
+				stdout, stderr := captureStdio(t, func() { err = runFederationAddPeer(federationAddPeerCmd, []string{"town-beta", url}) })
+				if err == nil {
+					t.Fatalf("add-peer succeeded with a failing store:\n%s%s", stdout, stderr)
+				}
+				out[url] = stdout + stderr
+			}
+			with, without := out["https://peer-user:cred-1f9a-not-real@town-beta.example.com/beads"], out["https://town-beta.example.com/beads"]
+			if strings.Contains(with, "cred-1f9a-not-real") || with != without || !strings.Contains(without, "town-beta.example.com") {
+				t.Errorf("output =\n%s\nwant\n%s", with, without)
+			}
+		})
+	}
 }

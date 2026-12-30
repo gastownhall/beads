@@ -26,12 +26,28 @@ separate embedded database while leaving the served database unchanged.
 Only a managed local proxy with no unpushed work and a confirmed
 fast-forward can use the [manual adoption procedure](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
 
+**bd 1.5 or later**, on a clone with no unpushed commits and no uncommitted
+changes: run `bd dolt pull`. It fetches the remote and fast-forwards this
+clone to the migrated database, in embedded and server mode, and migrates
+nothing here. On a shared server that promotes the schema for every client of
+the server, so upgrade them first. If the pull stops with a refusal instead,
+first rule out what another pull fixes: a failed fetch (the refusal says so),
+remote sync turned off by `dolt.local-only` (pull with
+`BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which leaves the setting as it is),
+or a remote that a different bd release migrated (install that release). In
+embedded mode a pull does not fetch an `origin` that is also a federation peer
+with stored credentials, and the refusal says so: run
+`bd federation status --peer origin` with the bd release the database was last
+used with, which with bd 1.3 or later fetches it with the stored credentials,
+then pull again. A clone with work of its own needs the steps below.
+
 If both clones migrated independently, a pull can fail with
 `cannot merge because table dependencies has different primary keys in its common ancestor`.
 Stop syncing and follow [fork recovery](/recovery/init-safety#pk-fork-refused).
 
-For an **unmigrated embedded database** with all local work already pushed,
-pull with the matching old binary and immediately switch to 1.4.1. If a
+Before 1.5, for an **unmigrated embedded database** with all local work
+already pushed, pull with the matching old binary and immediately switch to
+the new release. If a
 pull with an older release fails, [check for an uncommitted merge](/recovery/sync-failures#pull-fails-on-a-clone-still-on-the-old-release).
 
 If you're unsure which binary matches, preserve the original workspace
@@ -54,7 +70,7 @@ the pre-upgrade backup **before** reinstalling the old binary.
 A remote that already received the migration also holds the new schema.
 Coordinate recovery across all clones before syncing again.
 
-An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 and later do not set a password on an existing workspace by themselves.
 
 ## Pre-upgrade audit events on adopting clones
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/githooksenv"
 	"github.com/steveyegge/beads/internal/gittraceenv"
@@ -113,23 +114,23 @@ func (c *Cache) Ensure(ctx context.Context, remoteURL string) (string, error) {
 			age := time.Since(time.Unix(0, meta.LastPull))
 			if age < c.FreshFor {
 				debug.Logf("remotecache: skipping pull for %s (%.1fs old, fresh for %.0fs)\n",
-					remoteURL, age.Seconds(), c.FreshFor.Seconds())
+					doltremote.Redact(remoteURL), age.Seconds(), c.FreshFor.Seconds())
 				return entry, nil
 			}
 		}
 		if err := requireDoltCLIVersion(ctx, doltBin); err != nil {
-			return "", fmt.Errorf("dolt pull for %s: %w", remedy.PrintedValue(remoteURL), err)
+			return "", fmt.Errorf("dolt pull for %s: %w", remedy.PrintedValue(doltremote.Redact(remoteURL)), err)
 		}
 		if err := c.doltPull(ctx, target); err != nil {
-			return "", fmt.Errorf("dolt pull failed for %s: %w", remedy.PrintedValue(remoteURL), err)
+			return "", fmt.Errorf("dolt pull failed for %s: %w", remedy.PrintedValue(doltremote.Redact(remoteURL)), err)
 		}
 	} else {
 		// Cold start: clone
 		if err := requireDoltCLIVersion(ctx, doltBin); err != nil {
-			return "", fmt.Errorf("dolt clone of %s: %w", remedy.PrintedValue(remoteURL), err)
+			return "", fmt.Errorf("dolt clone of %s: %w", remedy.PrintedValue(doltremote.Redact(remoteURL)), err)
 		}
 		if err := c.doltClone(ctx, remoteURL, target); err != nil {
-			return "", fmt.Errorf("dolt clone failed for %s: %w", remedy.PrintedValue(remoteURL), err)
+			return "", fmt.Errorf("dolt clone failed for %s: %w", remedy.PrintedValue(doltremote.Redact(remoteURL)), err)
 		}
 	}
 
@@ -147,7 +148,7 @@ func (c *Cache) Ensure(ctx context.Context, remoteURL string) (string, error) {
 func (c *Cache) Push(ctx context.Context, remoteURL string) error {
 	target := c.cloneTarget(remoteURL)
 	if !c.doltExists(target) {
-		return fmt.Errorf("no cached clone for %s", remoteURL)
+		return fmt.Errorf("no cached clone for %s", doltremote.Redact(remoteURL))
 	}
 
 	lock, err := c.acquireLock(ctx, remoteURL)
@@ -158,12 +159,12 @@ func (c *Cache) Push(ctx context.Context, remoteURL string) error {
 
 	if doltBin, err := exec.LookPath("dolt"); err == nil {
 		if err := requireDoltCLIVersion(ctx, doltBin); err != nil {
-			return fmt.Errorf("dolt push for %s: %w", remedy.PrintedValue(remoteURL), err)
+			return fmt.Errorf("dolt push for %s: %w", remedy.PrintedValue(doltremote.Redact(remoteURL)), err)
 		}
 	}
 	cmd := doltCmd(ctx, target, "push", "origin", "main")
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("dolt push failed: %w\nOutput: %s", err, output)
+		return fmt.Errorf("dolt push failed: %w\nOutput: %s", err, doltremote.RedactText(string(output)))
 	}
 
 	// Update push timestamp
@@ -185,7 +186,7 @@ func (c *Cache) Push(ctx context.Context, remoteURL string) error {
 func (c *Cache) OpenStore(ctx context.Context, remoteURL string, opener StoreOpener) (storage.DoltStorage, error) {
 	entry := c.entryDir(remoteURL)
 	if !c.doltExists(c.cloneTarget(remoteURL)) {
-		return nil, fmt.Errorf("no cached clone for %s — run Ensure first", remoteURL)
+		return nil, fmt.Errorf("no cached clone for %s — run Ensure first", doltremote.Redact(remoteURL))
 	}
 	return opener(ctx, entry)
 }
@@ -207,7 +208,7 @@ func (c *Cache) doltExists(dbPath string) bool {
 func (c *Cache) doltClone(ctx context.Context, remoteURL, target string) error {
 	cmd := doltCmd(ctx, "", doltCloneArgs(remoteURL, target)...)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w\nOutput: %s", err, output)
+		return fmt.Errorf("%w\nOutput: %s", err, doltremote.RedactText(string(output)))
 	}
 	return nil
 }
@@ -251,7 +252,7 @@ func doltCloneArgs(remoteURL, target string) []string {
 func (c *Cache) doltPull(ctx context.Context, dbDir string) error {
 	cmd := doltCmd(ctx, dbDir, "pull", "origin", "main")
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w\nOutput: %s", err, output)
+		return fmt.Errorf("%w\nOutput: %s", err, doltremote.RedactText(string(output)))
 	}
 	return nil
 }
@@ -286,12 +287,12 @@ func (c *Cache) acquireLock(ctx context.Context, remoteURL string) (*os.File, er
 		}
 		if time.Now().After(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("timeout waiting for cache lock on %s", remoteURL)
+			return nil, fmt.Errorf("timeout waiting for cache lock on %s", doltremote.Redact(remoteURL))
 		}
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, fmt.Errorf("interrupted waiting for cache lock on %s: %w", remoteURL, ctx.Err())
+			return nil, fmt.Errorf("interrupted waiting for cache lock on %s: %w", doltremote.Redact(remoteURL), ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -325,10 +326,10 @@ func (c *Cache) readMeta(remoteURL string) *CacheMeta {
 func (c *Cache) writeMeta(remoteURL string, meta *CacheMeta) {
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
-		debug.Logf("remotecache: failed to marshal meta for %s: %v\n", remoteURL, err)
+		debug.Logf("remotecache: failed to marshal meta for %s: %v\n", doltremote.Redact(remoteURL), err)
 		return
 	}
 	if err := os.WriteFile(c.metaPath(remoteURL), data, 0o600); err != nil {
-		debug.Logf("remotecache: failed to write meta for %s: %v\n", remoteURL, err)
+		debug.Logf("remotecache: failed to write meta for %s: %v\n", doltremote.Redact(remoteURL), err)
 	}
 }
