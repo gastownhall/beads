@@ -223,10 +223,29 @@ two directory variables are not compared then. bd itself ignores
 `BEADS_SHARED_SERVER_DIR` in a project's `.beads/.env`, so refusing on those
 three is extra caution.
 
-Other ways of sending bd elsewhere are not checked: a named remote connected to
-the project's directory with `bd connect`, a project that is a git worktree or a
-jj secondary workspace borrowing the main one's `.beads`, and a config file in a
-directory above the project.
+**Limits of this read.** The refusals above cover only part of the difference
+between this read and `bd` run inside the project. The read takes the `.beads`
+directory directly under the path in `external_projects` and the database its
+`metadata.json` names; it does not find the workspace the way the project's own
+commands do. If those now use another database and an older one is still
+reachable from the configured path, the older one answers without any warning.
+Your dependency can then stay blocked after the work is closed, or count as
+satisfied and put your issue in `bd ready` because the old copy holds a closed
+provider. Four differences are not checked. In a linked git worktree or a
+secondary jj workspace, `bd` may use the main checkout's `.beads`. With
+`BD_REMOTE`, or after `bd connect <name>` in a directory, `bd` inside the
+project sends `list`, `show`, `ready`, `create`, `update`, `close` and `delete`
+to that remote service unless `BEADS_DIR`, `BEADS_DB`, `BD_DB` or
+`BD_NO_PERSONAL_REMOTES` is set, and this read never consults named connections.
+A project with no `.beads/config.yaml` of its own picks up one from a parent
+directory, and a `db` key there can move its data commands unless `BEADS_DIR`,
+`BEADS_DB` or `BD_DB` is set; this read ignores parent directories. Variables
+exported only where the project's users run `bd` are invisible to your command.
+So point `external_projects` at the root of the workspace that holds the live
+database (not a linked worktree, a subdirectory or the `.beads` directory
+itself), and update it when that moves. Run inside the project the way its users
+run it, `bd context` names the remote or `.beads` directory selected there. A
+refused project stays blocking, and the warning names it but not the reason.
 
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
