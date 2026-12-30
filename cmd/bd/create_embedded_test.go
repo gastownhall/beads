@@ -386,6 +386,47 @@ func TestEmbeddedCreateGraphAndBulk(t *testing.T) {
 
 	bd := buildEmbeddedBD(t)
 
+	// GH#8945: a plan with one bad top-level key must create nothing, including
+	// the valid node ahead of it.
+	t.Run("graph_rejects_invalid_metadata_keys", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "gk")
+		writePlan := func(t *testing.T, second string) string {
+			t.Helper()
+			planFile := filepath.Join(t.TempDir(), "plan.json")
+			plan := `{"nodes":[{"key":"ok","title":"Valid node","metadata":{"owner":"v"}},` + second + `]}`
+			if err := os.WriteFile(planFile, []byte(plan), 0o600); err != nil {
+				t.Fatalf("write graph plan: %v", err)
+			}
+			return planFile
+		}
+		for name, second := range map[string]string{
+			"metadata":      `{"key":"b","title":"B","metadata":{"bad:key":"v"}}`,
+			"metadata_refs": `{"key":"b","title":"B","metadata_refs":{"bad:key":"ok"}}`,
+		} {
+			planFile := writePlan(t, second)
+			for _, args := range [][]string{{"--dry-run"}, nil} {
+				out := bdCreateFail(t, bd, dir, append([]string{"--json", "--graph", planFile}, args...)...)
+				if !strings.Contains(out, name+": invalid metadata key") || !strings.Contains(out, "bad:key") {
+					t.Fatalf("%s %v: output does not name the invalid key:\n%s", name, args, out)
+				}
+			}
+		}
+		if issues := bdListJSON(t, bd, dir, "--all"); len(issues) != 0 {
+			t.Fatalf("rejected plans created %d issue(s)", len(issues))
+		}
+
+		planFile := writePlan(t, `{"key":"b","title":"B","metadata":{"gc.kind":{"bad:key":"v"}},"metadata_refs":{"gc.root_id":"ok"}}`)
+		result := bdCreateGraph(t, bd, dir, planFile)
+		var metadata map[string]any
+		if err := json.Unmarshal(bdShow(t, bd, dir, result.IDs["b"]).Metadata, &metadata); err != nil {
+			t.Fatalf("parse metadata: %v", err)
+		}
+		nested, _ := metadata["gc.kind"].(map[string]any)
+		if metadata["gc.root_id"] != result.IDs["ok"] || nested["bad:key"] != "v" {
+			t.Fatalf("valid control metadata = %v, want ref %q and nested key kept", metadata, result.IDs["ok"])
+		}
+	})
+
 	t.Run("graph_create_journey", func(t *testing.T) {
 		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "gr")
 		plan := `{

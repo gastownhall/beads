@@ -2521,6 +2521,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
 
+- **`bd create --graph` refuses a metadata key the CLI cannot use.** A plan
+  node could store a top-level `metadata` key that `--set-metadata`,
+  `--unset-metadata` and the metadata filters reject, such as `bad:key`,
+  leaving a key none of them could reach. Such a key as a `metadata_refs`
+  destination was not stored, because applying the plan already failed, but
+  `--dry-run` accepted the plan. Both now fail plan validation, with or without
+  `--dry-run`, and the error names the node, the field and the key. Keys must
+  match `^[a-zA-Z_][a-zA-Z0-9_./]*$`, so a hyphen in a top-level `metadata`
+  key, which `--graph` stored before, is now refused too. Keys nested inside a
+  value are not checked, and already stored metadata is unaffected (#8945).
+
 - **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
   workspace.** All three failed there with "not supported by the http
   backend". `bd unclaim` now releases through the server's `issues.release`,

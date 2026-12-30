@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/storage/domain"
 	storeissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
@@ -657,6 +658,97 @@ func singleNodePlanErr(customStatuses []string, mutate func(*GraphApplyNode)) er
 	mutate(&node)
 	plan := &GraphApplyPlan{Nodes: []GraphApplyNode{node}}
 	return validateGraphApplyPlan(plan, nil, customStatuses, GraphApplyOptions{})
+}
+
+// A top-level metadata key outside storage.ValidateMetadataKey's grammar cannot
+// be filtered on, set or removed from the CLI once stored, so a plan must not
+// create one (GH#8945).
+func TestValidateGraphApplyPlanRejectsInvalidMetadataKeys(t *testing.T) {
+	value := json.RawMessage(`"v"`)
+	tests := []struct {
+		name    string
+		mutate  func(*GraphApplyNode)
+		wantErr string
+	}{
+		{
+			name:    "colon",
+			mutate:  func(n *GraphApplyNode) { n.Metadata = map[string]json.RawMessage{"bad:key": value} },
+			wantErr: `node "a": metadata: invalid metadata key "bad:key"`,
+		},
+		{
+			name:    "leading digit",
+			mutate:  func(n *GraphApplyNode) { n.Metadata = map[string]json.RawMessage{"1st": value} },
+			wantErr: `node "a": metadata: invalid metadata key "1st"`,
+		},
+		{
+			name:    "empty",
+			mutate:  func(n *GraphApplyNode) { n.Metadata = map[string]json.RawMessage{"": value} },
+			wantErr: `node "a": metadata: invalid metadata key ""`,
+		},
+		{
+			name:    "metadata_refs destination",
+			mutate:  func(n *GraphApplyNode) { n.MetadataRefs = map[string]string{"bad:key": "a"} },
+			wantErr: `node "a": metadata_refs: invalid metadata key "bad:key"`,
+		},
+		{
+			name: "first in sorted order",
+			mutate: func(n *GraphApplyNode) {
+				n.Metadata = map[string]json.RawMessage{"ok": value, "z:z": value, "m:m": value, "b:b": value}
+			},
+			wantErr: `invalid metadata key "b:b"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := singleNodePlanErr(nil, tt.mutate)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("validate error = %v, want it to contain %q", err, tt.wantErr)
+			}
+
+			// Proxied-server mode validates through its own entry point.
+			node := GraphApplyNode{Key: "a", Title: "A"}
+			tt.mutate(&node)
+			plan := &GraphApplyPlan{Nodes: []GraphApplyNode{node}}
+			_, err = validateProxiedGraphPlan(plan, createInput{}, domain.CreateContext{}, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("proxied validate error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Only top-level keys follow the grammar: nested object keys are values, and a
+// metadata_refs entry names its target node by plan key, not by metadata key.
+func TestValidateGraphApplyPlanAcceptsValidMetadataKeys(t *testing.T) {
+	nested := json.RawMessage(`{"bad:key":{"1st":"v"}}`)
+	plan := &GraphApplyPlan{Nodes: []GraphApplyNode{
+		{Key: "ref:target", Title: "Target"},
+		{
+			Key:   "a",
+			Title: "A",
+			Metadata: map[string]json.RawMessage{
+				"gc.routed_to":  json.RawMessage(`"v"`),
+				"Team/owner_1":  json.RawMessage(`"v"`),
+				"_private":      json.RawMessage(`"v"`),
+				"nested_values": nested,
+			},
+			MetadataRefs: map[string]string{"gc.root_bead_id": "ref:target"},
+		},
+	}}
+	if err := validateGraphApplyPlan(plan, nil, nil, GraphApplyOptions{}); err != nil {
+		t.Fatalf("validate error = %v, want nil", err)
+	}
+	issue, err := graphApplyNodeIssue(plan.Nodes[1], GraphApplyOptions{}, "", "")
+	if err != nil {
+		t.Fatalf("materialize node: %v", err)
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(issue.Metadata, &stored); err != nil {
+		t.Fatalf("unmarshal metadata: %v", err)
+	}
+	if got := string(stored["nested_values"]); got != string(nested) {
+		t.Fatalf("nested metadata = %s, want %s", got, nested)
+	}
 }
 
 func TestValidateGraphApplyPlanNodeFieldRules(t *testing.T) {
