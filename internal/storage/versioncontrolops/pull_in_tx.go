@@ -45,10 +45,16 @@ type PullParams struct {
 	User string
 	// BeforeMerge, when non-nil, runs inside the pull's transaction after the
 	// fetch and before the merge, with the fetched tracking ref
-	// ("remotes/<remote>/<branch>") so it can read the remote's state AS OF
-	// that ref. A non-nil error rolls the transaction back and is returned
-	// unwrapped: it is the caller's refusal (the proxied pre-merge schema
-	// guard), and the caller classifies it.
+	// ("remotes/<remote>/<branch>"). A non-nil error rolls the transaction
+	// back and is returned unwrapped: it is the caller's refusal (the proxied
+	// pre-merge schema guard), and the caller classifies it.
+	//
+	// Read the fetched commit by HASH, not by the ref's name. Inside this
+	// transaction a read AS OF the tracking ref's name, and dolt_remote_branches,
+	// still see the ref as it was before the fetch (measured on dolt 2.6), while
+	// DOLT_HASHOF('<remote>/<branch>') and the merge see the fetched commit. So
+	// resolve DOLT_HASHOF first and read AS OF that hash; a guard that read by
+	// name would let the first pull after another clone's migration through.
 	BeforeMerge func(ctx context.Context, tx *sql.Tx, trackingRef string) error
 }
 

@@ -21,6 +21,11 @@ import (
 // and merges as before, because refusing would break every pre-1.4 remote. A
 // genuine query error (a dropped connection, a malformed ref) is returned.
 //
+// Inside a transaction that has just run CALL DOLT_FETCH, pass the fetched
+// commit's hash (DOLT_HASHOF of the tracking ref), not the ref's name: a read
+// AS OF the name there still sees the ref as it was before the fetch (dolt
+// 2.6). See versioncontrolops.PullParams.BeforeMerge.
+//
 // ref must be non-empty. ReadMigrationContentHashes reads the session's
 // working set for "", which is not the local schema version a guard wants:
 // the local side is CurrentVersion.
