@@ -94,6 +94,7 @@ func TestNewExternalDoltServerUOWProvider_EndToEnd(t *testing.T) {
 		0,
 		false,
 		"",
+		WithProxiedServerMode(),
 	)
 	require.NoError(t, err)
 	require.NotNil(t, provider)
@@ -101,6 +102,10 @@ func TestNewExternalDoltServerUOWProvider_EndToEnd(t *testing.T) {
 
 	sqlProv, ok := provider.(*doltSQLProvider)
 	require.True(t, ok, "expected *doltSQLProvider, got %T", provider)
+	// A proxied workspace on an external server keeps its front door's
+	// refusal of `bd dolt pull` and `bd dolt push`: the server is not bd's.
+	assert.True(t, sqlProv.proxiedServerMode, "provider.proxiedServerMode")
+	assert.False(t, sqlProv.pullRunsHere, "provider.pullRunsHere on an external backend")
 
 	var one int
 	require.NoError(t, sqlProv.db.QueryRowContext(ctx, "SELECT 1").Scan(&one))

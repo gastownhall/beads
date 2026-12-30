@@ -327,7 +327,7 @@ func TestInitSchemaAttemptRetryableFailureDiscardsPinnedSession(t *testing.T) {
 		serverEndpoint: "tcp:127.0.0.1:3306",
 	}
 	preparer := &bootstrapPreparer{provider: p, database: "beads"}
-	err = p.initSchemaAttempt(context.Background(), "beads", preparer)
+	err = p.initSchemaAttempt(context.Background(), "beads", preparer, nil)
 	var permanentErr *backoff.PermanentError
 	if err == nil || errors.As(err, &permanentErr) {
 		t.Fatalf("initSchemaAttempt() error = %v, want a retryable 1205 failure", err)
@@ -491,7 +491,7 @@ func TestInitSchemaAttemptDiscardsSessionOnFailure(t *testing.T) {
 			preparer := &bootstrapPreparer{provider: p, database: "beads"}
 			var attemptErr error
 			_ = captureStderr(t, func() {
-				attemptErr = p.initSchemaAttempt(context.Background(), "beads", preparer)
+				attemptErr = p.initSchemaAttempt(context.Background(), "beads", preparer, nil)
 			})
 			if attemptErr == nil {
 				t.Fatal("initSchemaAttempt() error = nil, want a failure")
@@ -593,7 +593,7 @@ func TestInitSchemaAttemptKeepsSessionOnSuccess(t *testing.T) {
 			var attemptErr error
 			if p.readOnly {
 				stderr := captureStderr(t, func() {
-					attemptErr = p.initSchemaAttempt(context.Background(), "beads", &bootstrapPreparer{provider: p, database: "beads"})
+					attemptErr = p.initSchemaAttempt(context.Background(), "beads", &bootstrapPreparer{provider: p, database: "beads"}, nil)
 				})
 				for _, want := range []string{"Read-only command", "without migrating"} {
 					if !strings.Contains(stderr, want) {
@@ -601,7 +601,7 @@ func TestInitSchemaAttemptKeepsSessionOnSuccess(t *testing.T) {
 					}
 				}
 			} else {
-				attemptErr = p.initSchemaAttempt(context.Background(), "beads", &bootstrapPreparer{provider: p, database: "beads"})
+				attemptErr = p.initSchemaAttempt(context.Background(), "beads", &bootstrapPreparer{provider: p, database: "beads"}, nil)
 			}
 			if attemptErr != nil {
 				t.Fatalf("initSchemaAttempt() error = %v, want nil", attemptErr)

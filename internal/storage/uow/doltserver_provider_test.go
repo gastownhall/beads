@@ -184,6 +184,10 @@ func TestNewDoltServerUOWProvider_CarriesProxiedServerMode(t *testing.T) {
 			sqlProvider, ok := provider.(*doltSQLProvider)
 			require.True(t, ok, "NewDoltServerUOWProvider returned %T, want *doltSQLProvider", provider)
 			assert.Equal(t, tt.want, sqlProvider.proxiedServerMode, "provider.proxiedServerMode")
+			// bd's own managed server behind a proxied-server workspace runs
+			// `bd dolt pull` and `bd dolt push` (PullRunsHere); a server-mode
+			// open is not proxied at all.
+			assert.Equal(t, tt.want, sqlProvider.pullRunsHere, "provider.pullRunsHere")
 		})
 	}
 }

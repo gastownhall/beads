@@ -347,6 +347,25 @@ func TestReadThroughRefusedMigrationWarning(t *testing.T) {
 			},
 		},
 		{
+			// A managed-local proxied workspace runs the push, and its pull
+			// does not adopt, so the adopt branch is the manual route.
+			name: "blunt shared-store fallback, managed-local proxied",
+			gateErr: &schema.RemoteMigrateGateError{
+				CurrentVersion: 65, LatestVersion: 70, Pending: 5,
+				FallbackReason: "shared-store", Shared: true, Proxied: true, PullRunsHere: true,
+			},
+			marker: "run '" + schema.SharedConsentCommandForced + "'",
+			also: []string{
+				"adopt its database instead of migrating here",
+				"does not take a schema migration",
+				"run 'bd dolt stop'",
+				"run 'dolt pull origin main' in the database's directory",
+				"stop every library client connected to this",
+				"push\n  with 'bd dolt push'.\n",
+			},
+			absent: []string{"direct access", "refuses it"},
+		},
+		{
 			// Off the proxy it is the same designated-migrator choice,
 			// without the client-stop step and with the push run here. Its
 			// migrate step is the forced verb too (gastownhall/beads#8975):
