@@ -56,7 +56,7 @@ func TestLenientGateWarningBody_ShapedDecisions(t *testing.T) {
 			// is the shaped arm least likely to be exercised by hand in
 			// embedded mode, which is exactly why the helper's predicate
 			// needs it pinned: its recovery is the consent command, not the
-			// blunt bullets' `bd migrate --force`.
+			// blunt bullets' forced migrate.
 			name:     "shared no remote",
 			decision: "shared-no-remote",
 			shared:   true,
@@ -97,6 +97,36 @@ func TestLenientGateWarningBody_BluntRefusalKeepsSharedGuidance(t *testing.T) {
 	warning := lenientGateWarningBody(gateErr)
 	if !strings.Contains(warning, "designated migrator") {
 		t.Fatalf("blunt refusal lost shared migrate-or-adopt guidance:\n%s", warning)
+	}
+	// gastownhall/beads#8974: every other clone adopts by pulling, whose own
+	// open fetches and fast-forwards; bd bootstrap never replaces an existing
+	// database. With the smart gate opted out ("opted-out") this bd's pull
+	// cannot adopt, so that stop names the older release's pull, under
+	// dolt.local-only with the override that makes it reach the remote.
+	if want := "every other clone (another already migrated and pushed): bd dolt pull"; !strings.Contains(warning, want) {
+		t.Errorf("blunt refusal's adopt bullet is missing %q:\n%s", want, warning)
+	}
+	optedOut := *gateErr
+	optedOut.FallbackReason = "opted-out"
+	if got, want := lenientGateWarningBody(&optedOut), "every other clone (another already migrated and pushed), with the bd\n      release it used before: <older bd> dolt pull\n"; !strings.Contains(got, want) || strings.Contains(got, "bd bootstrap") {
+		t.Errorf("opted-out blunt refusal's adopt bullet must name the older release's pull (%q), not bd bootstrap:\n%s", want, got)
+	}
+	optedOutLocalOnly := optedOut
+	optedOutLocalOnly.RemoteSyncDisabled = true
+	if got, want := lenientGateWarningBody(&optedOutLocalOnly), "release it used before: BD_DOLT_LOCAL_ONLY=false <older bd> dolt pull\n      (remote sync is off here; the prefix syncs that one pull)\n"; !strings.Contains(got, want) {
+		t.Errorf("opted-out blunt refusal under dolt.local-only is missing %q:\n%s", want, got)
+	}
+	// Under dolt.local-only a plain pull fetches nothing, so the bullet names
+	// the pull that syncs anyway; with sync on it does not mention the
+	// setting.
+	if strings.Contains(warning, "dolt.local-only") {
+		t.Errorf("with remote sync on the adopt bullet names dolt.local-only:\n%s", warning)
+	}
+	localOnly := *gateErr
+	localOnly.RemoteSyncDisabled = true
+	want := "(another already migrated and pushed):\n      " + schema.LocalOnlyPullCommand + "\n      (remote sync is off here; the prefix syncs that one pull)\n"
+	if got := lenientGateWarningBody(&localOnly); !strings.Contains(got, want) {
+		t.Errorf("local-only blunt refusal's adopt bullet is missing %q:\n%s", want, got)
 	}
 }
 
@@ -240,8 +270,10 @@ func TestLenientGateWarning_ComposedOutput(t *testing.T) {
 					// stop exists to prevent — which the data-behind body
 					// itself mentions, so routing the body through here
 					// would regress it silently.
-					if strings.Contains(got, "bd migrate --force") {
-						t.Errorf("remote-sync confirmation names `bd migrate --force`; got:\n%s", got)
+					for _, forced := range []string{schema.SharedConsentCommandForced, "bd migrate --force"} {
+						if strings.Contains(got, forced) {
+							t.Errorf("remote-sync confirmation names `%s`; got:\n%s", forced, got)
+						}
 					}
 					return
 				}

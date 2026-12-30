@@ -356,7 +356,7 @@ func TestDoltServer_StartStop_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, match)
 
-	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", ""))
+	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", s.RootPassword()))
 	require.NoError(t, err)
 	var got int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&got))
@@ -419,7 +419,7 @@ listener:
 	assert.True(t, s.Running(ctx))
 
 	// DSN must select the unix transport when a socket is configured.
-	dsn := s.DSN(ctx, "", "root", "")
+	dsn := s.DSN(ctx, "", "root", s.RootPassword())
 	parsed, err := mysqldrv.ParseDSN(dsn)
 	require.NoError(t, err)
 	assert.Equal(t, "unix", parsed.Net, "DSN must use unix transport when socket is configured")
@@ -458,7 +458,7 @@ func TestDoltServer_Stop_RunsGCWhenDatabaseSet(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, s.Start(ctx))
 
-	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", ""))
+	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", s.RootPassword()))
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+dbName)
 	require.NoError(t, err)
@@ -794,7 +794,7 @@ func TestDoltServer_Start_MovesOffPortHeldByAnotherProcess(t *testing.T) {
 
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", ""))
+	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", s.RootPassword()))
 	require.NoError(t, err)
 	var got int
 	require.NoError(t, db.QueryRowContext(qctx, "SELECT 1").Scan(&got), "DSN must reach the server on its new port")

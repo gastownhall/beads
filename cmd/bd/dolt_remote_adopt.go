@@ -117,9 +117,10 @@ func stdinIsTerminal() bool {
 }
 
 // adoptionRefusedError is the message for the non-interactive refusal. It
-// names the URL that would have been adopted, because "a remote was derived"
-// is useless without knowing which one — the reporter's whole complaint was
-// not knowing where the upload was going.
+// names the URL that would have been adopted (credentials stripped, as
+// redactRemoteURL spells it), because "a remote was derived" is useless
+// without knowing which one — the reporter's whole complaint was not knowing
+// where the upload was going.
 func adoptionRefusedError(remoteURL string, optIn adoptOptIn) error {
 	return fmt.Errorf(`no Dolt remote is configured, and bd will not adopt one without consent.
 
@@ -131,7 +132,7 @@ want, opt in explicitly:
   %-38s # adopt the derived remote and %s
   bd dolt remote add origin <url>        # or name the remote yourself first
 
-To never adopt implicitly, pass --no-adopt or set BD_NO_REMOTE_ADOPT=1.`, remoteURL, optIn.rerun, optIn.action)
+To never adopt implicitly, pass --no-adopt or set BD_NO_REMOTE_ADOPT=1.`, redactRemoteURL(remoteURL), optIn.rerun, optIn.action)
 }
 
 // applyAdoptionConsent is the gate as the push path uses it: given a derived
@@ -158,7 +159,7 @@ func applyAdoptionConsent(remoteURL string, policy adoptPolicy, optIn adoptOptIn
 	default: // adoptProceed
 		// --yes: consent given ahead of time. Still announce the target, so a
 		// scripted run leaves a record of where it uploaded.
-		fmt.Fprintf(os.Stderr, "Adopting Dolt remote origin from git origin: %s\n", remoteURL)
+		fmt.Fprintf(os.Stderr, "Adopting Dolt remote origin from git origin: %s\n", redactRemoteURL(remoteURL))
 		return true, nil
 	}
 }
@@ -171,7 +172,7 @@ func applyAdoptionConsent(remoteURL string, policy adoptPolicy, optIn adoptOptIn
 func confirmRemoteAdoption(remoteURL string, optIn adoptOptIn) bool {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "No Dolt remote is configured for this rig.")
-	fmt.Fprintf(os.Stderr, "  Derived from git origin: %s\n", remoteURL)
+	fmt.Fprintf(os.Stderr, "  Derived from git origin: %s\n", redactRemoteURL(remoteURL))
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Adopting it will:")
 	fmt.Fprintln(os.Stderr, "  • add it as Dolt remote \"origin\"")

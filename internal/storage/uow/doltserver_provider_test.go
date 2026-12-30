@@ -2,6 +2,7 @@ package uow
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"os"
@@ -18,9 +19,12 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
 	"github.com/steveyegge/beads/internal/testutil"
 	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 	"github.com/stretchr/testify/assert"
@@ -249,6 +253,232 @@ func TestNewDoltServerUOWProvider_ConcurrentInstantiation(t *testing.T) {
 		assert.NoErrorf(t, r.err, "provider %d", i)
 		assert.NotNilf(t, r.provider, "provider %d", i)
 	}
+}
+
+// TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy pins the
+// open's lazy root-password migration. A proxy started by a bd from before
+// the stored root password runs its server with a passwordless root, and a
+// newer open adopts that proxy: the stored password is refused, so the open
+// sets it on the account through the proxy and retries. Afterwards root
+// needs the password, and the steady-state open never pays for the check.
+// TestNewDoltServerUOWProvider_LeavesTheSharedRootWithoutPassword opens a
+// managed proxied server rooted at the shared server's data directory, where
+// bd migrate from-shared-server-to-proxied-server puts it, twice (the second
+// open adopts the running proxy). Neither the open nor the proxy child may
+// create, apply or present a managed root password there: shared-server
+// workspaces on the host log in to the same data as root with no password.
+func TestNewDoltServerUOWProvider_LeavesTheSharedRootWithoutPassword(t *testing.T) {
+	testutil.RequireDoltBinary(t)
+	bin, err := exec.LookPath("dolt")
+	require.NoError(t, err)
+
+	bdBin := buildBDBinary(t)
+	prev := proxy.ResolveExecutable
+	proxy.ResolveExecutable = func() (string, error) { return bdBin, nil }
+	t.Cleanup(func() { proxy.ResolveExecutable = prev })
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	sharedServer := filepath.Join(t.TempDir(), "shared-server")
+	t.Setenv("BEADS_SHARED_SERVER_DIR", sharedServer)
+	storeRootDir := filepath.Join(sharedServer, "dolt")
+	require.NoError(t, os.MkdirAll(storeRootDir, 0o700))
+	require.False(t, server.SecuresRootPassword(storeRootDir), "precondition: the root is the shared server's data directory")
+
+	port, err := proxy.PickFreePort()
+	require.NoError(t, err)
+	shutdownOnInterrupt(t, storeRootDir)
+	verifiedShutdownCleanup(t, storeRootDir)
+	cfgPath := writeServerConfig(t, port)
+	logPath := filepath.Join(t.TempDir(), "server.log")
+	ctx := context.Background()
+	open := func() UnitOfWorkProvider {
+		t.Helper()
+		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+		require.NoError(t, err)
+		require.NotNil(t, p)
+		return p
+	}
+	noPasswordFile := func() {
+		t.Helper()
+		_, statErr := os.Lstat(server.RootPasswordPath(storeRootDir))
+		require.True(t, os.IsNotExist(statErr), "no root_password may exist on the shared data (stat: %v)", statErr)
+	}
+
+	first := open()
+	require.NoError(t, first.Close(ctx))
+	noPasswordFile()
+	backend, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, backend, "no backend record in %s", storeRootDir)
+	ping := func(password string) error {
+		db, err := sql.Open("mysql", util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: backend.Port, User: "root", Password: password}.String())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return db.PingContext(ctx)
+	}
+	require.NoError(t, ping(""), "root on the shared data must keep its empty password")
+
+	second := open()
+	t.Cleanup(func() { _ = second.Close(ctx) })
+	after, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, backend.Pid, after.Pid, "the second open must adopt the running proxy and its server")
+	noPasswordFile()
+	require.NoError(t, ping(""), "an open that adopts the proxy must not set a password on the shared data")
+}
+
+func TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy(t *testing.T) {
+	testutil.RequireDoltBinary(t)
+	bin, err := exec.LookPath("dolt")
+	require.NoError(t, err)
+
+	bdBin := buildBDBinary(t)
+	prev := proxy.ResolveExecutable
+	proxy.ResolveExecutable = func() (string, error) { return bdBin, nil }
+	t.Cleanup(func() { proxy.ResolveExecutable = prev })
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+
+	port, err := proxy.PickFreePort()
+	require.NoError(t, err)
+	storeRootDir := t.TempDir()
+	shutdownOnInterrupt(t, storeRootDir)
+	verifiedShutdownCleanup(t, storeRootDir)
+	cfgPath := writeServerConfig(t, port)
+	logPath := filepath.Join(t.TempDir(), "server.log")
+	ctx := context.Background()
+	open := func() UnitOfWorkProvider {
+		t.Helper()
+		// A long idle timeout keeps the proxy, and the server behind it, up
+		// between the two opens.
+		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+		require.NoError(t, err)
+		require.NotNil(t, p)
+		return p
+	}
+
+	first := open()
+	require.NoError(t, first.Close(ctx))
+	stored, err := server.EnsureRootPassword(storeRootDir, "")
+	require.NoError(t, err)
+	backend, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, backend, "no backend record in %s", storeRootDir)
+	backendDSN := func(password string) string {
+		return util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: backend.Port, User: "root", Password: password}.String()
+	}
+	ping := func(password string) error {
+		db, err := sql.Open("mysql", backendDSN(password))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return db.PingContext(ctx)
+	}
+	require.NoError(t, ping(stored), "precondition: the managed server requires the stored password")
+	require.True(t, server.IsAccessDenied(ping("")), "precondition: the managed server refuses root without it")
+
+	// Leave the account the way a proxy from an older bd keeps it.
+	db, err := sql.Open("mysql", backendDSN(stored))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "ALTER USER 'root'@'localhost' IDENTIFIED BY ''")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, ping(""), "precondition: root is passwordless behind the running proxy")
+
+	second := open()
+	t.Cleanup(func() { _ = second.Close(ctx) })
+	after, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, backend.Pid, after.Pid, "the second open must adopt the running proxy and its server")
+	require.NoError(t, ping(stored), "root must accept the stored password")
+	err = ping("")
+	require.True(t, server.IsAccessDenied(err), "root must refuse the empty password after the open, got %v", err)
+}
+
+// TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone: a
+// store whose root an older bd left passwordless (no root_password, a
+// database, a passwordless root in privileges.db) keeps it: an open that
+// adopts the running proxy creates no root_password and sets no password
+// through it, so older bd keeps working. (Fresh starts are covered by the
+// server package and the proxied integration tests.)
+func TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone(t *testing.T) {
+	testutil.RequireDoltBinary(t)
+	bin, err := exec.LookPath("dolt")
+	require.NoError(t, err)
+
+	bdBin := buildBDBinary(t)
+	prev := proxy.ResolveExecutable
+	proxy.ResolveExecutable = func() (string, error) { return bdBin, nil }
+	t.Cleanup(func() { proxy.ResolveExecutable = prev })
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+
+	port, err := proxy.PickFreePort()
+	require.NoError(t, err)
+	storeRootDir := t.TempDir()
+	shutdownOnInterrupt(t, storeRootDir)
+	verifiedShutdownCleanup(t, storeRootDir)
+	cfgPath := writeServerConfig(t, port)
+	logPath := filepath.Join(t.TempDir(), "server.log")
+	ctx := context.Background()
+	open := func() UnitOfWorkProvider {
+		t.Helper()
+		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+		require.NoError(t, err)
+		require.NotNil(t, p)
+		return p
+	}
+
+	first := open()
+	require.NoError(t, first.Close(ctx))
+	stored, err := server.EnsureRootPassword(storeRootDir, "")
+	require.NoError(t, err)
+	backend, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, backend)
+	backendDSN := func(password string) string {
+		return util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: backend.Port, User: "root", Password: password}.String()
+	}
+	ping := func(password string) error {
+		db, err := sql.Open("mysql", backendDSN(password))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return db.PingContext(ctx)
+	}
+	// Make the store the one an older bd leaves: passwordless root, no
+	// root_password, no secured marker.
+	db, err := sql.Open("mysql", backendDSN(stored))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "ALTER USER 'root'@'localhost' IDENTIFIED BY ''")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Remove(server.RootPasswordPath(storeRootDir)))
+	_ = os.Remove(managedroot.SecuredMarkerPath(storeRootDir))
+	require.NoError(t, ping(""), "precondition: root is passwordless behind the running proxy")
+	require.False(t, server.ManagesRootPassword(storeRootDir, cfgPath), "precondition: an existing passwordless store")
+
+	second := open()
+	after, err := pidfile.Read(storeRootDir, server.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, backend.Pid, after.Pid, "the second open must adopt the running proxy and its server")
+	require.NoError(t, ping(""), "an adopting open must not set a password on an existing passwordless root")
+	assert.NoFileExists(t, server.RootPasswordPath(storeRootDir))
+	require.NoError(t, second.Close(ctx))
+	assert.NoFileExists(t, managedroot.SecuredMarkerPath(storeRootDir))
 }
 
 var (

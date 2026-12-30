@@ -47,6 +47,9 @@ type ClaimRowResult struct {
 	CurrentStatus         types.Status
 	StartedAtWasZero      bool
 	OldIssue              *types.Issue
+	// LeaseGranted reports that a re-claim by the holder granted the lease
+	// its claim did not have. Updated is false: the issue row is untouched.
+	LeaseGranted bool
 }
 
 type IssueSQLRepository interface {
@@ -354,6 +357,10 @@ type GraphApplyResult struct {
 type ClaimResult struct {
 	AlreadyClaimed bool
 	PriorAssignee  string
+	// LeaseGranted is set only beside AlreadyClaimed, when the claim had no
+	// lease and this call granted one. The caller must commit the unit of
+	// work, with no history entry, or the lease is lost.
+	LeaseGranted bool
 }
 
 type ClaimReadyResult struct {
@@ -774,7 +781,7 @@ func (u *issueUseCaseImpl) claim(ctx context.Context, id, actor string, useWisp,
 		return ClaimResult{}, nil
 	}
 	if validation.ActorMatches(row.CurrentAssignee, actor) && row.CurrentStatus == types.StatusInProgress {
-		return ClaimResult{AlreadyClaimed: true, PriorAssignee: actor}, nil
+		return ClaimResult{AlreadyClaimed: true, PriorAssignee: actor, LeaseGranted: row.LeaseGranted}, nil
 	}
 	// The refusal carries the assignee and status the repository read back in
 	// THIS transaction, so a caller reports who won without parsing the
