@@ -79,9 +79,12 @@ func servedRefusal(op string, status int, code string, sentinel error) error {
 // problem code, which the http client classifies by status alone. It says
 // nothing about whether the request was applied.
 func gatewayAnswer(status int) error {
-	sentinel := wire.ErrServerFault
-	if status == http.StatusServiceUnavailable {
+	var sentinel error = wire.ErrServerFault
+	switch status {
+	case http.StatusServiceUnavailable:
 		sentinel = wire.ErrBusy
+	case http.StatusNotImplemented:
+		sentinel = &issueops.ErrUnsupported{Op: "deleteIssues", Backend: "http"}
 	}
 	return &wire.ProblemError{Op: "deleteIssues", ServerURL: "http://bd.test", Status: status, Err: sentinel}
 }
@@ -834,7 +837,16 @@ func TestRemoteWriteRefused(t *testing.T) {
 		{"db_unavailable", servedRefusal("deleteIssues", http.StatusServiceUnavailable, "db_unavailable", wire.ErrDBUnavailable), false},
 		{"unknown 5xx code", servedRefusal("deleteIssues", http.StatusServiceUnavailable, "not_a_code_yet", wire.ErrBusy), false},
 		{"gateway 503", gatewayAnswer(http.StatusServiceUnavailable), false},
+		{"gateway 503 unavailable, nothing to say it was not sent", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Err: wire.ErrBusy}, false},
+		{"gateway 503 not_forwarded", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Reason: wire.ReasonNotForwarded, Err: wire.ErrBusy}, true},
+		{"not_forwarded from a BDP service", &wire.ProblemError{Op: "createIssue", Status: http.StatusServiceUnavailable, Code: wire.CodeGatewayUnavailable, Reason: wire.ReasonNotForwarded, Err: wire.ErrBusy, Server: "BDP service"}, false},
 		{"gateway 504", gatewayAnswer(http.StatusGatewayTimeout), false},
+		// A 501 maps to ErrUnsupported (wire's status default). A server that
+		// names the refusal in its own code, as a Beads Cloud cell's
+		// "unsupported" does, refused before it wrote anything; a 501 with no
+		// code is something in front of the server and proves nothing.
+		{"coded 501 (a cell's unsupported)", servedRefusal("deleteIssues", http.StatusNotImplemented, "unsupported", &issueops.ErrUnsupported{Op: "deleteIssues", Backend: "http"}), true},
+		{"gateway 501, no code", gatewayAnswer(http.StatusNotImplemented), false},
 		{"gateway 401", &wire.ProblemError{Op: "deleteIssues", Status: http.StatusUnauthorized, Err: wire.ErrUnauthenticated}, false},
 		{"transport", errors.New("read tcp: connection reset by peer"), false},
 		{"deadline", context.DeadlineExceeded, false},

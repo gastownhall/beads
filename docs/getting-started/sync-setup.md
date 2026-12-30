@@ -11,7 +11,7 @@ Embedded mode includes Dolt. Server mode also needs the Dolt CLI and server.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| **bd** (beads CLI) | 1.4.0 | See [Installation](/getting-started/installation) |
+| **bd** (beads CLI) | 1.4.1 | See [Installation](/getting-started/installation) |
 | **Dolt** | 2.6.0 or newer (`bd` refuses older); install the pinned version, not "latest" | See [Which Dolt version to install](/architecture/dolt#which-dolt-version-to-install) |
 
 Verify the installed versions:
