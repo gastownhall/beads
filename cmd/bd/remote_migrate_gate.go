@@ -80,19 +80,22 @@ func humanDecisionRequired(e *schema.RemoteMigrateGateError) bool {
 
 // dataBehindExpectedField renders the data-behind stop's `expected` field.
 //
-// On a proxied workspace the remedy is the same command in a different PLACE,
-// and `expected` is what a single-field agent reader keys on. The option id,
-// its when/risk and the hint all carry that qualifier, so leaving it off here
-// alone would hand such a reader a command its own front door refuses
-// (proxy.dolt_pull.unsupported). Kept out of handleRemoteMigrateGateJSON so
-// the qualifier does not add another branch to that already-deep switch.
+// On a proxied workspace whose front door refuses the pull (external or
+// team-server: schema.RemoteMigrateGateError.PullRefusedHere) the remedy is
+// the same command in a different PLACE, and `expected` is what a
+// single-field agent reader keys on. The option id, its when/risk and the
+// hint all carry that qualifier, so leaving it off here alone would hand such
+// a reader a command its own front door refuses (proxy.dolt_pull.unsupported).
+// A managed-local workspace runs the pull here, so it gets the plain field.
+// Kept out of handleRemoteMigrateGateJSON so the qualifier does not add
+// another branch to that already-deep switch.
 //
 // It names the stop's own remedy (schema.RemoteMigrateGateError.DataBehindPull):
 // under dolt.local-only that is the pull that syncs anyway, since a plain pull
 // fetches nothing there (gastownhall/beads#8995).
 func dataBehindExpectedField(e *schema.RemoteMigrateGateError) string {
 	const tail = "; the migration is only allowed once this clone has nothing left to pull"
-	if e.Proxied {
+	if e.PullRefusedHere() {
 		return "run `" + e.DataBehindPull() + "` on the machine that hosts this database first — this workspace is in proxied-server mode, where it is refused (proxy.dolt_pull.unsupported)" + tail
 	}
 	return "run `" + e.DataBehindPull() + "` first" + tail

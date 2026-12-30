@@ -155,6 +155,7 @@ func TestHandleRemoteMigrateGateJSON_DataBehind(t *testing.T) {
 		name         string
 		diverged     bool
 		proxied      bool
+		pullRunsHere bool
 		wantShape    string
 		wantOptionID string
 	}{
@@ -166,6 +167,9 @@ func TestHandleRemoteMigrateGateJSON_DataBehind(t *testing.T) {
 		// it reached expected, which is the divergence this case exists to
 		// catch: all three are asserted together below.
 		{name: "proxied qualifies every remedy field", proxied: true, wantShape: "fast-forward", wantOptionID: "pull-first-on-server-host"},
+		// A managed-local proxied workspace runs the pull here, so none of
+		// the three fields carries the qualifier.
+		{name: "managed-local proxied names the pull that runs here", proxied: true, pullRunsHere: true, wantShape: "fast-forward", wantOptionID: "pull-first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gate := &schema.RemoteMigrateGateError{
@@ -173,6 +177,7 @@ func TestHandleRemoteMigrateGateJSON_DataBehind(t *testing.T) {
 				FallbackReason: "data-behind",
 				DataDiverged:   tc.diverged,
 				Proxied:        tc.proxied,
+				PullRunsHere:   tc.pullRunsHere,
 			}
 			parsed := capture(t, gate)
 			obj, ok := parsed["remote_migrate_gate"].(map[string]interface{})
@@ -243,7 +248,18 @@ func TestHandleRemoteMigrateGateJSON_DataBehind(t *testing.T) {
 			// an agent may read on their own: an `expected`-only reader on this
 			// topology would otherwise be handed a command its own front door
 			// refuses, while `options` and `hint` said where to run it.
-			if tc.proxied {
+			if tc.proxied && tc.pullRunsHere {
+				for name, surface := range map[string]string{"expected": expected, "hint": hint} {
+					for _, refused := range []string{"proxy.dolt_pull.unsupported", "machine that hosts", "server host"} {
+						if strings.Contains(surface, refused) {
+							t.Errorf("managed-local %s = %q carries %q, but the pull runs here", name, surface, refused)
+						}
+					}
+				}
+				if want := "run `" + schema.DataBehindRemedyCommand + "` first"; !strings.HasPrefix(expected, want) {
+					t.Errorf("managed-local expected = %q, want it to start with %q", expected, want)
+				}
+			} else if tc.proxied {
 				for name, surface := range map[string]string{"expected": expected, "hint": hint} {
 					for _, want := range []string{"proxied-server mode", "proxy.dolt_pull.unsupported"} {
 						if !strings.Contains(surface, want) {

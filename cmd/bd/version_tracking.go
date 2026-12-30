@@ -402,6 +402,11 @@ func noticeSharedMigrateRefusal(err error) {
 	// is read alongside the gate's marker because the dolt.NewFromConfig open
 	// that probe uses never sets gateErr.Proxied (only the uow provider does).
 	proxied := gateErr.Proxied || usesProxiedServer()
+	// A managed-local proxied workspace runs `bd dolt pull` here, but its
+	// pull does not adopt a migrated remote. Only the uow provider knows the
+	// topology (gateErr.PullRunsHere); a refusal it did not mark keeps the
+	// wording of a front door that refuses the pull.
+	pullRunsHere := gateErr.Proxied && gateErr.PullRunsHere
 	// The designated-migrator verb of the remote-backed arms: forced on every
 	// topology, since only --force reaches forceOrEnvConsent there.
 	forced := schema.SharedConsentCommandForced
@@ -440,13 +445,20 @@ func noticeSharedMigrateRefusal(err error) {
 		// The plain adopt stop is a clone with work of its own, which this
 		// bd's pull does not merge across a migration. The pull that adopts
 		// it is the older release's, as the stop's own block says
-		// (schema.RemoteMigrateGateError.OlderReleasePull); a proxied-server
-		// workspace refuses that pull, so it runs on the server host.
+		// (schema.RemoteMigrateGateError.OlderReleasePull); an external
+		// proxied-server workspace refuses that pull, so it runs on the
+		// server host, and on a managed-local one no release's pull adopts,
+		// so the route is the manual one (schema.ManagedLocalAdoptRoute).
 		olderPull := gateErr.OlderReleasePull()
 		if globalFlag {
 			olderPull += " --global"
 		}
 		switch {
+		case pullRunsHere:
+			remedy = "Another clone has already migrated this database — do not migrate here. " +
+				strings.ToUpper(schema.ManagedLocalNoAdoptReason[:1]) + schema.ManagedLocalNoAdoptReason[1:] +
+				", and `bd bootstrap` never replaces an existing database. If this clone has nothing unpushed, adopt the remote by hand: " +
+				schema.ManagedLocalAdoptRoute + "."
 		case !proxied && gateErr.AdoptsByPull():
 			remedy = fmt.Sprintf("Another clone has already migrated this database, and this clone can fast-forward to it — adopt it with '%s' rather than migrating here.", adoptPull) +
 				remoteSyncOffClause(gateErr)
@@ -484,7 +496,7 @@ func noticeSharedMigrateRefusal(err error) {
 			// Under dolt.local-only the pull is the one that syncs anyway
 			// (adoptPull), as the stop's own block says
 			// (gastownhall/beads#8995); otherwise adoptPull is the plain pull.
-			if proxied {
+			if proxied && !pullRunsHere {
 				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' on the server host first (this proxied-server workspace refuses it). Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
 			} else {
 				remedy = fmt.Sprintf("This clone is behind its remote in commits it has not pulled: run '%s' first. Do not force the migration before that pull has landed: migrating a clone that is behind its remote wedges it (#6575).", adoptPull)
