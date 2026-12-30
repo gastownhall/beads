@@ -2516,3 +2516,71 @@ func TestInitialize_IgnoreRepoConfigMatchesASymlinkedBeadsDir(t *testing.T) {
 		t.Errorf("ConfigFileUsed() = %q, want empty when the repo config is ignored", got)
 	}
 }
+
+// WorkspaceBool answers for another workspace what GetBool answers inside it.
+func TestWorkspaceBoolAgreesWithInitialize(t *testing.T) {
+	const key = "dolt.shared-server"
+	tests := []struct {
+		name                 string
+		user, project, local string
+		env                  string
+		want                 bool
+	}{
+		{name: "nothing set"},
+		{name: "keys in mixed case", project: "Dolt:\n  Shared-Server: true\n", want: true},
+		{name: "dotted user key over nested project key", user: "dolt.shared-server: true\n",
+			project: "dolt:\n  shared-server: false\n", want: true},
+		{name: "local file over project file", project: "dolt:\n  shared-server: true\n",
+			local: "DOLT:\n  SHARED-SERVER: false\n"},
+		{name: "local file without a project file", local: "dolt:\n  shared-server: true\n"},
+		{name: "non-zero number", project: "dolt:\n  shared-server: 2\n", want: true},
+		{name: "string with spaces", project: "dolt:\n  shared-server: \" true \"\n"},
+		{name: "environment over config", project: "dolt:\n  shared-server: true\n", env: "false"},
+		{name: "environment alone", env: "1", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(envSnapshot(t))
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+			t.Setenv("APPDATA", filepath.Join(home, "appdata"))
+			project := t.TempDir()
+			beadsDir := filepath.Join(project, ".beads")
+			for path, content := range map[string]string{
+				filepath.Join(home, ".config", "bd", "config.yaml"): tc.user,
+				filepath.Join(beadsDir, "config.yaml"):              tc.project,
+				filepath.Join(beadsDir, LocalConfigFileName):        tc.local,
+			} {
+				if content == "" {
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Chdir(project)
+			t.Setenv("BEADS_DIR", beadsDir)
+
+			got, err := WorkspaceBool(beadsDir, key, tc.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.env != "" {
+				t.Setenv("BD_DOLT_SHARED_SERVER", tc.env)
+			}
+			ResetForTesting()
+			t.Cleanup(ResetForTesting)
+			if err := Initialize(); err != nil {
+				t.Fatal(err)
+			}
+			if inside := GetBool(key); got != tc.want || inside != tc.want {
+				t.Fatalf("WorkspaceBool = %t, GetBool inside the workspace = %t, want %t", got, inside, tc.want)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -166,17 +167,22 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 // bd ignores the root path and the two directory variables in a project .env
 // (creds.ServerDataDirEnvKeys), so refusing those is extra caution.
 func checkForeignServerRoot(beadsDir string, cfg *configfile.Config, topology proxiedopen.Topology) error {
-	env := foreignEnvironment(beadsDir)
+	dotenv := foreignDotenv(beadsDir)
+	env := foreignEnvironment(dotenv)
+	refuse := func(key string) error {
+		return fmt.Errorf("%s sets %s, which this read does not follow", remedy.PrintedValue(filepath.Join(beadsDir, ".env")), key)
+	}
 	unfollowed := func(key string) error {
 		if v := env(key); v == "" || v == os.Getenv(key) {
 			return nil
 		}
-		return fmt.Errorf("%s sets %s, which this read does not follow", remedy.PrintedValue(filepath.Join(beadsDir, ".env")), key)
+		return refuse(key)
 	}
-	if env("BEADS_DOLT_SERVER_DATABASE") != cfg.DoltDatabase {
-		if err := unfollowed("BEADS_DOLT_SERVER_DATABASE"); err != nil {
-			return err
-		}
+	// The read takes metadata.json's dolt_database whatever this process
+	// holds, so the project's own line decides: a value exported here, or
+	// carried here by a redirect, must not hide it.
+	if db := dotenv["BEADS_DOLT_SERVER_DATABASE"]; db != "" && db != cfg.DoltDatabase {
+		return refuse("BEADS_DOLT_SERVER_DATABASE")
 	}
 	if topology.External != nil {
 		return nil
@@ -211,54 +217,44 @@ func checkForeignServerRoot(beadsDir string, cfg *configfile.Config, topology pr
 	return unfollowed("BEADS_DOLT_DATA_DIR")
 }
 
-// foreignEnvironment looks a variable up as bd run inside beadsDir would find
-// it: the value exported to this process, else the one beadsDir/.env sets. A
-// value this process imported from its own .beads/.env does not reach there.
-func foreignEnvironment(beadsDir string) func(key string) string {
-	// bd there imports nothing from a file it cannot read or parse.
+// foreignDotenv is what bd run inside beadsDir imports from beadsDir/.env, as
+// loadBeadsEnvFile sets it: under the upper-case name, the first spelling in
+// sorted order. bd there imports nothing from a file it cannot read or parse.
+func foreignDotenv(beadsDir string) map[string]string {
 	values, _, _ := readBeadsEnvFile(filepath.Join(beadsDir, ".env"))
 	file := make(map[string]string, len(values))
-	for key, value := range values {
-		// loadBeadsEnvFile sets the variable under its upper-case name.
-		file[strings.ToUpper(strings.TrimSpace(key))] = value
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		name := strings.ToUpper(strings.TrimSpace(key))
+		if _, set := file[name]; !set {
+			file[name] = values[key]
+		}
 	}
+	return file
+}
+
+// foreignEnvironment looks a variable up as bd run inside the project would
+// find it: the value exported to this process, else the one its .env (dotenv)
+// sets. A value this process imported from its own .beads/.env does not reach
+// there.
+func foreignEnvironment(dotenv map[string]string) func(key string) string {
 	return func(key string) string {
 		if v, ok := os.LookupEnv(key); ok && !config.IsDotenvKey(key) {
 			return v
 		}
-		return file[key]
+		return dotenv[key]
 	}
 }
 
 // foreignSharedServerMode reports whether bd run inside beadsDir would be in
 // shared-server mode: doltserver.IsSharedServerMode over the environment and
-// config layers merged there. sharedServerModeForWorkspace does not answer
+// config files merged there. sharedServerModeForWorkspace does not answer
 // this: it skips the user config for a project that names a dolt_mode, as
 // these all do, and reads an unreadable project config as off.
 func foreignSharedServerMode(beadsDir string, env func(string) string) (bool, error) {
 	if v := env("BEADS_DOLT_SHARED_SERVER"); v == "1" || strings.EqualFold(v, "true") {
 		return true, nil
 	}
-	raw := env("BD_DOLT_SHARED_SERVER")
-	if raw == "" {
-		// The layers config.Initialize merges there, highest priority first:
-		// the project's config.local.yaml and config.yaml, then each user
-		// config.yaml. It merges no config.local.yaml beside a user file.
-		value, present, err := config.WorkspaceYamlSettingWithLocal(beadsDir, "dolt.shared-server")
-		for _, path := range slices.Backward(config.UserConfigYamlSearchPaths()) {
-			if present || err != nil {
-				break
-			}
-			value, present, err = config.YamlSettingAtPath(path, "dolt.shared-server")
-		}
-		if err != nil {
-			return false, err
-		}
-		raw = value
-	}
-	// A value that is not a boolean is off, as it is to config.GetBool.
-	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
-	return err == nil && enabled, nil
+	return config.WorkspaceBool(beadsDir, "dolt.shared-server", env("BD_DOLT_SHARED_SERVER"))
 }
 
 // launcherRedirectsProxiedRead reports whether this process's settings, rather

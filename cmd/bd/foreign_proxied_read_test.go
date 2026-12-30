@@ -653,6 +653,82 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other") }},
 		{name: "project .env repeats its own database",
 			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "iac") }},
+
+		// The read uses metadata.json's database whatever this process holds,
+		// so a value held here must not hide the project's own.
+		{name: "project .env names another database, caller exports its own", refusal: "BEADS_DOLT_SERVER_DATABASE",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other")
+				t.Setenv("BEADS_DOLT_SERVER_DATABASE", "app")
+			}},
+		{name: "project .env names another database, caller exports the same", refusal: "BEADS_DOLT_SERVER_DATABASE",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other")
+				t.Setenv("BEADS_DOLT_SERVER_DATABASE", "other")
+			}},
+		{name: "project .env names another database, caller's .env the same", refusal: "BEADS_DOLT_SERVER_DATABASE",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other")
+				t.Setenv("BEADS_DOLT_SERVER_DATABASE", "other")
+				config.MarkDotenvValue("BEADS_DOLT_SERVER_DATABASE", "other")
+			}},
+		{name: "project .env repeats its own database, caller exports another",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "iac")
+				t.Setenv("BEADS_DOLT_SERVER_DATABASE", "app")
+			}},
+		{name: "only the caller holds a database name",
+			setup: func(t *testing.T, _ fixture) { t.Setenv("BEADS_DOLT_SERVER_DATABASE", "app") }},
+		// bd imports no value that needs expansion.
+		{name: "project .env database needs expansion",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "$HOME") }},
+		// bd imports the spellings in sorted order and keeps the first.
+		{name: "project .env spells the database twice", refusal: "BEADS_DOLT_SERVER_DATABASE",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DOLT_SERVER_DATABASE", "other\nbeads_dolt_server_database=iac")
+			}},
+
+		// bd reads its config files through Viper: keys match in any case, a
+		// dotted key wins over the nested spelling whichever file holds it, and
+		// values convert as config.GetBool converts them.
+		{name: "project config in mixed case turns shared-server on", refusal: "dolt.shared-server",
+			setup: projectConfig("Dolt:\n  Shared-Server: true\n")},
+		{name: "project config mixed-case dotted key turns shared-server on", refusal: "dolt.shared-server",
+			setup: projectConfig("Dolt.Shared-Server: true\n")},
+		{name: "project local config in mixed case turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig(sharedOff)(t, f)
+				writeProjectFile(t, "DOLT:\n  SHARED-SERVER: true\n", f.beadsDir, "config.local.yaml")
+			}},
+		{name: "user config in mixed case turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, "Dolt:\n  Shared-Server: true\n")
+				callerConfig(t, sharedOff)
+			}},
+		{name: "user config mixed-case dotted key turns shared-server on", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, "Dolt.Shared-Server: true\n")
+				callerConfig(t, "dolt.shared-server: false\n")
+			}},
+		{name: "user dotted key wins over the project's nested one", refusal: "dolt.shared-server",
+			setup: func(t *testing.T, f fixture) {
+				userConfig(t, "dolt.shared-server: true\n")
+				projectConfig(sharedOff)(t, f)
+				callerConfig(t, "dolt.shared-server: false\n")
+			}},
+		{name: "project config non-zero number turns shared-server on", refusal: "dolt.shared-server",
+			setup: projectConfig("dolt:\n  shared-server: 2\n")},
+		{name: "mixed-case project config agrees with a shared caller",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig("Dolt:\n  Shared-Server: true\n")(t, f)
+				callerConfig(t, sharedOn)
+			}},
+		{name: "mixed-case project config turns a user's shared-server off",
+			setup: func(t *testing.T, f fixture) {
+				userConfig(t, sharedOn)
+				projectConfig("Dolt:\n  Shared-Server: false\n")(t, f)
+				callerConfig(t, sharedOff)
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateForeignReads(t)
@@ -710,6 +786,10 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 		projectEnv(t, fixture{beadsDir: beadsDir}, "BEADS_DOLT_SERVER_DATABASE", "other")
 		if err := checkForeignServerRoot(beadsDir, cfg, external); err == nil || !strings.Contains(err.Error(), "BEADS_DOLT_SERVER_DATABASE") {
 			t.Fatalf("got %v, want a refusal naming the database override", err)
+		}
+		t.Setenv("BEADS_DOLT_SERVER_DATABASE", "app")
+		if err := checkForeignServerRoot(beadsDir, cfg, external); err == nil || !strings.Contains(err.Error(), "BEADS_DOLT_SERVER_DATABASE") {
+			t.Fatalf("got %v, want a refusal whatever this process exports", err)
 		}
 	})
 }

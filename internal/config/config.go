@@ -456,37 +456,9 @@ func initialize(beadsDirSetting string) error {
 
 	// Load config files: lowest priority first, each MergeInConfig overwrites
 	if len(configPaths) > 0 {
-		v.SetConfigFile(configPaths[0])
-		if err := v.ReadInConfig(); err != nil {
-			return fmt.Errorf("error reading config file: %w", err)
-		}
-		debug.Logf("Debug: loaded config from %s\n", configPaths[0])
-
-		for _, p := range configPaths[1:] {
-			v.SetConfigFile(p)
-			if err := v.MergeInConfig(); err != nil {
-				return fmt.Errorf("error merging config file %s: %w", p, err)
-			}
-			debug.Logf("Debug: merged config from %s\n", p)
-		}
-
-		// Restore primary config path as ConfigFileUsed (used by SaveConfigValue,
-		// ResolveExternalProjectPath, etc.)
-		v.SetConfigFile(primaryConfigPath)
-
-		// Merge local config overrides if present (config.local.yaml)
-		// This allows machine-specific settings without polluting tracked config
-		if primaryConfigPath != "" {
-			localConfigPath = filepath.Join(filepath.Dir(primaryConfigPath), LocalConfigFileName)
-			if _, err := os.Stat(localConfigPath); err == nil {
-				v.SetConfigFile(localConfigPath)
-				if err := v.MergeInConfig(); err != nil {
-					return fmt.Errorf("error merging local config file: %w", err)
-				}
-				debug.Logf("Debug: merged local config from %s\n", localConfigPath)
-				// Restore primary as ConfigFileUsed
-				v.SetConfigFile(primaryConfigPath)
-			}
+		localConfigPath, err = mergeConfigFiles(v, configPaths, primaryConfigPath)
+		if err != nil {
+			return err
 		}
 	} else {
 		// No config.yaml found - use defaults and environment variables
@@ -508,6 +480,85 @@ func initialize(beadsDirSetting string) error {
 	projectConfigKeys = configKeys(projectPaths...)
 	userConfigValues = configStringValues(dropProjectPaths(configPaths[:userConfigPathCount], projectPaths)...)
 	return nil
+}
+
+// mergeConfigFiles loads configPaths, ordered lowest priority first, into cv,
+// then the config.local.yaml beside primaryConfigPath, if there is one. It
+// returns the local file it merged.
+func mergeConfigFiles(cv *viper.Viper, configPaths []string, primaryConfigPath string) (string, error) {
+	cv.SetConfigFile(configPaths[0])
+	if err := cv.ReadInConfig(); err != nil {
+		return "", fmt.Errorf("error reading config file: %w", err)
+	}
+	debug.Logf("Debug: loaded config from %s\n", configPaths[0])
+
+	for _, p := range configPaths[1:] {
+		cv.SetConfigFile(p)
+		if err := cv.MergeInConfig(); err != nil {
+			return "", fmt.Errorf("error merging config file %s: %w", p, err)
+		}
+		debug.Logf("Debug: merged config from %s\n", p)
+	}
+
+	// Restore primary config path as ConfigFileUsed (used by SaveConfigValue,
+	// ResolveExternalProjectPath, etc.)
+	cv.SetConfigFile(primaryConfigPath)
+
+	// Merge local config overrides if present (config.local.yaml)
+	// This allows machine-specific settings without polluting tracked config
+	if primaryConfigPath == "" {
+		return "", nil
+	}
+	localConfigPath := filepath.Join(filepath.Dir(primaryConfigPath), LocalConfigFileName)
+	if _, err := os.Stat(localConfigPath); err != nil {
+		return localConfigPath, nil
+	}
+	cv.SetConfigFile(localConfigPath)
+	if err := cv.MergeInConfig(); err != nil {
+		return "", fmt.Errorf("error merging local config file: %w", err)
+	}
+	debug.Logf("Debug: merged local config from %s\n", localConfigPath)
+	// Restore primary as ConfigFileUsed
+	cv.SetConfigFile(primaryConfigPath)
+	return localConfigPath, nil
+}
+
+// WorkspaceBool is GetBool(key) as bd run inside the workspace at beadsDir
+// would answer it, without touching the loaded configuration. It merges the
+// files Initialize merges there, the user config.yaml files and then the
+// workspace's config.yaml with the config.local.yaml beside it, so keys match
+// and values convert as they do there. envValue is the value of key's BD_
+// environment variable as bd there would see it, "" for none. Unlike
+// Initialize it reads no other directory's project config, and a file that
+// cannot be read or parsed is an error.
+func WorkspaceBool(beadsDir, key, envValue string) (bool, error) {
+	var configPaths []string
+	for _, path := range UserConfigYamlSearchPaths() {
+		if userConfigPathExists(path) {
+			configPaths = append(configPaths, path)
+		}
+	}
+	primary := filepath.Join(beadsDir, ProjectConfigFileName)
+	switch _, err := os.Stat(primary); {
+	case err == nil:
+		configPaths = append(configPaths, primary)
+	case os.IsNotExist(err):
+		primary = ""
+	default:
+		return false, fmt.Errorf("reading workspace config: %w", err)
+	}
+
+	wv := viper.New()
+	wv.SetConfigType("yaml")
+	if len(configPaths) > 0 {
+		if _, err := mergeConfigFiles(wv, configPaths, primary); err != nil {
+			return false, fmt.Errorf("parsing workspace config: %w", err)
+		}
+	}
+	if envValue != "" {
+		wv.Set(key, envValue)
+	}
+	return wv.GetBool(key), nil
 }
 
 // dropProjectPaths returns userPaths minus any entry naming the same file as

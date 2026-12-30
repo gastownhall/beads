@@ -194,14 +194,15 @@ sets `root_path`. `BEADS_SKIP_IDENTITY_CHECK=1` turns that check off.
 A project is also not read when bd run inside it could use a different database
 than this read would, and the dependency stays blocking. That is so when its
 `.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
-`dolt_database` and your command does not have that value. For a managed server
-it is also so when `dolt.shared-server` is on for one of you and not the other,
-or when the project's `.beads/.env` sets `BEADS_PROXIED_SERVER_ROOT_PATH`,
-`BEADS_PROXIED_SERVER_CONFIG`, `BEADS_DOLT_DATA_DIR` or
-`BEADS_SHARED_SERVER_DIR` to a value your command does not have. A sidecar
-`root_path` or an exported `BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so
-shared-server mode and the two directory variables are not compared then. bd
-itself ignores `BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` and
+`dolt_database`, whether or not your command has a value of its own for that
+variable. For a managed server it is also so when `dolt.shared-server` is on for
+one of you and not the other, or when the project's `.beads/.env` sets
+`BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_PROXIED_SERVER_CONFIG`,
+`BEADS_DOLT_DATA_DIR` or `BEADS_SHARED_SERVER_DIR` to a value your command does
+not have. A sidecar `root_path` or an exported
+`BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so shared-server mode and the
+two directory variables are not compared then. bd itself ignores
+`BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` and
 `BEADS_SHARED_SERVER_DIR` in a project's `.beads/.env`, so refusing on those
 three is extra caution.
 
