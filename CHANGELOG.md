@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd --readonly` reads in embedded mode while another process holds the
+  database lock.** A strict read-only embedded command (`bd --readonly`, a
+  `--dry-run`/`--inspect` preview, cross-repo hydration) opened the database
+  the way a writer does, so it queued behind another process's
+  `.dolt/noms/LOCK` until that process finished. It now keeps Dolt's own
+  read-only fallback: it waits Dolt's 100 ms lock timeout per database, then
+  reads the last committed state without the lock. Writable opens, including
+  plain `bd show` and `bd list`, still wait for the lock, and writes through a
+  read-only store are still refused. On Windows the strict read-only opens
+  still wait for the lock too: there a lock-free reader would make a
+  concurrent writer's `bd gc` crash. (#8814, #8813)
+
 ## [1.5.0] - 2026-12-30
 
 The first stable release of the 1.5 line. Its code is identical to
