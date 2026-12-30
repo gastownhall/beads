@@ -220,6 +220,14 @@ type remoteLister interface {
 	ListRemotes(ctx context.Context) ([]storage.RemoteInfo, error)
 }
 
+// gitOriginAdoptStore is what adoptGitOriginRemoteForPush needs from a store:
+// the listing hasConfiguredRemote decides from (with the on-disk probes it
+// finds behind the value) and the add that registers the adopted remote.
+type gitOriginAdoptStore interface {
+	remoteLister
+	AddRemote(ctx context.Context, name, url string) error
+}
+
 // persistedRemoteProber is implemented by stores that can check on-disk
 // remote persistence (.dolt/repo_state.json) independently of the SQL
 // server's dolt_remotes table (server-mode DoltStore).
@@ -538,7 +546,11 @@ func isRemoteDanglingReferenceErr(err error) bool {
 // twice and matches neither HEAD value. bd reads those two values through st
 // itself, because bd sql, the way to read them by hand, does not run in
 // embedded mode.
-func printRemoteDanglingReferenceGuidance(ctx context.Context, st storage.DoltStorage, remote string) {
+//
+// st is anything that reaches a storage.HeadHasher, directly or behind a
+// chain of storage decorators: the store on the direct routes, the
+// proxied-server route's proxiedRemoteStore on its own.
+func printRemoteDanglingReferenceGuidance(ctx context.Context, st any, remote string) {
 	w := os.Stderr
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Dolt refused to update the remote: the remote reported that a chunk this")
@@ -573,7 +585,7 @@ func printRemoteDanglingReferenceGuidance(ctx context.Context, st storage.DoltSt
 // this clone's HEAD commit and root hashes, read through st right after the
 // failure. When bd cannot read them it says why, and in server mode prints
 // the bd sql query that reads them.
-func printDanglingHeadStep(ctx context.Context, w io.Writer, st storage.DoltStorage) {
+func printDanglingHeadStep(ctx context.Context, w io.Writer, st any) {
 	commit, root, err := readHeadHashes(ctx, st)
 	if err == nil {
 		fmt.Fprintln(w, "  1. Compare the hash in the error with this clone's HEAD:")
@@ -589,13 +601,26 @@ func printDanglingHeadStep(ctx context.Context, w io.Writer, st storage.DoltStor
 	}
 }
 
-// readHeadHashes reads this clone's HEAD commit and root hashes through st.
-func readHeadHashes(ctx context.Context, st storage.DoltStorage) (commit, root string, err error) {
-	hasher, ok := storage.UnwrapStore(st).(storage.HeadHasher)
-	if !ok {
-		return "", "", errors.New("this store does not report them")
+// readHeadHashes reads this clone's HEAD commit and root hashes through st,
+// peeling storage decorators the way storage.UnwrapStore does. A value that
+// implements storage.HeadHasher itself is asked before any peeling; only the
+// concrete stores and the proxied-server adapter do, so for a decorated store
+// this is the innermost store's answer, as before.
+func readHeadHashes(ctx context.Context, st any) (commit, root string, err error) {
+	for {
+		if hasher, ok := st.(storage.HeadHasher); ok {
+			return hasher.GetHeadHashes(ctx)
+		}
+		u, ok := st.(storage.Unwrapper)
+		if !ok {
+			return "", "", errors.New("this store does not report them")
+		}
+		inner := u.Unwrap()
+		if inner == nil {
+			return "", "", errors.New("this store does not report them")
+		}
+		st = inner
 	}
-	return hasher.GetHeadHashes(ctx)
 }
 
 // printDanglingSeedStep finishes step 2 of the dangling-reference guidance
@@ -656,7 +681,10 @@ func printNoRemoteGuidance() {
 // decideRemoteAdoption in dolt_remote_adopt.go and applied here, after the URL
 // is known and before anything is written: nothing below this point is
 // reachable without either --yes or an interactive confirmation.
-func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, policy adoptPolicy, optIn adoptOptIn) (bool, error) {
+//
+// st is the narrow surface adoption uses (gitOriginAdoptStore): the store on
+// the direct routes, proxiedRemoteStore on the proxied-server route.
+func adoptGitOriginRemoteForPush(ctx context.Context, st gitOriginAdoptStore, policy adoptPolicy, optIn adoptOptIn) (bool, error) {
 	configured, err := hasConfiguredRemote(ctx, st)
 	if err != nil || configured {
 		return false, err

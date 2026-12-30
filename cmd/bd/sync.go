@@ -729,7 +729,7 @@ func init() {
 // real thing in dolt_test.go; letting it run for real from a runSyncCommand
 // unit test would mutate whatever repo the tests happen to be run from. The
 // production binding is pinned by TestSyncAdoptGitOriginIsWiredToAdoption.
-var syncAdoptGitOrigin func(context.Context, storage.DoltStorage, adoptPolicy, adoptOptIn) (bool, error) = adoptGitOriginRemoteForPush
+var syncAdoptGitOrigin func(context.Context, gitOriginAdoptStore, adoptPolicy, adoptOptIn) (bool, error) = adoptGitOriginRemoteForPush
 
 func runSyncCommand(cmd *cobra.Command, _ []string) error {
 	if usesProxiedServer() {
@@ -977,7 +977,10 @@ func dirtyGraphFingerprintOp(st storage.DoltStorage) func(context.Context) (stri
 // print, so a failed sync is as actionable as the hand-rolled loop it replaces.
 // The classifiers match on the message, so they still fire through the step
 // wrapping runSyncLoop adds.
-func printSyncErrorGuidance(ctx context.Context, st storage.DoltStorage, remote string, err error) {
+//
+// st reaches the HEAD hashes the dangling-reference guidance prints
+// (printRemoteDanglingReferenceGuidance): the store, or proxiedRemoteStore.
+func printSyncErrorGuidance(ctx context.Context, st any, remote string, err error) {
 	switch {
 	case isAncestorPKMismatchErr(err):
 		printAncestorPKMismatchGuidance(err)
