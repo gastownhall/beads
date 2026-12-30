@@ -244,7 +244,9 @@ func TestGenerateHookSection_Timeout(t *testing.T) {
 		"setpgrp(0, 0); exec { $ARGV[0] } @ARGV",
 		"kill $sig, -$pid",
 		"for qw(HUP INT TERM)",
-		"exit 142 if $sent;",
+		"exit($? & 127 ? 128 + ($? & 127) : $? >> 8) unless $sent;",
+		fmt.Sprintf("for (1 .. %d) { kill 0, -$pid or exit 142;", hookTimeoutKillAfterSeconds*10),
+		"if !$done || $sent } for qw(HUP INT TERM)",
 		`' -- "$_bd_timeout" bd hooks run pre-push "$@"; then`,
 	} {
 		if !strings.Contains(section, want) {
