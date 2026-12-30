@@ -71,6 +71,12 @@ func openSQL(ctx context.Context, dir, database, branch string, bo backoff.BackO
 		cfg.BackOff = bo
 	}
 
+	// GH#8819: refuse, naming HOME or DOLT_ROOT_PATH, before the engine
+	// would silently open with no databases.
+	if err := checkDoltRoot(dir); err != nil {
+		return nil, nil, err
+	}
+
 	connector, err := doltembed.NewConnector(cfg)
 	if err != nil {
 		return nil, nil, err

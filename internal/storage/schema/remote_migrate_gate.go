@@ -15,8 +15,8 @@ import (
 // the designated migrator apply pending schema migrations to a remote-backed
 // database despite the gate below. It is consulted only when the gate would
 // otherwise fire, so exporting it permanently does not warn on every store open.
-// The CLI-flag twin `bd migrate --force` is the preferred interactive form;
-// this env var remains supported for scripted/CI use.
+// The CLI-flag twin `bd migrate schema --force` is the preferred interactive
+// form; this env var remains supported for scripted/CI use.
 //
 // It also unlocks the shared-store arm below, where a shared database has NO
 // remote at all — "REMOTE" in the name is then a wart. It is deliberate: this
@@ -54,6 +54,49 @@ var sharedMigrateConsent bool
 // open, and is process-local so it cannot leak into child processes. External
 // test packages may reset it to false after each test case.
 func SetSharedMigrateConsent(v bool) { sharedMigrateConsent = v }
+
+// remoteSyncDisabled records that remote sync is off for this command: the
+// project sets dolt.local-only, so `bd dolt pull` pulls nothing and its open
+// fetches nothing (gastownhall/beads#8974). The gate stamps it on its
+// refusals (RemoteMigrateGateError.RemoteSyncDisabled) so that a stop naming
+// the pull as the adopt route names the pull that syncs anyway
+// (LocalOnlyPullCommand).
+var remoteSyncDisabled bool
+
+// SetRemoteSyncDisabled sets (or clears) remoteSyncDisabled. Like the consent
+// flags above it is set unconditionally in the root PersistentPreRunE, before
+// both autoMigrateOnVersionBump and the store open, and is process-local.
+// External test packages may reset it to false after each test case.
+func SetRemoteSyncDisabled(v bool) { remoteSyncDisabled = v }
+
+// LocalOnlyPullCommand is `bd dolt pull` for a project that sets
+// dolt.local-only: the environment overrides the setting for this one run, so
+// the pull syncs (and its open adopts) while the project's setting stays as it
+// is. Turning the setting off first is no route here: `bd config set` and
+// `bd config unset` open the store when a database exists, and the open is
+// refused by the very stop that prescribes this (gastownhall/beads#8974).
+const LocalOnlyPullCommand = localOnlyPullOverride + " bd dolt pull"
+
+// localOnlyPullOverride is the environment assignment LocalOnlyPullCommand
+// starts with. The plain adopt stop puts it in front of the older release's
+// pull under dolt.local-only (plainAdoptBody): that release reads the same
+// setting, and the same assignment overrides it for one run.
+const localOnlyPullOverride = "BD_DOLT_LOCAL_ONLY=false"
+
+// olderReleasePullCommand is the plain adopt stop's adopt command
+// (plainAdoptBody): the pull, run with the bd release this clone used before
+// this one. The gate knows schema versions, not releases, so the binary is a
+// placeholder that the stop's text describes.
+const olderReleasePullCommand = "<older bd> dolt pull"
+
+// olderReleaseExportCommand is the copy the plain adopt stop suggests saving
+// with the older release before its pull (plainAdoptBody).
+const olderReleaseExportCommand = "<older bd> export --all -o backup.jsonl"
+
+// adoptRecoveryURL is the upgrade-recovery section (docs/recovery/upgrade.md,
+// "Another clone already migrated") that the plain adopt stop names for an
+// operator who no longer has the older release.
+const adoptRecoveryURL = "https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated"
 
 // RemoteMigrateGateError is returned when bd is about to auto-apply pending
 // schema migrations to an existing database that has a remote configured.
@@ -146,6 +189,41 @@ type RemoteMigrateGateError struct {
 	// plumbed into the gate: the topology is the caller's fact, and every
 	// other injection site would have to pass a constant false.
 	Proxied bool
+
+	// PullFastForwards marks an adopt-ff stop that `bd dolt pull` resolves
+	// (gastownhall/beads#8974): the remote is exactly at this binary's latest
+	// schema, so the pull's own open fetches, finds this same verdict, and
+	// fast-forwards the clone to the migrated database (ExplicitPull) instead
+	// of stopping. Only then may the stop name the pull as its adopt command.
+	// A remote short of or past latest does not qualify: the fast-forward
+	// must land exactly at latest (attemptFastForward), so there the pull
+	// would stop on this same refusal. Set only with Decision "adopt-ff".
+	PullFastForwards bool
+
+	// RefreshError records that `bd dolt pull`'s own open tried to fetch the
+	// remote before the smart gate routed (FastForwardAdopter.Refresh) and
+	// could not (gastownhall/beads#8974): an unreachable remote, missing
+	// credentials. The refusal then reflects the last successful fetch,
+	// which may predate another clone's migration, and the pull cannot adopt
+	// until that fetch works, so the guidance says so (Notes, and the adopt
+	// bullet) instead of only sending the operator back to the pull. Empty on
+	// every open that does not refresh.
+	RefreshError string
+
+	// RefreshSkippedPeer names the remote when that fetch did not run at all,
+	// rather than failed: the remote is a federation peer with stored
+	// credentials, which the pull cannot use before the database is open
+	// (ErrRefreshSkippedForPeer). RefreshError says so too. The next pull
+	// skips the fetch the same way, so the guidance names the fetch that
+	// works instead of asking for this one to be fixed. Empty otherwise.
+	RefreshSkippedPeer string
+
+	// RemoteSyncDisabled records that remote sync is off for the command
+	// that hit this stop (dolt.local-only, SetRemoteSyncDisabled). A plain
+	// `bd dolt pull` then fetches nothing, so a stop that adopts by pulling
+	// (AdoptsByPull) names LocalOnlyPullCommand instead (adoptPullCommands):
+	// sending the operator to the plain pull would loop back to this stop.
+	RemoteSyncDisabled bool
 }
 
 const (
@@ -220,6 +298,94 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 	return e != nil && e.Decision == "" && e.FallbackReason == fallbackReasonDataBehind
 }
 
+// DataBehindPull is the data-behind stop's remedy as the stop names it:
+// DataBehindRemedyCommand, or under dolt.local-only (RemoteSyncDisabled)
+// LocalOnlyPullCommand, the pull that syncs anyway. A plain pull prints
+// "Nothing to pull." there and leaves the clone behind, so naming it sent the
+// operator back to this same stop (gastownhall/beads#8995). The proxied
+// variant names the same command, to run on the server host: that is often
+// this same project switched to direct access (a managed-local proxy), whose
+// configuration then sets dolt.local-only too, and the prefix is harmless
+// where it does not.
+func (e *RemoteMigrateGateError) DataBehindPull() string {
+	if e.RemoteSyncDisabled {
+		return LocalOnlyPullCommand
+	}
+	return DataBehindRemedyCommand
+}
+
+// IsBluntStop reports whether this refusal is the blunt #4515 stop: no smart
+// gate decision, and not the #6575 data-behind stop, which shares its empty
+// Decision but has a remedy of its own. The blunt stop's designated-migrator
+// step is the forced verb (gastownhall/beads#8975), so the surfaces that
+// retarget that verb under --global key on this one predicate.
+func (e *RemoteMigrateGateError) IsBluntStop() bool {
+	return e != nil && e.Decision == "" && !e.IsDataBehind()
+}
+
+// AdoptsByPull reports whether this refusal may name `bd dolt pull` as the way
+// to adopt a remote another clone already migrated (gastownhall/beads#8974).
+// The pull's own open fetches before the gate routes and, when this clone can
+// fast-forward to a remote at exactly this binary's latest schema, adopts it
+// (FastForwardAdopter.Refresh, ExplicitPull), on a shared store too. When the
+// clone cannot, the pull stops on the precise refusal instead of merging.
+//
+//   - adopt-ff: when PullFastForwards, i.e. the remote is at latest.
+//   - the blunt stop: unless the smart gate is opted out (BD_SMART_GATE=0),
+//     which turns off the routing the pull relies on, so the pull would stop
+//     on this same block. The data-behind stop names its pull for a different
+//     reason (DataBehindRemedyCommand) and is not covered here.
+//   - never a plain adopt (unpushed commits or uncommitted changes: the pull
+//     would have to merge), a fork, or a proxied workspace, whose front door
+//     refuses the pull.
+//
+// Under dolt.local-only (RemoteSyncDisabled) a plain pull fetches nothing, so
+// the route is adoptPullCommands: the pull that syncs anyway.
+func (e *RemoteMigrateGateError) AdoptsByPull() bool {
+	if e == nil || e.Proxied {
+		return false
+	}
+	switch {
+	case e.Decision == gateDecisionAdoptFastForward:
+		return e.PullFastForwards
+	case e.IsBluntStop():
+		return e.FallbackReason != fallbackReasonOptedOut
+	default:
+		return false
+	}
+}
+
+// adoptPullCommands is the adopt-by-pull route's command (AdoptsByPull):
+// `bd dolt pull`, or under dolt.local-only (RemoteSyncDisabled) the pull that
+// syncs anyway, LocalOnlyPullCommand, since a plain pull fetches nothing there
+// and so adopts nothing.
+func (e *RemoteMigrateGateError) adoptPullCommands() []string {
+	if e.RemoteSyncDisabled {
+		return []string{LocalOnlyPullCommand}
+	}
+	return []string{"bd dolt pull"}
+}
+
+// adoptPullLines renders adoptPullCommands one per line, at the command
+// indent the adopt-ff body and the blunt adopt bullet share.
+func (e *RemoteMigrateGateError) adoptPullLines() string {
+	var b strings.Builder
+	for _, c := range e.adoptPullCommands() {
+		b.WriteString("        " + c + "\n")
+	}
+	return b.String()
+}
+
+// adoptPullRisk is what the adopt-by-pull option adds to its risk under
+// dolt.local-only: the pull reaches the remote although the project turned
+// remote sync off, for that one run.
+func (e *RemoteMigrateGateError) adoptPullRisk() string {
+	if !e.RemoteSyncDisabled {
+		return ""
+	}
+	return "; this project sets dolt.local-only, and the BD_DOLT_LOCAL_ONLY=false prefix makes this one pull reach the remote anyway, leaving the setting as it is"
+}
+
 func (e *RemoteMigrateGateError) Error() string {
 	unit := "migrations"
 	if e.Pending == 1 {
@@ -269,6 +435,25 @@ func (e *RemoteMigrateGateError) UserMessage() string {
 // body does not drop these diagnostics with it (bd-1z1pc).
 func (e *RemoteMigrateGateError) Notes() string {
 	msg := e.fallbackReasonNote()
+	// "with bd 1.3 or later": bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer
+	// with DOLT_REMOTE_USER/PASSWORD instead of the stored pair.
+	if e.RefreshSkippedPeer != "" {
+		msg += fmt.Sprintf("\n"+
+			"  Note: this command did not fetch %[1]s: %[1]s is a federation peer with\n"+
+			"  stored credentials, which bd cannot use before the database is open, so\n"+
+			"  this stop reflects the last fetch, and running `bd dolt pull` again will\n"+
+			"  not fetch either. To adopt a migration another clone pushed, fetch %[1]s\n"+
+			"  with the bd release this database was last used with (with bd 1.3 or\n"+
+			"  later, `bd federation status --peer %[1]s` fetches it with the stored\n"+
+			"  credentials), then run `bd dolt pull` again with this release.\n",
+			e.RefreshSkippedPeer)
+	} else if e.RefreshError != "" {
+		msg += "\n" +
+			"  Note: this command " + e.RefreshError + ", so this stop reflects\n" +
+			"  the last successful fetch. Adopting a migration another clone pushed\n" +
+			"  needs that fetch to work: fix the remote's reachability or credentials,\n" +
+			"  then run `bd dolt pull` again.\n"
+	}
 	if e.UnrecognizedEnv != "" {
 		msg += "\n" +
 			"  Note: " + AllowRemoteMigrateEnv + "=" + e.UnrecognizedEnv + " is set but was not recognized —\n" +
@@ -301,9 +486,9 @@ func (e *RemoteMigrateGateError) fallbackReasonNote() string {
 		// operator to type here the command the paragraph above just said the
 		// front door refuses. Gate it the same way dataBehindBody and
 		// Options() already do.
-		remedy := "Run `" + DataBehindRemedyCommand + "` first, then retry"
+		remedy := "Run `" + e.DataBehindPull() + "` first, then retry"
 		if e.Proxied {
-			remedy = "Run `" + DataBehindRemedyCommand + "` on the server host first (this workspace is in proxied-server mode, which refuses it — proxy.dolt_pull.unsupported), then retry here"
+			remedy = "Run `" + e.DataBehindPull() + "` on the server host first (this workspace is in proxied-server mode, which refuses it — proxy.dolt_pull.unsupported), then retry here"
 		}
 		why = "this clone is behind the remote in data commits it has not pulled, so it is not the first-mover it looks like on schema alone — migrating in place would diverge from those commits, and can leave every later `bd dolt pull` refusing to merge (#6575, #6368). " + remedy + ": this clone is then the true first-mover it looked like"
 		// Only promise the retry resolves itself where it actually does. On a
@@ -331,7 +516,7 @@ func (e *RemoteMigrateGateError) fallbackReasonNote() string {
 // dataBehindBody is the guidance block for the #6575 data-behind stop. It
 // REPLACES the blunt migrate-or-adopt body rather than decorating it, because
 // in this state both of that body's options are wrong and were measured wrong:
-// `bd migrate --force` is exactly the migration this stop exists to prevent
+// its forced migrate is exactly the migration this stop exists to prevent
 // (and the `bd dolt push` that follows it is rejected as a non-fast-forward,
 // since the clone is still behind), and `bd bootstrap` against an existing
 // workspace reports "Database already exists … Nothing to do." and exits 0.
@@ -345,15 +530,32 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 		"  migration moves a tracked table onto Dolt's ignore plane (0062's `events`),\n" +
 		"  every later `" + DataBehindRemedyCommand + "` refuses to merge and this clone can no longer\n" +
 		"  fetch the commits it was already behind on (#6575, #6368).\n" +
-		"\n" +
-		"  Pull first — that is the whole remedy:\n" +
-		"        " + DataBehindRemedyCommand + "\n"
+		"\n"
+	// Under dolt.local-only a plain pull fetches nothing, so the remedy is the
+	// pull that syncs anyway (DataBehindPull), worded as the adopt stops word
+	// it (gastownhall/beads#8995).
+	if e.RemoteSyncDisabled {
+		body += "" +
+			"  Pull first — that is the whole remedy. Remote sync is off for this project\n" +
+			"  (dolt.local-only=true), so a plain pull fetches nothing; this one syncs for\n" +
+			"  that run only and leaves the setting as it is:\n"
+	} else {
+		body += "  Pull first — that is the whole remedy:\n"
+	}
+	body += "        " + e.DataBehindPull() + "\n"
 	if e.DataDiverged {
+		strategy := "" +
+			"  finish before retrying (`" + DataBehindRemedyCommand + " --strategy ours|theirs` decides them\n" +
+			"  in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+		if e.RemoteSyncDisabled {
+			strategy = "" +
+				"  finish before retrying (the same pull with `--strategy ours|theirs` decides\n" +
+				"  them in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+		}
 		body += "" +
 			"  This clone also has commits of its own, so the pull MERGES rather than\n" +
 			"  fast-forwards. If it reports conflicts, resolve them and let the pull\n" +
-			"  finish before retrying (`" + DataBehindRemedyCommand + " --strategy ours|theirs` decides them\n" +
-			"  in bulk on embedded storage; `bd conflicts resolve` on a server store).\n"
+			strategy
 	} else {
 		body += "" +
 			"  This clone has no commits of its own, so the pull is a pure fast-forward:\n" +
@@ -428,21 +630,25 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 			"  The migration then runs on its own: with nothing left to pull, this clone\n" +
 			"  is the first-mover it looked like.\n"
 	}
+	// The forced verb is named in both spellings (gastownhall/beads#8975):
+	// every other surface now prescribes the two-word form for the designated
+	// migrator, so a warning naming only `bd migrate --force` would read as
+	// leaving `bd migrate schema --force` open.
 	body += "" +
 		"\n" +
-		"  Do NOT use `bd migrate --force` to get past this. It applies the migration\n" +
-		"  while this clone is still behind — the exact state this stop exists to\n" +
-		"  prevent — and the `bd dolt push` that would follow is rejected as a\n" +
-		"  non-fast-forward, because the clone is still missing the remote's commits.\n"
+		"  Do NOT use `" + SharedConsentCommandForced + "` (or `bd migrate --force`) to get past\n" +
+		"  this. It applies the migration while this clone is still behind — the\n" +
+		"  exact state this stop exists to prevent — and the `bd dolt push` that would\n" +
+		"  follow is rejected as a non-fast-forward, because the clone is still\n" +
+		"  missing the remote's commits.\n"
 	if e.Shared {
-		// The consent command this arm prescribes is itself a forced migrate,
-		// so the warning above has to say what makes that one different: the
-		// pull having already landed, not the flag. Named in full rather than
-		// as "the command above", which is ambiguous once the proxied clause
-		// below is also printed.
+		// The consent command this arm prescribes is that same forced
+		// migrate, so the warning above has to say what makes that one
+		// different: the pull having already landed, not the flag.
 		body += "" +
-			"  The same holds for `" + SharedConsentCommandForced + "` until the pull has\n" +
-			"  finished: what makes it safe is that there is nothing left to pull by then.\n"
+			"  The consent step above is that same command, so the same applies to it\n" +
+			"  until the pull has finished: what makes it safe then is that there is\n" +
+			"  nothing left to pull.\n"
 	}
 	if e.Proxied {
 		// Only the BARE `bd migrate` the warning above names is refused here.
@@ -474,21 +680,37 @@ func (e *RemoteMigrateGateError) userBody() string {
 	}
 	switch e.Decision {
 	case gateDecisionAdopt:
-		return "\n" +
-			"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
-			"  adopt the remote's migrated database instead:\n" +
-			"        bd bootstrap\n" +
-			"  Re-cloning replaces your local database: any local issues you have not pushed\n" +
-			"  are LOST. Push first (`bd dolt push`) or save a copy\n" +
-			"  (`bd export --all -o backup.jsonl`) before re-cloning.\n"
+		return e.plainAdoptBody()
 	case gateDecisionAdoptFastForward:
-		return "\n" +
-			"  The remote has already been migrated by another clone, and this clone's local\n" +
-			"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
-			"  local would be lost by adopting it (unlike a typical adopt):\n" +
-			"        bd bootstrap\n" +
-			"  Unlike the usual re-clone, this clone has no unpushed commits and no\n" +
-			"  uncommitted local changes to discard.\n"
+		if e.AdoptsByPull() {
+			// gastownhall/beads#8974: `bd bootstrap` never replaces an
+			// existing database (on a shared server it fails with "database
+			// exists"), while the pull's own open fast-forwards to this very
+			// remote.
+			body := "\n" +
+				"  The remote has already been migrated by another clone, and this clone's local\n" +
+				"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+				"  local would be lost by adopting it. Adopt it by pulling:\n"
+			if e.RemoteSyncDisabled {
+				body = "\n" +
+					"  The remote has already been migrated by another clone, and this clone's local\n" +
+					"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+					"  local would be lost by adopting it. Adopt it by pulling. Remote sync is off for\n" +
+					"  this project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
+					"  syncs for that run only and leaves the setting as it is:\n"
+			}
+			body += e.adoptPullLines() +
+				"  The pull fast-forwards this clone to the remote's migrated database. This\n" +
+				"  clone migrates nothing itself, and it has no unpushed commits or uncommitted\n" +
+				"  changes to lose.\n"
+			if e.Shared {
+				body += "" +
+					"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+					"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+			}
+			return body
+		}
+		return e.olderReleaseFastForwardBody()
 	case gateDecisionSharedNoRemote:
 		body := "\n" +
 			"  This database is served to multiple clients (dolt sql-server /\n" +
@@ -557,16 +779,10 @@ func (e *RemoteMigrateGateError) userBody() string {
 			"  Choose one:\n" +
 			"    • You are the designated migrator (only ONE machine should be): migrate,\n" +
 			"      then publish the migrated database to the remote:\n" +
-			"        bd migrate --force\n" +
-			"        (or " + AllowRemoteMigrateEnv + "=1 bd migrate in scripted/CI use)\n" +
+			"        " + SharedConsentCommandForced + "\n" +
+			"        (or " + AllowRemoteMigrateEnv + "=1 " + SharedConsentCommand + " in scripted/CI use)\n" +
 			"        bd dolt push\n" +
-			"    • Another machine has already migrated: adopt its database instead of\n" +
-			"      migrating here — re-clone from the remote so you receive the migrated\n" +
-			"      schema:\n" +
-			"        bd bootstrap\n" +
-			"      Re-cloning replaces your local database: any local issues you have not\n" +
-			"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
-			"      (`bd export --all -o backup.jsonl`) before re-cloning.\n" +
+			e.bluntAdoptBullet() +
 			"\n" +
 			"  Several machines on one remote? Only ONE migrates. Get every other clone\n" +
 			"  fully in sync on its current binary, then after the migrator pushes run\n" +
@@ -575,15 +791,237 @@ func (e *RemoteMigrateGateError) userBody() string {
 	}
 }
 
+// plainAdoptBody is the guidance block for the plain adopt stop: another
+// clone migrated the remote, and this clone cannot be fast-forwarded to it.
+// Off proxied-server mode that means it has unpushed commits or uncommitted
+// changes (routeAdoptFastForward); a proxied-server workspace's gate has no
+// ancestry check, so there it stops here whatever the clone holds.
+//
+// The remedy it used to name, `bd bootstrap`, never replaces an existing
+// database (gastownhall/beads#8974): it reports "Database already exists",
+// says there is nothing to do and leaves the clone on its schema, and from a
+// proxied-server workspace it clones a separate local database instead.
+// Pushing first does not work in this state either. This bd's push opens the
+// store and stops on this same refusal, and the older release's push is
+// rejected as a non-fast-forward, because the remote already holds the
+// migration. This bd's own pull stops here too: it does not merge across a
+// migration.
+//
+// What adopts the remote is a pull with the bd release this clone used before
+// this one, the release whose schema the clone is still at. That release has
+// nothing to migrate, so its pull merges the migrated database with the
+// clone's own work and migrates nothing itself; the older release refuses the
+// database from then on. Whether this bd then has migrations left depends on
+// which release migrated the remote, so the text does not promise it. The
+// gate knows schema versions, not releases, so the text names the release by
+// what it is to the operator: the one they upgraded from. The copy step names
+// that release too: it reads its own schema, while this bd's export refuses a
+// database whose schema lacks columns this bd's reads select. A
+// proxied-server front door refuses `bd dolt pull` on every release, so that
+// variant sends the pull to where the database lives, as the data-behind and
+// blunt bodies do. Under dolt.local-only the older release's pull fetches
+// nothing either, so the command carries the override LocalOnlyPullCommand
+// does.
+func (e *RemoteMigrateGateError) plainAdoptBody() string {
+	pull := e.OlderReleasePull()
+	var body string
+	if e.Proxied {
+		body = "\n" +
+			"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+			"  adopt the remote's migrated database instead, by pulling it with the bd\n" +
+			"  release you upgraded from, after saving a copy with it if you want one\n" +
+			"  (`<older bd> export --all -o backup.jsonl`). The pull cannot be run from\n" +
+			"  here: this workspace is in proxied-server mode, which refuses `bd dolt pull`\n" +
+			"  at the front door (proxy.dolt_pull.unsupported). Run it where the database\n" +
+			"  lives: on the server host, from a workspace with direct access to that\n" +
+			"  database:\n"
+	} else {
+		body = "\n" +
+			"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+			"  adopt the remote's migrated database instead. This clone may have unpushed\n" +
+			"  commits or uncommitted changes — this bd could not confirm a fast-forward to\n" +
+			"  the remote — so its `bd dolt pull` stops on this same refusal. Pull with the\n" +
+			"  bd release you upgraded from, after saving a copy with it if you want one\n"
+		if e.RemoteSyncDisabled {
+			body += "" +
+				"  (`<older bd> export --all -o backup.jsonl`). Remote sync is off for this\n" +
+				"  project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
+				"  syncs for that run only and leaves the setting as it is:\n"
+		} else {
+			body += "  (`<older bd> export --all -o backup.jsonl`):\n"
+		}
+	}
+	body += "" +
+		"        " + pull + "\n" +
+		"  That pull merges the migrated database with this clone's own work and\n" +
+		"  migrates nothing itself. If it reports conflicts, resolve them with that\n" +
+		"  release: `--strategy ours|theirs` on the pull (embedded storage) or\n" +
+		"  `bd conflicts resolve` (a server store). " + olderReleaseAfterwards
+	if e.Shared {
+		body += "" +
+			"  This database is served to co-resident bd clients, so the merged schema is\n" +
+			"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+	}
+	return body +
+		"  Without the older release, follow\n" +
+		"  " + adoptRecoveryURL + "\n"
+}
+
+// olderReleaseAfterwards is what the stops that adopt with the older release's
+// pull say comes after it. This bd is the one to use then only when the remote
+// is at its schema; a remote a newer release migrated needs that release, and
+// the gate does not record which, so the sentence is conditional.
+const olderReleaseAfterwards = "" +
+	"Then use this bd, or the release\n" +
+	"  that migrated the remote if this one refuses the database: the older\n" +
+	"  release refuses it once it holds the newer schema.\n"
+
+// olderReleaseFastForwardBody is the adopt-fast-forward stop's guidance where
+// this bd's pull does not adopt (AdoptsByPull): the remote is not at this bd's
+// schema, so the pull's open stops on this same refusal instead of
+// fast-forwarding, or the workspace is proxied-server, whose front door
+// refuses the pull. `bd bootstrap`, which it used to name, never replaces an
+// existing database. What adopts the clone is the pull of the release it was
+// upgraded from, which has nothing to migrate and so fast-forwards it
+// (OlderReleasePull), as the option and directive say
+// (olderReleaseFastForwardRoute).
+func (e *RemoteMigrateGateError) olderReleaseFastForwardBody() string {
+	body := "\n" +
+		"  The remote has already been migrated by another clone, and this clone's local\n" +
+		"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+		"  local would be lost by adopting it. "
+	switch {
+	case e.Proxied:
+		body += "" +
+			"The pull that adopts it cannot be run from\n" +
+			"  here: this workspace is in proxied-server mode, which refuses `bd dolt pull`\n" +
+			"  at the front door (proxy.dolt_pull.unsupported). Run it where the database\n" +
+			"  lives, on the server host, from a workspace with direct access to that\n" +
+			"  database, with the bd release you upgraded from:\n"
+	case e.RemoteSyncDisabled:
+		body += "" +
+			"The remote is not at this bd's schema, so\n" +
+			"  this bd's `bd dolt pull` stops on this same refusal rather than fast-forward.\n" +
+			"  Pull with the bd release you upgraded from. Remote sync is off for this\n" +
+			"  project (dolt.local-only=true), so a plain pull fetches nothing; this one\n" +
+			"  syncs for that run only and leaves the setting as it is:\n"
+	default:
+		body += "" +
+			"The remote is not at this bd's schema, so\n" +
+			"  this bd's `bd dolt pull` stops on this same refusal rather than fast-forward.\n" +
+			"  Pull with the bd release you upgraded from:\n"
+	}
+	body += "" +
+		"        " + e.OlderReleasePull() + "\n" +
+		"  That pull fast-forwards this clone to the remote's migrated database and\n" +
+		"  migrates nothing itself. " + olderReleaseAfterwards
+	if e.Shared {
+		body += "" +
+			"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+			"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+	}
+	return body +
+		"  Without the older release, follow\n" +
+		"  " + adoptRecoveryURL + "\n"
+}
+
+// OlderReleasePull is the plain adopt stop's adopt command, the pull with the
+// bd release this clone used before this one (plainAdoptBody), so that the
+// upgrade notice names the same command. Under dolt.local-only it carries the
+// override that makes that one pull reach the remote. A proxied-server refusal
+// sends the pull to the server host, outside this workspace's settings, so
+// there it carries none.
+func (e *RemoteMigrateGateError) OlderReleasePull() string {
+	if e.RemoteSyncDisabled && !e.Proxied {
+		return localOnlyPullOverride + " " + olderReleasePullCommand
+	}
+	return olderReleasePullCommand
+}
+
+// OlderReleaseCommandsGlobal aims the older release's commands named in s, a
+// stop's risk or directive, at the global database: its export and its pull
+// (OlderReleasePull). A refusal raised under --global refused the global
+// database, and --global is a root flag in the older release too, so without
+// it those commands act on the project database. The stops that name them
+// carry no command for them (an option's commands are ones this bd runs), so
+// their text is the only place to aim them.
+func OlderReleaseCommandsGlobal(s string) string {
+	return olderReleaseGlobal.Replace(s)
+}
+
+var olderReleaseGlobal = strings.NewReplacer(
+	olderReleasePullCommand+"`", olderReleasePullCommand+" --global`",
+	olderReleaseExportCommand+"`", olderReleaseExportCommand+" --global`",
+	// The plain adopt directive (AgentDirective) names the same pull in words.
+	"The adopt is `bd dolt pull` run", "The adopt is `bd dolt pull --global` run",
+)
+
+// bluntAdoptBullet is the blunt body's adopt route. It is `bd dolt pull`
+// wherever that adopts (AdoptsByPull, gastownhall/beads#8974): `bd bootstrap`
+// never replaces an existing database, so the re-clone it names only works
+// after the local database is moved aside, and on a shared server it fails
+// with "database exists". With the smart gate opted out this bd's pull cannot
+// adopt either, since its open does not route, so that stop names the older
+// release's pull, as the plain adopt stop does (OlderReleasePull); pushing
+// first is refused there too once the remote holds the migration. Under
+// dolt.local-only the bullet names the pull that syncs anyway
+// (adoptPullCommands, OlderReleasePull).
+func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
+	if e.AdoptsByPull() {
+		bullet := "" +
+			"    • Another machine has already migrated and pushed: adopt its database\n" +
+			"      instead of migrating here, by pulling it:\n"
+		if e.RemoteSyncDisabled {
+			bullet = "" +
+				"    • Another machine has already migrated and pushed: adopt its database\n" +
+				"      instead of migrating here, by pulling it. Remote sync is off for this\n" +
+				"      project (dolt.local-only=true), so a plain pull fetches nothing; this\n" +
+				"      one syncs for that run only and leaves the setting as it is:\n"
+		}
+		bullet += e.adoptPullLines() +
+			"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
+			"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
+			"      otherwise it stops without merging and says why.\n"
+		if e.RefreshSkippedPeer != "" {
+			bullet += "" +
+				"      This pull did not fetch the remote (see the note below), and running\n" +
+				"      it again will not fetch either.\n"
+		} else if e.RefreshError != "" {
+			bullet += "" +
+				"      This pull could not fetch the remote just now (see the note below),\n" +
+				"      and it cannot adopt until it can.\n"
+		}
+		return bullet
+	}
+	bullet := "" +
+		"    • Another machine has already migrated and pushed: adopt its database\n" +
+		"      instead of migrating here. With the smart gate off this bd's pull\n" +
+		"      cannot adopt it, so pull with the bd release you upgraded from, after\n" +
+		"      saving a copy with it if you want one\n"
+	if e.RemoteSyncDisabled {
+		bullet += "" +
+			"      (`<older bd> export --all -o backup.jsonl`). Remote sync is off for\n" +
+			"      this project (dolt.local-only=true), so a plain pull fetches nothing;\n" +
+			"      this one syncs for that run only and leaves the setting as it is:\n"
+	} else {
+		bullet += "      (`<older bd> export --all -o backup.jsonl`):\n"
+	}
+	return bullet +
+		"        " + e.OlderReleasePull() + "\n" +
+		"      That pull brings this clone the migrated database, merging any work of\n" +
+		"      its own, and migrates nothing itself.\n"
+}
+
 // proxiedBluntBody is the blunt #4515 body for a proxied-server workspace
-// (bd-5hl9dg). The ordinary body's remedies are `bd migrate --force`,
-// `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate`, `bd dolt push`, `bd dolt pull` and
-// `bd bootstrap`. The proxied front door refuses the first four
-// (cmd/bd/capability_registry.go), and bootstrap does not adopt the served
-// database from here: it creates a separate local one (bd-0mxde7). The
-// forced two-word verb is what this workspace can run, so the
-// designated-migrator route names it, and the steps that need direct access
-// to the database are sent to where it lives. The env hatch is left out, as
+// (bd-5hl9dg). The ordinary body's remedies are `bd migrate schema --force`,
+// `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema`, `bd dolt push`,
+// `bd dolt pull` and `bd bootstrap`. The proxied front door lets only the
+// first through (cmd/bd/capability_registry.go; the env form lacks --force,
+// gastownhall/beads#6656), and bootstrap does not adopt the served database
+// from here: it creates a separate local one (bd-0mxde7). So the
+// designated-migrator route keeps the forced two-word verb, with the library
+// clients to stop around it, and the steps that need direct access to the
+// database are sent to where it lives. The env hatch is left out, as
 // on the shared-no-remote stop: the front door refuses
 // `BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema` without --force
 // (gastownhall/beads#6656), and on any other command it skips the warning
@@ -627,13 +1065,11 @@ func (e *RemoteMigrateGateError) EscapeHint() string {
 		}
 		return SharedConsentCommand
 	}
-	// bd-5hl9dg: the proxied front door refuses the bare `bd migrate` on
-	// every arm, so the forced two-word verb it lets through is the only
-	// escape command that workspace can run. Server and embedded keep theirs.
-	if e.Proxied {
-		return SharedConsentCommandForced
-	}
-	return "bd migrate --force"
+	// The forced two-word verb on every topology (gastownhall/beads#8975): the
+	// proxied front door refuses the bare `bd migrate` on every arm
+	// (bd-5hl9dg), and `bd migrate schema --force` is the one forced form that
+	// server, embedded and proxied-server mode all accept.
+	return SharedConsentCommandForced
 }
 
 // AgentDirective is the non-runnable instruction surfaced to agents in place of
@@ -655,8 +1091,12 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 	if e.IsDataBehind() {
 		d := "Pull, do NOT migrate: this clone is level with the remote on schema but is missing commits the remote " +
 			"has, so the pending migration would land on a history without them and can wedge every later " +
-			"`" + DataBehindRemedyCommand + "` (#6575, #6368). The remedy is `" + DataBehindRemedyCommand + "`, which is in " +
+			"`" + DataBehindRemedyCommand + "` (#6575, #6368). The remedy is `" + e.DataBehindPull() + "`, which is in " +
 			"remote_migrate_gate.options as the single option."
+		if e.RemoteSyncDisabled {
+			d += " Remote sync is off for this project (dolt.local-only=true), so a plain pull fetches nothing; the " +
+				"prefix syncs that one pull and leaves the setting as it is."
+		}
 		if e.DataDiverged {
 			d += " This clone also has commits of its own, so that pull MERGES rather than fast-forwards and may " +
 				"report conflicts to resolve before it completes — surface a conflict outcome to the operator " +
@@ -690,15 +1130,56 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 	}
 	switch e.Decision {
 	case gateDecisionAdopt:
-		return "Adopt, do NOT migrate: the remote is already migrated, so migrating here would fork it (#4259). " +
-			"Adoption re-clones and replaces the local database (unpushed local work is lost), so it is a destructive " +
-			"operator decision — surface remote_migrate_gate.options to the operator, do NOT auto-run bd bootstrap."
+		// No command this bd runs adopts this clone (Options), so the route
+		// is said here: the older release's pull, as the stop's text says.
+		d := "Adopt, do NOT migrate: the remote is already migrated, so migrating here would fork it (#4259). "
+		if e.Proxied {
+			d += "No command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
+				"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. The adopt is " +
+				"`bd dolt pull` run on the server host, from a workspace with direct access to the database, with the bd " +
+				"release this clone was upgraded from"
+		} else {
+			d += "No command this bd runs adopts this clone: it may have unpushed commits or uncommitted changes (this bd could not confirm a fast-forward), so this bd's " +
+				"`bd dolt pull` stops on this refusal, and `bd bootstrap` never replaces an existing database. The adopt is " +
+				"`bd dolt pull` run with the bd release this clone was upgraded from"
+			if e.RemoteSyncDisabled {
+				d += " (as `" + e.OlderReleasePull() + "`: this project sets dolt.local-only, so a plain pull fetches nothing)"
+			}
+		}
+		d += ", which merges the migrated database with this clone's own work and can stop on conflicts to resolve; the " +
+			"older release refuses the database afterwards. That is why the adopt option in remote_migrate_gate.options " +
+			"carries no command. It is an operator decision: surface it to the operator rather than running anything yourself"
+		if e.Shared {
+			d += "; on this shared server the merged schema is promoted for every co-resident client, and clients still on " +
+				"an older bd will refuse the database until upgraded (#5920)"
+		}
+		return d + "."
 	case gateDecisionAdoptFastForward:
+		if e.AdoptsByPull() {
+			d := "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
+				"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
+				"uncommitted changes discarded). The adopt is `bd dolt pull` (remote_migrate_gate.options): it fast-forwards " +
+				"this clone to the remote's migrated database and migrates nothing here. Surface it to the operator rather " +
+				"than auto-running it"
+			if e.Shared {
+				d += ": on this shared server the adopted schema is promoted for every co-resident client, and clients " +
+					"still on an older bd will refuse the database until upgraded (#5920)"
+			}
+			d += "."
+			if e.RemoteSyncDisabled {
+				d += " Remote sync is off for this project (dolt.local-only=true), so a plain pull fetches nothing: the " +
+					"option's command is `" + LocalOnlyPullCommand + "`, which syncs that one pull and leaves the setting " +
+					"as it is."
+			}
+			return d
+		}
+		// Where this bd's pull does not adopt, nothing this bd runs does
+		// (Options), so the route is said here.
 		return "Adopt, do NOT migrate: the remote is already migrated, and this clone's local history is a strict " +
 			"ancestor of the remote's with a clean working set, so adopting is loss-free (no unpushed commits, no " +
-			"uncommitted changes discarded) — unlike a typical adopt. Still surface remote_migrate_gate.options to " +
-			"the operator rather than auto-running bd bootstrap; the current adopt mechanism is unchanged until an " +
-			"automatic fast-forward lands (#4259 follow-up)."
+			"uncommitted changes discarded). " + strings.ToUpper(e.olderReleaseFastForwardRoute()[:1]) +
+			e.olderReleaseFastForwardRoute()[1:] + ". That is why the adopt-fast-forward option in " +
+			"remote_migrate_gate.options carries no command. Surface it to the operator rather than running anything yourself."
 	case gateDecisionForkSkew:
 		return "Do NOT migrate: this clone and the remote already applied different content for migration(s) " +
 			FormatMigrationVersions(e.SkewVersions) + " — the schema has forked (#4259) and migrating cannot un-fork it. " +
@@ -744,14 +1225,22 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 	if e.Shared {
 		sharedRisk = "; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 	}
+	// The adopt option for a clone that no pull this bd runs adopts: the plain
+	// adopt stop (a clone with work of its own) and the blunt stop with the
+	// smart gate opted out. The `bd bootstrap` it used to run never replaces an
+	// existing database, and the pull that does adopt is the older release's
+	// (OlderReleasePull), a binary this process cannot name. So the option
+	// carries no command, and its risk says the route, as the proxied adopt
+	// option already does. The proxied blunt option keeps its own risk text.
+	reCloneRisk := "re-clones and replaces the local database; push or export unpushed work first or it is lost" + sharedRisk
 	adopt := GateOption{
 		ID:       "adopt",
 		When:     "another machine has already migrated and pushed",
-		Commands: []string{"bd bootstrap"},
-		Risk:     "re-clones and replaces the local database; push or export unpushed work first or it is lost" + sharedRisk,
+		Commands: []string{},
+		Risk:     e.olderReleaseAdoptRisk() + sharedRisk,
 	}
 	// #6575: exactly ONE option, and it is the pull. The blunt pair below is
-	// actively wrong in this state — `bd migrate --force` is the bug, its
+	// actively wrong in this state — its forced migrate is the bug, its
 	// `bd dolt push` is rejected non-fast-forward while the clone is still
 	// behind, and `bd bootstrap` no-ops against an existing workspace — so
 	// offering them here would hand an agent two dead ends and no exit.
@@ -762,8 +1251,11 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		risk := "none — a pure fast-forward; this clone has no commits of its own, so nothing local is merged or discarded"
 		when := "always, for this stop: this clone is behind the remote and must pull before it may migrate"
 		if e.DataDiverged {
-			risk = "this clone also has commits of its own, so the pull MERGES; it can report conflicts that must be resolved before it completes (bd dolt pull --strategy ours|theirs on embedded storage, bd conflicts resolve on a server store). Nothing is discarded without that resolution"
+			risk = "this clone also has commits of its own, so the pull MERGES; it can report conflicts that must be resolved before it completes (" + e.DataBehindPull() + " --strategy ours|theirs on embedded storage, bd conflicts resolve on a server store). Nothing is discarded without that resolution"
 		}
+		// Under dolt.local-only the command carries the override
+		// (DataBehindPull), and the risk says so as the adopt options do.
+		risk += e.adoptPullRisk()
 		id := "pull-first"
 		if e.Proxied {
 			// An option an agent can read as runnable-here is the harm on this
@@ -779,7 +1271,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		pull := GateOption{
 			ID:       id,
 			When:     when,
-			Commands: []string{DataBehindRemedyCommand},
+			Commands: []string{e.DataBehindPull()},
 			Risk:     risk,
 		}
 		if e.Shared {
@@ -833,10 +1325,22 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		if e.Shared {
 			ffRisk = "nothing local is discarded (this clone's history is a strict ancestor of the remote's), but on this shared server the adopted schema is promoted for every co-resident client, and clients still on an older bd will refuse the database until upgraded"
 		}
+		// Where this bd's pull does not adopt (the remote is not at this bd's
+		// schema), nothing this bd runs does: `bd bootstrap` never replaces an
+		// existing database, and the pull that fast-forwards the clone is the
+		// older release's, a binary this process cannot name. So the option
+		// carries no command, and its risk says the route.
+		ffCommands := []string{}
+		if e.AdoptsByPull() {
+			ffCommands = e.adoptPullCommands() // gastownhall/beads#8974; see AdoptsByPull
+			ffRisk += e.adoptPullRisk()
+		} else {
+			ffRisk += "; " + e.olderReleaseFastForwardRoute()
+		}
 		return []GateOption{{
 			ID:       "adopt-fast-forward",
 			When:     "the remote is already migrated and this clone can fast-forward to it losslessly (no unpushed commits, clean working set)",
-			Commands: []string{"bd bootstrap"},
+			Commands: ffCommands,
 			Risk:     ffRisk,
 		}}
 	case gateDecisionForkSkew:
@@ -868,13 +1372,23 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		return []GateOption{migrate}
 	default:
 		if e.Proxied {
-			return e.proxiedBluntOptions(adopt.Risk)
+			return e.proxiedBluntOptions(reCloneRisk)
+		}
+		if e.AdoptsByPull() {
+			// gastownhall/beads#8974: the pull is what adopts an existing
+			// clone; see bluntAdoptBullet.
+			adopt = GateOption{
+				ID:       "adopt",
+				When:     "another machine has already migrated and pushed",
+				Commands: e.adoptPullCommands(),
+				Risk:     "none when this clone has no unpushed commits and no uncommitted changes: the pull fast-forwards it to the migrated database; otherwise the pull stops without merging and names the refusal that applies" + sharedRisk + e.adoptPullRisk(),
+			}
 		}
 		return []GateOption{
 			{
 				ID:       "migrate",
 				When:     "you are the single designated migrator (only ONE machine, confirmed with the operator) and no other clone has migrated yet",
-				Commands: []string{"bd migrate --force", "bd dolt push"},
+				Commands: []string{SharedConsentCommandForced, "bd dolt push"},
 				Risk:     "if another clone also migrates independently, the schema forks unrecoverably (#4259)",
 			},
 			adopt,
@@ -882,15 +1396,68 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 	}
 }
 
+// olderReleaseAdoptRisk is the adopt option's risk where no pull this bd runs
+// adopts (Options): the plain adopt stop, and the blunt stop with the smart
+// gate opted out. It names the route the stop's text names, the older
+// release's pull (OlderReleasePull), which the option cannot carry as a
+// command: an option's commands are ones this bd can run.
+func (e *RemoteMigrateGateError) olderReleaseAdoptRisk() string {
+	const saveCopy = "after saving a copy with it (`<older bd> export --all -o backup.jsonl`)"
+	if e.Proxied {
+		return "no command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
+			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the server " +
+			"host, from a workspace with direct access to the database, with the bd release this clone was upgraded from, " +
+			saveCopy + ": `<older bd> dolt pull` merges the migrated database with this clone's own work and can stop on " +
+			"conflicts to resolve. The older release refuses the database once it holds the newer schema"
+	}
+	why, work := "it may have unpushed commits or uncommitted changes (this bd could not confirm a fast-forward)", "this clone's own work"
+	if e.IsBluntStop() {
+		why, work = "the smart gate is off ("+SmartGateEnv+"=0)", "any work of this clone's own"
+	}
+	return "no command this bd runs adopts this clone: " + why + ", so this bd's `bd dolt pull` stops on this same " +
+		"refusal, and `bd bootstrap` never replaces an existing database. Adopt it with the bd release this clone was " +
+		"upgraded from, " + saveCopy + ": `" + e.OlderReleasePull() + "` merges the migrated database with " + work +
+		" and can stop on conflicts to resolve. The older release refuses the database once it holds the newer schema" +
+		e.olderReleasePullRisk()
+}
+
+// olderReleaseFastForwardRoute is the adopt-fast-forward option's route where
+// this bd's pull does not adopt: the remote is not at this bd's schema
+// (PullFastForwards), so the pull that fast-forwards the clone is the one the
+// release it was upgraded from runs, which has nothing to migrate.
+func (e *RemoteMigrateGateError) olderReleaseFastForwardRoute() string {
+	if e.Proxied {
+		return "no command this workspace runs adopts it: it is in proxied-server mode, which refuses `bd dolt pull` " +
+			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the " +
+			"server host, from a workspace with direct access to the database, with the bd release this clone was upgraded " +
+			"from: `<older bd> dolt pull` fast-forwards it to the remote"
+	}
+	return "no command this bd runs adopts it: the remote is not at this bd's schema, so this bd's `bd dolt pull` stops " +
+		"on this same refusal, and `bd bootstrap` never replaces an existing database. Adopt it with the bd release this " +
+		"clone was upgraded from: `" + e.OlderReleasePull() + "` fast-forwards it to the remote, and the older release " +
+		"refuses the database afterwards" + e.olderReleasePullRisk()
+}
+
+// olderReleasePullRisk is what the older release's pull adds to a risk under
+// dolt.local-only: the BD_DOLT_LOCAL_ONLY=false prefix OlderReleasePull
+// carries makes that one pull reach the remote, leaving the setting as it is.
+func (e *RemoteMigrateGateError) olderReleasePullRisk() string {
+	if !e.RemoteSyncDisabled || e.Proxied {
+		return ""
+	}
+	return "; this project sets dolt.local-only, and the " + localOnlyPullOverride + " prefix makes that one pull reach the remote anyway, leaving the setting as it is"
+}
+
 // proxiedBluntOptions is the blunt stop's migrate-or-adopt pair for a
 // proxied-server workspace (bd-5hl9dg), the JSON twin of proxiedBluntBody.
-// The ordinary pair hands out `bd migrate --force` and `bd dolt push`, which
-// that front door refuses (proxy.migrate.unsupported,
-// proxy.dolt_push.unsupported), and `bd bootstrap`, which does not adopt the
-// served database from there. Each option keeps its precondition and risk;
-// what moves is the one command the workspace can run, and where the rest of
-// the work happens. The adopt path carries no command because nothing run
-// from this workspace adopts: its id and precondition say where to do it.
+// The ordinary pair hands out `bd dolt push`, which that front door refuses
+// (proxy.dolt_push.unsupported), and `bd bootstrap`, which does not adopt the
+// served database from there; its forced migrate does run there, but only
+// with the proxy's library clients stopped around it. Each option keeps its
+// precondition and risk; what moves is the one command the workspace can
+// run, and where the rest of the work happens. The adopt path carries no
+// command because nothing run from this workspace adopts: its id and
+// precondition say where to do it.
 func (e *RemoteMigrateGateError) proxiedBluntOptions(adoptRisk string) []GateOption {
 	return []GateOption{
 		{
@@ -1070,7 +1637,16 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 	// the guidance names the pull the operator will actually get (a merge, not
 	// a fast-forward). Meaningless unless fallbackReason is data-behind.
 	dataDiverged := false
+	// refreshErr is why the pull's own open could not refresh the cached ref
+	// (gastownhall/beads#8974); every refusal below carries it, and
+	// refreshSkippedPeer, the peer whose fetch it skipped, with it.
+	refreshErr := ""
+	refreshSkippedPeer := ""
 	if SmartGateEnabled() {
+		// `bd dolt pull`'s own open refreshes the ref it is about to read
+		// (gastownhall/beads#8974); every other open reads it as cached.
+		refreshErr = refreshCachedRemoteRef(ctx, db, remoteName, adopt)
+		refreshSkippedPeer = adopt.skippedPeer()
 		decision, skew, ref, atLatest := routeSmartGate(ctx, db, current, latest, remoteName, adopt)
 		switch decision {
 		case smartAutoMigrate:
@@ -1090,8 +1666,12 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				LatestVersion:   latest,
 				Pending:         len(pending),
 				UnrecognizedEnv: unrecognizedEnv,
+				RefreshError:    refreshErr,
 				Shared:          shared,
 				Decision:        gateDecisionAdopt,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartAdoptFastForward:
 			// mybd-ae1i piece 3 (+ follow-up fix): turn a detected
@@ -1107,13 +1687,20 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 			// first-mover arm above: the fast-forward is a WRITE that promotes
 			// the schema for every co-resident client. The adopt-ff refusal
 			// directive below is still accurate and still offered.
-			if !shared && atLatest && canAutoFastForward(adopt) {
+			//
+			// Except on `bd dolt pull`'s own open (gastownhall/beads#8974):
+			// taking the remote's history is what the operator asked for, so
+			// promoting the schema the remote already carries is the consent
+			// this arm otherwise lacks on a shared store. Every other
+			// precondition below is unchanged, and the refusal it degrades to
+			// is unchanged too.
+			if (!shared || explicitPull(adopt)) && atLatest && canAutoFastForward(adopt) {
 				// attemptFastForward re-verifies the ancestry/clean/
 				// remoteMax-at-latest preconditions in this SAME db session
 				// immediately before the write (TOCTOU guard) and performs
 				// CALL DOLT_MERGE('--ff-only', ref) — never forcing it.
 				if attemptFastForward(ctx, db, ref, adopt, latest) {
-					smartGateNotifyFastForward(current, latest)
+					smartGateNotifyFastForward(current, latest, shared)
 					return nil
 				}
 				// A re-check miss or the merge itself refused (a dirty
@@ -1126,24 +1713,35 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 					LatestVersion:   latest,
 					Pending:         len(pending),
 					UnrecognizedEnv: unrecognizedEnv,
+					RefreshError:    refreshErr,
 					Shared:          shared,
 					Decision:        gateDecisionAdopt,
+
+					RemoteSyncDisabled: remoteSyncDisabled,
+					RefreshSkippedPeer: refreshSkippedPeer,
 				}
 			}
 			// Disqualified from auto-execution — read-only store, no
-			// FastForward callback wired, or the fast-forward would not
-			// land exactly at latest — but routeSmartGate already proved
-			// this clone a strict ancestor of ref with a clean working set,
-			// so adopting is still loss-free. Give the operator the
-			// accurate adopt-ff directive instead of the generic
-			// destructive-adopt text.
+			// FastForward callback wired, a shared store opened by anything
+			// but the pull, or the fast-forward would not land exactly at
+			// latest — but routeSmartGate already proved this clone a strict
+			// ancestor of ref with a clean working set, so adopting is still
+			// loss-free. Give the operator the accurate adopt-ff directive
+			// instead of the generic destructive-adopt text. When the remote
+			// is exactly at latest, that directive is `bd dolt pull`, whose
+			// own open reaches the branch above (PullFastForwards).
 			return &RemoteMigrateGateError{
-				CurrentVersion:  current,
-				LatestVersion:   latest,
-				Pending:         len(pending),
-				UnrecognizedEnv: unrecognizedEnv,
-				Shared:          shared,
-				Decision:        gateDecisionAdoptFastForward,
+				CurrentVersion:   current,
+				LatestVersion:    latest,
+				Pending:          len(pending),
+				UnrecognizedEnv:  unrecognizedEnv,
+				RefreshError:     refreshErr,
+				Shared:           shared,
+				Decision:         gateDecisionAdoptFastForward,
+				PullFastForwards: atLatest,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartForkSkew:
 			return &RemoteMigrateGateError{
@@ -1151,9 +1749,13 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				LatestVersion:   latest,
 				Pending:         len(pending),
 				UnrecognizedEnv: unrecognizedEnv,
+				RefreshError:    refreshErr,
 				Shared:          shared,
 				Decision:        gateDecisionForkSkew,
 				SkewVersions:    skew,
+
+				RemoteSyncDisabled: remoteSyncDisabled,
+				RefreshSkippedPeer: refreshSkippedPeer,
 			}
 		case smartDataBehind, smartDataDiverged:
 			// gastownhall/beads#6575: schema parity held but this clone is
@@ -1205,10 +1807,13 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 		LatestVersion:            latest,
 		Pending:                  len(pending),
 		UnrecognizedEnv:          unrecognizedEnv,
+		RefreshError:             refreshErr,
 		FallbackReason:           fallbackReason,
 		Shared:                   shared,
 		UnrecognizedSmartGateEnv: unrecognizedSmartGateEnv,
 		DataDiverged:             dataDiverged,
+		RemoteSyncDisabled:       remoteSyncDisabled,
+		RefreshSkippedPeer:       refreshSkippedPeer,
 	}
 }
 
@@ -1237,10 +1842,14 @@ type migrateConsent struct {
 func forceOrEnvConsent() migrateConsent {
 	// Process-local by design: unlike os.Setenv(AllowRemoteMigrateEnv), the
 	// programmatic twin cannot leak into child processes (git hooks, dolt
-	// subprocesses). Set by `bd migrate --force` in the root PersistentPreRunE
-	// before both autoMigrateOnVersionBump and the main store open.
+	// subprocesses). Set by --force on `bd migrate` or `bd migrate schema` in
+	// the root PersistentPreRunE before both autoMigrateOnVersionBump and the
+	// main store open. The warnings name it by the two-word form whichever of
+	// the two set it (gastownhall/beads#8975): that is the forced verb every
+	// topology accepts, where the proxied front door refuses `bd migrate`, so
+	// a warning quoting it hands no operator a command their workspace rejects.
 	if forceAllowRemoteMigrate {
-		return migrateConsent{allowed: true, how: "bd migrate --force"}
+		return migrateConsent{allowed: true, how: SharedConsentCommandForced}
 	}
 	v := os.Getenv(AllowRemoteMigrateEnv)
 	if v == "" {
@@ -1262,21 +1871,17 @@ func forceOrEnvConsent() migrateConsent {
 // remoteBackedConsentWarning is what the gate prints when forced consent lets
 // a migration of a remote-backed database through. On a proxied-server
 // workspace (bd-5hl9dg) the front door refuses `bd dolt push`, so the push is
-// sent to a workspace with direct access to the database, and the programmatic
-// consent is named for the one forced verb that front door lets through:
-// `bd migrate --force` is refused there, so `bd migrate schema --force` is
-// what the operator typed.
+// sent to a workspace with direct access to the database. The programmatic
+// consent is named for the one forced verb every topology accepts
+// (forceOrEnvConsent): `bd migrate --force` is refused there, so
+// `bd migrate schema --force` is what the operator typed.
 func remoteBackedConsentWarning(pending int, consent migrateConsent, proxied bool) string {
 	if !proxied {
 		return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone should migrate, then `bd dolt push`\n",
 			pending, consent.how)
 	}
-	how := consent.how
-	if forceAllowRemoteMigrate {
-		how = SharedConsentCommandForced
-	}
 	return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone of that remote should migrate. Publish the result with `bd dolt push` from a workspace with direct access to the database: this proxied-server workspace refuses it\n",
-		pending, how)
+		pending, consent.how)
 }
 
 // SharedConsentCommand is the command that consents to migrating a shared
@@ -1302,8 +1907,8 @@ const SharedConsentCommandGlobal = SharedConsentCommand + " --global"
 // checkRemoteMigrateGate reaches only on the !hasRemote branch. With a remote
 // configured the retry routes through forceOrEnvConsent instead, so typing the
 // bare verb sets a consent nothing reads and the operator lands on the blunt
-// shared-store refusal, whose body prescribes the `bd migrate --force` this
-// stop's own body tells them not to use.
+// shared-store refusal, whose body prescribes the forced migrate this stop's
+// own body tells them not to use.
 //
 // The fix is deliberately the command, not the gate: widening
 // sharedNoRemoteGate's verb consent to the remote-backed arm would drop the

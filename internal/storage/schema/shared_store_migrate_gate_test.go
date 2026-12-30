@@ -36,6 +36,7 @@ func resetConsent(t *testing.T) {
 	t.Cleanup(func() {
 		SetForceAllowRemoteMigrate(false)
 		SetSharedMigrateConsent(false)
+		SetRemoteSyncDisabled(false)
 	})
 }
 
@@ -165,8 +166,15 @@ func TestSharedStoreGateNoRemote(t *testing.T) {
 		if err != nil {
 			t.Fatalf("--force must unlock, got %v", err)
 		}
-		if !strings.Contains(stderr, "bd migrate --force") {
-			t.Errorf("expected a warning naming --force, got %q", stderr)
+		// Named by the two-word form whichever verb set the flag
+		// (gastownhall/beads#8975): `bd migrate --force` is refused in
+		// proxied-server mode, so a warning quoting it hands the operator a
+		// command that does not run on every topology.
+		if !strings.Contains(stderr, "("+SharedConsentCommandForced+")") {
+			t.Errorf("expected a warning naming %q, got %q", SharedConsentCommandForced, stderr)
+		}
+		if strings.Contains(stderr, "bd migrate --force") {
+			t.Errorf("the warning must not name `bd migrate --force`, got %q", stderr)
 		}
 	})
 

@@ -46,7 +46,9 @@ type Claimer interface {
 	// a configured active status and the issue is unassigned, assigned to
 	// Actor, or assigned to a configured claim pool. StatusInProgress held by
 	// the same Actor is an idempotent success with Changed false and no
-	// persisted mutation.
+	// persisted mutation. If that claim holds no lease, as after a handoff
+	// through a plain update, it is granted one: a lease is node-local state,
+	// not a mutation of the issue. An existing lease is not renewed.
 	//
 	// A foreign holder refuses with a wrapped ErrAlreadyClaimed and an
 	// ineligible status with a wrapped ErrNotClaimable; when the refusing state

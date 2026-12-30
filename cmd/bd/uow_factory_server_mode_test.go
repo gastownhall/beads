@@ -38,15 +38,16 @@ func serverModeBeadsDir(t *testing.T, cfg *configfile.Config) string {
 	return beadsDir
 }
 
-// The proxy serve builds must never reap itself. serve is its only client, and
-// serve's pool drops its last connection after 5 minutes of no requests — at
-// which point a finite-idle proxy exits and takes the OS-assigned port the
-// provider's DSN already pinned, permanently, with serve still answering
-// /healthz.
+// The proxy serve builds is serve's own (gastownhall/beads#8985). serve is its
+// only client, and serve's pool drops its last connection after ConnMaxIdleTime
+// of no requests, so an idle timeout alone would end the proxy in every quiet
+// period. The topology holds it for the opener instead: while serve lives the
+// proxy does not idle out, and once serve is gone, by any exit, it idles out
+// after serveProxyIdleTimeout.
 //
-// Without the fix this resolves to a zero idle timeout, which
-// NewExternalDoltServerUOWProvider turns into the 30s default.
-func TestResolveServerModeUOWTopology_ProxyNeverIdlesOut(t *testing.T) {
+// Before the fix this was proxy.IdleTimeoutNever, and the setsid-detached child
+// outlived every serve.
+func TestResolveServerModeUOWTopology_ProxyHeldByServe(t *testing.T) {
 	beadsDir := serverModeBeadsDir(t, &configfile.Config{
 		DoltServerHost: "127.0.0.1",
 		DoltServerPort: 3521,
@@ -56,12 +57,13 @@ func TestResolveServerModeUOWTopology_ProxyNeverIdlesOut(t *testing.T) {
 	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
 	require.NoError(t, err)
 
-	assert.Equal(t, proxy.IdleTimeoutNever, topology.ProxyIdle,
-		"a finite idle timeout lets the proxy exit during a quiet period and strands serve on a dead port")
-	// A zero timeout is the specific value that reads as "use the default"
-	// downstream, so pin that it is not what we send.
-	assert.NotZero(t, topology.ProxyIdle,
-		"zero is the sentinel NewExternalDoltServerUOWProvider replaces with the 30s default")
+	assert.True(t, topology.ProxyHeldByOpener,
+		"serve's proxy must be held for serve, or it idles out in every quiet period")
+	assert.Equal(t, serveProxyIdleTimeout, topology.ProxyIdle,
+		"once serve is gone, its proxy must idle out")
+	assert.Positive(t, topology.ProxyIdle,
+		"a never-idle proxy outlives serve; zero is the sentinel NewExternalDoltServerUOWProvider replaces with the 30s default")
+	assert.NotEqual(t, proxy.IdleTimeoutNever, topology.ProxyIdle)
 }
 
 // The database the handshake reports and the database the provider opens are
