@@ -70,6 +70,7 @@ func NewExternalDoltServerUOWProvider(
 		IdleTimeout:       idleTimeout,
 		Port:              proxyPort,
 		ResolveExecutable: resolved.proxyExecutable,
+		HeldByOpener:      resolved.proxyHeldByOpener,
 	})
 	ep, err := discover()
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/gitenv"
 	"github.com/steveyegge/beads/internal/storage/domain"
@@ -39,6 +40,9 @@ func runEmbeddedInitHooks(ctx context.Context, workDir, beadsDir string, skip, q
 		}
 		return
 	}
+	if skipUnmanagedInitHooks(hooks, quiet) {
+		return
+	}
 	hooksExist := hooks.installed()
 	if hooksExist && !hooks.needsUpdate() {
 		return
@@ -52,6 +56,7 @@ func runEmbeddedInitHooks(ctx context.Context, workDir, beadsDir string, skip, q
 			fmt.Fprintf(os.Stderr, "You can try again with: %s\n\n", ui.RenderAccent("bd doctor --fix"))
 		} else if !quiet {
 			fmt.Printf("  Hooks installed (jujutsu mode - no staging)\n")
+			warnHookPATHBinary()
 		}
 	} else {
 		if err := installHooksWithContext(managedHookNames, false, false, false, true, hooks); err != nil && !quiet {
@@ -59,6 +64,7 @@ func runEmbeddedInitHooks(ctx context.Context, workDir, beadsDir string, skip, q
 			fmt.Fprintf(os.Stderr, "You can try again with: %s\n\n", ui.RenderAccent("bd hooks install --beads"))
 		} else if !quiet {
 			fmt.Printf("  Hooks installed to: .beads/hooks/\n")
+			warnHookPATHBinary()
 		}
 	}
 }
@@ -408,6 +414,29 @@ func resolveInitHooksContext(workDir, beadsDir string) (*initHooksContext, error
 		beadsDir = filepath.Join(workDir, beadsDir)
 	}
 	return &initHooksContext{workDir: workDir, beadsDir: beadsDir, paths: paths, env: env, inheritedEnv: inherited}, nil
+}
+
+// selectedBeadsDir is the .beads directory whose hooks.manage governs an
+// install through c: the workspace init is creating, or "" (the workspace this
+// process loaded) for a nil context or one that names no storage.
+func (c *initHooksContext) selectedBeadsDir() string {
+	if c == nil {
+		return ""
+	}
+	return c.beadsDir
+}
+
+// skipUnmanagedInitHooks reports whether init must leave git hooks alone
+// because hooks.manage is false for the workspace being initialized, printing
+// the one informational line init shows for it.
+func skipUnmanagedInitHooks(c *initHooksContext, quiet bool) bool {
+	if config.HooksManaged(c.selectedBeadsDir()) {
+		return false
+	}
+	if !quiet {
+		fmt.Printf("  %s\n", hooksNotManagedNote)
+	}
+	return true
 }
 
 func (c *initHooksContext) installed() bool {

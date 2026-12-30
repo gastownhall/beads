@@ -22,6 +22,7 @@ bd setup --list
 | `claude` | [Claude Code](/integrations/claude-code) | Claude hooks and `CLAUDE.md` |
 | `codex` | [Codex](/integrations/codex) | Beads skill, `AGENTS.md`, and Codex hooks |
 | `cody` | [Sourcegraph Cody](/integrations/cody) | `.cody/rules/beads.md` |
+| `copilot` | [GitHub Copilot CLI](/integrations/copilot-cli) | `.copilot-plugin/plugin.json` and `.github/copilot-instructions.md` |
 | `cursor` | [Cursor](/integrations/cursor) | `.cursor/rules/beads.mdc` + `.cursor/hooks.json` |
 | `factory` | [Factory.ai Droid](/integrations/factory) | `AGENTS.md` |
 | `gemini` | [Gemini CLI](/integrations/gemini) | Gemini hooks and `GEMINI.md` |
@@ -40,8 +41,6 @@ These integrations use the Beads MCP server rather than a dedicated `bd setup` r
   MCP-capable client.
 - [GitHub Copilot](/integrations/github-copilot) — Copilot in VS Code via
   MCP.
-- [GitHub Copilot CLI](/integrations/copilot-cli) — the Copilot coding-agent
-  CLI.
 
 ## Other Integration Surfaces
 
@@ -49,3 +48,4 @@ These integrations use the Beads MCP server rather than a dedicated `bd setup` r
   plugin with slash commands and MCP tools (`/plugin install beads`).
 - [Azure DevOps](/integrations/azure-devops) — configuration reference for
   syncing beads with ADO work items.
+- [Sync with Notion](/integrations/notion) — import and publish issues.

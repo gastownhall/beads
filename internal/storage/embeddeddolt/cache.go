@@ -69,6 +69,17 @@ func OpenForRemoteSync(ctx context.Context, beadsDir, database, branch string) (
 	return openCached(ctx, beadsDir, database, branch, openRemoteSync)
 }
 
+// OpenForRemoteSyncAdopt opens like OpenForRemoteSync and tolerates exactly
+// what it tolerates, and in addition fetches the default remote's branch
+// before the migrate gate routes, so a clone whose last fetch predates
+// another clone's migration takes the gate's loss-free fast-forward to it
+// instead of stopping (gastownhall/beads#8974). It is for `bd dolt pull` of
+// the default remote with remote sync enabled, and nothing else: see
+// dolt.Config.RemoteSyncAdopt.
+func OpenForRemoteSyncAdopt(ctx context.Context, beadsDir, database, branch string) (*EmbeddedDoltStore, error) {
+	return openCached(ctx, beadsDir, database, branch, openRemoteSyncAdopt)
+}
+
 func openCached(ctx context.Context, beadsDir, database, branch string, intent openIntent) (*EmbeddedDoltStore, error) {
 	key, err := cacheKey(beadsDir)
 	if err != nil {
@@ -81,12 +92,12 @@ func openCached(ctx context.Context, beadsDir, database, branch string, intent o
 		// whatever intent it was opened with on the slow path below. This is
 		// safe today because intent is derived once per process from the
 		// command classification (isReadOnlyCommand /
-		// isWorkingSetReconcileCommand / isRemoteSyncCommand in
-		// cmd/bd/main.go), so a single process never opens the same data
-		// directory under two different intents, and autoMigrateOnVersionBump
-		// (cmd/bd/version_tracking.go) always opens its own openStrict store
-		// and closes it before the main command's open runs, so it never
-		// races a cache hit either. A future caller needing a genuinely
+		// isWorkingSetReconcileCommand / isRemoteSyncCommand /
+		// remoteSyncAdopts in cmd/bd/main.go), so a single process never
+		// opens the same data directory under two different intents, and
+		// autoMigrateOnVersionBump (cmd/bd/version_tracking.go) always opens
+		// its own openStrict store and closes it before the main command's
+		// open runs, so it never races a cache hit either. A future caller needing a genuinely
 		// different intent on a cache hit would have to plumb intent through
 		// here instead of silently reusing the first store's; it is load-
 		// bearing that no current caller does.

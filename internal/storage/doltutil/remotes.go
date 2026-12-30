@@ -434,9 +434,9 @@ func EnsureCLIRemote(dbPath, name, url, ref string) error {
 			return err
 		}
 		if restoreErr := AddCLIRemoteWithRef(dbPath, name, current, currentRef); restoreErr != nil {
-			return fmt.Errorf("add replacement CLI remote failed: %w; additionally failed to restore previous URL %q: %v", err, current, restoreErr)
+			return doltremote.RedactError(fmt.Errorf("add replacement CLI remote failed: %w; additionally failed to restore previous URL %q: %v", err, current, restoreErr))
 		}
-		return fmt.Errorf("add replacement CLI remote failed; previous URL %q restored: %w", current, err)
+		return doltremote.RedactError(fmt.Errorf("add replacement CLI remote failed; previous URL %q restored: %w", current, err))
 	}
 	return nil
 }

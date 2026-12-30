@@ -33,12 +33,19 @@ for viewers (bv), interchange, and issue-level migration; not backup.
 Cross-machine sync and backups use Dolt remotes/backups, not JSONL import/export.
 To enable: bd config set export.auto true
 
+Git origin with Dolt history: when no --remote or sync.remote is set and git
+origin has Dolt history (refs/dolt/data), adopting it imports that remote's
+issue history and identity. bd init asks once before adopting it; --yes
+consents ahead of time. Without --yes, non-interactive and --json runs refuse.
+--no-adopt (or BD_NO_REMOTE_ADOPT=1) never derives a remote from git origin.
+
 Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
   Skips all interactive prompts, using sensible defaults:
   • Role defaults to "maintainer" (override with --role)
   • Fork exclude auto-configured when fork detected
   • Auto-export left at default (disabled)
   • --contributor and --team flags are rejected (wizards require interaction)
+  • Never consents to adopting git origin's Dolt history (pass --yes)
   Also auto-detected when stdin is not a terminal or CI=true is set.
 
 ```
@@ -57,9 +64,10 @@ bd init [flags]
       --destroy-token string                              Explicit confirmation token for destructive re-init in non-interactive mode (format: 'DESTROY-<prefix>')
       --discard-remote                                    Authorize discarding the configured remote's Dolt history when re-initializing. Requires --destroy-token in non-interactive mode; see 'bd help init-safety'.
       --external                                          Server is externally managed (skip server startup); use with --shared-server or --server
-      --force                                             Deprecated alias for --reinit-local. Bypasses only the LOCAL data-safety guard; does NOT authorize remote divergence (see 'bd help init-safety').
+      --force                                             Deprecated alias for --reinit-local. Bypasses only the LOCAL data-safety guard; does NOT authorize remote divergence or recreating a missing server-mode database (see 'bd help init-safety').
       --from-jsonl                                        Import issues from configured import.path; refuses remote history unless --discard-remote authorizes replacement
       --init-if-missing                                   If the workspace is already initialized, skip init and exit 0 instead of failing (idempotent init for scaffolds)
+      --no-adopt                                          Never derive a Dolt remote from git origin: no probe, no clone, no remote wiring (also BD_NO_REMOTE_ADOPT=1)
       --non-interactive                                   Skip all interactive prompts (auto-detected in CI or non-TTY environments)
   -p, --prefix string                                     Issue prefix (default: current directory name)
       --proxied-server                                    [EXPERIMENTAL] Use a per-workspace proxied dolt sql-server (proxy + child dolt) rooted at .beads/dolt
@@ -80,7 +88,8 @@ bd init [flags]
       --proxied-server-port int                           [EXPERIMENTAL] Fixed TCP port for the proxy's loopback listener (proxied-server mode only). Default 0 = an OS-assigned free port. Startup fails if the port is already in use.
       --proxied-server-root-path string                   [EXPERIMENTAL] Absolute directory holding the proxied dolt sql-server's lockfiles, pidfiles, and child .dolt repository (proxied-server mode only). Default: <beadsDir>/dolt. May not exist yet — bd will create it. Relative paths are rejected.
   -q, --quiet                                             Suppress output (quiet mode)
-      --reinit-local                                      Re-initialize local .beads/ over existing local data. Does NOT authorize remote divergence; see --discard-remote.
+      --recreate-missing                                  Explicitly authorize creating a fresh, empty database when this project's configured server-mode database is missing or unreachable. Opt-in per invocation only; never implied by --force, config, or env (see 'bd help init-safety').
+      --reinit-local                                      Re-initialize local .beads/ over existing local data. Does NOT authorize remote divergence (see --discard-remote) or recreating a missing server-mode database (see --recreate-missing).
       --remote string                                     Dolt remote URL to clone from and persist as sync.remote
       --role string                                       Set beads role without prompting: "maintainer" or "contributor"
       --server                                            Use external dolt sql-server instead of embedded engine
@@ -93,7 +102,8 @@ bd init [flags]
       --shared-server                                     Enable shared Dolt server mode (all projects share one server at ~/.beads/shared-server/)
       --skip-agents                                       Skip AGENTS.md and Claude/Codex/Cursor setup generation
       --skip-hooks                                        Skip git hooks installation
-      --stealth                                           Enable stealth mode: global gitattributes and gitignore, no local repo tracking
+      --stealth                                           Enable stealth mode: keep beads files out of git via .git/info/exclude (sets no-git-ops)
       --team                                              Run team workflow setup wizard
       --team-server                                       [EXPERIMENTAL] The shared database's schema is managed by beads-team-server (bts): bd never creates the database or runs schema migrations, only verifies the schema version (proxied-server mode only). Not related to --team.
+  -y, --yes                                               Consent to adopting the Dolt history of a remote derived from git origin (never implied by --non-interactive or --json)
 ```

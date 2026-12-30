@@ -48,6 +48,13 @@ project/
 Key points:
 
 - `bd` discovers the repository's `.beads` directory from linked worktrees.
+  For a linked Git worktree, path-based discovery (`bd -C <worktree>`)
+  selects the repository's shared `.beads` ahead of any `.beads` in a folder
+  above the worktree, unless the worktree's own `.beads` holds a database
+  (other than one without metadata, which yields as described below) or a
+  valid `redirect` file, which wins. A folder above the worktree is used
+  only when the shared `.beads` does not exist or holds no project files.
+  Path-based discovery does not consult `BEADS_DIR`.
 - Issue changes are stored in Dolt, not committed to the current Git branch.
 - Cross-clone sync uses `bd dolt pull` and `bd dolt push`.
 - No `sync.branch` or beads-managed Git worktree is required.
@@ -172,14 +179,12 @@ Older beads versions had an experimental `sync.branch` workflow that created
 hidden worktrees such as `.git/beads-worktrees/<branch>/`. That workflow has
 been removed.
 
-If a legacy checkout cannot switch branches because a beads-created worktree
-still holds the branch, remove the stale worktree records:
-
-```bash
-rm -rf .git/beads-worktrees
-rm -rf .git/worktrees/beads-*
-git worktree prune
-```
+If a hidden worktree holds a branch, locate it with `git worktree list`.
+Inspect `git -C <path> status` and save any changes, including untracked
+files. Once you confirm the worktree is unused and clean, remove only that
+worktree with `git worktree remove <path>`. If the directory is already
+gone, preview stale records with `git worktree prune --dry-run` before
+pruning. Leave Git's internal directories intact.
 
 If old config still contains a sync branch, clear it:
 

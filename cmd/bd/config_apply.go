@@ -171,6 +171,16 @@ func remoteURLMatchesConfig(currentURL, configuredURL string) bool {
 
 // applyHooks reinstalls git hooks if drift was detected.
 func applyHooks(drifted bool, dryRun bool) ApplyResult {
+	// Checked before the drift flag: a repository that manages its own hooks
+	// is reported as such, never as "up to date" and never repaired.
+	if !config.HooksManaged("") {
+		return ApplyResult{
+			Check:   "hooks",
+			Action:  "none",
+			Status:  applyStatusSkipped,
+			Message: hooksNotManagedDriftMessage,
+		}
+	}
 	if !drifted {
 		return ApplyResult{
 			Check:   "hooks",
@@ -323,7 +333,7 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 				Check:   "remote",
 				Action:  "add_remote",
 				Status:  applyStatusDryRun,
-				Message: fmt.Sprintf("Would add Dolt origin remote: %s", federationRemote),
+				Message: fmt.Sprintf("Would add Dolt origin remote: %s", redactRemoteURL(federationRemote)),
 			}
 		}
 		if remoteURLMatchesConfig(currentURL, federationRemote) {
@@ -338,7 +348,7 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 			Check:   "remote",
 			Action:  "update_remote",
 			Status:  applyStatusDryRun,
-			Message: fmt.Sprintf("Would update Dolt origin remote from %s to %s", currentURL, federationRemote),
+			Message: fmt.Sprintf("Would update Dolt origin remote from %s to %s", redactRemoteURL(currentURL), redactRemoteURL(federationRemote)),
 		}
 	}
 
@@ -349,14 +359,14 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 				Action:  "add_remote",
 				Status:  applyStatusError,
 				Message: "Failed to add Dolt origin remote",
-				Error:   err.Error(),
+				Error:   scrubURLCredentials(err.Error()),
 			}
 		}
 		return ApplyResult{
 			Check:   "remote",
 			Action:  "add_remote",
 			Status:  applyStatusApplied,
-			Message: fmt.Sprintf("Added Dolt origin remote: %s", federationRemote),
+			Message: fmt.Sprintf("Added Dolt origin remote: %s", redactRemoteURL(federationRemote)),
 		}
 	}
 
@@ -376,7 +386,7 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 			Action:  "update_remote",
 			Status:  applyStatusError,
 			Message: "Failed to remove old Dolt origin remote",
-			Error:   err.Error(),
+			Error:   scrubURLCredentials(err.Error()),
 		}
 	}
 
@@ -387,7 +397,7 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 			Action:  "update_remote",
 			Status:  applyStatusError,
 			Message: "Failed to add new Dolt origin remote (old remote restored)",
-			Error:   err.Error(),
+			Error:   scrubURLCredentials(err.Error()),
 		}
 	}
 
@@ -395,7 +405,7 @@ func applyRemote(drifted bool, dryRun bool) ApplyResult {
 		Check:   "remote",
 		Action:  "update_remote",
 		Status:  applyStatusApplied,
-		Message: fmt.Sprintf("Updated Dolt origin remote from %s to %s", oldURL, federationRemote),
+		Message: fmt.Sprintf("Updated Dolt origin remote from %s to %s", redactRemoteURL(oldURL), redactRemoteURL(federationRemote)),
 	}
 }
 

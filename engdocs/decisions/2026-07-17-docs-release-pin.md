@@ -54,3 +54,11 @@ reaches a release whose emitter writes `build/cli-docs/` natively.
 migrate flag) stay out of the user docs. The remote-migrate gate prints its
 own operator guidance by design; docs defer to it rather than teaching
 agents a ready-to-run bypass.
+
+## Implementation review, 2026-12-16
+
+The [export coverage](../../test/docsync/export_contract_test.go) and
+[blocked flag repair](../../scripts/is_blocked_repair_docs_test.go) tests
+check the manual procedures in the release docs and the newer behavior in
+[CLI compatibility](../cli-compatibility.md). When a release includes
+those features, move the guidance and its checks together.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,7 +197,13 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 
 	// Initializing, not Adopting: init is the one open allowed to create the
 	// managed-local store (every other open refuses an empty root).
-	initUOWProvider, err := newProxiedServerUOWProviderInitializing(ctx, beadsDir, "")
+	// init's own --quiet also silences the open's advisories (the account
+	// audit is kept for a later command that shows them).
+	initOpts := cliProxiedOptions("", proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, nil)
+	if in.quiet {
+		initOpts.Advisory = nil
+	}
+	initUOWProvider, err := proxiedopen.Open(ctx, beadsDir, initOpts)
 	if err != nil {
 		return fmt.Errorf("failed to open uow provider: %v", err)
 	}
@@ -310,6 +317,31 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 		fsUseCase:     fsUseCase,
 		gitUC:         gitUC,
 	})
+}
+
+// proxiedInitCommitParams is the bootstrap commit of the proxied-server tail
+// in workDir, staging what direct init does (commitEmbeddedInitArtifacts). A
+// workspace that sets gitignore.manage: false gets bd's own .beads files by name
+// (initTrackedBeadsPaths) instead of the whole directory, and keeps its project
+// .gitignore out of the commit, since bd did not change it.
+func proxiedInitCommitParams(workDir string) domain.CommitInitArtifactsParams {
+	params := domain.CommitInitArtifactsParams{
+		BeadsDir: ".beads/",
+		OptionalPaths: []string{
+			config.SafeAgentsFile(),
+			filepath.Join(".claude", "settings.json"),
+			"CLAUDE.md",
+		},
+		Message:   "bd init: initialize beads issue tracking",
+		NoVerify:  true,
+		SkipHooks: true,
+	}
+	if config.GitignoreManaged(filepath.Join(workDir, ".beads")) {
+		params.OptionalPaths = append(params.OptionalPaths, ".gitignore")
+	} else {
+		params.BeadsPaths = initTrackedBeadsPaths()
+	}
+	return params
 }
 
 func resolveInitPrefix(flagPrefix string) (string, error) {
@@ -655,7 +687,7 @@ func runInitProxiedServerTail(cmd *cobra.Command, ctx context.Context, in initPr
 				if !in.quiet {
 					fmt.Fprintf(os.Stderr, "\n%s Failed to resolve git hooks: %v\n", ui.RenderWarn("⚠"), err)
 				}
-			} else if !hooks.installed() || hooks.needsUpdate() {
+			} else if !skipUnmanagedInitHooks(hooks, in.quiet) && (!hooks.installed() || hooks.needsUpdate()) {
 				if hooks.installed() && !in.quiet {
 					fmt.Printf("  Updating hooks to version %s...\n", Version)
 				}
@@ -664,6 +696,7 @@ func runInitProxiedServerTail(cmd *cobra.Command, ctx context.Context, in initPr
 						fmt.Fprintf(os.Stderr, "\n%s Failed to install jj hooks: %v\n", ui.RenderWarn("⚠"), err)
 					} else if !in.quiet {
 						fmt.Printf("  Hooks installed (jujutsu mode - no staging)\n")
+						warnHookPATHBinary()
 					}
 				} else {
 					hooksParams := domain.HooksInstallParams{HookNames: managedHookNames, BeadsHooks: true}
@@ -671,6 +704,7 @@ func runInitProxiedServerTail(cmd *cobra.Command, ctx context.Context, in initPr
 						fmt.Fprintf(os.Stderr, "\n%s Failed to install git hooks to .beads/hooks/: %v\n", ui.RenderWarn("⚠"), err)
 					} else if !in.quiet {
 						fmt.Printf("  Hooks installed to: .beads/hooks/\n")
+						warnHookPATHBinary()
 					}
 				}
 			}
@@ -716,18 +750,7 @@ func runInitProxiedServerTail(cmd *cobra.Command, ctx context.Context, in initPr
 	}
 
 	if !in.stealth && isRepo && t.useLocalBeads {
-		commitResult, err := gitUC.CommitInitArtifacts(ctx, domain.CommitInitArtifactsParams{
-			BeadsDir: ".beads/",
-			OptionalPaths: []string{
-				config.SafeAgentsFile(),
-				filepath.Join(".claude", "settings.json"),
-				"CLAUDE.md",
-				".gitignore",
-			},
-			Message:   "bd init: initialize beads issue tracking",
-			NoVerify:  true,
-			SkipHooks: true,
-		})
+		commitResult, err := gitUC.CommitInitArtifacts(ctx, proxiedInitCommitParams(t.workDir))
 		switch {
 		case err != nil && !in.quiet:
 			fmt.Fprintf(os.Stderr, "Warning: failed to commit beads files: %v\n", err)

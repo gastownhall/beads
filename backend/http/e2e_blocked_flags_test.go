@@ -246,20 +246,54 @@ func TestE2E_BlockedFlagsOverHTTP(t *testing.T) {
 			t.Errorf("bd blocked --raw without --flags: exit %d %s %s, want exit 1 naming --raw", r.code, r.stdout, r.stderr)
 		}
 
-		// A server that applies the policy answers the decorated flag and the
-		// wire cannot ask it for the column: --raw is refused there, before
-		// the annotation read, rather than answered with the policy flag.
+		// A server that applies the policy answers the decorated flag, so
+		// --raw asks it for the stored column (is_blocked_column, behind
+		// dependencies.blocking.isBlockedColumn) and gets local --raw's
+		// answer. Without that token it is refused before the annotation
+		// read, rather than answered with the policy flag.
 		proxyAddr, counter := startMaskingProxy(t, addr, func(body map[string]any) {
 			caps, _ := body["capabilities"].([]any)
 			body["capabilities"] = append(caps, "policy.external_dependencies")
 		})
 		enforced := newHTTPFixture(t, bin, proxyAddr)
+		enforced.ids = served.ids
+		wantRaw := flagsOf(served, flagStdin(served), "--raw")
 		counter.reset()
-		r := runBDStdin(t, enforced, served.ids["child-x"]+"\n", "blocked", "--flags", "--json", "--raw")
-		if r.code != 1 || !strings.Contains(r.stdout+r.stderr, "policy.external_dependencies") {
-			t.Errorf("--raw against a policy server: exit %d %s %s, want exit 1 naming the policy token", r.code, r.stdout, r.stderr)
+		if got := flagsOf(enforced, flagStdin(served), "--raw"); !reflect.DeepEqual(got, wantRaw) {
+			t.Errorf("--raw against a policy server = %v, want the column %v", got, wantRaw)
 		}
-		for _, p := range counter.snapshot() {
+		var asked bool
+		for _, uri := range counter.uriSnapshot() {
+			if strings.Contains(uri, "/v0/beads/dependencies/blocking") {
+				asked = true
+				if !strings.Contains(uri, "is_blocked_column=true") || !strings.Contains(uri, "is_blocked=true") {
+					t.Errorf("--raw against a policy server dialed %s, want is_blocked=true&is_blocked_column=true", uri)
+				}
+			}
+		}
+		if !asked {
+			t.Errorf("--raw against a policy server never read the annotation: %v", counter.uriSnapshot())
+		}
+
+		oldAddr, oldCounter := startMaskingProxy(t, addr, func(body map[string]any) {
+			caps, _ := body["capabilities"].([]any)
+			kept := make([]any, 0, len(caps)+1)
+			for _, c := range caps {
+				if c != "dependencies.blocking.isBlockedColumn" {
+					kept = append(kept, c)
+				}
+			}
+			body["capabilities"] = append(kept, "policy.external_dependencies")
+		})
+		old := newHTTPFixture(t, bin, oldAddr)
+		oldCounter.reset()
+		r := runBDStdin(t, old, served.ids["child-x"]+"\n", "blocked", "--flags", "--json", "--raw")
+		out := r.stdout + r.stderr
+		if r.code != 1 || !strings.Contains(out, "bd blocked --flags --raw is not served by this workspace's server: it applies the external-dependency policy (policy.external_dependencies)") ||
+			!strings.Contains(out, "dependencies.blocking.isBlockedColumn") {
+			t.Errorf("--raw against a policy server without the column token: exit %d %s %s, want exit 1 naming the policy and the column token", r.code, r.stdout, r.stderr)
+		}
+		for _, p := range oldCounter.snapshot() {
 			if strings.Contains(p, "/v0/beads/dependencies/blocking") {
 				t.Errorf("a refused --raw dialed %s", p)
 			}

@@ -7,6 +7,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/validation"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var priorityCmd = &cobra.Command{
@@ -75,11 +76,20 @@ Examples:
 			return HandleErrorRespectJSON("%s", err)
 		}
 
-		updates := map[string]interface{}{
-			"priority": priority,
-		}
-		if err := issueStore.UpdateIssue(ctx, result.ResolvedID, updates, currentActor()); err != nil {
-			return HandleErrorRespectJSON("updating %s: %v", id, err)
+		// A bd connect workspace does not serve the store's UpdateIssue, so
+		// there the priority goes to the server's updateIssue (#8919).
+		if storeIsRemoteBackend(issueStore) {
+			req := issueops.UpdateRequest{IssueID: result.ResolvedID, Patch: issueops.IssuePatch{Priority: setField(priority)}}
+			if err := updateOnRemoteBackend(ctx, issueStore, req); err != nil {
+				return HandleErrorRespectJSON("updating %s: %v", id, err)
+			}
+		} else {
+			updates := map[string]interface{}{
+				"priority": priority,
+			}
+			if err := issueStore.UpdateIssue(ctx, result.ResolvedID, updates, currentActor()); err != nil {
+				return HandleErrorRespectJSON("updating %s: %v", id, err)
+			}
 		}
 		if err := commitPendingIfEmbedded(ctx, issueStore, currentActor(), doltAutoCommitParams{
 			Command:  "priority",

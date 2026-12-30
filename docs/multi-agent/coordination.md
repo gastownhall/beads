@@ -26,6 +26,17 @@ bd assign bd-42 ""              # clear the assignee
 bd update bd-42 --status open   # make it claimable again
 ```
 
+### Claim Leases and Heartbeats
+
+A claim carries a lease. The worker keeps the lease alive with `bd heartbeat`;
+a worker that dies stops heartbeating, its lease expires, and `bd reclaim`
+puts the issue back on the ready list for another worker. Refresh the
+lease as the actor who claimed the issue.
+
+```bash
+bd heartbeat bd-42
+```
+
 ### Checking Assigned Work
 
 ```bash

@@ -268,6 +268,38 @@ func TestClaimNextAttributesAnUncompilableLabelRegex(t *testing.T) {
 	}
 }
 
+// TestClaimNextRefusesAMetadataKeyTheBuilderCannotSpell: the claim's filter is
+// listReadyWork's, so a metadata key the query builder refuses is the 400 on
+// that parameter the listing gives for it
+// (TestABuilderRefusalIsTheDocumentedBadRequest), not the 500 failClaimNext
+// would give it. It runs the REAL role (the provider source builds uow's ready
+// claimer), whose builder refuses before any unit of work opens.
+func TestClaimNextRefusesAMetadataKeyTheBuilderCannotSpell(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, param string
+	}{
+		{"metadata_field", "?metadata_field=" + url.QueryEscape("1bad=x"), "metadata_field"},
+		{"has_metadata_key", "?has_metadata_key=1bad", "has_metadata_key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &fakeProvider{issues: &fakeIssues{}, readIssues: &recordingIssues{}, readConfig: emptyConfig{}}
+			ts := newTestServer(t, Config{Provider: provider})
+
+			resp := ts.claimNext(t, claimNextPath+tc.query, `{"actor":"poller"}`)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+			}
+			body := decodeBody(t, resp)
+			if body["code"] != string(CodeInvalidArgument) || body["param"] != tc.param || body["reason"] != string(ReasonInvalidValue) {
+				t.Errorf("body = %v, want invalid_argument on %s with reason invalid_value", body, tc.param)
+			}
+			if n := len(provider.openedUOWs()); n != 0 {
+				t.Errorf("%d units of work opened; the builder refuses before the claim's transaction", n)
+			}
+		})
+	}
+}
+
 // TestClaimNextHasNoConflictAndNoNotFound states the operation's negative space
 // as a test. A row a racing agent took is not in the set this claim scanned, so
 // there is nothing to 409 about; there is no id in the path, so there is

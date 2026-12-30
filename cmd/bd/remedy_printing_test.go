@@ -1512,7 +1512,7 @@ func closeContinueHint(root, shown string, quoted bool) string {
 
 // closeContinueRefusal is bd close's stdout and stderr, on either route, when
 // bob closes, with --continue, the step <root>.1 ("Step") of the molecule
-// root ("Mol") assigned to alice: the close completes the molecule but the
+// root ("Mol") claimed by alice: the close completes the molecule but the
 // root refuses its auto-close, so stdout names the step and the hint, and
 // stderr warns in the Auto-closed line's place with the refusal's sentence,
 // which names the root, spelled by remedy.PrintedValue.
@@ -1551,12 +1551,14 @@ func TestEmbeddedRemedyPrinting_closeContinue(t *testing.T) {
 			requireNoTerminalControl(t, "bd close --continue", got)
 		})
 	}
-	// The same molecules in a workspace of their own, each root assigned to
-	// alice, so bob's close of the last step leaves the root open.
+	// The same molecules in a workspace of their own, each root claimed by
+	// alice (assigned and in_progress), so bob's close of the last step leaves
+	// the root unclosed.
 	refusing, _, _ := bdInit(t, bd, "--prefix", "rpc")
 	for _, root := range closeContinueRoots {
 		t.Run(strconv.Quote(root.id)+", refused auto-close", func(t *testing.T) {
 			bdCreate(t, bd, refusing, "Mol", "--type", "epic", "--labels", "template", "--id", root.id, "--assignee", "alice")
+			bdUpdate(t, bd, refusing, root.id, "--status", "in_progress")
 			step := bdCreate(t, bd, refusing, "Step", "--type", "task", "--parent", root.id)
 			stdout, stderr, exit := bdRunStreams(t, bd, refusing, "close", step.ID, "--continue", "--actor", "bob")
 			if exit != 0 {

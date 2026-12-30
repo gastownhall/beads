@@ -151,7 +151,9 @@ func (a *blockingAnnotator) AnnotateBlocking(ctx context.Context, req issueops.B
 			result.Items[i].BlockedBy = state.blockers
 			// The flag follows IsBlockedBatch's external invariant: an
 			// unsatisfied external blocker blocks, whatever the column says.
-			if req.IncludeIsBlocked {
+			// A request for the column itself (IsBlockedColumn) keeps the
+			// backend's stored flag instead.
+			if req.IncludeIsBlocked && !req.IsBlockedColumn {
 				result.Items[i].IsBlocked = boolPtr(true)
 			}
 		}

@@ -48,6 +48,10 @@ type commandUpdateMutation struct {
 	// backend's default, which is what the direct route wants; the proxied
 	// route spells the message it has always written.
 	provenance string
+	// leaseTTL is --ttl: the length of the lease a claim arms, or 0 for the
+	// store's default. It rides the context (withLeaseTTL), which reaches the
+	// lease code on every route this function serves.
+	leaseTTL time.Duration
 }
 
 // runCommandUpdateMutation maps a command update into its lifecycle request and
@@ -61,7 +65,7 @@ type commandUpdateMutation struct {
 // deliberately independent of ExpectedAssignee — so --force paired with
 // --if-assignee still drives the notes and close-policy halves.
 func runCommandUpdateMutation(ctx context.Context, updater commandIssueUpdater, mutation commandUpdateMutation) (issueops.UpdateResult, error) {
-	return updater.Update(ctx, issueops.UpdateRequest{
+	return updater.Update(withLeaseTTL(ctx, mutation.leaseTTL), issueops.UpdateRequest{
 		Actor:                 mutation.actor,
 		IssueID:               mutation.issueID,
 		Patch:                 mutation.patch,
@@ -128,6 +132,15 @@ pointless).`,
 			return HandleErrorRespectJSON("%s", err)
 		}
 
+		// --ttl is decided above the route dispatch, so both routes refuse
+		// the same misuse before anything is read or written. The proxied
+		// route reads the validated value back in gatherUpdateInput.
+		claimForTTL, _ := cmd.Flags().GetBool("claim")
+		leaseTTL, err := leaseTTLFromFlags(cmd, "--claim", claimForTTL)
+		if err != nil {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runUpdateProxiedServer(cmd, rootCtx, args)
 		}
@@ -148,9 +161,11 @@ pointless).`,
 		// to open (matches the help text's "show in bd ready immediately").
 		var clearDeferStatus bool
 		// explicitSession: --session was typed (rather than inherited from
-		// CLAUDE_SESSION_ID), so omitting it on a store that cannot carry it
-		// is said out loud (remote_backend.go).
+		// the environment), so omitting it on a store that cannot carry it
+		// is said out loud (remote_backend.go). sessionEnvVar names the
+		// variable an inherited session came from, for that same notice.
 		var explicitSession bool
+		var sessionEnvVar string
 
 		if cmd.Flags().Changed("status") {
 			status, _ := cmd.Flags().GetString("status")
@@ -178,7 +193,7 @@ pointless).`,
 				session, _ := cmd.Flags().GetString("session")
 				explicitSession = session != ""
 				if session == "" {
-					session = os.Getenv("CLAUDE_SESSION_ID")
+					session, sessionEnvVar = ambientSession()
 				}
 				if session != "" {
 					updates["closed_by_session"] = session
@@ -511,6 +526,15 @@ pointless).`,
 			issue := result.Issue
 			issueStore := result.Store
 
+			// Checked per id against the store that owns the issue, because a
+			// routed id can live behind a different backend than the local one.
+			if err := leaseTTLRemoteRefusal(issueStore, leaseTTL, "claim"); err != nil {
+				fmt.Fprintf(os.Stderr, "Error updating %s: %v\n", id, err)
+				recordFailure(id, err.Error())
+				closeIfUnmutated(result)
+				continue
+			}
+
 			// The template guard is the role's (issueops.Lifecycle.Update),
 			// enforced inside the mutation on every route; its refusal is
 			// printed below as the line this command always printed.
@@ -524,8 +548,11 @@ pointless).`,
 			// canonical "already claimed" copy before any field update runs),
 			// and an assignee edit that rides a WON claim only ever touches
 			// the actor's own fresh claim. A policy refusal, so it exits 1,
-			// not 13.
-			if newAssignee, ok := updates["assignee"].(string); ok && ifAssignee == nil && !claimFlag && !ifRevisionAlreadyStale(issue, ifRevision) {
+			// not 13. On an http workspace the fence is the server's
+			// (reassignFenceIsServers): its refusal is printed below.
+			newAssignee, reassigns := updates["assignee"].(string)
+			reassigns = reassigns && ifAssignee == nil && !claimFlag
+			if reassigns && !reassignFenceIsServers(issueStore) && !ifRevisionAlreadyStale(issue, ifRevision) {
 				if err := validateIssueReassignable(id, issue, currentActor(), newAssignee,
 					storeClaimPoolAliases(ctx, issueStore), forceFlag); err != nil {
 					fmt.Fprintf(os.Stderr, "%s\n", err)
@@ -545,16 +572,33 @@ pointless).`,
 			// earlier transaction) silently erased concurrent writers' keys —
 			// both processes exited 0, one process's committed write vanished.
 			patch := basePatch
-			// S6d: a store whose wire cannot carry closed_by_session still
-			// closes; the session is attribution only (remote_backend.go).
-			if patch.ClosedBySession.Set && !storeCarriesCallerAttribution(issueStore) {
+			// S6d / OSS-4: a store whose wire cannot carry closed_by_session
+			// (an http server without issues.update.closedBySession) still
+			// closes; the session is attribution only (remote_backend.go). A
+			// server that advertises the token records it, as every local
+			// backend does.
+			carriesSession := true
+			if patch.ClosedBySession.Set {
+				served, probeErr := storage.ServesClosedBySessionPatch(ctx, issueStore)
+				if probeErr != nil {
+					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedMessage(probeErr))
+					recordFailure(id, fmt.Sprintf("updating issue: %v", probeErr))
+					closeIfUnmutated(result)
+					continue
+				}
+				// A session the wire's bounds refuse would turn the close
+				// into a 400; it is usually ambient, so it is omitted with
+				// the notice like an unadvertised member (sessionFitsWire).
+				carriesSession = served && (!sessionCrossesTheWire(issueStore) || sessionFitsWire(patch.ClosedBySession.Value))
+			}
+			if patch.ClosedBySession.Set && !carriesSession {
 				patch.ClosedBySession = issueops.Field[string]{}
 				if !warnedSessionOmitted {
 					warnedSessionOmitted = true
 					if explicitSession {
 						fmt.Fprintf(os.Stderr, "%s --session is not recorded: this backend's update cannot carry closed_by_session (bd close --session records it)\n", ui.RenderWarn("!"))
 					} else {
-						fmt.Fprintf(os.Stderr, "%s CLAUDE_SESSION_ID is not recorded as closed_by_session: this backend's update cannot carry it (bd close records it)\n", ui.RenderWarn("!"))
+						fmt.Fprintf(os.Stderr, "%s %s is not recorded as closed_by_session: this backend's update cannot carry it (bd close records it)\n", ui.RenderWarn("!"), sessionEnvVar)
 					}
 				}
 			}
@@ -588,6 +632,7 @@ pointless).`,
 				expectedAssignee: ifAssignee,
 				expectedStatus:   expectedStatus,
 				expectedVersion:  ifRevision,
+				leaseTTL:         leaseTTL,
 			})
 			if updateErr != nil {
 				// A8 (beads#4682): an active --if-revision guard reports
@@ -611,6 +656,16 @@ pointless).`,
 				} else if refusal, ok := claimBlockedRefusal(updateErr); ok {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
+				} else if text, ok := claimConflictRefusal(updateErr); claimFlag && ok {
+					// A claim a bd serve refused to another holder, in the
+					// embedded store's words. Spelled with remedy.PrintedText,
+					// the local route's printer, so both routes print the
+					// same bytes whatever the holder's name holds.
+					failureText = "updating issue: " + text
+					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedText(text))
+				} else if refusal := reassignServerRefusal(reassigns, issueStore, id, issue, updateErr); refusal != nil {
+					failureText = refusal.Error()
+					fmt.Fprintf(os.Stderr, "%s\n", refusal)
 				} else if errors.Is(updateErr, issueops.ErrNotesOverwrite) {
 					// The contract's AuthorizeNotesOverwrite fence refused
 					// inside the mutation transaction. Print the advice, not
@@ -631,6 +686,9 @@ pointless).`,
 			}
 			updatedIssue := updateResult.Issue
 			trackMutation(result)
+			if claimFlag {
+				warnLeaseTTLNotApplied(result.ResolvedID, issue, currentActor(), leaseTTL)
+			}
 			if notesOverwritten {
 				notesOverwriteWarnings[issueStore] = append(notesOverwriteWarnings[issueStore], id)
 			}
@@ -964,7 +1022,9 @@ func errStrayFlagValuePositional(args []string) error {
 // report is a single compact JSON line — the last line on stderr — so
 // callers can parse which IDs failed while stdout keeps the plain
 // array-of-updated-issues success shape. In text mode the individual errors
-// were already printed inline; this adds a summary naming every failed ID.
+// were already printed inline; for a batch (more than one id) this adds a
+// summary naming every failed ID, and for a single id it adds nothing, so a
+// one-id failure is one line (the --json report is emitted for one id too).
 func reportUpdateFailures(failures []updateIDFailure, total int) error {
 	msg := fmt.Sprintf("%d of %d issues failed to update", len(failures), total)
 	if jsonOutput {
@@ -990,7 +1050,10 @@ func reportUpdateFailures(failures []updateIDFailure, total int) error {
 		} else {
 			fmt.Fprintln(os.Stderr, string(data))
 		}
-	} else {
+	} else if total > 1 {
+		// The text summary is for a batch only, the rule reportCloseFailures
+		// follows: every failure path has already printed its own inline
+		// line, which for one id says everything the summary would repeat.
 		fmt.Fprintf(os.Stderr, "Error: %s\n", msg)
 		for _, f := range failures {
 			fmt.Fprintf(os.Stderr, "  %s: %s\n", f.ID, remedy.PrintedText(f.Error))
@@ -1123,6 +1186,7 @@ func init() {
 	updateCmd.Flags().StringSlice("set-labels", nil, "Set labels, replacing all existing (repeatable)")
 	updateCmd.Flags().String("parent", "", "New parent issue ID (reparents the issue, use empty string to remove parent)")
 	updateCmd.Flags().Bool("claim", false, "Atomically claim the issue (sets assignee to you, status to in_progress; idempotent if already claimed by you; issues assigned to a pool alias listed in the claim.pools config are claimable too; refused while the issue has an open local blocker unless --force)")
+	addLeaseTTLFlag(updateCmd, claimLeaseTTLUsage)
 	// Overrides the live-claim reassign fence (bd-98s5c), close policy and the
 	// blocked-claim refusal.
 	updateCmd.Flags().Bool("force", false, "Override refusals: let -a/--assignee overwrite another actor's live in_progress claim (use only for abandoned claims — crashed agent, expired lease; prefer bd reclaim), let -s/--status move the issue into closed (or a configured done status) despite open children or a live blocker (same as bd close --force), let --notes overwrite existing non-empty notes (use --append-notes to preserve history instead), and let --claim take an issue that still has an open local blocker (an unresolved external dependency still refuses the claim)")
@@ -1139,7 +1203,7 @@ func init() {
 	// combining --notes with --if-assignee could not previously opt into
 	// overwriting existing notes at all — cobra made --force unpassable
 	// alongside --if-assignee — which is the footgun this lifts.
-	updateCmd.Flags().String("session", "", "Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)")
+	updateCmd.Flags().String("session", "", "Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)")
 	// Time-based scheduling flags (GH#820)
 	// Examples:
 	//   --due=+6h           Due in 6 hours

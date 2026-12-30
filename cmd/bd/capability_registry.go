@@ -540,6 +540,7 @@ var proxyCapabilityRegistry = []capabilityRow{
 // permitted command with no proxied route still fails at the store factory with
 // proxy.store.unrouted.
 var proxyPermittedPaths = []string{
+	"remote", "remote add", "remote list", "remote show", "remote remove", "remote default", "remote login", "remote logout", "remote whoami", "remote status", "remote providers",
 	// issue CRUD and queries
 	"assign", "batch", "blocked", "children", "close", "comment", "count", "create",
 	"defer", "delete", "duplicates", "edit", "export", "find-duplicates", "forget",
@@ -570,13 +571,13 @@ var proxyPermittedPaths = []string{
 
 	// workspace lifecycle and configuration
 	"bootstrap", "config apply", "config drift", "config get", "config list", "config set",
-	"config set-many", "config show", "config unset", "config validate", "connect", "context",
-	"init", "init-safety", "onboard", "preflight", "quickstart", "schema", "setup", "where",
+	"bdp", "bdp call", "bdp create", "bdp delete", "bdp get", "bdp list", "bdp pull", "bdp put", "bdp revisions", "bdp update", "call", "config set-many", "config show", "config unset", "config validate", "connect", "context", "auth", "auth login", "auth logout", "auth status", "auth token", "disconnect",
+	"init", "init-safety", "onboard", "preflight", "pull", "asbuilt", "quickstart", "reflect", "schema", "stdlib", "setup", "where",
 	"version", "worktree create", "worktree info", "worktree list", "worktree remove",
 
 	// storage, history and migration paths that are already routed or store-free
 	"compact", "events export", "events prune", "events tail",
-	"dolt clean-databases", "dolt drop-database", "dolt killall", "dolt set", "dolt show", "dolt status",
+	"dolt clean-databases", "dolt drop-database", "dolt killall", "dolt secure-root", "dolt set", "dolt show", "dolt status",
 	"dolt start", "dolt stop", "dolt test",
 	"migrate from-proxied-server-to-server", "migrate from-proxied-server-to-shared-server",
 	"migrate from-server-to-proxied-server", "migrate from-shared-server-to-proxied-server",

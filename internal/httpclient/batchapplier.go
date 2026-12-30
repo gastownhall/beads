@@ -96,6 +96,9 @@ func (b *httpBatchApplier) ApplyBatch(ctx context.Context, req issueops.ApplyBat
 	if err := b.requireGateTokens(ctx, req); err != nil {
 		return issueops.ApplyBatchResult{}, err
 	}
+	if err := b.requireLabelPrefixToken(ctx, req); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
 	var priorities []**int
 	for i := range body.Items {
 		if create := body.Items[i].Create; create != nil {
@@ -171,6 +174,22 @@ func (b *httpBatchApplier) requireGateTokens(ctx context.Context, req issueops.A
 	if updates {
 		if err := b.store.requireCapabilityBeforeDial(ctx, wire.OpApplyBatch, wire.CapIssuesUpdateGates); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// requireLabelPrefixToken scans the whole plan once, before the dial, for an
+// update item whose label patch names a prefix removal (GH#5657), and refuses
+// the request naming issues.update.labelPrefixes when the cached handshake
+// lacks it. An older server answers `labels.remove_prefixes` with its
+// unknown-member 400, and dropping the member would leave the old values of
+// the dimension beside the new one. The plan is all or nothing, so the check
+// is too, requireGateTokens' rule.
+func (b *httpBatchApplier) requireLabelPrefixToken(ctx context.Context, req issueops.ApplyBatchRequest) error {
+	for _, item := range req.Items {
+		if item.Kind == issueops.ItemUpdate && item.Update != nil && patchCarriesLabelPrefixes(item.Update.Patch) {
+			return b.store.requireCapabilityBeforeDial(ctx, wire.OpApplyBatch, wire.CapIssuesUpdateLabelPrefixes)
 		}
 	}
 	return nil
@@ -530,8 +549,11 @@ func applyRefBody(ref issueops.Ref) (apigen.Ref, error) {
 //	persistence is published THERE, behind issues.update.persistence, and
 //	            absent here, also deliberately: moving a row between planes
 //	            mid-plan is a different act from writing its fields.
+//	closed_by_session
+//	            is published THERE, behind issues.update.closedBySession
+//	            (OSS-4), and absent here: no batch writer sends it yet.
 //
-// spec_id and closed_by_session are absent from both bodies. await_id and
+// spec_id is absent from both bodies. await_id and
 // waiters are carried on both, behind issues.update.gates (ApplyBatch refuses
 // the plan before the dial against a server without it).
 var applyPatchExcludedMembers = []struct {
@@ -540,10 +562,11 @@ var applyPatchExcludedMembers = []struct {
 	set    func(issueops.IssuePatch) bool
 }{
 	// ParentID is this document's OWN exclusion and gets its own row; SpecID
-	// and ClosedBySession are absent from both patch bodies, so they cite the
-	// rows that already refuse them rather than minting a second reason for one
-	// fact. Persistence cites W-IssuePatch.Persistence, the row that refuses it
-	// on this operation alone.
+	// is absent from both patch bodies, so it cites the row that already
+	// refuses it rather than minting a second reason for one fact.
+	// ClosedBySession and Persistence cite W-IssuePatch.ClosedBySession and
+	// W-IssuePatch.Persistence, the rows that refuse them on this operation
+	// alone.
 	{"ParentID", "W-ApplyPatch.ParentID", func(p issueops.IssuePatch) bool { return p.ParentID.Set }},
 	{"SpecID", "W-IssuePatch.SpecID", func(p issueops.IssuePatch) bool { return p.SpecID.Set }},
 	{"ClosedBySession", "W-IssuePatch.ClosedBySession", func(p issueops.IssuePatch) bool { return p.ClosedBySession.Set }},
@@ -637,6 +660,11 @@ func encodeApplyLabelPatch(patch issueops.LabelPatch) map[string]any {
 	}
 	if len(patch.Remove) > 0 {
 		out["remove"] = append([]string(nil), patch.Remove...)
+	}
+	// The prefix removal (issues.update.labelPrefixes): ApplyBatch has already
+	// refused the plan before the dial against a server without the token.
+	if len(patch.RemovePrefixes) > 0 {
+		out["remove_prefixes"] = append([]string(nil), patch.RemovePrefixes...)
 	}
 	return out
 }

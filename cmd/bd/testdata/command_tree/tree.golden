@@ -23,6 +23,7 @@ bd
   persistent-flag --no-color type=bool default="false" usage="Disable color output (also: NO_COLOR=1 or CLICOLOR=0)"
   persistent-flag --quiet -q type=bool default="false" usage="Suppress non-essential output (errors only)"
   persistent-flag --readonly type=bool default="false" usage="Read-only mode: block write operations (for worker sandboxes)"
+  persistent-flag --remote -R type=string default="" usage="Use a named service for this command"
   persistent-flag --sandbox type=bool default="false" usage="Sandbox mode: disables Dolt auto-push"
   persistent-flag --verbose -v type=bool default="false" usage="Enable verbose/debug output"
   flag --version -V type=bool default="false" usage="Print version information"
@@ -264,6 +265,42 @@ bd ado sync
   flag --states type=string default="" usage="Filter to ADO states, comma-separated (e.g., \"New,Active,Resolved\")"
   flag --types type=string default="" usage="Filter to work item types, comma-separated (e.g., \"Bug,Task,User Story\")"
 
+bd asbuilt
+  use: "asbuilt [<operation>...] [args] [--<parameter> <value>...]"
+  short: "Experimental: bd's as-built v0 operations, as commands built from the service's reflection"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  disable-flag-parsing: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: bd's as-built v0 operations on the BDP service this workspace
+    | is connected to (bd connect <url> --protocol bdp), as a command tree built
+    | from the service's own reflection (sys/packages/stdlib/reflect), with no
+    | other metadata.
+    |
+    | asbuilt is a binding: a client-side name for the package authority of bd's
+    | v0 operations. Each member's name is a command under it, and running one
+    | calls sys/packages/asbuilt/<memberName>: bd asbuilt getIssue calls
+    | sys/packages/asbuilt/getIssue. A member name with "/" in it nests a
+    | command per segment. Command names match in any case (getissue, getIssue);
+    | help lists them as the service spells them.
+    |
+    | Each parameter is a flag, --<name> <value>, sent as a string; an array
+    | parameter is a repeatable flag, sent as an array of strings.
+    | A required parameter can also be given positionally, in declaration order.
+    | Running an operation is bd call <operation> with those arguments: the same
+    | output and the same exit status.
+    |
+    | The tree is read from the service every time; nothing is cached. A service
+    | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+    | bd stdlib reflect prints the reflection itself.
+    |
+    | Examples:
+    |   bd asbuilt --help
+    |   bd asbuilt getissue bd-a1b
+    |
+
 bd assign
   use: "assign <id> <name>"
   short: "Assign an issue to someone"
@@ -350,6 +387,245 @@ bd audit record
   flag --response type=string default="" usage="Response text (llm_call)"
   flag --stdin type=bool default="false" usage="Read a JSON object from stdin (must match audit.Entry schema)"
   flag --tool-name type=string default="" usage="Tool name (tool_call)"
+
+bd auth
+  use: "auth"
+  short: "Inspect and manage the credential bd sends to an HTTP server"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+  long:
+    | Inspect and manage the credential bd sends to an HTTP server (bd serve, or a
+    | hosted beads service).
+    |
+    | Every http request takes its bearer from one ladder, highest rung first,
+    | and the first rung that is configured for the server wins:
+    |
+    |   1. BEADS_HTTP_TOKEN=host[:port]=<token>
+    |   2. BEADS_HTTP_TOKEN_COMMAND=host[:port]=<command that prints a token>
+    |   3. the credentials file's [host:port] section (BEADS_CREDENTIALS_FILE,
+    |      else ~/.config/beads/credentials): a password key, or a method key
+    |   4. nothing: no Authorization header is sent
+    |
+    | bd auth status shows which rung would be used, and why the others are not.
+    | bd auth token prints the token itself, for scripts and debugging.
+    | bd auth login and bd auth logout run the credentials-file method's login
+    | and logout (a credential helper's, or a client_credentials mint and cache).
+    |
+    | All four act on the server this workspace is connected to (.beads/http_target.json,
+    | written by bd connect), or on the <url> given.
+
+bd auth login
+  use: "login [<url>]"
+  short: "Log in to a server with the credentials file's method"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log in to a server with the method its credentials-file section selects.
+    |
+    | bd auth login resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and finds the rung of the credential ladder that would supply its
+    | credential (see bd auth --help). For the credentials file's section:
+    |
+    |   method = helper              runs the helper's login action. The helper
+    |                                runs in bd's foreground process group with
+    |                                your terminal, so it can prompt (a device
+    |                                code, a browser) and receives Ctrl-C itself.
+    |                                bd has no timeout for it. An interrupted bd
+    |                                sends it SIGINT, kills it 0.5s later if it
+    |                                is still running, and restores the terminal
+    |                                settings it had before the helper started.
+    |                                Because it shares bd's process group, bd
+    |                                stops only the helper process, not what the
+    |                                helper started (a browser, a poller): a
+    |                                helper must stop its own children.
+    |   method = client_credentials  mints one access token, whatever is cached,
+    |                                to prove the client id and secret work now.
+    |                                The token is kept for the next bd command
+    |                                only when the disk token cache is in use
+    |                                (token_cache = disk, the default, and a
+    |                                cache directory bd can trust); with
+    |                                token_cache = process it ends with this
+    |                                command. It is not interactive.
+    |
+    | A token in BEADS_HTTP_TOKEN or BEADS_HTTP_TOKEN_COMMAND, or a static password
+    | in the section, has nothing to log in to: bd says how the credential is
+    | configured and exits 3. With no section for the server, bd shows one to add
+    | and exits 1.
+    |
+    | bd never prints a token or a secret, and never takes one on its command line.
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the environment variable in use does
+    |      not parse (bd refuses every request until it is fixed), the
+    |      credentials file has no section for it (the error shows one to add),
+    |      the section is broken or names a method this bd does not support, the
+    |      method failed, or (logout) bd's token cache could not be fully cleared
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured), or the helper
+    |      does not support the action
+    |
+    | Examples:
+    |   bd auth login                               # the workspace's server
+    |   bd auth login https://bd.example.com        # any server
+    |   bd auth login --json
+
+bd auth logout
+  use: "logout [<url>]"
+  short: "Log out of a server: end the method's session or drop its cached tokens"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log out of a server with the method its credentials-file section selects.
+    |
+    | bd auth logout resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) like bd auth login. For the credentials file's section:
+    |
+    |   method = helper              runs the helper's logout action, in a process
+    |                                group of its own with no terminal, killed
+    |                                after 30s or when bd is interrupted. What it
+    |                                ends is up to the helper.
+    |   method = client_credentials  drops this process's token and deletes every
+    |                                entry of bd's token cache (auth/cc/ beside the
+    |                                credentials file) made with the section's
+    |                                configuration, including entries a secret
+    |                                that has since been rotated left behind. It
+    |                                reads no secret and contacts no server. If
+    |                                bd cannot trust the cache directory or an
+    |                                entry in it, it removes nothing it cannot
+    |                                check, warns, and exits 1.
+    |
+    | bd deletes only files it owns: never the credentials file, a client secret
+    | file or anything a helper stores. A token in BEADS_HTTP_TOKEN or
+    | BEADS_HTTP_TOKEN_COMMAND, or a static password, cannot be logged out of:
+    | unset or edit it (bd says which, and exits 3). While such a variable hides
+    | a credentials-file section, bd auth logout does not touch that section:
+    | its cached tokens stay until the variable is unset and bd auth logout is
+    | run again.
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the environment variable in use does
+    |      not parse (bd refuses every request until it is fixed), the
+    |      credentials file has no section for it (the error shows one to add),
+    |      the section is broken or names a method this bd does not support, the
+    |      method failed, or (logout) bd's token cache could not be fully cleared
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured), or the helper
+    |      does not support the action
+    |
+    | Examples:
+    |   bd auth logout                              # the workspace's server
+    |   bd auth logout https://bd.example.com       # any server
+
+bd auth status
+  use: "status [<url>]"
+  short: "Show which credential bd would send to a server, without sending it"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Show which credential bd would send to a server, without sending it.
+    |
+    | bd auth status resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and walks the credential ladder: BEADS_HTTP_TOKEN, then
+    | BEADS_HTTP_TOKEN_COMMAND, then the credentials file's [host:port] section. It
+    | reports the rung that would be used, and for every rung whether it is unset,
+    | scoped to another server, configured, or broken. For the credentials file it
+    | names the file, the section spelling that matched, and the method (a
+    | password, or a method key); a password that a method makes this bd ignore,
+    | or an unsupported method, is reported as a warning. What is known about a
+    | cached token is shown too.
+    |
+    | It never prints a token or a secret, never runs BEADS_HTTP_TOKEN_COMMAND or a
+    | method, and sends nothing, unless --check is given. A bearer bound for a
+    | plain-http server that is not loopback, which bd refuses to send unless
+    | BEADS_HTTP_ALLOW_INSECURE (=<host[:port]> or =1) is set in your shell
+    | environment, is reported as an error.
+    |
+    | --check makes one authenticated request with the credential the ladder
+    | resolves (running the token command or method if that is the rung in use),
+    | retried at most once after a 401 if the ladder then yields a different
+    | credential (a read whose response headers stall is also replayed once, as on
+    | every command), and reports whether the server accepted it or, if it refused
+    | it, which credential was refused and the server's challenge. The request is
+    | the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
+    | getContext call, or BDP discovery (GET of the service url) for a BDP
+    | service that offers no v0 operations. Text the server sends back is shown
+    | with any credential bd sent removed.
+    |
+    | --json prints one object with a stable schema (schema_version 1): url,
+    | origin, target_source, target_file, active, rungs[] (rung, state, shadowed,
+    | variable, host_pattern, file, cache, error, warnings), plaintext_refused,
+    | error, and with --check a check object (request, accepted, status, detail,
+    | challenge). An env rung scoped to another server does not show its pattern.
+    |
+    | Exit status:
+    |   0  the ladder resolves (a credential, or none), and with --check the server
+    |      accepted the request
+    |   1  the server could not be resolved, a configured rung is broken or the
+    |      credential would be refused as plaintext (bd would fail every
+    |      request), --check could not complete, or the server accepted the
+    |      credential but refused the request (403)
+    |   2  --check: the server refused the credential (401)
+    |
+    | Examples:
+    |   bd auth status                              # the workspace's server
+    |   bd auth status https://bd.example.com       # any server
+    |   bd auth status --check                      # and ask the server
+    |   bd auth status --json
+  flag --check type=bool default="false" usage="make one authenticated request and report whether the server accepts the credential"
+
+bd auth token
+  use: "token [<url>]"
+  short: "Print the bearer token bd would send to a server"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Print the bearer token bd would send to a server, for scripts and debugging.
+    |
+    | bd auth token walks the same credential ladder every http request does
+    | (see bd auth --help), running BEADS_HTTP_TOKEN_COMMAND or a method if that
+    | is the rung in use, and prints the token on stdout followed by a newline. It
+    | always names the resolved server and the rung on stderr, never the token.
+    | bd never logs the token.
+    |
+    | Safety rules:
+    |   - stdout is a terminal: refused unless --force, which prints it with a
+    |     warning (a token on screen ends up in scrollback and screen shares).
+    |   - no <url>: the server comes from the workspace's .beads/http_target.json,
+    |     which a cloned repository can supply, so a script could be handed the
+    |     token for a server it did not choose. Without <url> the token is printed
+    |     only to a terminal (and so only with --force); scripts name the server.
+    |
+    | --json prints {"origin", "source", "token"} instead.
+    |
+    | Exit status: 0 on success; 1 when the server cannot be resolved, no
+    | credential is configured for it, a rung fails, or a safety rule refuses.
+    |
+    | Examples:
+    |   curl -H "Authorization: Bearer $(bd auth token https://bd.example.com)" ...
+    |   bd auth token --force                       # look at it, on a terminal
+  flag --force type=bool default="false" usage="print the token even when stdout is a terminal"
 
 bd backup
   use: "backup"
@@ -465,6 +741,11 @@ bd backup sync
     |
     | The backup is atomic — if the sync fails, the previous backup state is preserved.
     |
+    | In server mode the sync runs in the Dolt server's process, which reads cloud
+    | credentials (AWS_*, GOOGLE_*, ...) from its own environment, not bd's. Set them
+    | where the server starts and restart it (for a bd-managed server, 'bd dolt stop'
+    | then 'bd dolt start' from the shell that has them).
+    |
     | Run 'bd backup init <path>' first to configure a destination.
 
 bd batch
@@ -526,6 +807,333 @@ bd batch
   flag --dry-run type=bool default="false" usage="Parse input and echo commands without executing"
   flag --file -f type=string default="" usage="Read commands from file instead of stdin"
   flag --message -m type=string default="" usage="DOLT_COMMIT message (default: 'bd: batch N ops by <actor>')"
+
+bd bdp
+  use: "bdp"
+  short: "Experimental: the BDP primitives, one command each, against any BDP service"
+  group: "advanced"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: the BDP primitives, one command each, as the BDP CLI specifies
+    | them (bdp-cli.md in gastownhall/bdp). Each command sends only its primitive
+    | to the BDP service and prints the service's answer, so it works against any
+    | BDP scope, not only bd serve.
+    |
+    | The target is --scope <url> when given, otherwise the BDP service this
+    | workspace is connected to (bd connect <url> --protocol bdp).
+    |
+    | Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
+    | delete. Operations and channels: call and pull, which bd call and bd pull
+    | are the top-level aliases of.
+    |
+    | Output (--output-mode): text (the default: a table for a list, a property
+    | view for one resource), json (pretty) or raw (compact JSON). --json is raw.
+    | Change the default with the bdp.output-mode setting: for every workspace,
+    | 'output-mode: json' under 'bdp:' in ~/.config/bd/config.yaml; for one
+    | workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
+    | the BD_BDP_OUTPUT_MODE environment variable.
+    |
+    | Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
+    | refused the request (a 4xx); 5 anything else, including a request bd refused
+    | before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+    | request bd could not make.
+  persistent-flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+  persistent-flag --scope type=string default="" usage="the BDP scope, by URL (default: the BDP service this workspace is connected to)"
+
+bd bdp call
+  use: "call <operation> [--arguments '<json object>'] [--arg name=value ...]"
+  short: "call: any operation of the BDP service, by its operation path"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Call one operation of the BDP service this workspace is connected to
+    | (bd connect <url> --protocol bdp), by its operation path, and print the
+    | outcome.
+    |
+    | The operation path may be given with or without a leading "/":
+    | sys/packages/stdlib/reflect and /sys/packages/stdlib/reflect are the same
+    | operation. bd knows nothing about the operation; it sends the arguments you
+    | give and prints what the service answers.
+    |
+    | Arguments:
+    |   --arguments '<json object>'  each member becomes one argument, its value
+    |                                sent as the JSON it is
+    |   --arg name=value             one argument whose value is the string after
+    |                                the first "="; repeatable
+    |
+    | Both can be given; an --arg replaces an --arguments member of the same name.
+    |
+    | The outcome is printed as BDP Core encodes it: {"kind": "success", "value":
+    | ...}, {"kind": "failure", "error": ...}, {"kind": "fault", "problem": ...} or
+    | {"kind": "canceled", "reason": ...}. A call the service refused before running
+    | it (bad arguments, no credential, no such operation) has no outcome: bd prints
+    | {"problem": ...} and names the problem on stderr.
+    |
+    | Output (--output-mode): text (the default: the success value as a table or
+    | property view, a refusal's problem as a property view), json (the outcome,
+    | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
+    | setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
+    | no such operation or does not take calls; 1 bd could not make the call.
+    |
+    | Examples:
+    |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
+    |   bd call sys/packages/asbuilt/getIssue --arguments '{"id":"bd-a1b"}'
+    |   bd call /sys/packages/asbuilt/getIssue --arg id=bd-a1b
+    |
+  flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
+  flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
+
+bd bdp create
+  use: "create --type <type> [--properties <json>] [--set-property K=V ...]"
+  short: "create: a new resource (POST /-/create)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | create: a new resource (BDP create, POST /-/create). The service picks
+    | the id unless --id (exact) or --id-prefix (a fresh id under the prefix) asks
+    | for one, and answers with the new resource's pinned ref.
+    |
+    | The body is built from --properties and --set-property, the metadata from
+    | --metadata and --set-metadata; a key set twice is refused.
+    |
+    | Examples:
+    |   bd bdp create --type note --set-property title=Hello --set-property pinned=true
+    |   bd bdp create --type issue/task --id issues/demo/t-1 --properties '{"title":"Try BDP","priority":2}'
+  flag --authority type=string default="" usage="the package the type belongs to, as a bare ref such as pkg/issue"
+  flag --id type=string default="" usage="ask for this exact path id"
+  flag --id-prefix type=string default="" usage="ask for a fresh id under this prefix"
+  flag --idempotency-key type=string default="" usage="a key that makes a repeat of this create return the first one's answer"
+  flag --metadata type=string default="" usage="a JSON object whose keys are set in the metadata"
+  flag --properties type=string default="" usage="a JSON object whose keys are set in the body"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --type type=string default="" usage="the resource's type path, such as issue/task (required)"
+
+bd bdp delete
+  use: "delete <id> --force"
+  short: "delete: retire a resource (DELETE /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | delete: retire a resource (BDP delete, DELETE /{id}), minting its
+    | tombstone revision. It needs --force, unless --dry-run asks only what a delete
+    | would do. --cascade also retires the resources that structurally depend on it.
+    |
+    | Examples:
+    |   bd bdp delete notes/hello --dry-run
+    |   bd bdp delete notes/hello --force --if-revision r4
+  flag --cascade type=bool default="false" usage="also retire the resources that structurally depend on it"
+  flag --dry-run type=bool default="false" usage="report what a delete would do, and do nothing"
+  flag --force type=bool default="false" usage="retire the resource"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
+
+bd bdp get
+  use: "get <id>[@<rev>]"
+  aliases: ["show"]
+  short: "get: one resource, by its path id"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | get: one resource (BDP get, GET /{id}), by its path id, such as
+    | collections/article/ask-the-wonk. ID@REV reads that revision, and bd checks
+    | that the service answered it.
+    |
+    | --include, --omit and --expand project the resource (a selector). When the
+    | service advertises a selector on get, bd sends it; otherwise bd applies
+    | --include and --omit to the answer itself, and refuses --expand, which only
+    | the service can do.
+    |
+    | Examples:
+    |   bd bdp get collections/article/ask-the-wonk
+    |   bd bdp get issues/team-a/bd-42@r3 --output-mode json
+    |   bd bdp get collections/article/ask-the-wonk --include /body/title
+  flag --expand type=stringArray default="[]" usage="inline this named reference (repeatable); needs the service's selector"
+  flag --include type=stringArray default="[]" usage="keep only this subtree, a JSON Pointer (repeatable); id and type stay"
+  flag --omit type=stringArray default="[]" usage="drop this subtree, a JSON Pointer (repeatable); id and type stay"
+  flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
+
+bd bdp list
+  use: "list"
+  short: "list: the scope's current resources, one page at a time"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | list: the scope's current resources (BDP list, GET /-/list), one page at a
+    | time. The answer is a page, {items, cursor, head}: items are the resources,
+    | and cursor, when present, resumes after this page (--cursor). Without
+    | --limit the service bounds the page by its own maxLimit.
+    |
+    | --where is a Filter, the flat conjunction of conditions list takes, as JSON.
+    | --include, --omit and --expand project each item (a selector). When the
+    | service advertises a selector on list, bd sends it; otherwise bd applies
+    | --include and --omit to the answer itself, and refuses --expand, which only
+    | the service can do.
+    |
+    | Examples:
+    |   bd bdp list
+    |   bd bdp list -n 20 --output-mode text
+    |   bd bdp list --where '[{"kind":"isType","type":"issue"}]'
+    |   bd bdp list --include /body/title
+    |   bd bdp list --scope https://example.com/bdp --cursor <cursor>
+  flag --cursor type=string default="" usage="resume after this cursor, the one a previous page printed"
+  flag --expand type=stringArray default="[]" usage="inline this named reference (repeatable); needs the service's selector"
+  flag --include type=stringArray default="[]" usage="keep only this subtree of each item, a JSON Pointer (repeatable); id and type stay"
+  flag --limit -n type=int default="0" usage="cap the page at this many resources"
+  flag --omit type=stringArray default="[]" usage="drop this subtree of each item, a JSON Pointer (repeatable); id and type stay"
+  flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
+  flag --where type=string default="" usage="a Filter as JSON: a list of conditions, all of which must hold"
+
+bd bdp pull
+  use: "pull [channel]"
+  short: "pull: stream a channel's events (default sys/changes)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: read a channel of the BDP service this workspace is connected
+    | to (bd connect <url> --protocol bdp) as a live stream, with BDP pull on
+    | <channel>/-/pull and the sse transport. The channel defaults to sys/changes,
+    | the scope's changefeed. Each event is printed as it arrives, until the stream
+    | ends or you interrupt bd.
+    |
+    |   --after <cursor>  resume after this cursor (exclusive); for bd serve's
+    |                     changefeed the cursor is an event's sequence number
+    |
+    | Output (--output-mode): text (the default: one line per event, its
+    | ordinal, time, kind and subject), raw (each event as one line of compact
+    | JSON, as sent; --json is raw) or json (each event pretty). The
+    | bdp.output-mode setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
+    | channel or does not offer pull; 4 the service refused the request; 1 bd could
+    | not open the stream.
+    |
+    | Examples:
+    |   bd pull
+    |   bd pull --after 120
+    |   bd pull sys/changes
+  flag --after type=string default="" usage="resume after this cursor (exclusive)"
+
+bd bdp put
+  use: "put <id> --type <type> [--properties <json>] [--set-property K=V ...]"
+  short: "put: create or wholly replace the resource at an id (PUT /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | put: create or wholly replace the resource at a path id (BDP put,
+    | PUT /{id}). put is a full-state write, not a merge: the body is exactly what
+    | --properties and --set-property build, and a key left out is gone. To change
+    | some keys and keep the rest, use update.
+    |
+    | --if-revision writes only over that revision; --if-absent writes only if
+    | nothing is there (create-if-absent); --precondition writes only if the
+    | resource matches a filter.
+    |
+    | Examples:
+    |   bd bdp put notes/hello --type note --set-property title=Hello
+    |   bd bdp put notes/hello --type note --properties '{"title":"Hi"}' --if-revision r3
+  flag --authority type=string default="" usage="the package the type belongs to, as a bare ref such as pkg/issue"
+  flag --if-absent type=bool default="false" usage="write only if nothing is at the id (If-None-Match: *)"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --metadata type=string default="" usage="a JSON object whose keys are set in the metadata"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
+  flag --properties type=string default="" usage="a JSON object whose keys are set in the body"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --type type=string default="" usage="the resource's type path, such as issue/task (required)"
+
+bd bdp revisions
+  use: "revisions <id>"
+  short: "revisions: one resource's history, one page at a time"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | revisions: one resource's history (BDP revisions,
+    | GET /{id}/-/revisions), by its path id, one page at a time. The answer is a
+    | page, {items, cursor, head}, as list answers: items are the revisions, a
+    | deleted resource's last one a tombstone (retired, no body), and cursor, when
+    | present, resumes after this page (--cursor). The id names the resource, not
+    | a revision, so ID@REV is refused; read one revision with bd bdp get ID@REV.
+    |
+    | Only a scope that keeps revisions (revisionModel versioned) offers
+    | revisions; any other refuses it capability-not-supported (exit 3).
+    |
+    | --include, --omit and --expand project each revision (a selector). When the
+    | service advertises a selector on revisions, bd sends it; otherwise bd
+    | applies --include and --omit to the answer itself, and refuses --expand,
+    | which only the service can do.
+    |
+    | Examples:
+    |   bd bdp revisions notes/hi
+    |   bd bdp revisions notes/hi -n 5 --output-mode json
+    |   bd bdp revisions notes/hi --include /body/title
+    |   bd bdp revisions notes/hi --cursor <cursor>
+  flag --cursor type=string default="" usage="resume after this cursor, the one a previous page printed"
+  flag --expand type=stringArray default="[]" usage="inline this named reference (repeatable); needs the service's selector"
+  flag --include type=stringArray default="[]" usage="keep only this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
+  flag --limit -n type=int default="0" usage="cap the page at this many revisions"
+  flag --omit type=stringArray default="[]" usage="drop this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
+  flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
+
+bd bdp update
+  use: "update <id> [modifiers]"
+  aliases: ["patch"]
+  short: "update: change part of a resource (PATCH /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | update: change part of a resource (BDP patch, PATCH /{id}). Every
+    | modifier lowers to one root-addressed JSON Patch:
+    |
+    |   --properties J          --metadata J           set each of the object's keys
+    |   --replace-properties J  --replace-metadata J   replace the whole sub-tree
+    |   --set-property K=V      --set-metadata K=V     set one key (repeatable)
+    |   --unset-property K      --unset-metadata K     remove one key (repeatable)
+    |   --patch-properties A    --patch-metadata A     an RFC 6902 patch, its paths
+    |                                                  rebased under /body or /metadata
+    |
+    | Key modifiers compose, but a key touched twice is refused; --replace-* and
+    | --patch-* are each exclusive with every other modifier on their sub-tree.
+    | --patch is a raw, root-addressed patch (/body/..., /metadata/..., /type,
+    | /authority), exclusive with all of them.
+    |
+    | Guards: --if-revision (If-Match), --precondition (a filter), and
+    | --expect-property K=V / --expect-metadata K=V, each a JSON Patch test
+    | prepended to the patch, so the write is refused if the value differs.
+    |
+    | Examples:
+    |   bd bdp update notes/hello --set-property title=Hi --unset-property draft
+    |   bd bdp update notes/hello --set-property status=closed --expect-property status=open
+    |   bd bdp update notes/hello --patch '[{"op":"replace","path":"/type","value":"note/archived"}]'
+  flag --expect-metadata type=stringArray default="[]" usage="refuse the write unless metadata key K is V, K=V (repeatable)"
+  flag --expect-property type=stringArray default="[]" usage="refuse the write unless body key K is V, K=V (repeatable)"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --metadata type=string default="" usage="set each key of this JSON object in the metadata"
+  flag --patch type=string default="" usage="a raw root-addressed RFC 6902 patch; exclusive with the other modifiers"
+  flag --patch-metadata type=string default="" usage="an RFC 6902 patch whose paths are under /metadata"
+  flag --patch-properties type=string default="" usage="an RFC 6902 patch whose paths are under /body"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
+  flag --properties type=string default="" usage="set each key of this JSON object in the body"
+  flag --replace-metadata type=string default="" usage="replace the whole metadata with this JSON object"
+  flag --replace-properties type=string default="" usage="replace the whole body with this JSON object"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --unset-metadata type=stringArray default="[]" usage="remove one metadata key (repeatable)"
+  flag --unset-property type=stringArray default="[]" usage="remove one body key (repeatable)"
 
 bd blocked
   use: "blocked"
@@ -602,6 +1210,55 @@ bd branch
     |   bd branch                    # List all branches
     |   bd branch feature-xyz        # Create a new branch named feature-xyz
 
+bd call
+  use: "call <operation> [--arguments '<json object>'] [--arg name=value ...]"
+  short: "Call any operation of the BDP service this workspace is connected to (bd bdp call)"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Call one operation of the BDP service this workspace is connected to
+    | (bd connect <url> --protocol bdp), by its operation path, and print the
+    | outcome.
+    |
+    | The operation path may be given with or without a leading "/":
+    | sys/packages/stdlib/reflect and /sys/packages/stdlib/reflect are the same
+    | operation. bd knows nothing about the operation; it sends the arguments you
+    | give and prints what the service answers.
+    |
+    | Arguments:
+    |   --arguments '<json object>'  each member becomes one argument, its value
+    |                                sent as the JSON it is
+    |   --arg name=value             one argument whose value is the string after
+    |                                the first "="; repeatable
+    |
+    | Both can be given; an --arg replaces an --arguments member of the same name.
+    |
+    | The outcome is printed as BDP Core encodes it: {"kind": "success", "value":
+    | ...}, {"kind": "failure", "error": ...}, {"kind": "fault", "problem": ...} or
+    | {"kind": "canceled", "reason": ...}. A call the service refused before running
+    | it (bad arguments, no credential, no such operation) has no outcome: bd prints
+    | {"problem": ...} and names the problem on stderr.
+    |
+    | Output (--output-mode): text (the default: the success value as a table or
+    | property view, a refusal's problem as a property view), json (the outcome,
+    | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
+    | setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
+    | no such operation or does not take calls; 1 bd could not make the call.
+    |
+    | Examples:
+    |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
+    |   bd call sys/packages/asbuilt/getIssue --arguments '{"id":"bd-a1b"}'
+    |   bd call /sys/packages/asbuilt/getIssue --arg id=bd-a1b
+    |
+  flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
+  flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --named-arguments type=bool default="false" usage="send arguments as a named JSON object in one attempt"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+
 bd children
   use: "children <parent-id>"
   short: "List child beads of a parent"
@@ -647,7 +1304,7 @@ bd close
     | the reason "all steps complete", when the root is a poured molecule, a wisp,
     | or an epic labeled "template"; any other epic stays open as close-eligible
     | work. A root that would refuse its own close (an open blocker, a pin, another
-    | assignee) stays open with a warning, and the step's close stands. Under
+    | actor's claim) stays open with a warning, and the step's close stands. Under
     | --json, the step's entry names the closed root (auto_closed_molecule) or the
     | refusal (molecule_auto_close_refusal). --continue claims the next ready step
     | in the molecule for you; add --no-auto to only show it.
@@ -661,7 +1318,7 @@ bd close
   flag --reason -r type=string default="" usage="Reason for closing"
   flag --reason-file type=string default="" usage="Read close reason from file (use - for stdin)"
   flag --resolution type=string default="" hidden usage="Alias for --reason (Jira CLI convention)"
-  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --suggest-next type=bool default="false" usage="Show newly unblocked issues after closing"
 
 bd codex-hook
@@ -1197,16 +1854,20 @@ bd conflicts show
   flag --table type=string default="" usage="Restrict to one conflicted table (default: all)"
 
 bd connect
-  use: "connect [url]"
-  short: "Attach this workspace to a remote bd serve over HTTP"
+  use: "connect [NAME|URL]"
+  short: "Connect this directory to a named remote or a service URL"
   group: "setup"
   hidden: false
   runnable: true
   annotations: {bd:skip_store="1"}
   long:
-    | Attach this workspace to a remote bd serve over HTTP.
+    | Connect this directory to a named remote or a service URL.
     |
-    | bd connect verifies the server first (a handshake: api_version, wire
+    | A name selects an existing registration and its login for this directory.
+    | No workspace is created. Use bd disconnect before switching between a
+    | named connection and a URL. With no argument, inspect the connection.
+    |
+    | For a URL, bd connect verifies the server first (a handshake: api_version, wire
     | revision, and — when --expect-project-id is given — workspace identity) and
     | writes nothing until that succeeds. On success it writes the per-user
     | activation sidecar (.beads/http_target.json, never git-tracked) and sets this
@@ -1222,24 +1883,59 @@ bd connect
     | BEADS_HTTP_TOKEN=bd.example.com=<token>); a bare value is refused, since it
     | would be sent to whatever server the workspace's http_target.json names.
     |
-    | --allow-plaintext IS recorded on disk, in the sidecar alongside the server
-    | url: once granted here, a credential may cross this one server in the clear
-    | on every later command too, not only this one, without re-passing the flag
-    | or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
-    | DIFFERENT url starts that grant over; it is never carried forward to a
-    | server it was not given for.
+    | --allow-plaintext lets THIS command's handshake send a credential to a
+    | non-loopback server over plain http. It is not recorded: the sidecar lives in
+    | the workspace, where a repository can ship one, so nothing in it can waive
+    | transport security. Every later command against that server needs
+    | BEADS_HTTP_ALLOW_INSECURE from your shell environment, either scoped to the
+    | server (BEADS_HTTP_ALLOW_INSECURE=bd.example.com:8080, or a bare host for any
+    | port) or =1 for every server. Loopback means localhost, 127.0.0.0/8 and ::1;
+    | 0.0.0.0 and [::] are bind addresses, not loopback.
+    |
+    | --ca-file must name a file you own outside this workspace and its
+    | repository (and not under /proc or /dev); a CA that cannot meet that is
+    | configured with BEADS_HTTP_CA_FILE instead.
+    |
+    | With no argument and no named connection, bd connect changes nothing and reports what this workspace is
+    | connected to: the url, the protocol, and for bdp the BDP version and spec
+    | revision the service's discovery document names (or why it could not be
+    | fetched, or why bd cannot speak that version). A
+    | workspace with no sidecar is reported as not connected, with the local
+    | backend it selects.
+    |
+    | --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+    | serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+    | service. With --protocol auto or no flag, bd tries v0 first. When the
+    | url is not a bd serve but answers BDP discovery, it connects over bdp and
+    | says it detected it. Over bdp the handshake is BDP discovery, which follows a
+    | 307 to the same host (a canonical url redirecting to its version's url)
+    | and refuses a service whose BDP major.minor is not the 0.2 bd speaks (any
+    | 0.2 patch, pre-release or build is accepted). Connect succeeds
+    | whenever discovery answers: a native BDP server that offers none of bd's v0
+    | operations is connected to with no project pin, reported as "v0 operations:
+    | not offered", and bd's issue commands refuse against it. Changing the
+    | protocol on the same url keeps the project pin. --bdp and --v0 are short for
+    | --protocol bdp and --protocol v0.
     |
     | Examples:
+    |   bd connect work                                          # use a registered service here
+    |   bd disconnect                                            # undo the directory connection
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
-    |   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+    |   bd connect https://bd.example.com --ca-file ~/bd-ca.pem  # trust only this CA
+    |   bd connect https://bdp.example.com                       # a BDP service: bdp is detected
+    |   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
+    |   bd connect                                               # show what this workspace is connected to
     |   bd connect --clear                                       # forget the server, restoring the previous backend
     |
-  flag --allow-plaintext type=bool default="false" usage="allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server"
+  flag --allow-plaintext type=bool default="false" usage="allow this connect's handshake over plain http to a non-loopback host; not recorded — later commands need BEADS_HTTP_ALLOW_INSECURE"
+  flag --bdp type=bool default="false" usage="same as --protocol bdp"
   flag --ca-file type=string default="" usage="trust ONLY this PEM file for this server (resolved and recorded as an absolute path)"
-  flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
+  flag --clear type=bool default="false" usage="disconnect this directory (same as bd disconnect)"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0"
+  flag --v0 type=bool default="false" usage="same as --protocol v0"
 
 bd context
   use: "context"
@@ -1484,6 +2180,8 @@ bd db-proxy-child
   flag --external-socket-path type=string default="" usage="external backend: absolute path to a unix domain socket (overrides host/port)"
   flag --idle-timeout type=duration default="0s" usage="idle timeout before shutdown (0 or negative = never shut down)"
   flag --logpath type=string default="" usage="path the backend server should write its stdout/stderr to"
+  flag --owner-birth type=string default="" usage="procid birth token of --owner-pid, so a recycled PID does not hold the proxy"
+  flag --owner-pid type=int default="0" usage="process the proxy stays up for, whatever its idleness, while it lives (with --owner-birth)"
   flag --port type=int default="0" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="port to listen on"
   flag --root type=string default="" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="root directory holding proxy.lock, proxy.pid, proxy.log"
   flag --rotate-logpath type=bool default="false" usage="bound --logpath's size while running (set only for a log bd owns)"
@@ -1747,6 +2445,14 @@ bd diff
     |   bd diff main feature-branch   # Compare main to feature branch
     |   bd diff HEAD~5 HEAD           # Show changes in last 5 commits
     |   bd diff abc123 def456         # Compare two specific commits
+
+bd disconnect
+  use: "disconnect"
+  short: "Disconnect this directory from a named remote or service URL"
+  group: "setup"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
 
 bd doctor
   use: "doctor [path]"
@@ -2067,7 +2773,10 @@ bd dolt pull
     |
     | Requires a Dolt remote to be configured in the database directory.
     | For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-    | variables for authentication.
+    | variables for authentication. In server mode the pull runs in the Dolt server's
+    | process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+    | GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+    | starts and restart it.
     |
     | Name a remote to pull from it instead of the default: 'bd dolt pull <remote>'
     | or 'bd dolt pull --remote <remote>'. The remote must already exist (see
@@ -2094,7 +2803,10 @@ bd dolt push
     | consent: interactively, or via --yes; --no-adopt or BD_NO_REMOTE_ADOPT=1
     | disables adoption entirely.
     | For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-    | variables for authentication.
+    | variables for authentication. In server mode the push runs in the Dolt server's
+    | process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+    | GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+    | starts and restart it.
     |
     | Use --force to overwrite remote changes (e.g., when the remote has
     | uncommitted changes in its working set).
@@ -2187,6 +2899,32 @@ bd dolt remote reset-data
     |   bd dolt remote reset-data origin          # prompts for confirmation
     |   bd dolt remote reset-data origin --yes    # no prompt (scripts, agents)
   flag --yes -y type=bool default="false" usage="Skip the confirmation prompt (required in non-interactive use)"
+
+bd dolt secure-root
+  use: "secure-root"
+  short: "Give an existing proxied-server workspace's Dolt root account a password"
+  hidden: false
+  runnable: true
+  long:
+    | Give the Dolt root account of an existing proxied-server workspace a password.
+    |
+    | bd sets a root password on the Dolt server of a proxied-server workspace it
+    | creates. A workspace an older bd created keeps its passwordless root account,
+    | so older bd keeps working on it: any local user who can reach the server's
+    | loopback port can connect to it as root. This command opts such a workspace
+    | in. It stops the workspace's server if it is running, creates a random
+    | password in root_password in the server root (mode 0600), and sets it on the
+    | root account in the server's privileges file, with the server stopped. The
+    | next bd command starts the server again. Running it again changes nothing.
+    |
+    | Run it only once every bd that uses the workspace, and Gas City if it runs
+    | it, is 1.4.1 or later (Gas City 1.5.2 or later): older bd cannot open the
+    | workspace after that. The way back is printed when it finishes.
+    |
+    | It applies to proxied-server workspaces whose server bd runs, with a server
+    | root of their own. It refuses embedded, server and shared-server mode, a
+    | proxied workspace with an external Dolt server, and a proxied workspace whose
+    | root is the shared server's data directory.
 
 bd dolt set
   use: "set <key> <value>"
@@ -2405,6 +3143,22 @@ bd epic status
   short: "Show epic completion status"
   hidden: false
   runnable: true
+  long:
+    | Show completion progress for every epic that is not closed.
+    |
+    | Each such epic is listed once, whatever its status, including epics with no
+    | children. Counts come from parent-child dependencies only: an issue is a
+    | child of an epic when a parent-child dependency links it to the epic
+    | ('bd create --parent <epic>' or 'bd dep add <child> <epic> --type parent-child').
+    | An issue whose ID merely extends the epic's ID (e.g. <epic>.1 created with
+    | 'bd create --id') has no such link, so it is not counted here, although
+    | 'bd children <epic>' lists it by its ID.
+    |
+    | An epic with no linked children shows "0/0 children closed (0%)" and is never
+    | eligible for closure. An epic is eligible for closure when it has at least one
+    | linked child and every child is closed with a completing reason (not
+    | duplicate, wontfix or superseded); 'bd epic close-eligible' closes exactly
+    | those epics, and --eligible-only lists only them.
   flag --eligible-only type=bool default="false" usage="Show only epics eligible for closure"
 
 bd events
@@ -3265,6 +4019,7 @@ bd gitlab
     |
     | Configuration can be set via 'bd config' or environment variables:
     |   gitlab.url / GITLAB_URL                         - GitLab instance URL
+    |   gitlab.web_url / GITLAB_WEB_URL                 - Address in GitLab's issue links, when it is not gitlab.url
     |   gitlab.token / GITLAB_TOKEN                     - Personal access token
     |   gitlab.project_id / GITLAB_PROJECT_ID           - Project ID or path
     |   gitlab.group_id / GITLAB_GROUP_ID               - Group ID for group-level sync
@@ -3429,9 +4184,16 @@ bd heartbeat
     | cross-machine claim visibility rides the issue's status and assignee, which do
     | commit.
     |
+    | A heartbeat sets the expiry to now plus the lease length it is given: --ttl, or
+    | the default without it. The length is per call, so a worker that claimed with
+    | --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
+    | lease back to the default.
+    |
     | Examples:
     |   bd heartbeat bd-123
     |   bd hb bd-123
+    |   bd heartbeat --ttl 2h bd-123
+  flag --ttl type=duration default="0s" usage="The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend"
 
 bd help
   use: "help [command]"
@@ -3924,6 +4686,19 @@ bd init-safety
     |
     |                                   bd init --recreate-missing --prefix <prefix>
     |
+    |   bd init --reinit-local \      Repoint the workspace to another
+    |       --database <name>         database (or --server-host/--server-port
+    |                                 naming another server). The destroy
+    |                                 confirmation counts the issues in the
+    |                                 database the workspace is configured for:
+    |                                 its recorded name, not the target or an
+    |                                 exported BEADS_DOLT_SERVER_DATABASE, at
+    |                                 the endpoint its commands dial. A
+    |                                 configured database that exists but
+    |                                 cannot be read refuses the repoint
+    |                                 outright. See init-repoint in
+    |                                 docs/recovery/init-safety.md.
+    |
     |   bd init --from-jsonl          Import from configured import.path. If
     |                                 origin has Dolt data, this refuses unless
     |                                 --discard-remote authorizes replacing that
@@ -4268,6 +5043,10 @@ bd linear
     |     bd config set linear.state_map.completed closed
     |     bd config set linear.state_map.canceled closed
     |     bd config set linear.state_map.my_custom_state in_progress  # Custom state names
+    |
+    |   Push target, for a status that several Linear states map to (exact state name):
+    |     bd config set linear.outbound_state_map.open Todo
+    |     bd config set linear.outbound_state_map.closed Done
     |
     |   Label to issue type mapping:
     |     bd config set linear.label_type_map.bug bug
@@ -5870,6 +6649,10 @@ bd promote
     |
     | A comment is added recording the promotion and optional reason.
     |
+    | For a no-history bead that is not ephemeral (for example, one created with
+    | --no-history), use bd update <id> --persistent to make it durable. bd promote
+    | refuses that bead even though it may be stored in the wisps table.
+    |
     | Examples:
     |   bd promote bd-wisp-abc123
     |   bd promote bd-wisp-abc123 --reason "Worth tracking long-term"
@@ -5948,6 +6731,13 @@ bd prune
     | --ignore-references to override (e.g., when bulk-decommissioning a
     | retired label across the rig).
     |
+    | Also skips closed beads a live bead still depends on through a parent-child,
+    | tracks or blocks edge: a closed epic whose child is still open, a closed bead
+    | a live convoy tracks, a closed blocker of a live bead. Live means any status
+    | that is not done. When any are held back, --json reports the count as
+    | live_dependent_skipped. --ignore-references does not turn this off; to remove
+    | such a bead on purpose use `bd delete`.
+    |
     | To delete closed ephemeral beads (wisps, transient molecules) use
     | `bd purge` instead.
     |
@@ -5976,6 +6766,39 @@ bd prune
   flag --older-than type=string default="" usage="Only prune beads closed more than N ago (e.g., 30d, 2w, 60, 36h)"
   flag --pattern type=string default="" usage="Only prune beads matching ID glob pattern (e.g., 'gm-old-*')"
   flag --retain-ids type=bool default="false" usage="Retire every pruned id with a permanent tombstone so it can never be created again (see --help)"
+
+bd pull
+  use: "pull [channel]"
+  short: "Experimental: stream a channel's events from the connected BDP service (bd bdp pull)"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: read a channel of the BDP service this workspace is connected
+    | to (bd connect <url> --protocol bdp) as a live stream, with BDP pull on
+    | <channel>/-/pull and the sse transport. The channel defaults to sys/changes,
+    | the scope's changefeed. Each event is printed as it arrives, until the stream
+    | ends or you interrupt bd.
+    |
+    |   --after <cursor>  resume after this cursor (exclusive); for bd serve's
+    |                     changefeed the cursor is an event's sequence number
+    |
+    | Output (--output-mode): text (the default: one line per event, its
+    | ordinal, time, kind and subject), raw (each event as one line of compact
+    | JSON, as sent; --json is raw) or json (each event pretty). The
+    | bdp.output-mode setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
+    | channel or does not offer pull; 4 the service refused the request; 1 bd could
+    | not open the stream.
+    |
+    | Examples:
+    |   bd pull
+    |   bd pull --after 120
+    |   bd pull sys/changes
+  flag --after type=string default="" usage="resume after this cursor (exclusive)"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd purge
   use: "purge"
@@ -6190,6 +7013,7 @@ bd ready
   flag --pretty type=bool default="true" usage="Display issues in a tree format with status/priority symbols"
   flag --priority -p type=int default="0" usage="Filter by priority"
   flag --sort -s type=string default="priority" usage="Sort policy: priority (default), hybrid, oldest"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="Filter by issue type (task, bug, feature, epic, decision, merge-request). Aliases: mr→merge-request, feat→feature, mol→molecule, dec/adr→decision"
   flag --unassigned -u type=bool default="false" usage="Show only unassigned issues"
 
@@ -6226,6 +7050,11 @@ bd reclaim
     | least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
     | is not robbed of live work. Run it from a supervisor on a timer with a window
     | of roughly 2× the claim TTL.
+    |
+    | --dry-run lists the leases a sweep would revert and changes nothing: it applies
+    | the same grace window, scope filters and replica guard to the same snapshot, so
+    | the list is what a real run with the same flags would revert at that moment.
+    | Nothing is written, recorded or committed, and no hook fires.
     |
     | By default reclaim covers every stale lease THIS replica granted. The scope
     | filters below narrow it further, using the same label surface claiming is
@@ -6267,6 +7096,7 @@ bd reclaim
     |   bd reclaim                       # default grace window (2× the lease TTL)
     |   bd reclaim --older-than 10m      # reclaim leases expired >10m ago
     |   bd reclaim --older-than 0s       # reclaim every currently-expired lease
+    |   bd reclaim --dry-run             # list what a sweep would revert, change nothing
     |   bd reclaim --label lane-a        # only this machine's claim partition
     |   bd reclaim --label-any lane-a,lane-b --exclude-label pinned
     |   bd reclaim --assignee zelda --assignee epona   # only these workers' leases
@@ -6274,6 +7104,7 @@ bd reclaim
     |   bd reclaim --any-replica         # also reap leases granted by a departed replica
   flag --any-replica type=bool default="false" usage="Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')"
   flag --assignee -a type=stringSlice default="[]" usage="Only reclaim leases held by these assignees (repeatable)"
+  flag --dry-run type=bool default="false" usage="List the leases a sweep would revert and change nothing"
   flag --exclude-label type=stringSlice default="[]" usage="Never reclaim issues carrying ANY of these labels"
   flag --id type=stringSlice default="[]" usage="Only reclaim these issue IDs (repeatable)"
   flag --label -l type=stringSlice default="[]" usage="Only reclaim issues with ALL these labels (AND). Can combine with --label-any"
@@ -6302,14 +7133,51 @@ bd recompute-blocked
     | storage mode — embedded, server, and proxied-server (unlike 'bd doctor', which
     | is server-mode only).
     |
+    | A row that depends on a wisp this database has no row for, and has no blocker
+    | it can see, keeps the flag it has: wisps are not synced, so a clone cannot
+    | tell whether that wisp is still open where it lives. The command reports how
+    | many rows it left that way (rows_abstained); they are not corrections and not
+    | errors.
+    |
     | On a workspace connected to a bd serve backend ('bd connect') it is a no-op
     | that exits 0: the server maintains is_blocked on every write, and the column
     | lives in the server's database, so the repair is run there, by the server's
-    | operator. --json then reports {"rows_corrected": 0, "maintained_by": "server"}.
+    | operator. --json then reports
+    | {"rows_corrected": 0, "rows_abstained": 0, "maintained_by": "server"}.
     |
     | Examples:
     |   bd recompute-blocked          # Repair stale is_blocked flags
-    |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N}
+    |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N, "rows_abstained": M}
+
+bd reflect
+  use: "reflect [--memberType operation|type|channel] [--authority <url>]"
+  short: "Experimental: list the package members the connected BDP service offers"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: list the package members (operations, types and channels)
+    | the BDP service this workspace is connected to offers (bd connect <url>
+    | --protocol bdp). It calls the standard library's reflect,
+    | sys/packages/stdlib/reflect: the same call as bd stdlib reflect and
+    | bd call sys/packages/stdlib/reflect, with the same output (text by default,
+    | a table of the members; --output-mode json or raw for the outcome) and exit
+    | status.
+    |
+    |   --memberType  only members of this kind: operation, type or channel
+    |   --authority   only members of the package this authority URL names
+    |
+    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
+    | no reflect or does not take calls; 1 bd could not make the call.
+    |
+    | Examples:
+    |   bd reflect
+    |   bd reflect --memberType operation
+    |   bd reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
+  flag --authority type=string default="" usage="only members of the package this authority URL names"
+  flag --memberType type=string default="" usage="only members of this kind: operation, type or channel"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd remember
   use: "remember \"<insight>\""
@@ -6344,6 +7212,93 @@ bd remember
   flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
   flag --key type=string default="" usage="Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
 
+bd remote
+  use: "remote"
+  short: "Manage personal HTTP and BDP services"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+
+bd remote add
+  use: "add NAME URL"
+  short: "Register a personal service without contacting it"
+  hidden: false
+  runnable: true
+  flag --protocol type=string default="" usage="Select auto (default, v0 first), bdp or v0 on first use"
+
+bd remote default
+  use: "default [NAME]"
+  short: "Inspect, select or clear the user fallback"
+  hidden: false
+  runnable: true
+  flag --clear type=bool default="false" usage="Clear the selected default"
+
+bd remote list
+  use: "list"
+  short: "List personal services"
+  hidden: false
+  runnable: true
+
+bd remote login
+  use: "login [NAME... | URL]"
+  short: "Verify and save a login for a remote service"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --browser type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure browser login in the helper"
+  flag --device type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Reserved, configure device login in the helper"
+  flag --provider type=string default="bearer" usage="Authentication provider (see bd remote providers)"
+  flag --token-env type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a BD_TOKEN_ variable on every request"
+  flag --token-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a private token file and save it in the OS keychain (or, without one, bd's private file store)"
+  flag --with-token type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["browser device with-token token-env token-file"]} usage="Read a token from stdin and save it in the OS keychain (or, without one, bd's private file store)"
+
+bd remote logout
+  use: "logout [NAME... | URL]"
+  short: "Forget saved logins without removing remote registrations"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+  flag --revoke type=bool default="false" usage="Request issuer revocation as well as local logout (unsupported by bearer)"
+
+bd remote providers
+  use: "providers [NAME]"
+  short: "List available authentication providers"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+
+bd remote remove
+  use: "remove NAME"
+  short: "Forget a personal service"
+  hidden: false
+  runnable: true
+  flag --force type=bool default="false" usage="Clear all user and directory defaults naming this remote"
+
+bd remote show
+  use: "show NAME"
+  short: "Inspect a personal service"
+  hidden: false
+  runnable: true
+
+bd remote status
+  use: "status [NAME]"
+  short: "Inspect a login or verify protected access"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --check type=bool default="false" usage="Verify protected access without prompting"
+
+bd remote whoami
+  use: "whoami [NAME... | URL]"
+  short: "Inspect saved logins (opaque bearer identity is unknown)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  flag --all type=bool default="false" usage="Select all registered remotes instead of the current destination"
+
 bd rename
   use: "rename <old-id> <new-id>"
   short: "Rename an issue ID"
@@ -6354,9 +7309,21 @@ bd rename
     |
     | This updates:
     | - The issue's primary ID
-    | - All references in other issues (descriptions, titles, notes, etc.)
     | - Dependencies pointing to/from this issue
-    | - Labels, comments, and events
+    | - Labels, comments, and events, which move to the new ID
+    | - Mentions of the old ID in the title, description, design, notes,
+    |   acceptance criteria and close reason of every issue, the renamed one
+    |   included
+    |
+    | A mention is the old ID on its own. A longer ID that starts or ends with the
+    | old ID, such as a child <old-id>.1, is a different issue and is left alone.
+    |
+    | Comment text is not rewritten, and neither is a possible short form of a
+    | child ID, such as 12x.39 for abc-12x.39: either may mean another issue.
+    | After the rename, bd rename lists each issue and field it rewrote, each
+    | comment or field it left naming the old ID or a possible short form of it,
+    | an update that failed (it may still have landed), and anything it could not
+    | check. A failed reference update does not undo the rename.
     |
     | Examples:
     |   bd rename bd-w382l bd-dolt     # Rename to memorable ID
@@ -6470,7 +7437,10 @@ bd repo add
     | Add a repository path to the repos.additional list in config.yaml.
     |
     | The path should point to a directory containing a .beads folder.
-    | Paths can be absolute or relative (they are stored as-is).
+    | A relative path is resolved against the current directory and stored as
+    | an absolute path, so it names the same repository wherever bd later runs.
+    | Absolute paths, remote URLs and ~/ paths are stored as typed; a ~/ entry
+    | stays relative to each user's home directory.
     |
     | This modifies .beads/config.yaml, which is version-controlled and
     | shared across all clones of this repository.
@@ -6494,8 +7464,12 @@ bd repo remove
   long:
     | Remove a repository path from the repos.additional list in config.yaml.
     |
-    | The path must exactly match what was added (e.g., if you added "~/foo",
-    | you must remove "~/foo", not "/home/user/foo").
+    | The path is first matched against the configured entries exactly as typed.
+    | A path that matches no entry that way removes the entry naming the same
+    | directory: a relative path is resolved against the current directory, the
+    | way 'bd repo add' stores it, ~ is expanded and symbolic links are followed.
+    | An entry an older version stored as a relative path is removed only by the
+    | spelling it was stored under.
     |
     | This command also removes any previously-hydrated issues from the database
     | that came from the removed repository.
@@ -6770,6 +7744,7 @@ bd serve
   flag --auth-token-file type=string default="" usage="Require an Authorization: Bearer token from this file, one token per line, all accepted. Re-read while running, so rewriting it rotates tokens without a restart (env BEADS_SERVE_TOKEN_FILE)"
   flag --insecure-no-auth type=bool default="false" usage="Serve a non-loopback bind with NO authentication. Every peer that can reach the address gets full read and claim access"
   flag --large-apply-ceiling type=duration default="5m0s" usage="Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md"
+  flag --protocol type=string default="v0" usage="Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at /v-bdp (engdocs/design/bdp.md); both serves it beside /v0"
 
 bd set-state
   use: "set-state <issue-id> <dimension>=<value>"
@@ -6782,7 +7757,7 @@ bd set-state
     |
     | This command:
     | 1. Creates an event bead recording the state change (source of truth)
-    | 2. Removes any existing label for the dimension
+    | 2. Removes every label of the dimension (each label starting with <dimension>:)
     | 3. Adds the new dimension:value label (fast lookup cache)
     |
     | State labels follow the convention <dimension>:<value>, for example:
@@ -6873,8 +7848,9 @@ bd show
   flag --as-of type=string default="" usage="Show issue as it existed at a specific commit hash or branch (requires Dolt; commit hashes must be the full 32-character hash from 'bd history', not a prefix)"
   flag --brief-deps type=bool default="false" usage="Reduce each dependency to its identity fields in JSON output (--json only; drops description, design, notes and acceptance criteria)"
   flag --children type=bool default="false" usage="Show only the children of this issue"
-  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only; 0, the default, renders every comment unchanged; N must be >= 0)"
+  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only, except that with --head it also sets how many comments --json carries; 0 renders every comment unchanged and is the default without --head; N must be >= 0)"
   flag --current type=bool default="false" usage="Show the currently active issue (in-progress, hooked, or last touched)"
+  flag --head type=bool default="false" usage="Show a short view of a long issue: the last 1 KB of the notes in place of the description, design, notes and acceptance criteria, and the last 3 comments (--comments-tail N changes the count), followed by one line naming what was withheld; the header, labels, metadata and dependency lists print as usual, and a comment is never cut. With --json the same subset is one object per issue: description, design and acceptance_criteria are absent, notes is the last 1 KB, comments holds the newest bodies, each dependency is reduced as by --brief-deps, and a withheld object counts what was left out (cannot be combined with --short, --long, --refs, --children, --thread, --as-of, --watch or --include-comments)"
   flag --id type=stringArray default="[]" usage="Issue ID (use for IDs that look like flags, e.g., --id=gt--xyz)"
   flag --include-comments type=bool default="false" usage="Stream full comment bodies in JSON output (--json only; may be slow on issues with many comments). Without it the comments field is absent entirely, not truncated: an issue with comments carries comment_count and comments_omitted=true, so check those before reading an absent comments field as none."
   flag --include-dependents type=bool default="false" usage="Stream full dependent issues in JSON output (--json only; may be slow on hub beads)"
@@ -7040,6 +8016,36 @@ bd statuses
     | Examples:
     |   bd statuses            # List all statuses with icons and categories
     |   bd statuses --json     # Output as JSON
+    |
+
+bd stdlib
+  use: "stdlib [<operation>...] [args] [--<parameter> <value>...]"
+  short: "Experimental: the BDP standard library's operations, as commands built from the service's reflection"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  disable-flag-parsing: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: the BDP standard library's operations on the BDP service this
+    | workspace is connected to (bd connect <url> --protocol bdp), as a command
+    | tree built from the service's own reflection (sys/packages/stdlib/reflect),
+    | with no other metadata.
+    |
+    | stdlib is a binding: a client-side name for the standard library's package
+    | authority. Each member's name is a command under it, and running one calls
+    | sys/packages/stdlib/<memberName>: bd stdlib reflect calls
+    | sys/packages/stdlib/reflect. Parameters, positionals, case matching and
+    | exit status are as for bd asbuilt.
+    |
+    | reflect lists a service's package members:
+    |   --memberType  only members of this kind: operation, type or channel
+    |   --authority   only members of the package this authority URL names
+    |
+    | Examples:
+    |   bd stdlib --help
+    |   bd stdlib reflect --memberType operation
+    |   bd stdlib reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
     |
 
 bd supersede
@@ -7423,13 +8429,14 @@ bd update
   flag --persistent type=bool default="false" usage="Mark issue as persistent (promote wisp to regular issue)"
   flag --priority -p type=string default="" usage="Priority (0-4 or P0-P4, 0=highest)"
   flag --remove-label type=stringSlice default="[]" usage="Remove labels (repeatable)"
-  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --set-labels type=stringSlice default="[]" usage="Set labels, replacing all existing (repeatable)"
   flag --set-metadata type=stringArray default="[]" usage="Set metadata key=value (repeatable, e.g., --set-metadata team=platform)"
   flag --spec-id type=string default="" usage="Link to specification document"
   flag --status -s type=string default="" usage="New status"
   flag --stdin type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["stdin body-file" "stdin description-file" "stdin description" "stdin body" "stdin message"]} usage="Read description from stdin (alias for --body-file -)"
   flag --title type=string default="" usage="New title"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="New type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
   flag --unset-metadata type=stringArray default="[]" usage="Remove metadata key (repeatable, e.g., --unset-metadata team)"
 
