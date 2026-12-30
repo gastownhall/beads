@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -173,8 +175,31 @@ func TestHandleMigrateConsentJSON_RefreshError(t *testing.T) {
 	parsed, _ := renderMigrateConsentJSON(t, &schema.MigrateConsentError{
 		CurrentVersion: 65, LatestVersion: 69, Pending: 4, RefreshError: failure,
 	})
-	if got := parsed["migrate_consent"].(map[string]interface{})["refresh_error"]; got != failure {
+	failed := parsed["migrate_consent"].(map[string]interface{})
+	if got := failed["refresh_error"]; got != failure {
 		t.Errorf("migrate_consent.refresh_error = %v, want %q", got, failure)
+	}
+
+	// A fetch skipped for a federation peer is reported in the same field,
+	// in its own words, and adds nothing else to the block.
+	const skipped = "did not fetch origin: origin is a federation peer with stored credentials, which bd cannot use before the database is open"
+	parsed, _ = renderMigrateConsentJSON(t, &schema.MigrateConsentError{
+		CurrentVersion: 65, LatestVersion: 69, Pending: 4, RefreshError: skipped, RefreshSkippedPeer: "origin",
+	})
+	skip := parsed["migrate_consent"].(map[string]interface{})
+	if got := skip["refresh_error"]; got != skipped {
+		t.Errorf("migrate_consent.refresh_error = %v for a skipped fetch, want %q", got, skipped)
+	}
+	keys := func(m map[string]interface{}) []string {
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return ks
+	}
+	if got, want := keys(skip), keys(failed); !slices.Equal(got, want) {
+		t.Errorf("migrate_consent keys for a skipped fetch = %v, want those of a failed one, %v", got, want)
 	}
 
 	parsed, _ = renderMigrateConsentJSON(t, &schema.MigrateConsentError{CurrentVersion: 65, LatestVersion: 69, Pending: 4})

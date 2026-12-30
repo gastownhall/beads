@@ -104,11 +104,17 @@ type EmbeddedDoltStore struct {
 // (RemoteMigrateGateError.AdoptsByPull, gastownhall/beads#8974): its open
 // fetches and fast-forwards a clone with nothing of its own to lose, while
 // `bd bootstrap` never replaces an existing database. With the smart gate
-// opted out the pull cannot adopt, so that stop keeps `bd bootstrap`. Under
-// dolt.local-only a plain pull fetches nothing, so the bullet names the pull
-// that syncs anyway (RemoteSyncDisabled, schema.LocalOnlyPullCommand).
+// opted out this bd's pull cannot adopt, so that stop names the pull with the
+// bd release the clone used before (RemoteMigrateGateError.OlderReleasePull),
+// as the stop's own block does. Under dolt.local-only a plain pull fetches
+// nothing, so the bullet names the pull that syncs anyway (RemoteSyncDisabled,
+// schema.LocalOnlyPullCommand).
 func lenientSharedGateGuidance(gateErr *schema.RemoteMigrateGateError) string {
-	adopt := "    • every other clone (another already migrated): bd bootstrap\n"
+	adopt := "    • every other clone (another already migrated and pushed), with the bd\n" +
+		"      release it used before: " + gateErr.OlderReleasePull() + "\n"
+	if gateErr.RemoteSyncDisabled {
+		adopt += "      (remote sync is off here; the prefix syncs that one pull)\n"
+	}
 	if gateErr.AdoptsByPull() {
 		adopt = "    • every other clone (another already migrated and pushed): bd dolt pull\n"
 		if gateErr.RemoteSyncDisabled {
@@ -841,7 +847,10 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 	// the ambient pair instead would send the environment's credentials to
 	// a remote whose peer row stores its own, which withPeerAuth refuses to
 	// do. If the fetch is skipped or fails, routing reads the cached ref, as
-	// before, and the refusal says why. ExplicitPull is set for symmetry
+	// before, and the refusal says why. A skip returns
+	// schema.ErrRefreshSkippedForPeer, so the refusal names the fetch that
+	// works rather than asking for this one to be fixed: every pull's open
+	// skips it the same way. ExplicitPull is set for symmetry
 	// with server mode; an embedded store is not shared, so the fast-forward
 	// ran here already.
 	if s.intent == openRemoteSyncAdopt {
@@ -852,7 +861,7 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 				return err
 			}
 			if stored {
-				return fmt.Errorf("%s is a federation peer with stored credentials, which this fetch cannot use", remote)
+				return schema.ErrRefreshSkippedForPeer
 			}
 			federationEnvMutex.Lock()
 			defer federationEnvMutex.Unlock()

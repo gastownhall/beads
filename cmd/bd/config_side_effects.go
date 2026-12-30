@@ -23,8 +23,8 @@ func checkConfigSetSideEffects(key, value string) []configSideEffect {
 	switch {
 	case key == "federation.remote":
 		effects = append(effects, configSideEffect{
-			Message: fmt.Sprintf("To activate, ensure a Dolt remote matches this URL: %s", remedy.PrintedValue(value)),
-			Command: "bd dolt remote add origin " + commandArg(value, "<url>"),
+			Message: fmt.Sprintf("To activate, ensure a Dolt remote matches this URL: %s", remedy.PrintedValue(redactRemoteURL(value))),
+			Command: "bd dolt remote add origin " + commandArg(redactRemoteURL(value), "<url>"),
 		})
 
 	case key == "dolt.shared-server" && strings.EqualFold(value, "true"):
@@ -66,8 +66,8 @@ func checkConfigSetSideEffects(key, value string) []configSideEffect {
 
 	case key == "sync.git-remote":
 		effects = append(effects, configSideEffect{
-			Message: fmt.Sprintf("Git sync remote set to %q. Ensure this git remote exists.", value),
-			Command: "git remote -v | grep " + commandArg(value, "<remote>"),
+			Message: fmt.Sprintf("Git sync remote set to %q. Ensure this git remote exists.", redactRemoteURL(value)),
+			Command: "git remote -v | grep " + commandArg(redactRemoteURL(value), "<remote>"),
 		})
 
 	case key == versionedHistorySettingKey && versionedhistory.ValueEnables(value):
