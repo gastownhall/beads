@@ -7,6 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-30
+
+A patch release on [1.5.0] with one fix, the root-password race: a
+proxied-server workspace that bd opened under two HOMEs at once could lose
+its Dolt root password, after which every bd command on it failed. 1.5.1
+ships the same code as 1.5.0 plus that fix, merged on `main` first
+([#9063](https://github.com/gastownhall/beads/pull/9063)) and cherry-picked
+onto `release/1.5.0`. Only proxied-server workspaces are affected, and no
+command, flag or help text changed.
+
+1.5.1 adds no schema migration: the schema stays at v75 and the ignored
+schema at v32, so upgrading from 1.5.0 is a binary swap. Coming from 1.4.x,
+read **Upgrading from 1.4.x** under [1.5.0] first: the upgrade is one-way.
+npm (`@beads/bd`), PyPI (`beads-mcp`) and the `install.sh` and `install.ps1`
+scripts serve 1.5.1 once the release workflow publishes it; Homebrew's
+`beads` formula follows once homebrew-core updates it.
+
+### Upgrade notes
+
+- **Every bd, and every program built with the beads library, that opens a
+  shared store must be on 1.5.1.** bd 1.4.1 through 1.5.0, and programs
+  built with those beads versions (Gas City 1.6.0 builds in beads 1.5.0 and
+  opens stores in process), do not take the new lock and can still replace
+  the password while a 1.5.1 bd is using the store. Until every participant
+  is on 1.5.1, give them all the same key: copy one participant's
+  `root-binding.key` to every place that holds a key, as a copy owned by
+  the same user (not a symlink) with mode 0600. bd refuses a symlinked key,
+  and it replaces a key with a looser mode by a new one (printing a
+  one-time note), which undoes the workaround. The key's directory,
+  `.beads/private`, must be mode 0700: bd tightens a looser one itself, but
+  refuses one that any user can write. A participant's key is:
+  - `$HOME/.beads/private/root-binding.key`, unless `~/.beads` cannot be
+    used (HOME is unset or relative, `~/.beads` is not a directory you can
+    write, or it does not exist and HOME cannot be written) or `~/.beads` is
+    inside a git work tree;
+  - otherwise `<dir>/bd-<uid>/private/root-binding.key`, where `<dir>` is
+    `$XDG_RUNTIME_DIR` if it is an absolute directory you own that no one
+    else can write, else `$TMPDIR` if it is absolute, else `/tmp`; bd
+    refuses a `bd-<uid>` directory whose mode is not 0700. Every HOME of
+    that user that falls back with the same `XDG_RUNTIME_DIR` and `TMPDIR`
+    shares this one file.
+- **A workspace that is already locked out** needs a manual recovery: with
+  every client stopped (for Gas City, `gc stop`), run `bd dolt stop`, move
+  `.beads/dolt/.doltcfg/privileges.db` aside, then run `bd dolt secure-root`
+  and one bd command, both under the same HOME. Without
+  `bd dolt secure-root`, a first command under a HOME whose key does not
+  bind `root_password` restarts the server with a root account that has no
+  password, open to every local user until a bd whose key binds the file
+  runs, or indefinitely if that HOME is gone (`bd dolt secure-root` closes
+  it then too). Moving privileges.db aside also removes any other SQL users
+  and grants on that server. Restart the clients only once every
+  participant is on 1.5.1 or they all share one key; otherwise an old
+  participant can lock the store out again.
+
+### Fixed
+
+- **A proxied-server root that bd opens under two HOMEs at once keeps its
+  root password.** bd binds `root_password` under a key kept for the HOME
+  it runs with (`~/.beads/private/root-binding.key` by default), so bd
+  processes with different HOMEs on one workspace (an orchestrator's
+  supervisor and its agents, or Gas City's convergence gate scripts, which
+  run with `HOME=<city>`) re-bind the file in turn. Two re-binds at once
+  could write an empty password; the next open set that file aside and made
+  a new password, which the running server did not have. From then on every
+  bd command on the workspace failed with "the server refuses root both
+  with the password stored in root_password and with an empty one", while
+  `root_password.unbound-*` files piled up in `.beads/dolt/`. bd now
+  re-binds or sets aside the file only while it holds a lock beside it
+  (`root_password.lock`), deciding on one read of it, and never writes an
+  empty password. This affects proxied-server workspaces that bd 1.4.1 or
+  newer created, or that `bd dolt secure-root` secured; older passwordless
+  roots are not affected. Under a single HOME, bd behaves as before.
+
+### Known issues
+
+- **Two HOMEs that open a brand-new workspace at the same time, before its
+  server first starts, can still replace each other's password** and lock
+  it out the same way. Behavior there is unchanged from 1.5.0, and the
+  window is only the first start. Run the first bd command (or `bd init`)
+  under one HOME before other HOMEs use the workspace, or share the key
+  (see **Upgrade notes**).
+
 ## [1.5.0] - 2026-12-30
 
 The first stable release of the 1.5 line. Its code is identical to
