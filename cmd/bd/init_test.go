@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/beads"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
@@ -2772,5 +2773,80 @@ func TestEnsureGlobalDatabaseRefusesBelowRequiredMin(t *testing.T) {
 		t.Errorf("%s exists after the refused EnsureGlobalDatabase", doltserver.GlobalDatabaseName)
 	case !errors.Is(err, sql.ErrNoRows):
 		t.Fatalf("look for %s: %v", doltserver.GlobalDatabaseName, err)
+	}
+}
+
+// TestInitTargetYamlDoltModeIgnoresEnclosingWorkspace pins GH#9043:
+// `bd init` in a new repository inside an enclosing workspace whose
+// `.beads/config.yaml` sets `dolt.mode: server` must not silently inherit
+// server mode from the outer workspace, while still honoring the target
+// workspace's own `.beads/config.yaml` and user/global config.
+func TestInitTargetYamlDoltModeIgnoresEnclosingWorkspace(t *testing.T) {
+	t.Setenv("BEADS_DIR", "")
+	t.Setenv("BEADS_CEILING_DIRECTORIES", "")
+	t.Setenv("BD_DOLT_MODE", "")
+
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(homeDir, ".config"))
+
+	outer := t.TempDir()
+	outerBeads := filepath.Join(outer, ".beads")
+	if err := os.MkdirAll(outerBeads, 0o755); err != nil {
+		t.Fatalf("mkdir outer .beads: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outerBeads, "config.yaml"), []byte("dolt.mode: server\n"), 0o644); err != nil {
+		t.Fatalf("write outer config.yaml: %v", err)
+	}
+
+	inner := filepath.Join(outer, "inner")
+	if err := os.MkdirAll(filepath.Join(inner, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir inner .git: %v", err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(inner); err != nil {
+		t.Fatalf("chdir inner: %v", err)
+	}
+
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	if got := config.GetYamlConfig("dolt.mode"); got != "server" {
+		t.Fatalf("expected startup walk to see outer dolt.mode=server, got %q", got)
+	}
+
+	if got := initTargetYamlDoltMode(); got != "" {
+		t.Fatalf("initTargetYamlDoltMode() = %q, want empty (outer workspace must not leak)", got)
+	}
+
+	innerBeads := filepath.Join(inner, ".beads")
+	if err := os.MkdirAll(innerBeads, 0o755); err != nil {
+		t.Fatalf("mkdir inner .beads: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(innerBeads, "config.yaml"), []byte("dolt.mode: server\n"), 0o644); err != nil {
+		t.Fatalf("write inner config.yaml: %v", err)
+	}
+	if got := initTargetYamlDoltMode(); got != "server" {
+		t.Fatalf("initTargetYamlDoltMode() with inner config.yaml = %q, want server", got)
+	}
+
+	if err := os.Remove(filepath.Join(innerBeads, "config.yaml")); err != nil {
+		t.Fatalf("remove inner config.yaml: %v", err)
+	}
+	userCfgDir := filepath.Join(homeDir, ".config", "bd")
+	if err := os.MkdirAll(userCfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir user config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(userCfgDir, "config.yaml"), []byte("dolt.mode: server\n"), 0o644); err != nil {
+		t.Fatalf("write user config.yaml: %v", err)
+	}
+	if got := initTargetYamlDoltMode(); got != "server" {
+		t.Fatalf("initTargetYamlDoltMode() with user global config.yaml = %q, want server", got)
 	}
 }
