@@ -20,13 +20,10 @@ type jiraFieldMapper struct {
 
 func (m *jiraFieldMapper) PriorityToBeads(trackerPriority interface{}) int {
 	if name, ok := trackerPriority.(string); ok {
-		// Check custom map first (inverted: Jira name → beads priority).
-		for beadsPri, jiraName := range m.priorityMap {
-			if strings.EqualFold(name, jiraName) {
-				if v, err := strconv.Atoi(beadsPri); err == nil && v >= 0 && v <= 4 {
-					return v
-				}
-			}
+		// Check custom map first (inverted: Jira name → beads priority; a
+		// shared name maps back to the lowest level).
+		if v, ok := priorityMapLevel(name, m.priorityMap); ok {
+			return v
 		}
 		// Jira defaults.
 		switch name {

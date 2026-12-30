@@ -24,6 +24,7 @@ go_test(
     name = "jira_test",
     srcs = [
         "client_test.go",
+        "priority_map_test.go",
         "refs_test.go",
         "retry_test.go",
         "tracker_test.go",

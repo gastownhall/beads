@@ -394,7 +394,7 @@ func (c *Client) doRequest(ctx context.Context, method, apiURL string, body []by
 		// Permanent failures — no retry.
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-			return nil, fmt.Errorf("jira API returned %d: %s", resp.StatusCode, string(respBody))
+			return nil, newAPIError(resp.StatusCode, respBody)
 		}
 
 		// Retry on rate-limiting and server errors with exponential backoff.
@@ -432,10 +432,42 @@ func (c *Client) doRequest(ctx context.Context, method, apiURL string, body []by
 			}
 		}
 
-		return nil, fmt.Errorf("jira API returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, newAPIError(resp.StatusCode, respBody)
 	}
 
 	return nil, fmt.Errorf("max retries (%d) exceeded: %w", MaxRetries+1, lastErr)
+}
+
+// APIError is a non-retried error response from the Jira REST API.
+// ErrorMessages and FieldErrors are parsed best-effort from Jira's
+// {"errorMessages":[...],"errors":{field: message}} envelope; a body of any
+// other shape leaves them empty.
+type APIError struct {
+	StatusCode    int
+	ErrorMessages []string
+	FieldErrors   map[string]string
+	Body          string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("jira API returned %d: %s", e.StatusCode, e.Body)
+}
+
+func newAPIError(statusCode int, body []byte) *APIError {
+	apiErr := &APIError{StatusCode: statusCode, Body: string(body)}
+	var envelope struct {
+		ErrorMessages []string          `json:"errorMessages"`
+		Errors        map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		if len(envelope.ErrorMessages) > 0 {
+			apiErr.ErrorMessages = envelope.ErrorMessages
+		}
+		if len(envelope.Errors) > 0 {
+			apiErr.FieldErrors = envelope.Errors
+		}
+	}
+	return apiErr
 }
 
 // setAuth sets the appropriate authentication header on the request.

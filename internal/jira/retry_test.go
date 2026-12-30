@@ -3,8 +3,11 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,5 +116,68 @@ func TestDoRequest_MaxRetriesExceeded(t *testing.T) {
 	expectedAttempts := int32(MaxRetries + 1)
 	if atomic.LoadInt32(&attempts) != expectedAttempts {
 		t.Errorf("expected %d attempts, got %d", expectedAttempts, atomic.LoadInt32(&attempts))
+	}
+}
+
+func TestDoRequestReturnsTypedAPIError(t *testing.T) {
+	tests := []struct {
+		name          string
+		status        int
+		body          string
+		wantMessages  []string
+		wantFieldErrs map[string]string
+	}{
+		{
+			name:          "jira error envelope",
+			status:        http.StatusBadRequest,
+			body:          `{"errorMessages":["Issue could not be updated."],"errors":{"customfield_10042":"Field is required."}}`,
+			wantMessages:  []string{"Issue could not be updated."},
+			wantFieldErrs: map[string]string{"customfield_10042": "Field is required."},
+		},
+		{
+			name:   "non-envelope body",
+			status: http.StatusBadRequest,
+			body:   `{"message":"bad request"}`,
+		},
+		{
+			name:   "not json",
+			status: http.StatusNotFound,
+			body:   `<html>not found</html>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+
+			c := newTestClient(srv.URL, "3")
+			_, err := c.doRequest(context.Background(), "PUT", srv.URL+"/rest/api/3/issue/PROJ-1", []byte(`{}`))
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As(%T) = false, want *APIError (err=%v)", err, err)
+			}
+			if apiErr.StatusCode != tt.status {
+				t.Errorf("StatusCode = %d, want %d", apiErr.StatusCode, tt.status)
+			}
+			if apiErr.Body != tt.body {
+				t.Errorf("Body = %q, want %q", apiErr.Body, tt.body)
+			}
+			wantText := fmt.Sprintf("jira API returned %d: %s", tt.status, tt.body)
+			if apiErr.Error() != wantText || err.Error() != wantText {
+				t.Errorf("Error() = %q, want %q", err.Error(), wantText)
+			}
+			if !reflect.DeepEqual(apiErr.ErrorMessages, tt.wantMessages) {
+				t.Errorf("ErrorMessages = %#v, want %#v", apiErr.ErrorMessages, tt.wantMessages)
+			}
+			if len(apiErr.FieldErrors) != len(tt.wantFieldErrs) || (len(tt.wantFieldErrs) > 0 && !reflect.DeepEqual(apiErr.FieldErrors, tt.wantFieldErrs)) {
+				t.Errorf("FieldErrors = %#v, want %#v", apiErr.FieldErrors, tt.wantFieldErrs)
+			}
+		})
 	}
 }
