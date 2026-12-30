@@ -50,6 +50,9 @@ type initProxiedServerInput struct {
 	fromJSONL              bool
 	nonInteractive         bool
 	noAdopt                bool // --no-adopt: never derive a remote from git origin (GH#6099)
+	assumeYes              bool // --yes: consent to adopting git origin's Dolt history (GH#6099)
+	discardRemote          bool // --discard-remote (ADR-0002)
+	force                  bool // --force, the deprecated alias already folded into reinitLocal
 }
 
 func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxiedServerInput) error {
@@ -110,13 +113,6 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 	fsUseCase := fsProvider.BeadsDirFSUseCase()
 	gitUC := git.NewGitProvider(cwd).GitUseCase()
 
-	if in.stealth {
-		if err := fsUseCase.SetupStealthMode(ctx, !in.quiet); err != nil {
-			return fmt.Errorf("setting up stealth mode: %v", err)
-		}
-		in.skipHooks = true
-	}
-
 	prefix, err := resolveInitPrefix(in.prefix)
 	if err != nil {
 		return err
@@ -144,6 +140,29 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 	if strings.Contains(filepath.Clean(cwd), string(filepath.Separator)+".beads"+string(filepath.Separator)) ||
 		strings.HasSuffix(filepath.Clean(cwd), string(filepath.Separator)+".beads") {
 		return fmt.Errorf("cannot initialize bd inside a .beads directory\nCurrent directory: %s", cwd)
+	}
+
+	// Cross-boundary safety (bd-q83 / ADR 0002), on a managed-local
+	// workspace: resolve and probe the remote and route it through
+	// CheckRemoteSafety BEFORE any workspace write below, as runInit's early
+	// block does. External and team-server workspaces keep their handling.
+	managedLocal := proxiedInitManagedLocal(in, beadsDir)
+	var remote proxiedInitRemote
+	if managedLocal {
+		_, dbDir, err := proxiedBootstrapTarget(beadsDir, dbName)
+		if err != nil {
+			return fmt.Errorf("resolve proxied server root: %w", err)
+		}
+		if remote, err = decideProxiedInitRemote(ctx, cwd, in, prefix, dbDir); err != nil {
+			return err
+		}
+	}
+
+	if in.stealth {
+		if err := fsUseCase.SetupStealthMode(ctx, !in.quiet); err != nil {
+			return fmt.Errorf("setting up stealth mode: %v", err)
+		}
+		in.skipHooks = true
 	}
 
 	if !hasExplicitBeadsDir {
@@ -195,6 +214,14 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 		fmt.Fprintf(os.Stderr, "Warning: failed to initialize version tracking: %v\n", fsResult.LocalVersionErr)
 	}
 
+	// A remote the safety decision adopted is cloned into the proxied root
+	// now that the workspace files name it; the open below then serves the
+	// clone and adopts the identity it carries.
+	cloned, err := cloneProxiedInitRemote(ctx, beadsDir, dbName, remote, in.quiet)
+	if err != nil {
+		return err
+	}
+
 	// Initializing, not Adopting: init is the one open allowed to create the
 	// managed-local store (every other open refuses an empty root).
 	// init's own --quiet also silences the open's advisories (the account
@@ -205,11 +232,14 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 	}
 	initUOWProvider, err := proxiedopen.Open(ctx, beadsDir, initOpts)
 	if err != nil {
-		return fmt.Errorf("failed to open uow provider: %v", err)
+		return proxiedInitOpenError(err, cloned, remote.url)
 	}
 	defer func() { _ = initUOWProvider.Close(ctx) }()
 
-	remoteURL := resolveProxiedInitRemoteURL(ctx, cwd, in)
+	remoteURL := remote.url
+	if !managedLocal {
+		remoteURL = resolveProxiedInitRemoteURL(ctx, cwd, in)
+	}
 
 	// Unlike the origin lookup above, ComputeRepoID and GetCloneID still inherit
 	// Git routing: under an inherited GIT_DIR/GIT_WORK_TREE, repo_id and clone_id
@@ -295,8 +325,9 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 
 	// metadata.json was written with a locally-minted project id before any
 	// DB connection existed; the adopted id must replace it before the tail
-	// git-commits .beads/.
-	if in.teamServer && adoptedProjectID != projectID {
+	// git-commits .beads/. A database cloned from the remote carries the
+	// remote's identity, which this workspace now shares.
+	if (in.teamServer || cloned) && adoptedProjectID != "" && adoptedProjectID != projectID {
 		fileCfg, err := configfile.Load(beadsDir)
 		if err != nil || fileCfg == nil {
 			return HandleError("failed to reload %s to adopt the provisioned project identity: %v", configfile.ConfigFileName, err)
@@ -304,6 +335,15 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 		fileCfg.ProjectID = adoptedProjectID
 		if err := fileCfg.Save(beadsDir); err != nil {
 			return HandleError("failed to save the provisioned project identity to %s: %v", configfile.ConfigFileName, err)
+		}
+	}
+
+	// Record the remote as sync.remote, as direct init does, so a fresh clone
+	// of this repository bootstraps from it (managed-local only: external and
+	// team-server workspaces keep their handling).
+	if managedLocal {
+		if err := persistInitSyncRemote(beadsDir, in.initRemote, remote.url, cloned, remote.url != "" && remote.source != initSyncRemoteNone, remote.derived); err != nil {
+			return fmt.Errorf("failed to persist sync.remote to config.yaml: %v", err)
 		}
 	}
 

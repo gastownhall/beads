@@ -51,6 +51,9 @@ func newProxiedSyncRepo(t *testing.T, remote string) string {
 func stopProxiedRootAtCleanup(t *testing.T, root string) {
 	t.Helper()
 	t.Cleanup(func() {
+		if _, err := os.Stat(root); err != nil {
+			return // nothing was ever served there
+		}
 		if err := proxy.Shutdown(root); err != nil {
 			t.Logf("proxy.Shutdown(%s): %v", root, err)
 		}

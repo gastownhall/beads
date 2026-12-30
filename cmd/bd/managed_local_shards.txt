@@ -29,8 +29,11 @@
 # afterwards on shards 1 and 2, the lightest, at their rbe-west measurements
 # (2026-12-30).
 # TestManagedLocalProxiedBootstrapJoiningClone (10s) was added afterwards on
-# shard 1, the lightest, at its rbe-west measurement (2026-12-30).
-# Seconds per shard: 135 105 107
+# shard 1 at its rbe-west measurement (2026-12-30), then
+# TestManagedLocalProxiedInitClonesPopulatedRemote (3s) on shard 2,
+# TestManagedLocalProxiedInitEmptyRemoteFirstPush (3s) on shard 3 and
+# TestManagedLocalProxiedInitOriginAdoptionConsent (5s) on shard 1.
+# Seconds per shard: 140 108 110
 #
 # <shard> <TestName>
 1 TestManagedLocalProxiedAutoBackup
@@ -40,12 +43,14 @@
 1 TestManagedLocalProxiedDoltStartRefusesOverLiveProxy
 1 TestManagedLocalProxiedDoltStartRefusesWithProxyDown
 1 TestManagedLocalProxiedDoltSync
+1 TestManagedLocalProxiedInitOriginAdoptionConsent
 1 TestManagedLocalProxiedStopStartInterleave
 1 TestManagedLocalProxiedTrackerUOWConformance
 2 TestManagedLocalProxiedBackendCleanExitRetiresProxy
 2 TestManagedLocalProxiedDoltAutoPush
 2 TestManagedLocalProxiedDoltLifecycleLeavesOtherTopologiesAlone
 2 TestManagedLocalProxiedForeignListenerNotAdopted
+2 TestManagedLocalProxiedInitClonesPopulatedRemote
 2 TestManagedLocalProxiedLifecycleSmoke
 2 TestManagedLocalProxiedListenerPolicy
 2 TestManagedLocalProxiedMoleculeFrontDoorPositive
@@ -55,6 +60,7 @@
 3 TestManagedLocalProxiedBackupRestoreReopenFailure
 3 TestManagedLocalProxiedDeletedRootRestoresFromBackup
 3 TestManagedLocalProxiedDoltStatusReportsLiveTopology
+3 TestManagedLocalProxiedInitEmptyRemoteFirstPush
 3 TestManagedLocalProxiedLeftoverRootInitRecovers
 3 TestManagedLocalProxiedLegacyRecordFailClosed
 3 TestManagedLocalProxiedOrphanBackendReaped
