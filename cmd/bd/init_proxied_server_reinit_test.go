@@ -3,12 +3,14 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/term"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/doltserver"
 )
 
 // TestConfirmInitReinitDestroy pins the reinit-local destroy confirmation
@@ -117,5 +119,23 @@ func TestProxiedInitTopology(t *testing.T) {
 		if got := proxiedInitTopology(tc.in, dir); got != tc.want {
 			t.Errorf("proxiedInitTopology(%+v) = %s, want %s", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestProxiedReinitHoldingDirIsNotADatabase: a database moved aside into
+// <root>/.reinit does not make the root look initialized, so a reinit
+// followed by losing the new database is still refused as an empty root.
+func TestProxiedReinitHoldingDirIsNotADatabase(t *testing.T) {
+	t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", "")
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+	root := doltserver.DoltDirPath(beadsDir)
+	if err := os.MkdirAll(filepath.Join(root, proxiedReinitHoldingDir, "pj-1767000000", ".dolt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if doltserver.HasDoltDatabase(root) {
+		t.Fatal("HasDoltDatabase counts a database held in .reinit")
+	}
+	if err := proxiedFreshStoreRefusal(beadsDir, sqlServerUOWTopology{Database: "pj"}); err == nil {
+		t.Fatal("the fresh-store refusal accepted a root holding only a moved-aside database")
 	}
 }

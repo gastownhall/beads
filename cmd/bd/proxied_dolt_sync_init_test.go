@@ -180,7 +180,7 @@ func TestManagedLocalProxiedReinitLocal(t *testing.T) {
 	kept := bdProxiedCreate(t, bd, dir, "before reinit")
 	root := filepath.Join(dir, ".beads", "dolt")
 	asides := func() []string {
-		m, _ := filepath.Glob(filepath.Join(root, "ri.reinit-*"))
+		m, _ := filepath.Glob(filepath.Join(root, ".reinit", "ri-*"))
 		return m
 	}
 
@@ -201,10 +201,21 @@ func TestManagedLocalProxiedReinitLocal(t *testing.T) {
 	}
 	moved := asides()
 	if len(moved) != 1 {
-		t.Fatalf("want the old database moved aside to one ri.reinit-* directory, got %v", moved)
+		t.Fatalf("want the old database moved aside to one .reinit/ri-* directory, got %v", moved)
 	}
 	if _, err := os.Stat(filepath.Join(moved[0], ".dolt")); err != nil {
 		t.Fatalf("the moved-aside database is not intact: %v", err)
+	}
+	// The holding directory is not a database the server loads.
+	stdout, stderr, err := bdProxiedRunBuffers(t, bd, dir, "sql", "--csv", "SHOW DATABASES")
+	if err != nil {
+		t.Fatalf("bd sql SHOW DATABASES: %v\n%s%s", err, stdout, stderr)
+	}
+	if strings.Contains(stdout, "reinit") || !strings.Contains(stdout, "ri") {
+		t.Fatalf("SHOW DATABASES after the reinit:\n%s", stdout)
+	}
+	if m, _ := filepath.Glob(filepath.Join(root, "ri*")); len(m) != 1 {
+		t.Fatalf("the root holds %v, want only the new ri database", m)
 	}
 	if issues := bdProxiedListJSON(t, bd, proxiedProject{dir: dir}); len(issues) != 0 {
 		t.Fatalf("the new database has issues: %+v", issues)
@@ -219,7 +230,7 @@ func TestManagedLocalProxiedReinitLocal(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != ExitRemoteDivergenceRefused {
 		t.Fatalf("reinit-local over a remote with Dolt history: err=%v, want exit %d\n%s", err, ExitRemoteDivergenceRefused, out)
 	}
-	if m, _ := filepath.Glob(filepath.Join(src.dir, ".beads", "dolt", "rs.reinit-*")); len(m) != 0 {
+	if m, _ := filepath.Glob(filepath.Join(src.dir, ".beads", "dolt", ".reinit", "rs-*")); len(m) != 0 {
 		t.Fatalf("the refused reinit moved the database aside: %v", m)
 	}
 	if got := bdProxiedShow(t, bd, src.dir, src.issueID); got.Title != "published from the source" {

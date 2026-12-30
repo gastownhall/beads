@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -22,6 +23,11 @@ import (
 // token. On a managed-local workspace it now takes the direct route's destroy
 // confirmation, then stops the proxy and moves the database aside, never
 // deleting it; elsewhere it keeps refusing, and says why.
+
+// proxiedReinitHoldingDir is the directory in a proxied root that
+// --reinit-local moves replaced databases into. It is not itself a Dolt
+// database, so the server serving the root does not load what it holds.
+const proxiedReinitHoldingDir = ".reinit"
 
 // proxiedReinitCountTimeout bounds the count's open, which may have to start
 // the proxy and its dolt sql-server first.
@@ -74,9 +80,13 @@ Aborting.`, location, why)
 // database for --reinit-local, once remote safety has passed: when
 // <root>/<db> holds a database it asks for the destroy confirmation under
 // init's exclusive workspace gate, then stops the proxy as `bd dolt stop`
-// does and renames <root>/<db> to <root>/<db>.reinit-<unix seconds>, so the
+// does and renames <root>/<db> to <root>/.reinit/<db>-<unix seconds>, so the
 // fresh init path that follows creates a new database and the undo is a
-// rename back. Nothing else in the root (its control files, root_password,
+// rename back. The holding directory is one level down on purpose: a
+// directory directly in the root that holds .dolt is a database the
+// server loads (and doctor, clean-databases and gc see), while .reinit holds
+// no .dolt of its own, so neither the server nor doltserver.HasDoltDatabase
+// counts it. Nothing else in the root (its control files, root_password,
 // .doltcfg, the launch config, other databases) is touched. The returned
 // release drops the gate; the caller holds it for the rest of init.
 func runProxiedReinitLocal(ctx context.Context, beadsDir, dbName string, in initProxiedServerInput) (release func(), err error) {
@@ -88,7 +98,8 @@ func runProxiedReinitLocal(ctx context.Context, beadsDir, dbName string, in init
 	if !proxiedDatabaseExists(dbDir) {
 		return noop, nil
 	}
-	aside := fmt.Sprintf("%s.reinit-%d", dbDir, time.Now().Unix())
+	holding := filepath.Join(root, proxiedReinitHoldingDir)
+	aside := filepath.Join(holding, fmt.Sprintf("%s-%d", dbName, time.Now().Unix()))
 	beadsDirAbs, absErr := filepath.Abs(beadsDir)
 	if absErr != nil {
 		beadsDirAbs = filepath.Clean(beadsDir)
@@ -103,6 +114,10 @@ func runProxiedReinitLocal(ctx context.Context, beadsDir, dbName string, in init
 	if err := proxy.Shutdown(root); err != nil {
 		release()
 		return noop, fmt.Errorf("could not stop the proxied Dolt server for %s before moving its database aside: %w; stop it with bd dolt stop and re-run bd init", remedy.PrintedValue(root), err)
+	}
+	if err := os.MkdirAll(holding, config.BeadsDirPerm); err != nil {
+		release()
+		return noop, fmt.Errorf("create %s: %w", remedy.PrintedValue(holding), err)
 	}
 	if _, err := os.Lstat(aside); err == nil {
 		release()

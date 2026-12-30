@@ -614,8 +614,8 @@ consents ahead of time. Without --yes, non-interactive and --json runs refuse.
 On a managed-local proxied-server workspace a remote with Dolt history is
 cloned into the directory the workspace's Dolt server serves, as on the direct
 route, with the same safety checks and consent rules. There a re-initialization
-with --reinit-local moves the existing database aside to
-<database>.reinit-<unix time> instead of deleting it.
+with --reinit-local moves the existing database aside, into
+.reinit/<database>-<unix time> under that directory, instead of deleting it.
 
 Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
   Skips all interactive prompts, using sensible defaults:
