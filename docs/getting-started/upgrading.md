@@ -177,10 +177,11 @@ is a binary swap.
 **Reads and writes before consent.** Until the database is migrated, bd 1.5
 refuses writes. In embedded mode it refuses reads too, with
 `This database is at schema v74; this bd release uses schema v75.` In server
-and proxied-server mode a read command prints the refusal as a warning and
-carries on while the database has every column this bd reads, which a 1.4.x
-database does. Coming from 1.3.x or older it does not, and every read, export
-and backup fails with `schema version mismatch` until you consent.
+and proxied-server mode a read command carries on while the database has every
+column this bd reads, which a 1.4.x database does; in proxied-server mode each
+read also prints the refusal as a warning. Coming from 1.3.x or older it does
+not, and every read, export and backup fails with `schema version mismatch`
+until you consent.
 
 **The consent bd asks for.** Run the form the refusal names:
 
