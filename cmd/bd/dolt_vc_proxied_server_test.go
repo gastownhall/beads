@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
 // newSqlmockProxiedRemoteStore is a proxiedRemoteStore over a sqlmock
@@ -171,5 +175,271 @@ func TestReadHeadHashesPeelsDecorators(t *testing.T) {
 	if _, _, err := readHeadHashes(context.Background(), struct{}{}); err == nil ||
 		!strings.Contains(err.Error(), "does not report them") {
 		t.Fatalf("readHeadHashes(no hasher) err = %v", err)
+	}
+}
+
+func expectNothingPending(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM dolt_status s")).
+		WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+}
+
+func expectActiveBranch(mock sqlmock.Sqlmock, branch string) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT active_branch()")).
+		WillReturnRows(sqlmock.NewRows([]string{"b"}).AddRow(branch))
+}
+
+// TestProxiedRemoteStorePush pins the push's statements on its one pinned
+// connection: the GH#5433 pre-push commit check, the session's active branch,
+// and CALL DOLT_PUSH with --user (DOLT_REMOTE_USER) for the default remote
+// only, as server mode sends it. A failed transfer comes back as a
+// RemoteTransferError whose text is the redacted DOLT_PUSH error, so the
+// command bodies' classifiers read it as they do on the direct routes.
+func TestProxiedRemoteStorePush(t *testing.T) {
+	t.Setenv("DOLT_REMOTE_USER", "hosted-user")
+	ctx := context.Background()
+
+	t.Run("default remote sends the user", func(t *testing.T) {
+		st, mock, provider := newSqlmockProxiedRemoteStore(t, t.TempDir())
+		expectNothingPending(mock)
+		expectActiveBranch(mock, "main")
+		mock.ExpectExec(regexp.QuoteMeta("CALL DOLT_PUSH('--user', ?, ?, ?)")).WithArgs("hosted-user", "origin", "main").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		if err := st.Push(ctx); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+		if provider.runs != 1 {
+			t.Fatalf("provider runs = %d, want the whole push on one connection", provider.runs)
+		}
+	})
+
+	t.Run("named remote, forced, sends no user", func(t *testing.T) {
+		st, mock, _ := newSqlmockProxiedRemoteStore(t, t.TempDir())
+		expectNothingPending(mock)
+		expectActiveBranch(mock, "main")
+		mock.ExpectExec(regexp.QuoteMeta("CALL DOLT_PUSH('--force', ?, ?)")).WithArgs("mirror", "main").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		if err := st.PushRemote(ctx, "mirror", true); err != nil {
+			t.Fatalf("PushRemote: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("pending work is committed first", func(t *testing.T) {
+		st, mock, _ := newSqlmockProxiedRemoteStore(t, t.TempDir())
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM dolt_status s")).
+			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")).
+			WithArgs("bd: commit pending before push", sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"hash"}).AddRow("abc"))
+		expectActiveBranch(mock, "main")
+		mock.ExpectExec(regexp.QuoteMeta("CALL DOLT_PUSH('--user', ?, ?, ?)")).WithArgs("hosted-user", "origin", "main").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		if err := st.Push(ctx); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("transfer failure is typed and redacted", func(t *testing.T) {
+		st, mock, _ := newSqlmockProxiedRemoteStore(t, t.TempDir())
+		expectNothingPending(mock)
+		expectActiveBranch(mock, "main")
+		mock.ExpectExec(regexp.QuoteMeta("CALL DOLT_PUSH('--user', ?, ?, ?)")).
+			WillReturnError(errors.New("failed to push to https://user:s3cret@example.com/org/db: permission denied"))
+		err := st.Push(ctx)
+		var transfer *versioncontrolops.RemoteTransferError
+		if !errors.As(err, &transfer) || transfer.Procedure != "DOLT_PUSH" || transfer.Remote != "origin" {
+			t.Fatalf("Push err = %#v, want a DOLT_PUSH RemoteTransferError for origin", err)
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("push error leaks the stored credentials: %v", err)
+		}
+		if proxiedTransferNote(err) == "" {
+			t.Fatalf("an unclassified transfer failure gets no server-environment note: %v", err)
+		}
+	})
+}
+
+// TestProxiedTransferNote pins the note's classification: only a failure of
+// the transfer itself, and only one no specific classifier explains, gets the
+// server-environment note.
+func TestProxiedTransferNote(t *testing.T) {
+	transfer := func(msg string) error {
+		return &versioncontrolops.RemoteTransferError{Procedure: "DOLT_PUSH", Remote: "origin", Err: errors.New(msg)}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unclassified transfer failure", transfer("push to origin/main: permission denied (publickey)"), true},
+		{"wrapped by the sync loop", fmt.Errorf("push: %w", transfer("push to origin/main: authentication required")), true},
+		{"fetch failure", &versioncontrolops.RemoteTransferError{Procedure: "DOLT_FETCH", Remote: "origin", Err: errors.New("fetch from origin/main: 403 Forbidden")}, true},
+		{"not a transfer failure", errors.New("permission denied"), false},
+		{"push race", transfer("push to origin/main: the branch is behind its remote counterpart (non-fast-forward)"), false},
+		{"diverged histories", transfer("push to origin/main: no common ancestor"), false},
+		{"dangling reference", transfer("push to origin/main: Found dangling references to chunk abc"), false},
+		{"remote not found", transfer("push to mirror/main: remote 'mirror' not found"), false},
+		{"no remote", transfer("push to origin/main: no remote"), false},
+		{"merge conflict", &versioncontrolops.RemoteTransferError{Procedure: "DOLT_FETCH", Err: &versioncontrolops.MergeConflictsError{Conflicts: []storage.Conflict{{Field: "config"}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proxiedTransferNote(tc.err) != ""; got != tc.want {
+				t.Fatalf("proxiedTransferNote(%v) given = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+	var b strings.Builder
+	printProxiedTransferNote(&b, transfer("push to origin/main: permission denied"))
+	for _, want := range []string{"bd dolt stop", "environment of", "*TOKEN*", "ssh-agent"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("note is missing %q:\n%s", want, b.String())
+		}
+	}
+	if strings.Count(b.String(), "Note:") != 1 {
+		t.Errorf("note printed %d times, want once:\n%s", strings.Count(b.String(), "Note:"), b.String())
+	}
+}
+
+// TestProxiedPullSchemaGuard pins the pre-merge schema guard: a remote ahead
+// of this database is refused, with the message naming which case it is; a
+// remote at or behind it, or one whose version cannot be read (every pre-1.4
+// remote), merges.
+func TestProxiedPullSchemaGuard(t *testing.T) {
+	const ref = "remotes/origin/main"
+	t.Run("remote past this binary", func(t *testing.T) {
+		err := proxiedPullSchemaDecision(ref, 120, 100, 110)
+		var se *proxiedPullSchemaError
+		if !errors.As(err, &se) {
+			t.Fatalf("decision = %v, want a refusal", err)
+		}
+		for _, want := range []string{"migrated by a newer bd (v120; this bd knows up to v110)", "upgrade bd, and every client"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("refusal %q is missing %q", err, want)
+			}
+		}
+	})
+	t.Run("remote ahead within this binary", func(t *testing.T) {
+		err := proxiedPullSchemaDecision(ref, 105, 100, 110)
+		if err == nil {
+			t.Fatal("a remote ahead of this database merged")
+		}
+		for _, want := range []string{"another clone migrated the remote to schema v105", "this database is at v100",
+			"does not take a schema migration", "bd dolt stop", "dolt pull origin main", "nothing was merged"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("refusal %q is missing %q", err, want)
+			}
+		}
+	})
+	t.Run("remote at or behind this database", func(t *testing.T) {
+		for _, remote := range []int{100, 90} {
+			if err := proxiedPullSchemaDecision(ref, remote, 100, 110); err != nil {
+				t.Fatalf("remote v%d against local v100: %v, want a merge", remote, err)
+			}
+		}
+	})
+	t.Run("remote version unreadable", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		mock.ExpectBegin()
+		// By the fetched commit's hash: inside the transaction, AS OF a ref
+		// name still resolves to the ref before the fetch.
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT DOLT_HASHOF(?)")).WithArgs("origin/main").
+			WillReturnRows(sqlmock.NewRows([]string{"h"}).AddRow("fetchedhash0"))
+		mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES AS OF 'fetchedhash0' LIKE 'schema_migrations'")).
+			WillReturnRows(sqlmock.NewRows([]string{"Tables"}))
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := proxiedPullSchemaGuard(context.Background(), tx, ref); err != nil {
+			t.Fatalf("guard on a ref with no schema_migrations = %v, want a merge", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("the guard read more than the remote's cursor: %v", err)
+		}
+	})
+}
+
+// TestDoltPullProxiedStrategyRefused: `bd dolt pull --strategy` on a
+// proxied-server workspace refuses with a plain error naming the release and
+// the conflict route, before any provider call, and the flag's usage string is
+// unchanged (Gas City 1.6.0 compares it exactly).
+func TestDoltPullProxiedStrategyRefused(t *testing.T) {
+	oldMode, oldProvider := proxiedServerMode, uowProvider
+	t.Cleanup(func() { proxiedServerMode, uowProvider = oldMode, oldProvider })
+	proxiedServerMode = true
+	uowProvider = nil
+	if err := doltPullCmd.Flags().Set("strategy", "theirs"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = doltPullCmd.Flags().Set("strategy", "") })
+
+	var runErr error
+	_, stderr := captureStdio(t, func() { runErr = doltPullCmd.RunE(doltPullCmd, nil) })
+	if code, ok := exitCodeFromError(runErr); !ok || code != 1 {
+		t.Fatalf("RunE = %v, want exit 1", runErr)
+	}
+	for _, want := range []string{"--strategy is not supported in proxied-server mode in this release", "names the route"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "not initialized") {
+		t.Fatalf("the refusal reached the provider:\n%s", stderr)
+	}
+	const usage = "Conflict resolution strategy for conflicts the auto-resolver declines: 'ours' or 'theirs' (embedded storage only, #4992)"
+	if got := doltPullCmd.Flags().Lookup("strategy").Usage; got != usage {
+		t.Fatalf("--strategy usage changed (Gas City 1.6.0 compares it exactly):\n got %q\nwant %q", got, usage)
+	}
+}
+
+// TestProxiedPullFailureReport pins what a failed proxied pull adds after the
+// shared guidance: the managed-local conflict route for a declined conflict
+// (with the database's directory), the server-environment note for an
+// unclassified fetch failure, and nothing for the schema refusal.
+func TestProxiedPullFailureReport(t *testing.T) {
+	t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", "")
+	beadsDir := t.TempDir()
+	st, mock, _ := newSqlmockProxiedRemoteStore(t, beadsDir)
+	mock.ExpectQuery(`SELECT DATABASE\(\)`).WillReturnRows(sqlmock.NewRows([]string{"d"}).AddRow("acme"))
+	st.lastPullRemote, st.lastPullBranch = "origin", "main"
+
+	_, conflict := captureStdio(t, func() {
+		st.reportPullFailure(&versioncontrolops.MergeConflictsError{Conflicts: []storage.Conflict{{Field: "config"}}})
+	})
+	for _, want := range []string{"rolled back", "bd dolt stop", filepath.Join(beadsDir, "dolt", "acme"),
+		"dolt pull origin main", "dolt conflicts resolve --ours <table>", "dolt commit -m"} {
+		if !strings.Contains(conflict, want) {
+			t.Errorf("conflict route is missing %q:\n%s", want, conflict)
+		}
+	}
+	if strings.Contains(conflict, "Note: the transfer ran") {
+		t.Errorf("a conflict got the credentials note:\n%s", conflict)
+	}
+
+	_, fetch := captureStdio(t, func() {
+		st.reportPullFailure(&versioncontrolops.RemoteTransferError{Procedure: "DOLT_FETCH", Remote: "origin",
+			Err: errors.New("fetch from origin/main: Permission denied (publickey)")})
+	})
+	if !strings.Contains(fetch, "Note: the transfer ran") {
+		t.Errorf("an unclassified fetch failure got no credentials note:\n%s", fetch)
+	}
+
+	_, refused := captureStdio(t, func() {
+		st.reportPullFailure(proxiedPullSchemaDecision("remotes/origin/main", 105, 100, 110))
+	})
+	if strings.TrimSpace(refused) != "" {
+		t.Errorf("the schema refusal printed more than its error:\n%s", refused)
 	}
 }

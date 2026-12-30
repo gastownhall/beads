@@ -3,15 +3,21 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
@@ -106,6 +112,20 @@ type proxiedRemoteStore struct {
 	provider uow.MaintenanceProvider
 	// beadsDir locates the proxied root (resolveProxiedServerRootPath).
 	beadsDir string
+	// author is the --author of the commits the routes make (the pre-push
+	// and pre-pull commits, the post-pull recompute): proxiedCommitAuthor.
+	author string
+	// remoteUser is DOLT_REMOTE_USER, sent with --user to the default remote
+	// only, as server mode does (DoltStore.credentialsForRemote). The
+	// password never travels in the CALL: the server reads it from its own
+	// environment.
+	remoteUser string
+	// beforeMerge is the pull's pre-merge hook, proxiedPullSchemaGuard.
+	beforeMerge func(ctx context.Context, tx *sql.Tx, trackingRef string) error
+
+	// lastPull records the remote and branch of the latest pull, for the
+	// conflict route a failed pull prints.
+	lastPullRemote, lastPullBranch string
 
 	// database caches the provider's active database (SELECT DATABASE()).
 	dbOnce   sync.Once
@@ -114,7 +134,13 @@ type proxiedRemoteStore struct {
 }
 
 func newProxiedRemoteStore(provider uow.MaintenanceProvider, beadsDir string) *proxiedRemoteStore {
-	return &proxiedRemoteStore{provider: provider, beadsDir: beadsDir}
+	return &proxiedRemoteStore{
+		provider:    provider,
+		beadsDir:    beadsDir,
+		author:      proxiedCommitAuthor(),
+		remoteUser:  os.Getenv("DOLT_REMOTE_USER"),
+		beforeMerge: proxiedPullSchemaGuard,
+	}
 }
 
 func (s *proxiedRemoteStore) run(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
@@ -227,9 +253,311 @@ func (s *proxiedRemoteStore) databaseDir(ctx context.Context) (string, error) {
 	return filepath.Join(root, database), nil
 }
 
+// userFor is the --user a transfer to remote sends: DOLT_REMOTE_USER for the
+// default remote, nothing for any other, so one remote's user is never sent
+// to another host.
+func (s *proxiedRemoteStore) userFor(remote string) string {
+	if remote == doltDefaultRemote {
+		return s.remoteUser
+	}
+	return ""
+}
+
+// Push publishes the active branch to the default remote.
+func (s *proxiedRemoteStore) Push(ctx context.Context) error {
+	return s.push(ctx, doltDefaultRemote, false)
+}
+
+// ForcePush is Push with --force.
+func (s *proxiedRemoteStore) ForcePush(ctx context.Context) error {
+	return s.push(ctx, doltDefaultRemote, true)
+}
+
+// PushRemote publishes the active branch to a named remote.
+func (s *proxiedRemoteStore) PushRemote(ctx context.Context, remote string, force bool) error {
+	return s.push(ctx, remote, force)
+}
+
+// push commits what is pending and pushes the session's active branch to
+// remote, on one connection.
+//
+// The commit is GH#5433's rule, the embedded path's: a push publishes only
+// commits, so under dolt.auto-commit=batch or off a working set with pending
+// rows would otherwise push nothing new and report success. On a shared
+// server it also commits other clients' SQL-committed rows under this author,
+// server mode's documented behavior.
+//
+// A failed DOLT_PUSH comes back as a *versioncontrolops.RemoteTransferError
+// around versioncontrolops.Push's already-redacted error, so the
+// server-environment note (proxiedTransferNote) can tell it from a failure
+// before the transfer. Its text is the error's own, so the classifiers the
+// command bodies run (isPushRaceErr, isDivergedHistoryErr, ...) see what they
+// see on the direct routes.
+func (s *proxiedRemoteStore) push(ctx context.Context, remote string, force bool) error {
+	return s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := versioncontrolops.CommitPendingOnConn(ctx, conn, "bd: commit pending before push", s.author); err != nil {
+			return fmt.Errorf("commit pending before push: %w", err)
+		}
+		branch, err := versioncontrolops.CurrentBranch(ctx, conn)
+		if err != nil {
+			return err
+		}
+		transfer := versioncontrolops.Push
+		if force {
+			transfer = versioncontrolops.ForcePush
+		}
+		if err := transfer(ctx, conn, remote, branch, s.userFor(remote)); err != nil {
+			return &versioncontrolops.RemoteTransferError{Procedure: "DOLT_PUSH", Remote: remote, Err: err}
+		}
+		return nil
+	})
+}
+
+// Pull merges the default remote into the active branch.
+func (s *proxiedRemoteStore) Pull(ctx context.Context) error {
+	return s.pull(ctx, doltDefaultRemote)
+}
+
+// PullRemote merges a named remote into the active branch.
+func (s *proxiedRemoteStore) PullRemote(ctx context.Context, remote string) error {
+	return s.pull(ctx, remote)
+}
+
+// pull is server mode's pull (DoltStore.pullFromRemoteUnchecked) on one
+// pinned connection:
+//
+//  1. commit what is pending ("auto-commit before pull", GH#2474): Dolt
+//     refuses to merge over uncommitted changes to the tables it merges;
+//  2. read the branch head (preHead) before the transport;
+//  3. fetch, guard, merge and settle in ONE transaction
+//     (versioncontrolops.PullInTx), never the embedded autocommit merge: the
+//     working set is shared with every library client of the server, and a
+//     conflicted merge visible to them would wedge their commits (GH#7839).
+//     A conflict the resolver declines rolls back and comes back as a
+//     *versioncontrolops.MergeConflictsError. The guard
+//     (proxiedPullSchemaGuard) refuses a remote whose schema is newer than
+//     this database before anything merges;
+//  4. verify the merge landed on this branch (ga-ivaps), whose strict
+//     ancestor case is the retryable ErrPullBehindFastForwardable bd sync
+//     re-pulls on;
+//  5. recompute is_blocked for what the merge changed (bd-6dnrw.3): the
+//     column is maintained only by local writes, so a merge of one clone's
+//     closed blocker with another's new dependency leaves it wrong.
+//     Skipped after a failure in 3 or 4, as the other stores skip it.
+func (s *proxiedRemoteStore) pull(ctx context.Context, remote string) error {
+	return s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := versioncontrolops.CommitPendingOnConn(ctx, conn, "auto-commit before pull", s.author); err != nil {
+			return fmt.Errorf("failed to commit pending changes before pull: %w", err)
+		}
+		branch, err := versioncontrolops.CurrentBranch(ctx, conn)
+		if err != nil {
+			return err
+		}
+		s.lastPullRemote, s.lastPullBranch = remote, branch
+		// An unreadable head degrades to a full recompute and a verify
+		// without the moved-head fast path.
+		preHead, _ := versioncontrolops.BranchHash(ctx, conn, branch)
+		user := s.userFor(remote)
+		if _, err := versioncontrolops.PullInTx(ctx, conn, versioncontrolops.PullParams{
+			Remote: remote, Branch: branch, User: user, BeforeMerge: s.beforeMerge,
+		}); err != nil {
+			return err
+		}
+		if err := versioncontrolops.VerifyPullLanded(ctx, conn, remote, branch, user, preHead); err != nil {
+			return err
+		}
+		if err := versioncontrolops.RecomputeBlockedAfterPullOnConn(ctx, conn, preHead, s.author); err != nil {
+			return fmt.Errorf("pull succeeded but is_blocked recompute failed: %w", err)
+		}
+		return nil
+	})
+}
+
+// reportTransferFailure is the push route's afterFailure: the
+// server-environment note, when it applies.
+func (s *proxiedRemoteStore) reportTransferFailure(err error) {
+	printProxiedTransferNote(os.Stderr, err)
+}
+
+// reportPullFailure is the pull route's afterFailure: the managed-local
+// conflict route for a conflict, else the server-environment note.
+func (s *proxiedRemoteStore) reportPullFailure(err error) {
+	var mce *versioncontrolops.MergeConflictsError
+	if errors.As(err, &mce) {
+		s.printConflictRoute(os.Stderr)
+		return
+	}
+	printProxiedTransferNote(os.Stderr, err)
+}
+
+// proxiedPullStrategyRefusal answers `bd dolt pull --strategy` on a
+// proxied-server workspace: honoring it would change the flag's usage string,
+// which Gas City 1.6.0 compares exactly.
+const proxiedPullStrategyRefusal = "bd dolt pull --strategy is not supported in proxied-server mode in this release. " +
+	"Run 'bd dolt pull' without it: a conflict the auto-resolver declines rolls the pull back, " +
+	"and its message names the route that resolves it on this workspace"
+
+// printConflictRoute names the route that resolves a declined conflict on a
+// managed-local workspace. `bd conflicts` and `bd dolt pull --strategy` are
+// refused in proxied-server mode, and the pull rolled the merge back, so the
+// conflict has to be taken by Dolt's own pull with the proxy stopped, in the
+// database's directory.
+func (s *proxiedRemoteStore) printConflictRoute(w io.Writer) {
+	remote, branch := s.lastPullRemote, s.lastPullBranch
+	if remote == "" {
+		remote = doltDefaultRemote
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	dir := "the database's directory under the root `bd dolt status` prints (by default .beads/dolt/<database>)"
+	if d, err := s.databaseDir(context.Background()); err == nil {
+		dir = remedy.PrintedValue(d)
+	}
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "The pull was rolled back: nothing was merged and the working set is unchanged.")
+	fmt.Fprintln(w, "'bd conflicts' and 'bd dolt pull --strategy' are not supported in proxied-server")
+	fmt.Fprintln(w, "mode. To resolve the conflict on this workspace:")
+	fmt.Fprintln(w, "  1. Stop every client of this workspace (anything that runs bd here, and the")
+	fmt.Fprintln(w, "     library clients connected to its proxy), then run: bd dolt stop")
+	fmt.Fprintf(w, "  2. In %s, run:\n", dir)                                                            //nolint:gosec // G705: stderr, not a browser context
+	fmt.Fprintf(w, "       dolt pull %s %s\n", remedy.PrintedValue(remote), remedy.PrintedValue(branch)) //nolint:gosec // G705: stderr, not a browser context
+	fmt.Fprintln(w, "       dolt conflicts resolve --ours <table>    (or --theirs <table>)")
+	fmt.Fprintln(w, "       dolt commit -m \"Resolve merge conflicts\"")
+	fmt.Fprintln(w, "  3. Run any bd command; it restarts the proxy.")
+}
+
+// proxiedPullSchemaError is the pull's refusal to merge a remote whose schema
+// is newer than this database's (proxiedPullSchemaGuard). Nothing was merged.
+type proxiedPullSchemaError struct {
+	TrackingRef   string
+	RemoteVersion int
+	LocalVersion  int
+	LatestVersion int
+}
+
+func (e *proxiedPullSchemaError) Error() string {
+	if e.RemoteVersion > e.LatestVersion {
+		return fmt.Sprintf("pull refused, nothing was merged: the remote was migrated by a newer bd (v%d; this bd knows up to v%d): "+
+			"upgrade bd, and every client of this workspace, first", e.RemoteVersion, e.LatestVersion)
+	}
+	return fmt.Sprintf("pull refused, nothing was merged: another clone migrated the remote to schema v%d and pushed "+
+		"(this database is at v%d), and %s. To adopt the remote by hand, with nothing unpushed here: %s",
+		e.RemoteVersion, e.LocalVersion, schema.ManagedLocalNoAdoptReason, schema.ManagedLocalAdoptRoute)
+}
+
+// proxiedPullSchemaGuard is the proxied pull's BeforeMerge: inside the pull's
+// transaction, after the fetch, it compares the schema version the fetched
+// tracking ref carries with this database's, and refuses the merge when the
+// remote is ahead. Such a merge would change the schema underneath every
+// library client of the server, which bd cannot see or stop (#6656), and a
+// remote past this binary would leave the database at a schema this bd and
+// every older client refuse (forward drift). The proxied open never adopts a
+// migrated remote either (uow.WithRemoteSyncOpen), so a proxied pull takes no
+// schema change at all.
+//
+// A remote at or behind the local version merges: that is the designated
+// migrator's ordinary pull before push, and it changes no schema. So does a
+// remote whose version cannot be read (no content-hash cursor at the ref,
+// every pre-1.4 remote), as on the direct routes; refusing there would break
+// them all. A query that fails outright refuses, which is safe: the
+// transaction rolls back and nothing is merged.
+//
+// The version is read AS OF the fetched commit's HASH, not AS OF the
+// tracking ref by name. Inside the pull's transaction an AS OF that names a
+// ref (and dolt_remote_branches) resolves it from the transaction's starting
+// snapshot, so it still sees the commit the ref named BEFORE this pull's
+// fetch, while DOLT_HASHOF('<remote>/<branch>') and the merge see the fetched
+// one (measured on dolt 2.6: after BEGIN and CALL DOLT_FETCH, AS OF
+// 'remotes/origin/main' read the previous fetch's schema_migrations and AS OF
+// its DOLT_HASHOF read the new one). Reading by name would let the first
+// pull after another clone's migration through.
+func proxiedPullSchemaGuard(ctx context.Context, tx *sql.Tx, trackingRef string) error {
+	var fetched string
+	if err := tx.QueryRowContext(ctx, "SELECT DOLT_HASHOF(?)", strings.TrimPrefix(trackingRef, "remotes/")).Scan(&fetched); err != nil {
+		return fmt.Errorf("resolve the fetched commit of %s: %w", trackingRef, err)
+	}
+	remoteVersion, ok, err := schema.MigrationVersionAt(ctx, tx, fetched)
+	if err != nil {
+		return fmt.Errorf("read the schema version at %s (%s): %w", trackingRef, fetched, err)
+	}
+	if !ok {
+		return nil
+	}
+	localVersion, err := schema.CurrentVersion(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("read this database's schema version: %w", err)
+	}
+	return proxiedPullSchemaDecision(trackingRef, remoteVersion, localVersion, schema.LatestVersion())
+}
+
+// proxiedPullSchemaDecision is the guard's verdict on readable versions: merge
+// (nil) unless the remote is ahead of this database.
+func proxiedPullSchemaDecision(trackingRef string, remoteVersion, localVersion, latestVersion int) error {
+	if remoteVersion <= localVersion {
+		return nil
+	}
+	return &proxiedPullSchemaError{
+		TrackingRef:   trackingRef,
+		RemoteVersion: remoteVersion,
+		LocalVersion:  localVersion,
+		LatestVersion: latestVersion,
+	}
+}
+
+// proxiedTransferNoteText is the server-environment note. On a proxied-server
+// workspace the transfer runs in the Dolt server's process, whose environment
+// is that of the bd command that started the proxy, not of this one; bd can
+// send it only --user. No config key or env var changes that (Gas City's bd
+// 1.5.x release contract allows no new store or remote selectors), so the
+// note says where to look.
+const proxiedTransferNoteText = "" +
+	"Note: the transfer ran in this workspace's Dolt server process, which reads remote\n" +
+	"credentials (DOLT_REMOTE_PASSWORD, cloud and git credentials) from the environment of\n" +
+	"the bd command that started it, not from this one. If this is a credentials problem,\n" +
+	"run 'bd dolt stop', then re-run this command from a shell that has them: the next bd\n" +
+	"command starts the server with its environment. Under Gas City, bd processes do not\n" +
+	"receive *TOKEN*, *SECRET*, *PASSWORD* or *CREDENTIAL* variables: use agent- or\n" +
+	"file-based credentials (ssh-agent, ~/.aws profiles, git credential helpers).\n"
+
+// proxiedTransferNote returns the server-environment note for err, or "".
+// It applies only to a failure of the transfer itself (a
+// *versioncontrolops.RemoteTransferError from DOLT_PUSH or DOLT_FETCH), and
+// only when no specific classifier explains it: a push race, diverged
+// histories, a primary-key fork, a dangling reference, a missing remote or a
+// merge conflict each have guidance of their own that a credentials hint
+// would only blur.
+func proxiedTransferNote(err error) string {
+	var transfer *versioncontrolops.RemoteTransferError
+	if !errors.As(err, &transfer) {
+		return ""
+	}
+	var mce *versioncontrolops.MergeConflictsError
+	switch {
+	case errors.As(err, &mce),
+		isPushRaceErr(err),
+		isDivergedHistoryErr(err),
+		isAncestorPKMismatchErr(err),
+		isRemoteDanglingReferenceErr(err),
+		isNoRemoteConfiguredErr(err):
+		return ""
+	}
+	return proxiedTransferNoteText
+}
+
+// printProxiedTransferNote prints proxiedTransferNote(err), when there is one,
+// after a blank line.
+func printProxiedTransferNote(w io.Writer, err error) {
+	if note := proxiedTransferNote(err); note != "" {
+		fmt.Fprint(w, "\n"+note)
+	}
+}
+
 // The command bodies reach the adapter through these interfaces; the
 // assertions keep a signature drift a compile error.
 var (
+	_ doltPushStore         = (*proxiedRemoteStore)(nil)
+	_ doltPullStore         = (*proxiedRemoteStore)(nil)
 	_ remoteLister          = (*proxiedRemoteStore)(nil)
 	_ gitOriginAdoptStore   = (*proxiedRemoteStore)(nil)
 	_ doltRemoteAddStore    = (*proxiedRemoteStore)(nil)
