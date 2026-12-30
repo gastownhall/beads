@@ -32,7 +32,8 @@ import (
 // neither does the adopting open for an origin that is a federation peer with
 // stored credentials. When the adopting open's fetch fails (an unreachable
 // remote) or is skipped (that peer), it decides from its last fetch and the
-// migration-consent check refuses; that refusal says the fetch failed.
+// migration-consent check refuses; that refusal says the fetch failed, or, for
+// the peer, that it was skipped and which fetch works instead.
 func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
@@ -123,26 +124,50 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		t.Fatalf("fixture: clone at v%d, ahead %d, behind %d against its cached ref; want v%d, level", v, ahead, behind, latest-1)
 	}
 
-	// consentRefusal asserts err is the migration-consent refusal, and that it
-	// reports a failed fetch exactly when fetchFailed (with cause in it, when
-	// one is given). Only the adopting open fetches, so only its refusal may.
-	consentRefusal := func(stage string, err error, fetchFailed bool, cause string) {
+	// consentRefusal asserts err is the migration-consent refusal, and what it
+	// reports about this open's fetch: nothing (fetch ""), a failed fetch
+	// ("failed"), or a fetch skipped because origin is a federation peer with
+	// stored credentials ("skipped"). Only the adopting open fetches, so only
+	// its refusal may report either.
+	consentRefusal := func(stage string, err error, fetch string) {
 		t.Helper()
 		var consentErr *schema.MigrateConsentError
 		if !errors.As(err, &consentErr) {
 			t.Fatalf("%s: want the migration-consent refusal, got %v", stage, err)
 		}
-		if !fetchFailed {
-			if consentErr.RefreshError != "" {
-				t.Fatalf("%s: the refusal reports a fetch failure, but this open does not fetch: %q", stage, consentErr.RefreshError)
+		msg := consentErr.UserMessage()
+		switch fetch {
+		case "":
+			if consentErr.RefreshError != "" || consentErr.RefreshSkippedPeer != "" {
+				t.Fatalf("%s: the refusal reports a fetch, but this open does not fetch: %q (skipped peer %q)",
+					stage, consentErr.RefreshError, consentErr.RefreshSkippedPeer)
 			}
-			return
-		}
-		if !strings.HasPrefix(consentErr.RefreshError, "could not fetch origin: ") || !strings.Contains(consentErr.RefreshError, cause) {
-			t.Errorf("%s: RefreshError = %q, want the failed fetch of origin and %q", stage, consentErr.RefreshError, cause)
-		}
-		if msg := consentErr.UserMessage(); !strings.Contains(msg, "Note: this pull could not fetch origin") {
-			t.Errorf("%s: the refusal does not say the fetch failed:\n%s", stage, msg)
+		case "failed":
+			if !strings.HasPrefix(consentErr.RefreshError, "could not fetch origin: ") || consentErr.RefreshSkippedPeer != "" {
+				t.Errorf("%s: RefreshError = %q, RefreshSkippedPeer = %q; want the failed fetch of origin and no skip",
+					stage, consentErr.RefreshError, consentErr.RefreshSkippedPeer)
+			}
+			if !strings.Contains(msg, "Note: this pull could not fetch origin") {
+				t.Errorf("%s: the refusal does not say the fetch failed:\n%s", stage, msg)
+			}
+		case "skipped":
+			// The next pull's open skips the fetch the same way, so the
+			// refusal names the fetch that works instead of asking for this
+			// one to be fixed.
+			if !strings.HasPrefix(consentErr.RefreshError, "did not fetch origin: origin is a federation peer with stored credentials") || consentErr.RefreshSkippedPeer != "origin" {
+				t.Errorf("%s: RefreshError = %q, RefreshSkippedPeer = %q; want the skipped fetch of origin",
+					stage, consentErr.RefreshError, consentErr.RefreshSkippedPeer)
+			}
+			for _, want := range []string{"Note: this pull did not fetch origin", "`bd federation status --peer origin`"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("%s: the refusal does not say %q:\n%s", stage, want, msg)
+				}
+			}
+			if strings.Contains(msg, "fix the fetch") {
+				t.Errorf("%s: the refusal asks for the skipped fetch to be fixed:\n%s", stage, msg)
+			}
+		default:
+			t.Fatalf("consentRefusal: unknown fetch %q", fetch)
 		}
 	}
 
@@ -151,7 +176,7 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		closeEmbeddedDoltStore(t, s)
 		t.Fatal("an ordinary open of an unconsented, level-looking clone must refuse")
 	} else {
-		consentRefusal("ordinary open", err, false, "")
+		consentRefusal("ordinary open", err, "")
 	}
 	if v, _, _, _ := cloneState(); v != latest-1 {
 		t.Fatalf("the refused ordinary open migrated the clone to v%d", v)
@@ -179,7 +204,7 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		closeEmbeddedDoltStore(t, s)
 		t.Fatal("a non-adopting remote-sync open of a level-looking clone must refuse")
 	} else {
-		consentRefusal("non-adopting remote-sync open", err, false, "")
+		consentRefusal("non-adopting remote-sync open", err, "")
 	}
 	if v, _, _, _ := cloneState(); v != latest-1 {
 		t.Fatalf("the non-adopting remote-sync open moved the clone to v%d", v)
@@ -203,7 +228,7 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		closeEmbeddedDoltStore(t, unreachableStore)
 		t.Fatal("the adopting open of an unreachable remote adopted or migrated")
 	}
-	consentRefusal("adopting open, remote unreachable", unreachableErr, true, "")
+	consentRefusal("adopting open, remote unreachable", unreachableErr, "failed")
 	if v, _, _, _ := cloneState(); v != latest-1 {
 		t.Fatalf("the adopting open of an unreachable remote moved the clone to v%d", v)
 	}
@@ -227,7 +252,7 @@ func TestEmbeddedOpenForRemoteSync_AdoptsMigratedRemote(t *testing.T) {
 		t.Fatal("the adopting open fetched a peer-backed origin with the environment's credentials and adopted it")
 	} else {
 		// The last fetch's verdict, and the refusal says the fetch was skipped.
-		consentRefusal("adopting open of a peer-backed origin", err, true, "federation peer with stored credentials")
+		consentRefusal("adopting open of a peer-backed origin", err, "skipped")
 	}
 	if got := cachedRef(); got != staleRef {
 		t.Fatalf("the adopting open fetched a peer-backed origin (cached ref %q -> %q)", staleRef, got)

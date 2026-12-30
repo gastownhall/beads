@@ -21,6 +21,11 @@ least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
 is not robbed of live work. Run it from a supervisor on a timer with a window
 of roughly 2× the claim TTL.
 
+--dry-run lists the leases a sweep would revert and changes nothing: it applies
+the same grace window, scope filters and replica guard to the same snapshot, so
+the list is what a real run with the same flags would revert at that moment.
+Nothing is written, recorded or committed, and no hook fires.
+
 By default reclaim covers every stale lease THIS replica granted. The scope
 filters below narrow it further, using the same label surface claiming is
 scoped by (--label / --label-any / --exclude-label), plus --assignee and --id.
@@ -61,6 +66,7 @@ Examples:
   bd reclaim                       # default grace window (2× the lease TTL)
   bd reclaim --older-than 10m      # reclaim leases expired &gt;10m ago
   bd reclaim --older-than 0s       # reclaim every currently-expired lease
+  bd reclaim --dry-run             # list what a sweep would revert, change nothing
   bd reclaim --label lane-a        # only this machine's claim partition
   bd reclaim --label-any lane-a,lane-b --exclude-label pinned
   bd reclaim --assignee zelda --assignee epona   # only these workers' leases
@@ -76,6 +82,7 @@ bd reclaim [flags]
 ```
       --any-replica             Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')
   -a, --assignee strings        Only reclaim leases held by these assignees (repeatable)
+      --dry-run                 List the leases a sweep would revert and change nothing
       --exclude-label strings   Never reclaim issues carrying ANY of these labels
       --id strings              Only reclaim these issue IDs (repeatable)
   -l, --label strings           Only reclaim issues with ALL these labels (AND). Can combine with --label-any

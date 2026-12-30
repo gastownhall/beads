@@ -215,7 +215,7 @@ func checkRemoteDrift() []DriftItem {
 			Check:    "remote",
 			Status:   driftStatusDrift,
 			Message:  "federation.remote is configured but no Dolt 'origin' remote exists",
-			Expected: federationRemote,
+			Expected: redactRemoteURL(federationRemote),
 			Actual:   "(no origin remote)",
 		}}
 	}
@@ -226,8 +226,8 @@ func checkRemoteDrift() []DriftItem {
 			Check:    "remote",
 			Status:   driftStatusDrift,
 			Message:  "Dolt origin remote URL does not match federation.remote",
-			Expected: federationRemote,
-			Actual:   originURL,
+			Expected: redactRemoteURL(federationRemote),
+			Actual:   redactRemoteURL(originURL),
 		}}
 	}
 
