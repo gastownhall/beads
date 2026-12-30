@@ -317,9 +317,12 @@ Every other pending-migration refusal still stops the pull, and the pull then
 moves nothing: a clone with commits or changes of its own (they would have to
 merge into the migrated history), a forked schema, and a remote that no clone
 has migrated yet. With `dolt.local-only` set, the pull does not contact the
-remote at all. A proxied-server workspace refuses `bd dolt pull` outright, so
-there the pull runs on the server host instead. The ordering rule above is
-still what to plan for.
+remote at all. Before bd 1.5.1 a proxied-server workspace refuses `bd dolt pull`
+outright, so there the pull runs on the server host instead. From bd 1.5.1 a
+proxied-server workspace whose Dolt server bd manages locally (Gas City's
+default) runs the data-behind pull itself, but its pull never adopts a migrated
+remote; an external or team-server workspace still refuses it. The ordering
+rule above is still what to plan for.
 
 **Back up before you migrate.** Schema migrations assume the database matches
 the shape the previous migrations left behind; real databases sometimes drift
@@ -445,7 +448,10 @@ The backup has to come from the old binary, as in step 1: on a clone with
 pending migrations the new binary's `bd export` fails. Keep the moved-aside
 directory until you have checked the result. For a server or proxy,
 [check the recovery procedure](/recovery/upgrade#another-clone-already-migrated)
-before moving anything. In a proxied workspace `bd bootstrap` can create a separate embedded database.
+before moving anything. In a proxied workspace `bd bootstrap` can create a separate embedded database
+in bd 1.5.0 and earlier. From bd 1.5.1 it clones into the proxied root (`.beads/dolt/<database>` by
+default) only when no database is there, and a proxied `bd dolt pull` refuses to adopt the migrated
+remote, changing nothing, and prints the manual route.
 
 A clone that adopts the migrated database this way, by the pull in step 3 or
 by `bd bootstrap`, can start with an empty `events` audit table; see
@@ -561,8 +567,8 @@ last commit whose `events` table still has rows with `dolt log` and
 
 This is the one pending-migration stop whose remedy is a `bd dolt pull`, and
 the one the gate links here rather than to the migrate-or-adopt recipe above.
-A proxied-server workspace refuses that pull, so it runs on the server host
-instead; the last part of this section covers that case.
+Before bd 1.5.1 a proxied-server workspace refuses that pull, so it runs on the
+server host instead; the last part of this section covers that case.
 
 It fires when the clone is **level with the remote on schema but behind it in
 data** — the remote has commits this clone has not pulled. On schema alone the
@@ -621,7 +627,7 @@ remote. It is safe at this point and only at this point: the pull has already
 landed the commits the clone was missing.
 
 **In proxied-server mode** the database is shared too, so the same two steps
-apply, but they run from two places. The workspace refuses `bd dolt pull`
+apply, but they run from two places. Before bd 1.5.1 the workspace refuses `bd dolt pull`
 (`proxy.dolt_pull.unsupported`) and `bd conflicts`, so the pull, and any
 conflict resolution it needs, runs where the database lives: on the server
 host, from a workspace with direct database access. The consent step can then
@@ -641,6 +647,14 @@ Nothing in the proxied workspace enforces that order. It refuses the bare
 honored before this stop is reached, so the stop never sees them: run either
 one before the pull and it migrates the database while it is still behind.
 Do not reach for either to get past the stop.
+
+From bd 1.5.1, on a workspace whose Dolt server bd manages locally, both steps
+run from the proxied workspace: its `bd dolt pull` gets through this stop and
+migrates nothing. A conflict the auto-resolver declines rolls the pull back and
+prints the steps that resolve it with the `dolt` CLI after `bd dolt stop`
+(`bd conflicts` and `--strategy` stay refused there). Stop the library clients
+before the consent step, as above. An external or team-server workspace still
+refuses the pull (`proxy.dolt_pull.unsupported`), as described above.
 
 ### Shared servers
 
@@ -699,7 +713,9 @@ step 1 still comes first either way.
 In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
 designated migrator stops every library client connected to the proxy's
 backend, runs the same `bd migrate schema --force`, restarts the clients, and
-pushes from the server host. That `--force` skips the adopt and pull-first
+pushes from the server host. From bd 1.5.1 a workspace whose Dolt server bd
+manages locally runs that `bd dolt push` itself; an external or team-server
+workspace still refuses it. That `--force` skips the adopt and pull-first
 stops, so run a read command such as `bd list` first: if it prints one of
 those stops, follow it instead of forcing.
 
@@ -742,6 +758,8 @@ reached through a local proxy. Three differences worth knowing in 1.4.0 and
 - the data-behind stop's remedy, `bd dolt pull`, cannot be run from the
   proxied workspace: run it on the server host first, then consent from the
   proxied workspace (see [Clone behind the remote](#clone-behind-the-remote)).
+  From bd 1.5.1 a workspace whose Dolt server bd manages locally runs that
+  pull itself.
 
 ## Cross-era Upgrades
 

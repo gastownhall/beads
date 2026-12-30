@@ -842,6 +842,16 @@ transfer to the Dolt server, which reads credentials from its own environment,
 not your shell's; see
 [Auth works in the shell but sync fails in server mode](/multi-agent/bucket-federation#auth-works-in-the-shell-but-sync-fails-in-server-mode).
 
+In proxied-server mode, bd 1.5.0 and earlier refuse `bd dolt push`,
+`bd dolt pull`, `bd dolt remote add|list` and `bd sync`. From bd 1.5.1 they
+run on a workspace whose Dolt server bd manages locally, through that server
+over SQL: the transfer uses the credentials in the environment of the bd
+command that started the server (`bd dolt stop`, and the next bd command starts
+it with yours), and a pull never takes a schema migration from the remote. An
+external or team-server workspace still refuses them, because the server and
+its remotes belong to someone else. See
+[Push or pull fails on a proxied-server workspace](/recovery/sync-failures#push-or-pull-fails-on-a-proxied-server-workspace).
+
 If you are upgrading from an older beads version and previously added remotes
 with raw `dolt remote add`, re-register them with `bd dolt remote add <name>
 <url>` so they are visible through SQL. `bd doctor` reports legacy CLI-only or
@@ -878,6 +888,13 @@ over auto-detection. Any Dolt-compatible remote URL is supported (DoltHub,
 S3, GCS, file, or git). On brand-new projects, `bd init` auto-detects
 `git origin` and persists it as `sync.remote`, so the first `bd dolt push`
 publishes Dolt history to `refs/dolt/data` on the same git remote.
+
+On a proxied-server workspace whose Dolt server bd manages locally, from bd
+1.5.1 `bd bootstrap` clones into the directory that server serves
+(`.beads/dolt/<database>` by default), never `.beads/embeddeddolt`, refuses a
+clone whose project id differs from `metadata.json`'s, and leaves a git-tracked
+`config.yaml` and `metadata.json` unchanged. It refuses when the database lives
+on an external or team server.
 
 In 1.4.0 and 1.4.1, `bd init` can import existing Dolt history from `git origin`
 without a separate confirmation. In a fresh clone, check `sync.remote`

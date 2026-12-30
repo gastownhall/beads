@@ -30,6 +30,10 @@ This runbook helps you recover from Dolt sync failures.
   URL, or a merge commit from an older release quotes a URL that carries a
   token — see
   [Credentials in a remote URL and merge commits](#credentials-in-a-remote-url-and-merge-commits)
+- On a proxied-server workspace, a push, pull or `bd sync` fails with
+  `Note: the transfer ran in this workspace's Dolt server process`, or a pull
+  stops on a conflict with `The pull was rolled back` — see
+  [Push or pull fails on a proxied-server workspace](#push-or-pull-fails-on-a-proxied-server-workspace)
 
 ## Diagnosis
 
@@ -459,6 +463,45 @@ This is the re-clone that a clone already running the new binary takes in
 which also covers server mode. The clone's own commit history and `events`
 rows stay in the moved-aside directory; keep it until you have checked the
 result.
+
+## Push or pull fails on a proxied-server workspace
+
+From bd 1.5.1, `bd dolt push`, `bd dolt pull`, `bd dolt remote add|list` and
+`bd sync` run on a proxied-server workspace whose Dolt server bd manages
+locally (Gas City's default). bd 1.5.0 and earlier refuse them there, and an
+external or team-server workspace still refuses them
+(`proxy.dolt_push.unsupported` and so on). Use these commands rather than
+`bd sql "CALL DOLT_PULL(...)"`, which skips the conflict check and the
+`is_blocked` recompute and copies the remote URL into its merge commit.
+
+**Credentials.** The transfer runs in the workspace's Dolt server process,
+which reads `DOLT_REMOTE_PASSWORD`, cloud and git credentials from the
+environment of the bd command that started it, not from yours; bd can send
+it only `DOLT_REMOTE_USER`, for the default remote. When a transfer fails for a reason bd cannot name,
+it prints a note saying so. Restart the server from a shell that has the
+credentials:
+
+```bash
+bd dolt stop
+bd dolt push        # the next bd command starts the server with this shell's environment
+```
+
+Under Gas City, bd processes do not receive `*TOKEN*`, `*SECRET*`,
+`*PASSWORD*` or `*CREDENTIAL*` variables, so use agent- or file-based
+credentials there (ssh-agent, `~/.aws` profiles, git credential helpers).
+
+**Conflicts.** The pull fetches, merges and settles in one transaction. A
+conflict the auto-resolver declines rolls it back, so nothing is merged and
+the working set is unchanged, and `bd sync` exits 2. `bd conflicts` and
+`bd dolt pull --strategy` are refused in proxied-server mode. The pull prints
+the steps that resolve the conflict: stop every client of the workspace,
+run `bd dolt stop`, then in the database's directory (`.beads/dolt/<database>`
+by default) run `dolt pull origin main`, `dolt conflicts resolve --ours <table>`
+(or `--theirs`) and `dolt commit`. The next bd command restarts the proxy.
+
+**Schema.** A proxied pull never takes a schema migration from the remote. It
+refuses, merging nothing, a remote whose schema is newer than this database's;
+see [Another clone already migrated](/recovery/upgrade#another-clone-already-migrated).
 
 ## Credentials in a remote URL and merge commits
 
