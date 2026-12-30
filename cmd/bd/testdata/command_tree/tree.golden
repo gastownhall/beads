@@ -3471,9 +3471,26 @@ bd find-duplicates
     |   mechanical  Token-based text similarity (default, no API key needed)
     |   ai          LLM-based semantic comparison (requires ANTHROPIC_API_KEY, MINIMAX_API_KEY, or ai.api_key)
     |
-    | The mechanical approach tokenizes titles and descriptions, then computes
-    | Jaccard similarity between all issue pairs. It's fast and free but may
-    | miss semantically similar issues with very different wording.
+    | The mechanical approach tokenizes titles and descriptions, weights each
+    | token by its inverse document frequency across the corpus, then blends
+    | Jaccard and cosine similarity. IDF weighting is what makes the ranking usable
+    | on a large backlog: the words almost every issue carries (add, fix, update,
+    | and whatever description template the tracker uses) weigh nearly nothing, so
+    | a score is driven by the rare words two issues share. It's fast and free but
+    | may miss semantically similar issues with very different wording.
+    |
+    | Title and description are scored as separate fields, with the title dominant,
+    | because a description is typically an order of magnitude longer and is where a
+    | tracker's templates live — blended into one bag of words, a shared template
+    | outvotes an unrelated title.
+    |
+    | Output is grouped: a set of mutually similar issues is reported once rather
+    | than as every pair within it, so one templated family of N issues takes a
+    | single line instead of N(N-1)/2 of them.
+    |
+    | --weighting raw restores the unweighted scoring used before IDF, in which a
+    | pair's score was dominated by common-token overlap. --group=false restores the
+    | flat pair list.
     |
     | The AI approach sends candidate pairs to an Anthropic-compatible model for semantic comparison.
     | It first uses mechanical pre-filtering to reduce the number of API calls,
@@ -3486,12 +3503,16 @@ bd find-duplicates
     |   bd find-duplicates --status open         # Only check open issues
     |   bd find-duplicates --limit 20            # Show top 20 pairs
     |   bd find-duplicates --json                # JSON output
-  flag --limit -n type=int default="50" usage="Maximum number of pairs to show"
+    |   bd find-duplicates --weighting raw       # Unweighted (pre-IDF) scoring
+    |   bd find-duplicates --group=false         # Every pair, ungrouped
+  flag --group type=bool default="true" usage="Report clusters of mutually similar issues rather than every pair (--group=false for the flat pair list)"
+  flag --limit -n type=int default="50" usage="Maximum number of findings to show (groups, or pairs under --group=false)"
   flag --max-rows type=int default="0" usage="Hard upper bound on rows fetched from storage. Returns a non-zero exit (code 2) and an error to stderr if exceeded. 0 disables (the default). Overrides BEADS_MAX_ROWS for this invocation. Useful in CI/agent rigs that want a circuit breaker against pathological queries. Not supported under --proxied-server: an explicit --max-rows or BEADS_MAX_ROWS cap errors out rather than silently going unenforced."
   flag --method type=string default="mechanical" usage="Detection method: mechanical, ai"
   flag --model type=string default="" usage="AI model to use (only with --method ai; default from config ai.model)"
   flag --status -s type=string default="" usage="Filter by status (default: non-closed)"
   flag --threshold type=float64 default="0.5" usage="Similarity threshold (0.0-1.0, lower = more results)"
+  flag --weighting type=string default="idf" usage="Token weighting for mechanical similarity: idf, raw"
 
 bd flatten
   use: "flatten"
