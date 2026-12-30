@@ -135,6 +135,34 @@ bd dolt commit [flags]
   -m, --message string   Commit message (default: auto-generated)
 ```
 
+## bd dolt drop-database
+
+Drop one named database from the Dolt server this workspace uses.
+
+Deleting a workspace's .beads directory does not drop its database on a
+shared Dolt server; this command does, for one database you name.
+
+DROP DATABASE only marks the database as dropped: it stays recoverable with
+CALL DOLT_UNDROP('&lt;name&gt;') until the server's dropped databases are purged.
+This command never purges. 'bd dolt clean-databases --purge-dropped' reclaims
+the disk, for every dropped database on the server at once.
+
+Asks for confirmation; pass --yes in scripts and agents.
+
+Examples:
+  bd dolt drop-database old_project          # prompts for confirmation
+  bd dolt drop-database old_project --yes    # no prompt
+
+```
+bd dolt drop-database <name> [flags]
+```
+
+**Flags:**
+
+```
+  -y, --yes   Skip the confirmation prompt (required in non-interactive use)
+```
+
 ## bd dolt killall
 
 Find and kill orphan dolt sql-server processes not tracked by the
@@ -158,7 +186,10 @@ Pull commits from the configured Dolt remote into the local database.
 
 Requires a Dolt remote to be configured in the database directory.
 For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-variables for authentication.
+variables for authentication. In server mode the pull runs in the Dolt server's
+process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+starts and restart it.
 
 Name a remote to pull from it instead of the default: 'bd dolt pull &lt;remote&gt;'
 or 'bd dolt pull --remote &lt;remote&gt;'. The remote must already exist (see
@@ -190,7 +221,10 @@ remote configured, bd can adopt one derived from git origin — only with
 consent: interactively, or via --yes; --no-adopt or BD_NO_REMOTE_ADOPT=1
 disables adoption entirely.
 For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-variables for authentication.
+variables for authentication. In server mode the push runs in the Dolt server's
+process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+starts and restart it.
 
 Use --force to overwrite remote changes (e.g., when the remote has
 uncommitted changes in its working set).

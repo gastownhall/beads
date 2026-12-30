@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.1](https://github.com/gastownhall/beads/releases/tag/v1.4.1), the latest stable release.
+This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.5.1](https://github.com/gastownhall/beads/releases/tag/v1.5.1), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -121,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 **Requirements:** macOS, Linux, Windows, or FreeBSD. See [docs/getting-started/installation.md](docs/getting-started/installation.md) for complete installation guide.
 
 **Upgrading?** Back up the database with your current `bd` before installing
-1.4.1. An issue export cannot restore it. Running `bd migrate schema` grants
+1.5.1. An issue export cannot restore it. Running `bd migrate schema` grants
 consent to a one-way migration. For a shared remote, only one clone migrates
 and pushes. See the full
 [upgrade guide](https://beads.gascity.com/getting-started/upgrading)
@@ -176,7 +176,7 @@ See [Upgrading](docs/getting-started/upgrading.md#shared-servers).
 
 ## 🔌 HTTP Backend (experimental)
 
-In Beads 1.4.1, you can work with issues on another machine without running
+In Beads 1.5.1, you can work with issues on another machine without running
 Dolt locally. The host runs [`bd serve`](docs/cli-reference/serve.md) with
 Dolt in server mode. Use HTTPS for remote connections.
 
@@ -188,7 +188,7 @@ credentials-file method (a credential helper, or OAuth client credentials).
 
 See [HTTP setup, credentials and command limitations](engdocs/cli-compatibility.md#http-compatibility-credentials-timeouts-and-sdk-details).
 
-### Personal remotes (unreleased)
+### Personal remotes
 
 Register a service with a case-sensitive name, then select it with `-R NAME`
 or `BD_REMOTE`. Use `bd connect NAME` to select it for the current directory
@@ -571,7 +571,7 @@ and rename each `<name>.md.backup` back to `<name>.md`.
 
 ## 🔁 GitHub Issues Sync
 
-Beads 1.4.1 syncs one GitHub repository at a time. **Sync runs both ways by
+Beads 1.5.1 syncs one GitHub repository at a time. **Sync runs both ways by
 default**, so it can publish local issues to GitHub.
 
 [Configure the repository and token](docs/reference/configuration.md#github),
