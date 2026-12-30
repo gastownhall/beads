@@ -7,7 +7,7 @@ description: Generated reference for every bd command
 
 Generated from `bd help --docs-root`.
 
-This reference covers all 120 live top-level `bd` commands. Regenerate it with:
+This reference covers all 129 live top-level `bd` commands. Regenerate it with:
 
 ```bash
 ./scripts/generate-cli-docs.sh
@@ -20,7 +20,7 @@ These flags apply to all commands:
 ```
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)
       --cpu-profile               Generate CPU profile for performance analysis
-      --database string           Run against a different server database for this invocation, without changing the project's configured database (proxied-server mode only)
+      --database string           Run against a different server database for this invocation, without changing the project's configured database (proxied-server mode only). Refused when it holds another beads project; a database with no beads project identity is allowed; set BEADS_SKIP_IDENTITY_CHECK=1 to override. Team-server workspaces always check identity
       --db string                 Database path (default: auto-discover .beads/*.db). In proxied-server mode, a value that isn't an existing path is treated as a database name override (see --database)
   -C, --directory string          Change to this directory before running the command (like git -C)
       --dolt-auto-commit string   Dolt auto-commit policy (off|on|batch). 'on': commit after each write. 'batch': defer commits to bd dolt commit; uncommitted changes persist in the working set until then (a live batch-mode bd process also flushes on SIGTERM/SIGHUP, except in proxied-server mode, where bd dolt commit is the only flush point). In proxied-server mode the deferral covers the writes the CLI makes on that route, including config and version metadata; explicit commit points (bd batch, bd mol bond/pour/squash, bd mol wisp create, and the wisp half of bd mol burn) still commit, and a bd serve process on the same database is unaffected. Default: on. Override via config key dolt.auto-commit
@@ -31,6 +31,7 @@ These flags apply to all commands:
       --no-color                  Disable color output (also: NO_COLOR=1 or CLICOLOR=0)
   -q, --quiet                     Suppress non-essential output (errors only)
       --readonly                  Read-only mode: block write operations (for worker sandboxes)
+  -R, --remote string             Use a named service for this command
       --sandbox                   Sandbox mode: disables Dolt auto-push
   -v, --verbose                   Enable verbose/debug output
 ```
@@ -39,13 +40,17 @@ These flags apply to all commands:
 
 - [`bd admin`](/cli-reference/admin)
 - [`bd ado`](/cli-reference/ado)
+- [`bd asbuilt`](/cli-reference/asbuilt)
 - [`bd assign`](/cli-reference/assign)
 - [`bd audit`](/cli-reference/audit)
+- [`bd auth`](/cli-reference/auth)
 - [`bd backup`](/cli-reference/backup)
 - [`bd batch`](/cli-reference/batch)
+- [`bd bdp`](/cli-reference/bdp)
 - [`bd blocked`](/cli-reference/blocked)
 - [`bd bootstrap`](/cli-reference/bootstrap)
 - [`bd branch`](/cli-reference/branch)
+- [`bd call`](/cli-reference/call)
 - [`bd children`](/cli-reference/children)
 - [`bd close`](/cli-reference/close)
 - [`bd comment`](/cli-reference/comment)
@@ -64,6 +69,7 @@ These flags apply to all commands:
 - [`bd delete`](/cli-reference/delete)
 - [`bd dep`](/cli-reference/dep)
 - [`bd diff`](/cli-reference/diff)
+- [`bd disconnect`](/cli-reference/disconnect)
 - [`bd doctor`](/cli-reference/doctor)
 - [`bd dolt`](/cli-reference/dolt)
 - [`bd duplicate`](/cli-reference/duplicate)
@@ -115,6 +121,7 @@ These flags apply to all commands:
 - [`bd promote`](/cli-reference/promote)
 - [`bd provenance`](/cli-reference/provenance)
 - [`bd prune`](/cli-reference/prune)
+- [`bd pull`](/cli-reference/pull)
 - [`bd purge`](/cli-reference/purge)
 - [`bd q`](/cli-reference/q)
 - [`bd query`](/cli-reference/query)
@@ -123,7 +130,9 @@ These flags apply to all commands:
 - [`bd recall`](/cli-reference/recall)
 - [`bd reclaim`](/cli-reference/reclaim)
 - [`bd recompute-blocked`](/cli-reference/recompute-blocked)
+- [`bd reflect`](/cli-reference/reflect)
 - [`bd remember`](/cli-reference/remember)
+- [`bd remote`](/cli-reference/remote)
 - [`bd rename`](/cli-reference/rename)
 - [`bd rename-prefix`](/cli-reference/rename-prefix)
 - [`bd reopen`](/cli-reference/reopen)
@@ -142,6 +151,7 @@ These flags apply to all commands:
 - [`bd state`](/cli-reference/state)
 - [`bd status`](/cli-reference/status)
 - [`bd statuses`](/cli-reference/statuses)
+- [`bd stdlib`](/cli-reference/stdlib)
 - [`bd supersede`](/cli-reference/supersede)
 - [`bd swarm`](/cli-reference/swarm)
 - [`bd sync`](/cli-reference/sync)
