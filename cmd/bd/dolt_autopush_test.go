@@ -464,6 +464,15 @@ func TestProxiedAutoPushGating(t *testing.T) {
 			t.Errorf("proxiedAutoPushTarget(%s, no provider) ok = true", topology)
 		}
 	}
+	// The row's answer, spelled out: managed-local only.
+	if _, ok := proxiedAutoPushTarget(ProxyTopologyManagedLocal, provider); !ok {
+		t.Error("proxiedAutoPushTarget(managed-local) ok = false, want the auto-push to run there")
+	}
+	for _, topology := range []ProxyTopology{ProxyTopologyExternalTCP, ProxyTopologyExternalUnix, ProxyTopologyTeamServer, ProxyTopologyUnknown} {
+		if _, ok := proxiedAutoPushTarget(topology, provider); ok {
+			t.Errorf("proxiedAutoPushTarget(%s) ok = true, want no auto-push off managed-local", topology)
+		}
+	}
 
 	commandNamed := func(name string, flags ...string) *cobra.Command {
 		cmd := &cobra.Command{Use: name}

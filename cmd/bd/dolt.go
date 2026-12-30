@@ -803,7 +803,14 @@ uncommitted changes in its working set).
 
 Name a remote to push to it instead of the default: 'bd dolt push <remote>'
 or 'bd dolt push --remote <remote>'. The remote must already exist (see
-'bd dolt remote add').`,
+'bd dolt remote add').
+
+In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+the push runs through that server, which reads DOLT_REMOTE_PASSWORD and cloud
+and git credentials from the environment of the bd command that started it,
+not from this one: after 'bd dolt stop' the next bd command starts it with
+yours. On a proxied workspace whose Dolt server is external or a team server,
+this command is refused.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if config.GetBool("no-push") {
 			fmt.Println("skipping push: rig is local-only (no-push: true)")
@@ -952,7 +959,17 @@ Use --strategy ours|theirs to resolve conflicts the auto-resolver declines
 (e.g. both sides edited the same issue since the last sync) instead of
 aborting the pull for manual resolution. Embedded storage only (#4992); on
 server-mode/sql-server storage use 'bd conflicts resolve' after a pull that
-reports conflicts.`,
+reports conflicts.
+
+In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+the pull runs through that server, which reads credentials from the
+environment of the bd command that started it ('bd dolt stop', and the next
+bd command starts it with yours). There a pull never takes a schema migration
+from the remote: it refuses a remote whose schema is newer than this
+database's, and merges nothing. The strategy flag is not supported there; a
+pull that stops on a conflict rolls back and names the route that resolves it.
+On a proxied workspace whose Dolt server is external or a team server, this
+command is refused.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if isDoltLocalOnly() {
 			if jsonOutput {

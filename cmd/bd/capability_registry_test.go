@@ -118,11 +118,22 @@ func TestProxyCapabilityRegistryRowInvariants(t *testing.T) {
 					"workspace INHERITS the refusal, and exempting it would invert that", row.display())
 			}
 		}
-		if row.History == HistoryDirectOnly && row.Rule.Outcome != ProxyOutcomeRefused {
-			t.Errorf("%s: classified direct-only but the gate does not refuse it", row.display())
+		// History classes are about the proxied route as a whole: direct-only
+		// means refused on every shape, proxy-supported means supported
+		// through the proxy wherever the row is honored, so at least one
+		// shape must honor it (the remote-sync family is honored on
+		// managed-local only, remoteSyncRefusal).
+		honoredSomewhere := row.Rule.Outcome == ProxyOutcomeHonored
+		for _, rule := range row.Topology {
+			if rule.Outcome == ProxyOutcomeHonored {
+				honoredSomewhere = true
+			}
 		}
-		if row.History == HistoryProxySupported && row.Rule.Outcome != ProxyOutcomeHonored {
-			t.Errorf("%s: classified proxy-supported but the gate refuses it", row.display())
+		if row.History == HistoryDirectOnly && (row.Rule.Outcome != ProxyOutcomeRefused || honoredSomewhere) {
+			t.Errorf("%s: classified direct-only but the gate does not refuse it everywhere", row.display())
+		}
+		if row.History == HistoryProxySupported && !honoredSomewhere {
+			t.Errorf("%s: classified proxy-supported but the gate refuses it on every topology", row.display())
 		}
 	}
 }
@@ -312,6 +323,14 @@ func TestProxyCapabilityRegistryReasonsAreAssignedIndividually(t *testing.T) {
 		// remote-scheme case is an open question and must not read as closed.
 		"backup": true, "backup init": true, "backup sync": true,
 		"backup remove": true, "backup status": true, "backup restore": true,
+		// The Dolt remote-sync family, the same shape for the same reason
+		// (remoteSyncRefusal): honored on managed-local, refused by design
+		// against a server bd does not own, where the transfer runs with that
+		// server's credentials and the remotes are global to every client
+		// (gastownhall/beads#7913). `dolt remote reset-data` is not here:
+		// it has no proxied route and stays unimplemented.
+		"dolt push": true, "dolt pull": true, "dolt remote": true,
+		"dolt remote add": true, "dolt remote list": true, "sync": true,
 	}
 
 	gotDesign := map[string]bool{}
@@ -398,7 +417,7 @@ func TestProxyRefusalJSONCarriesReason(t *testing.T) {
 		reason     ProxyRefusalReason
 	}{
 		{"branch", "proxy.branch.unsupported", ProxyReasonDesign},
-		{"sync", "proxy.sync.unsupported", ProxyReasonUnimplemented},
+		{"doctor", "proxy.doctor.unsupported", ProxyReasonUnimplemented},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			root := &cobra.Command{Use: "bd"}
