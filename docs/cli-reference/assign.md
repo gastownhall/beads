@@ -18,7 +18,7 @@ Refuses to overwrite another actor's live in_progress claim without --force
 
 Examples:
   bd assign bd-123 alice
-  bd assign bd-123 ""      # unassign
+  bd assign bd-123 ""      # unassign ("-" or whitespace-only text also unassigns)
 
 ```
 bd assign <id> <name> [flags]
