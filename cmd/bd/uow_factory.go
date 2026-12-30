@@ -101,7 +101,7 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AssertWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
 }
 
-// newProxiedServerUOWProviderAdopting skips that assertion. Two callers
+// newProxiedServerUOWProviderAdopting skips that assertion. These callers
 // legitimately have no workspace identity to assert:
 //
 //   - server-wide database maintenance, which is not scoped to one project's
@@ -111,9 +111,12 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 //     recorded project id and the database's may legitimately differ, and it is
 //     the connection whose job is to reconcile them — asserting the pre-restore
 //     identity would refuse the one open that can fix the mismatch. The full
-//     reasoning is at that function's doc comment.
+//     reasoning is at that function's doc comment;
+//   - bd bootstrap's open of a database it just cloned into a managed-local
+//     root (warmUpProxiedClone): the clone carries the remote's identity,
+//     which bootstrap compares with metadata.json's itself.
 //
-// Neither may create the store, so both keep the fresh-store refusal
+// None may create the store, so all keep the fresh-store refusal
 // (proxiedFreshStoreRefusal). Maintenance has nothing to create. A restore
 // into a deleted root is refused (by the root pre-run's open, before it gets
 // here), and the refusal names the way back: `bd init --proxied-server`,
@@ -125,9 +128,9 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 //
 // Anything else reaching this constructor is bypassing an identity assertion
 // that exists to stop a workspace writing into another project's database. Add
-// a third entry here, with its reason, or use newProxiedServerUOWProvider.
-func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
+// an entry here, with its reason, or use newProxiedServerUOWProvider.
+func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, databaseOverride string) (uow.UnitOfWorkProvider, error) {
+	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.RefuseFreshStore, nil))
 }
 
 // newProxiedServerUOWProviderInitializing is `bd init --proxied-server`'s

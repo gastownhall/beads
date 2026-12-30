@@ -149,6 +149,12 @@ Bootstrap auto-detects the right action:
 If sync.remote points at a git repository, bootstrap verifies refs/dolt/data
 before cloning. Bootstrap exits non-zero when it cannot set up a database.
 
+On a proxied-server workspace bootstrap clones into the directory its managed
+Dolt server serves (.beads/dolt/<database> by default), never into
+.beads/embeddeddolt, and leaves a git-tracked config.yaml and metadata.json as
+they are. It refuses a workspace whose database lives on an external Dolt
+server or is provisioned by beads-team-server: bd commands use it there.
+
 Values starting with - in sync.remote or sync.git-remote are refused as invalid
 remote URLs: bd init returns an error naming the key; bd bootstrap restores a
 local backup or issues.jsonl when available, otherwise reports a blocked plan
@@ -535,6 +541,13 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	// than unrelated global config loaded from the caller's current repo.
 	isSharedServer := bootstrapSharedServerMode(beadsDir)
 	isServer := cfg.IsDoltServerMode() || isSharedServer
+	// A proxied-server workspace keys on its own metadata and topology: its
+	// database is <proxied root>/<db>, and .beads/embeddeddolt is never it.
+	proxied := cfg.IsDoltProxiedServerMode()
+	proxiedDBDir := ""
+	if proxied {
+		isServer = false
+	}
 
 	// Prefer an existing local database over re-clone (GH#5037). Previously
 	// sync.remote returned Action=sync unconditionally, so a second
@@ -550,7 +563,18 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	// probe-error branch, which then inherited HasExisting=true and printed the
 	// #5743 success tick again.
 	var deferredExistingPlan *BootstrapPlan
-	dbAction, dbProbe, hasExistingDB := existingBootstrapDBPlan(beadsDir, cfg, isServer, isSharedServer)
+	var dbAction BootstrapPlan
+	var dbProbe serverDBProbe
+	var hasExistingDB bool
+	if proxied {
+		var settled bool
+		dbAction, proxiedDBDir, settled = existingProxiedBootstrapPlan(beadsDir, cfg)
+		if settled {
+			return dbAction
+		}
+	} else {
+		dbAction, dbProbe, hasExistingDB = existingBootstrapDBPlan(beadsDir, cfg, isServer, isSharedServer)
+	}
 	// The same masking hazard applies to a server-side hit with no local
 	// evidence. Probing on ProjectID alone (see existingBootstrapDBPlan) means
 	// a shadow-dir-less workspace now reaches the Exists arm, where the only
@@ -584,13 +608,13 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	case syncRemote != "":
 		done, reason, url := planConfiguredSyncRemote(&plan, syncRemote)
 		if done {
-			return plan
+			return proxiedSyncPlanTarget(plan, proxiedDBDir)
 		}
 		// Cloning is off the table; purely local recovery is not.
 		unusableRemoteReason, unusableRemoteURL = reason, url
 	default:
 		if originPlan, ok := gitOriginSyncPlan(plan); ok {
-			return originPlan
+			return proxiedSyncPlanTarget(originPlan, proxiedDBDir)
 		}
 	}
 
@@ -630,6 +654,15 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	// Fresh setup
 	plan.Action = "init"
 	plan.Reason = "No existing database, remote, or backup — will create fresh database"
+	return plan
+}
+
+// proxiedSyncPlanTarget names a proxied-server workspace's clone target in a
+// sync plan's reason; dbDir is empty for every other workspace.
+func proxiedSyncPlanTarget(plan BootstrapPlan, dbDir string) BootstrapPlan {
+	if dbDir != "" && plan.Action == "sync" {
+		plan.Reason += " into " + remedy.PrintedValue(dbDir)
+	}
 	return plan
 }
 
@@ -1510,6 +1543,9 @@ func bootstrapServerRestoreRefusal(plan BootstrapPlan, cfg *configfile.Config, s
 }
 
 func executeSyncAction(ctx context.Context, plan BootstrapPlan, cfg *configfile.Config) error {
+	if cfg.IsDoltProxiedServerMode() {
+		return executeProxiedSyncAction(ctx, plan, cfg)
+	}
 	// Ensure .beads directory exists — it may not in the "fresh clone"
 	// bootstrap path where we detected remote data before .beads was
 	// created. Deferred here to preserve --dry-run semantics. (GH#2792)
@@ -1728,7 +1764,18 @@ func finalizeSyncedBootstrap(beadsDir, syncRemote string, cfg *configfile.Config
 		cfg.Database = "dolt"
 	}
 
-	if err := cfg.Save(beadsDir); err != nil {
+	// On a proxied-server workspace metadata.json and config.yaml are usually
+	// the team's tracked files: metadata.json is written only when its content
+	// changes, and sync.remote only into a config.yaml that is new or that git
+	// does not track (proxiedBootstrapWritesSyncRemote).
+	proxied := cfg.IsDoltProxiedServerMode()
+	_, statErr := os.Stat(filepath.Join(beadsDir, "config.yaml"))
+	configExisted := statErr == nil
+	if proxied {
+		if err := saveProxiedMetadataIfChanged(beadsDir, cfg); err != nil {
+			return fmt.Errorf("write metadata.json: %w", err)
+		}
+	} else if err := cfg.Save(beadsDir); err != nil {
 		return fmt.Errorf("write metadata.json: %w", err)
 	}
 
@@ -1741,7 +1788,7 @@ func finalizeSyncedBootstrap(beadsDir, syncRemote string, cfg *configfile.Config
 
 	// Persist sync.remote so subsequent fresh clones (and bd bootstrap
 	// retries) can rediscover the remote without re-probing origin refs.
-	if syncRemote != "" {
+	if syncRemote != "" && (!proxied || proxiedBootstrapWritesSyncRemote(beadsDir, configExisted)) {
 		if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", syncRemote); err != nil {
 			return fmt.Errorf("persist sync.remote to config.yaml: %w", err)
 		}
