@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/storage"
@@ -218,6 +219,93 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 		}
 	})
 
+	// Imported-parent reconciliation (a tracker pull moving a child from one
+	// imported parent to another) must be one transaction on every leg: a
+	// refused add rolls back the removals, and a clean swap ends with the same
+	// edge set on the direct and the proxied store.
+	t.Run("imported_parent_reconciliation", func(t *testing.T) {
+		s, _ := newSetup(t)
+		swapper, ok := s.Store.(tracker.ParentSwapper)
+		if !ok {
+			t.Skip("store does not implement tracker.ParentSwapper")
+		}
+		const (
+			child = "trkpx-101"
+			e1    = "trkpx-102"
+			e2    = "trkpx-103"
+			e3    = "trkpx-104"
+		)
+		for _, id := range []string{child, e1, e2, e3} {
+			issueType := types.TypeEpic
+			if id == child {
+				issueType = types.TypeTask
+			}
+			if err := s.Store.CreateIssue(ctx, &types.Issue{ID: id, Title: id, Status: types.StatusOpen, IssueType: issueType, Priority: 2}, "conformance"); err != nil {
+				t.Fatalf("seed %s: %v", id, err)
+			}
+		}
+		for _, dep := range []*types.Dependency{
+			{IssueID: child, DependsOnID: e1, Type: types.DepParentChild},
+			{IssueID: child, DependsOnID: e2, Type: types.DepBlocks},
+		} {
+			if err := s.Store.AddDependency(ctx, dep, "conformance"); err != nil {
+				t.Fatalf("seed edge %s->%s: %v", dep.IssueID, dep.DependsOnID, err)
+			}
+		}
+		edges := func() []string {
+			t.Helper()
+			deps, err := s.Store.GetDependenciesWithMetadata(ctx, child)
+			if err != nil {
+				t.Fatalf("read edges of %s: %v", child, err)
+			}
+			out := make([]string, 0, len(deps))
+			for _, dep := range deps {
+				out = append(out, dep.ID+":"+string(dep.DependencyType))
+			}
+			sort.Strings(out)
+			return out
+		}
+		expect := func(step string, want ...string) {
+			t.Helper()
+			sort.Strings(want)
+			if got := edges(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: edges of %s = %v, want %v", step, child, got, want)
+			}
+		}
+		expect("seed", e1+":parent-child", e2+":blocks")
+
+		// The add conflicts with the existing blocks edge: the removal of e1
+		// must roll back with it.
+		if err := swapper.SwapParents(ctx, child, []string{e1}, e2, "conformance"); err == nil {
+			t.Fatal("swap onto a pair already carrying a blocks edge succeeded")
+		}
+		expect("conflicting swap", e1+":parent-child", e2+":blocks")
+
+		// A clean swap; the blocks edge named in remove is not parent-child and
+		// stays.
+		if err := swapper.SwapParents(ctx, child, []string{e1, e2}, e3, "conformance"); err != nil {
+			t.Fatalf("clean swap: %v", err)
+		}
+		expect("clean swap", e2+":blocks", e3+":parent-child")
+
+		// Re-asserting the current parent writes nothing and keeps it.
+		if err := swapper.SwapParents(ctx, child, nil, e3, "conformance"); err != nil {
+			t.Fatalf("keep swap: %v", err)
+		}
+		expect("keep swap", e2+":blocks", e3+":parent-child")
+
+		// Removal only.
+		if err := swapper.SwapParents(ctx, child, []string{e3}, "", "conformance"); err != nil {
+			t.Fatalf("removal-only swap: %v", err)
+		}
+		expect("removal-only swap", e2+":blocks")
+		for _, id := range []string{e1, e3} {
+			if _, ok := mustSnapshotIssue(t, ctx, s, id); !ok {
+				t.Fatalf("swap deleted parent issue %s", id)
+			}
+		}
+	})
+
 	// The API-only front door is handed a store opener it is free to ignore.
 	// This is a harness-contract check, not evidence that a real command skips
 	// persistence: today's adopters supply synthetic callbacks that never call
@@ -229,6 +317,16 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 			t.Fatalf("api-only: %v", err)
 		}
 	})
+}
+
+func mustSnapshotIssue(t *testing.T, ctx context.Context, s Setup, id string) (types.Issue, bool) {
+	t.Helper()
+	snapshot, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	issue, ok := snapshot.Issues[id]
+	return issue, ok
 }
 
 // noMutationCheck captures state and, where available, the write counter.
