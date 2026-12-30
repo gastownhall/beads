@@ -1576,14 +1576,14 @@ func executeSyncAction(ctx context.Context, plan BootstrapPlan, cfg *configfile.
 				unit = "migration"
 			}
 			return fmt.Errorf("clone from %s succeeded, but the database needs %d schema %s (v%d -> v%d) that bd will not auto-apply to a remote-backed database (#4259)",
-				remedy.PrintedValue(plan.SyncRemote), gateErr.Pending, unit, gateErr.CurrentVersion, gateErr.LatestVersion)
+				remedy.PrintedValue(redactRemoteURL(plan.SyncRemote)), gateErr.Pending, unit, gateErr.CurrentVersion, gateErr.LatestVersion)
 		}
 		// A Dolt below bd's minimum (the server the clone landed on, or the
 		// dolt binary the open would start one with) refuses every later
 		// command the same way, so this is no missing-wisp-table warning:
 		// report it rather than a usable workspace.
 		if errors.Is(err, doltversion.ErrBelowRequiredMin) {
-			return fmt.Errorf("open the database cloned from %s: %w", remedy.PrintedValue(plan.SyncRemote), err)
+			return fmt.Errorf("open the database cloned from %s: %w", remedy.PrintedValue(redactRemoteURL(plan.SyncRemote)), err)
 		}
 		// Non-fatal: wisp tables will be created on the next command that
 		// opens the store. Warn so the user knows to retry if they hit
@@ -1666,7 +1666,7 @@ func printBootstrapRemoteBehindGuidance(w io.Writer, e *schema.RemoteMigrateGate
 		unit = "migration"
 	}
 	fmt.Fprintf(w, "\nThe database cloned from %s needs %d schema %s (v%d -> v%d).\n",
-		remedy.PrintedValue(syncRemote), e.Pending, unit, e.CurrentVersion, e.LatestVersion)
+		remedy.PrintedValue(redactRemoteURL(syncRemote)), e.Pending, unit, e.CurrentVersion, e.LatestVersion)
 	fmt.Fprint(w,
 		"  bd will not migrate it automatically: migrating clones independently forks\n"+
 			"  the schema so `bd dolt pull` can no longer merge (#4259).\n"+
@@ -1745,6 +1745,7 @@ func finalizeSyncedBootstrap(beadsDir, syncRemote string, cfg *configfile.Config
 		if err := config.SetYamlConfigInDir(beadsDir, "sync.remote", syncRemote); err != nil {
 			return fmt.Errorf("persist sync.remote to config.yaml: %w", err)
 		}
+		warnRecordedRemoteURLCredentialsIn(beadsDir, syncRemote)
 	}
 
 	return nil
@@ -1872,7 +1873,7 @@ func cloneViaEmbedded(ctx context.Context, beadsDir, remoteURL, dbName string) e
 	if err := versioncontrolops.DoltClone(ctx, db, remoteURL, dbName, os.Getenv("DOLT_REMOTE_USER")); err != nil {
 		return fmt.Errorf("clone from remote: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "Synced database from %s\n", remoteURL)
+	fmt.Fprintf(os.Stderr, "Synced database from %s\n", redactRemoteURL(remoteURL))
 	return nil
 }
 
@@ -1910,7 +1911,7 @@ func cloneViaServer(ctx context.Context, remoteURL, dbName string, ep bootstrapS
 		return fmt.Errorf("clone from remote via server: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Synced database from %s (via server at %s)\n",
-		remedy.PrintedValue(remoteURL), remedy.PrintedValue(ep.serverLocation()))
+		remedy.PrintedValue(redactRemoteURL(remoteURL)), remedy.PrintedValue(ep.serverLocation()))
 	return nil
 }
 
@@ -2102,7 +2103,7 @@ func cloneViaCLI(ctx context.Context, beadsDir, remoteURL, dbName string) error 
 		return fmt.Errorf("sync from remote: %w", err)
 	}
 	if synced {
-		fmt.Fprintf(os.Stderr, "Synced database from %s\n", remedy.PrintedValue(remoteURL))
+		fmt.Fprintf(os.Stderr, "Synced database from %s\n", remedy.PrintedValue(redactRemoteURL(remoteURL)))
 	}
 	return nil
 }
@@ -2139,9 +2140,9 @@ func cloneIntoOwnedDataDir(ctx context.Context, doltDir, remoteURL, dbName strin
 	if !synced {
 		return fmt.Errorf("did not clone %s: the Dolt data directory %s already holds a Dolt database; "+
 			"bd's server for this workspace serves that directory, so run bd commands against it, or move it aside and re-run bd bootstrap",
-			remedy.PrintedValue(remoteURL), remedy.PrintedValue(doltDir))
+			remedy.PrintedValue(redactRemoteURL(remoteURL)), remedy.PrintedValue(doltDir))
 	}
-	fmt.Fprintf(os.Stderr, "Synced database from %s (into %s)\n", remedy.PrintedValue(remoteURL), remedy.PrintedValue(doltDir))
+	fmt.Fprintf(os.Stderr, "Synced database from %s (into %s)\n", remedy.PrintedValue(redactRemoteURL(remoteURL)), remedy.PrintedValue(doltDir))
 	return nil
 }
 

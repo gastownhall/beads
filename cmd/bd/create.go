@@ -403,7 +403,7 @@ var createCmd = &cobra.Command{
 					return HandleError("failed to initialize remote cache: %v", err)
 				}
 				if _, err := remoteCache.Ensure(rootCtx, repoPath); err != nil {
-					return HandleError("failed to sync remote %s: %v", remedy.PrintedValue(repoPath), err)
+					return HandleError("failed to sync remote %s: %v", remedy.PrintedValue(redactRemoteURL(repoPath)), err)
 				}
 				targetStore, err = remoteCache.OpenStore(rootCtx, repoPath, newDoltStoreFromConfig)
 				if err != nil {
@@ -652,7 +652,7 @@ var createCmd = &cobra.Command{
 
 		if remoteCache != nil {
 			if pushErr := remoteCache.Push(rootCtx, repoPath); pushErr != nil {
-				return HandleError("failed to push to %s: %v\nThe issue was created locally but not synced to the remote.", remedy.PrintedValue(repoPath), pushErr)
+				return HandleError("failed to push to %s: %v\nThe issue was created locally but not synced to the remote.", remedy.PrintedValue(redactRemoteURL(repoPath)), pushErr)
 			}
 		}
 
@@ -1059,7 +1059,7 @@ func openDryRunTargetStore(ctx context.Context, repoPath string) (storage.DoltSt
 		// Do not add writes here; dry-runs must not mutate cached remotes.
 		store, err := cache.OpenStore(ctx, repoPath, newPreviewStoreFromConfig)
 		if err != nil {
-			return nil, fmt.Errorf("dry-run parent lookup requires an existing cached remote store for %s: %w", remedy.PrintedValue(repoPath), err)
+			return nil, fmt.Errorf("dry-run parent lookup requires an existing cached remote store for %s: %w", remedy.PrintedValue(redactRemoteURL(repoPath)), err)
 		}
 		return store, nil
 	}

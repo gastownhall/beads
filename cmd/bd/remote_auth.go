@@ -48,6 +48,13 @@ type loginBook struct {
 	Version int                      `json:"version"`
 	Scopes  map[string]*remoteLogins `json:"scopes"`
 }
+
+// signedOutDefault is the URL default of a URL whose own login was logged
+// out: the URL selects no saved login, and every request to it fails closed
+// until bd remote login saves a new one. It is never an account handle
+// (accountLabel), so no bd finds a login for it.
+const signedOutDefault = "(signed out)"
+
 type loginSelection struct {
 	metadata       atomic.Pointer[remoteDisplay]
 	quiet          bool
@@ -244,7 +251,21 @@ func personalBearer(base *url.URL) func() (string, error) {
 			return sync.OnceValues(func() (string, error) { return account.token(scope, name) })
 		}
 	}
+	if sel == nil {
+		// The URL default names no saved login: the URL's own login was
+		// logged out (signedOutDefault, or the handle an earlier logout
+		// left). Requests fail closed until a new login is saved.
+		return fail(urlSignedOut(base))
+	}
 	return fail(fmt.Errorf("no login for account at this endpoint, run bd remote login again"))
+}
+
+// urlSignedOut is the error of a request to base after its own login was
+// logged out. It names the login command as the URL login refusals do
+// (bd remote login <url>, with Target.String).
+func urlSignedOut(base *url.URL) error {
+	shown := httpclient.Target{BaseURL: base}.String()
+	return fmt.Errorf("signed out of %s; run bd remote login %s", shown, shown)
 }
 
 // Probe before changing the saved selection. Remote error bodies and
@@ -437,6 +458,10 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			if report.Provider == "" {
 				report.Provider = "bearer"
 			}
+		} else if cmd.Name() == "logout" && !named && current != "" {
+			// The URL is signed out already: bd saves a URL's own login as
+			// a bearer.
+			report.Provider = "bearer"
 		}
 	}
 	if cmd.Name() == "whoami" {
@@ -491,7 +516,9 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 				return err
 			}
 		}
-	} else if (current == "" || !known) && len(orphans) == 0 {
+	} else if (current == "" || (!known && named)) && len(orphans) == 0 {
+		// A URL default that names no saved login is a signed-out URL,
+		// which the logout below leaves signed out.
 		return remoteProblem("unavailable", "no saved login selected for this destination")
 	}
 
@@ -596,6 +623,15 @@ func runBearerAction(cmd *cobra.Command, arg string, report *bearerReport) error
 			return nil
 		}
 		if cmd.Name() == "logout" && !known {
+			// A logout of a signed-out URL succeeds. A default that still
+			// names the login an earlier logout removed is marked signed out.
+			if !named && current != "" && current != signedOutDefault {
+				row.Default = signedOutDefault
+				if err := saveBook(); err != nil {
+					row.Default = current
+					return err
+				}
+			}
 			if err := sweep(false); err != nil {
 				return err
 			}
@@ -720,13 +756,23 @@ func (c stagedLogin) publish(row *remoteLogins, saveBook, saveRegistry func() er
 
 func (row *remoteLogins) forget(scope, account string, saveBook func() error, report *bearerReport, shared map[string]remoteAccount) error {
 	source := row.Accounts[account]
+	urlDefault := row.Default
 	for key := range shared {
 		delete(row.Accounts, key)
 	}
 	delete(row.Accounts, account)
-	if err := saveBook(); err != nil {
+	// A URL default that named a removed login becomes signed out in the
+	// same save: it stays a selection, so the URL fails closed.
+	if _, removed := shared[urlDefault]; removed || urlDefault == account {
+		row.Default = signedOutDefault
+	}
+	restore := func() {
 		row.Accounts[account] = source
 		maps.Copy(row.Accounts, shared)
+		row.Default = urlDefault
+	}
+	if err := saveBook(); err != nil {
+		restore()
 		return err
 	}
 	if source.Provider != "" {
@@ -746,8 +792,7 @@ func (row *remoteLogins) forget(scope, account string, saveBook func() error, re
 				report.HelperAction = "logoutUnsupported"
 			}
 		} else {
-			row.Accounts[account] = source
-			maps.Copy(row.Accounts, shared)
+			restore()
 			if rollback := saveBook(); rollback != nil {
 				return errProvider
 			}
@@ -755,8 +800,7 @@ func (row *remoteLogins) forget(scope, account string, saveBook func() error, re
 		}
 	} else if source.Env == "" {
 		if err := remoteSecrets.Delete(keyringService(scope), account); err != nil && !errors.Is(err, errSecretNotFound) {
-			row.Accounts[account] = source
-			maps.Copy(row.Accounts, shared)
+			restore()
 			if rollback := saveBook(); rollback != nil {
 				return fmt.Errorf("cannot remove the saved login or restore its login record")
 			}
@@ -989,8 +1033,19 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 			}
 		}
 		if name == "" {
-			dir := beads.FindBeadsDir()
-			if dir == "" || cmd.Root().PersistentFlags().Changed("db") || cmd.Root().PersistentFlags().Changed("database") || cmd.Root().PersistentFlags().Changed("global") || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
+			// The error a signed-out URL fails with names bd remote login
+			// URL, which works where no directory connection is that URL.
+			if cmd.Name() == "login" && directoryURL != "" && !connectedTo(cmd, directoryURL) {
+				report, ok, err := signedOutLogin(cmd, directoryURL)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					return []bearerReport{report}, nil
+				}
+			}
+			dir := connectionDir(cmd)
+			if dir == "" {
 				if directoryURL != "" {
 					return nil, remoteProblem("missing", "no directory connection here to log in to by URL, register the service with bd remote add NAME URL")
 				}
@@ -1077,6 +1132,75 @@ func bearerSubjects(cmd *cobra.Command, args []string) ([]bearerReport, error) {
 	return rows, nil
 }
 
+// connectionDir is the workspace whose connection a no-NAME login, logout or
+// whoami acts on: "" when there is none here, or when a local selector or
+// BEADS_DB/BD_DB names another database.
+func connectionDir(cmd *cobra.Command) string {
+	dir := beads.FindBeadsDir()
+	if dir == "" || cmd.Root().PersistentFlags().Changed("db") || cmd.Root().PersistentFlags().Changed("database") || cmd.Root().PersistentFlags().Changed("global") || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != "" {
+		return ""
+	}
+	return dir
+}
+
+// connectedTo reports whether this directory's connection is raw's URL, as a
+// no-NAME login finds the connection.
+func connectedTo(cmd *cobra.Command, raw string) bool {
+	dir := connectionDir(cmd)
+	if dir == "" {
+		return false
+	}
+	target, err := httpclient.LoadTarget(dir)
+	return err == nil && sameConnection(raw, target) == nil
+}
+
+// signedOutLogin is bd remote login URL for a URL whose default names no saved
+// login (its own login was logged out), run where no directory connection is
+// that URL: the directories connected to it may be gone. The login goes to
+// the URL itself, as bd remote logout URL and whoami URL name it, with TLS as
+// for any URL bd dials without a sidecar, and is saved as the URL's own
+// login. ok is false for any other URL, which keeps the usual refusals.
+func signedOutLogin(cmd *cobra.Command, raw string) (bearerReport, bool, error) {
+	target, err := unnamedLoginTarget(raw)
+	if err != nil {
+		return bearerReport{}, false, nil
+	}
+	scope, err := httpclient.LoginScope(target.BaseURL)
+	if err != nil {
+		return bearerReport{}, false, nil
+	}
+	file, err := loginFile()
+	if err != nil {
+		return bearerReport{}, false, nil
+	}
+	book, err := loadLoginBook(file)
+	if err != nil {
+		return bearerReport{}, false, nil
+	}
+	row := book.Scopes[scope]
+	if row == nil || row.Default == "" {
+		return bearerReport{}, false, nil
+	}
+	if _, saved := row.Accounts[row.Default]; saved {
+		return bearerReport{}, false, nil
+	}
+	caPath, caSetting, err := httpclient.TrustRoot(target)
+	if err != nil {
+		return bearerReport{}, false, remoteProblem("untrusted", "%v", err)
+	}
+	_, linked, err := eligibleProviders("")
+	if err != nil {
+		return bearerReport{}, false, err
+	}
+	id, _ := cmd.Flags().GetString("provider")
+	if cmd.Flags().Changed("provider") && id != linked || cmd.Flags().Changed("browser") || cmd.Flags().Changed("device") {
+		return bearerReport{}, false, remoteProblem("unsupported", "external login requires a named remote, for this URL use --provider %s", linked)
+	}
+	report := bearerReport{Name: target.String(), target: &target, byURL: true, Provider: linked}
+	report.destination = loginDestination(target, "", caPath, caSetting)
+	return report, true, nil
+}
+
 // unnamedLoginTarget is the target of the unnamed login saved for raw, a URL
 // given to bd remote logout or whoami. It reads no sidecar and dials nothing.
 // It never repeats raw, which may carry a credential.
@@ -1113,9 +1237,14 @@ func sameConnection(raw string, target httpclient.Target) error {
 
 // loginDestination is the line a directory login prints before it reads a
 // token: where the token goes and what TLS trusts there, since a repository
-// can ship the connection's http_target.json.
+// can ship the connection's http_target.json. With dir "", it is the line of
+// a signed-out URL's login (signedOutLogin).
 func loginDestination(target httpclient.Target, dir, caPath, caSetting string) string {
 	where := fmt.Sprintf("Logging in to %s, this directory's connection (%s)", target.String(), httpclient.TargetPath(dir))
+	if dir == "" {
+		// A signed-out URL, from a directory not connected to it.
+		where = fmt.Sprintf("Logging in to %s, which is signed out", target.String())
+	}
 	switch {
 	case target.BaseURL.Scheme == "http":
 		return where + ", over plain http to loopback."

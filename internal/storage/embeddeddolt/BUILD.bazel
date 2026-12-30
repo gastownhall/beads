@@ -76,6 +76,7 @@ go_library(
     deps = [
         "//internal/config",
         "//internal/configfile",
+        "//internal/doltremote",
         "//internal/memoryapi",
         "//internal/remedy",
         "//internal/storage",

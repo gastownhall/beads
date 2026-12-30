@@ -516,8 +516,10 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// whichever database it selects, and the bare one moves the project's.
 	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
 		pull := globalPullCommand
-		if e.AdoptsByPull() && e.RemoteSyncDisabled {
-			// The adopting pull under dolt.local-only (gastownhall/beads#8974).
+		if e.RemoteSyncDisabled {
+			// The pull under dolt.local-only, the adopting one
+			// (gastownhall/beads#8974) and the data-behind one
+			// (gastownhall/beads#8995) alike.
 			pull = globalLocalOnlyPullCommand
 		}
 		fmt.Fprintf(w,
@@ -526,6 +528,18 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 				"        %s\n"+
 				"        %s\n",
 			pull, consent)
+		return
+	}
+	// The plain adopt stop, and the adopt-ff stop where this bd's pull does
+	// not adopt, adopt with the older release's pull: under --global that
+	// pull needs the flag too, and the migrate step below would contradict
+	// their "Do NOT migrate here".
+	if e != nil && (e.Decision == "adopt" || (e.Decision == "adopt-ff" && !e.AdoptsByPull())) {
+		fmt.Fprintf(w,
+			"\n  This command targeted the global database (--global), so run the\n"+
+				"  older release's pull, and any export before it, with the same flag:\n"+
+				"        %s --global\n",
+			e.OlderReleasePull())
 		return
 	}
 	fmt.Fprintf(w,
