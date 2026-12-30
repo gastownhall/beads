@@ -9,6 +9,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 func TestParseDepSpecs(t *testing.T) {
@@ -357,4 +358,72 @@ func TestOverlayYAMLPrefix(t *testing.T) {
 			t.Errorf("got %q, want empty", got)
 		}
 	})
+}
+
+// depTargetResolverStore is the resolver's whole read surface and nothing
+// more: no storage.Storage, which is what the proxied route has (a unit of
+// work behind uowMolReader). Exact ids answer SearchIssues' IDs filter; a
+// substring query answers SearchIssueIDs.
+type depTargetResolverStore struct {
+	prefix string
+	ids    []string
+}
+
+func (s depTargetResolverStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
+	var out []*types.Issue
+	for _, want := range filter.IDs {
+		for _, id := range s.ids {
+			if id == want {
+				out = append(out, &types.Issue{ID: id})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s depTargetResolverStore) SearchIssueIDs(_ context.Context, query string, _ types.IssueFilter) ([]string, error) {
+	var out []string
+	for _, id := range s.ids {
+		if strings.Contains(id, query) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (s depTargetResolverStore) GetConfig(_ context.Context, key string) (string, error) {
+	if key == "issue_prefix" {
+		return s.prefix, nil
+	}
+	return "", nil
+}
+
+// TestResolveDepSpecTargetsTakesAPartialIDResolverStore pins that the shared
+// --deps resolver needs only utils.PartialIDResolverStore, so the proxied
+// create route can run it over a unit of work instead of a storage.Storage
+// (GH#8693). The behavior on that surface is the direct route's.
+func TestResolveDepSpecTargetsTakesAPartialIDResolverStore(t *testing.T) {
+	var st utils.PartialIDResolverStore = depTargetResolverStore{prefix: "mf", ids: []string{"mf-abc123", "zz-real"}}
+
+	got, err := resolveDepSpecTargets(context.Background(), st, []domain.DependencySpec{
+		{Type: types.DepRelated, TargetID: "abc123"},
+		{Type: types.DepRelated, TargetID: "zz-real"},
+		{Type: types.DepRelated, TargetID: "external:proj:cap"},
+	})
+	if err != nil {
+		t.Fatalf("resolveDepSpecTargets: %v", err)
+	}
+	for i, want := range []string{"mf-abc123", "zz-real", "external:proj:cap"} {
+		if got[i].TargetID != want {
+			t.Errorf("target %d = %q, want %q", i, got[i].TargetID, want)
+		}
+	}
+
+	_, err = resolveDepSpecTargets(context.Background(), st, []domain.DependencySpec{
+		{Type: types.DepRelated, TargetID: "zz-gone"},
+	})
+	const want = `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("missing foreign-prefix target: err = %v, want %q", err, want)
+	}
 }
