@@ -65,7 +65,17 @@ func TestStoreReadCommandHintsQuoteIDs(t *testing.T) {
 				{ID: "bd-fixed", Title: "Same bug here", Description: "one identical body of text", Status: types.StatusOpen},
 			}
 			out := captureStdout(t, func() error {
-				return reportFindDuplicates(context.Background(), issues, "mechanical", 0.1, 0, "", nil)
+				return reportFindDuplicates(context.Background(), issues, "mechanical", weightingRaw, 0.1, 0, "", true, nil)
+			})
+			return out, bdLine(t, out, "Compare:")
+		}},
+		{"bd find-duplicates --group=false", "bd show", func(t *testing.T, id string) (string, string) {
+			issues := []*types.Issue{
+				{ID: id, Title: "Same bug here", Description: "one identical body of text", Status: types.StatusOpen},
+				{ID: "bd-fixed", Title: "Same bug here", Description: "one identical body of text", Status: types.StatusOpen},
+			}
+			out := captureStdout(t, func() error {
+				return reportFindDuplicates(context.Background(), issues, "mechanical", weightingRaw, 0.1, 0, "", false, nil)
 			})
 			return out, bdLine(t, out, "Compare:")
 		}},
@@ -535,6 +545,18 @@ func TestStoreReadHintsNameProseAsRecorded(t *testing.T) {
 				printDuplicatePair(1, duplicatePair{
 					IssueA: &types.Issue{ID: "bd-1", Title: prose}, IssueB: &types.Issue{ID: "bd-2", Title: "Other"},
 					Similarity: 0.9, Method: "ai", Reason: prose,
+				})
+				return nil
+			})
+		}},
+		{"bd find-duplicates group", "Compare: bd show bd-1 bd-2", func(t *testing.T, prose string) string {
+			return captureStdout(t, func() error {
+				printDuplicateCluster(1, duplicateCluster{
+					Issues: []*types.Issue{{ID: "bd-1", Title: prose}, {ID: "bd-2", Title: "Other"}},
+					Best: duplicatePair{
+						IssueA: &types.Issue{ID: "bd-1", Title: prose}, IssueB: &types.Issue{ID: "bd-2", Title: "Other"},
+						Similarity: 0.9, Method: "ai", Reason: prose,
+					},
 				})
 				return nil
 			})

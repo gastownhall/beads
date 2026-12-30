@@ -279,8 +279,13 @@ func TestEmbeddedFindDuplicates(t *testing.T) {
 		if !strings.Contains(out, "similar") {
 			t.Errorf("expected 'similar' in human-readable output: %s", out)
 		}
-		if !strings.Contains(out, "Pair") {
-			t.Errorf("expected 'Pair' in human-readable output: %s", out)
+		// Grouped by default: a finding is a group of mutually similar issues.
+		if !strings.Contains(out, "Group") {
+			t.Errorf("expected 'Group' in human-readable output: %s", out)
+		}
+		flat := bdFindDups(t, bd, dir, "--threshold", "0.3", "--group=false")
+		if !strings.Contains(flat, "Pair") {
+			t.Errorf("expected 'Pair' in --group=false output: %s", flat)
 		}
 	})
 }

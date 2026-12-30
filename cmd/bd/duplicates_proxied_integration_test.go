@@ -355,8 +355,16 @@ func TestProxiedServerFindDuplicates(t *testing.T) {
 		if !strings.Contains(s, "similar") {
 			t.Errorf("expected 'similar' in human-readable output: %s", s)
 		}
-		if !strings.Contains(s, "Pair") {
-			t.Errorf("expected 'Pair' in human-readable output: %s", s)
+		// Grouped by default: a finding is a group of mutually similar issues.
+		if !strings.Contains(s, "Group") {
+			t.Errorf("expected 'Group' in human-readable output: %s", s)
+		}
+		flat, err := bdProxiedRun(t, bd, p.dir, "find-duplicates", "--threshold", "0.15", "--group=false")
+		if err != nil {
+			t.Fatalf("find-duplicates --group=false: %v\n%s", err, flat)
+		}
+		if !strings.Contains(string(flat), "Pair") {
+			t.Errorf("expected 'Pair' in --group=false output: %s", flat)
 		}
 	})
 

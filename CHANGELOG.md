@@ -7191,6 +7191,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose code bd does not know (or that has none) now matches
   `*beads.ErrUnsupported` instead of `bdhttp.ErrServerFault`.
 
+- **`bd find-duplicates` now surfaces real duplicates in its default output
+  instead of burying them under thousands of template matches.** Three changes
+  together, because any one of them alone leaves the command unusable on a
+  backlog of real size. Measured throughout on a 2,693-issue backlog
+  (3,624,778 pairs) against a known true duplicate pair.
+  - **Tokens are weighted by inverse document frequency** (`log(N/df)`), so the
+    words every issue carries weigh nothing and a score is driven by the rare
+    words two issues share. Before, two unrelated errands sharing only an
+    imperative verb and a description template scored 0.5355 — above the 0.50
+    default — while the true pair scored 0.4926, below it, at rank 26,778.
+  - **Title and description are scored as separate fields, title dominant.**
+    IDF alone is not enough, and this is the part that matters most. IDF
+    suppresses boilerplate shared by *every* issue, but a template used by a
+    *subset* is globally rare and therefore scores as strong evidence: a family
+    of 94 issues whose titles have nothing in common ("Build the working
+    prototype" against "Choose the tool stack") but which share a generated
+    description skeleton occupied the top of the ranking. Descriptions are also
+    around ten times longer than titles (median 811 characters against 76), so
+    weighting title *tokens* cannot fix it — the fields must be scored
+    independently. Measured on the pair that defeated IDF alone: title Jaccard
+    0.11 against description Jaccard 0.96, versus 0.54 and 0.26 for the true
+    duplicate. The description was actively inverting the ranking.
+  - **Output is grouped.** A set of mutually similar issues is now reported once
+    rather than as every pair inside it, and `--limit` counts findings rather
+    than pairs. Previously one family of 94 issues produced 4,371 pairs, and the
+    1,453 pairs outranking the true duplicate came from just 236 issues in 42
+    families. Linkage is complete, not single: an issue joins a group only if it
+    is above threshold against every member. Single linkage chains, and on this
+    corpus collapsed 898 of 2,693 issues into one group through paths of
+    pairwise similarity — it flattered the ranking for the wrong reason. Under
+    complete linkage the largest group is 21.
+
+  Net effect on the default invocation (`--threshold 0.5 --limit 50`): the true
+  duplicate pair went from **absent** — 23,421 pairs reported, the pair not
+  among them — to **present at position 37 of 94 groups**. Its position is
+  stable at 36-40 across every field weight and threshold tried, which is what
+  makes it dependable rather than lucky. What still outranks it is genuine:
+  groups of near-identical titles, not template noise.
+
+  `--weighting raw` restores the previous unweighted scoring and `--group=false`
+  the flat pair list; together they reproduce the old behaviour. Scores are not
+  comparable between weightings. JSON output is additive: `pairs` and `count`
+  keep their meaning, capped by `--limit` as before, and grouping adds
+  `clusters`, `cluster_count` and `grouped` beside them (#6075).
+
 ### Added
 
 - **`POST /v0/beads/issues:batchApply` accepts up to 1000 items, up from 100.**
