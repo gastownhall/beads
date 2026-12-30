@@ -176,12 +176,13 @@ func checkForeignSelection(beadsDir string) error {
 	if !utils.PathsEqual(beads.FollowRedirect(beadsDir), beadsDir) {
 		return refuse(beads.RedirectFileName, "redirects to another workspace")
 	}
-	// A relative path is one from the project root, where bd there runs.
+	// A relative path is one from the project root, where bd there runs. It is
+	// joined as written: bd takes the parent of a db path before cleaning it.
 	inProject := func(path string) string {
 		if filepath.IsAbs(path) {
 			return path
 		}
-		return filepath.Join(filepath.Dir(beadsDir), path)
+		return filepath.Dir(beadsDir) + string(filepath.Separator) + path
 	}
 	if dir := foreignDotenv(beadsDir)["BEADS_DIR"]; strings.TrimSpace(dir) != "" && !utils.PathsEqual(inProject(dir), beadsDir) {
 		return refuse(".env", "sets BEADS_DIR to another workspace")
@@ -190,10 +191,12 @@ func checkForeignSelection(beadsDir string) error {
 	if err != nil {
 		return err
 	}
-	// bd binds a path inside a .beads to that workspace, so only one outside
-	// this one can move it.
-	if db != "" && !pathWithin(beadsDir, inProject(db)) {
-		return fmt.Errorf("the config bd reads for %s sets db to a path outside it, which this read does not follow", remedy.PrintedValue(beadsDir))
+	// Lying inside this .beads does not settle whose a db path is: a nested
+	// .beads, or a symlink into another one, takes bd there. So bd's own
+	// resolver has to match the path to this workspace too. A path it matches
+	// to none is refused, like one outside.
+	if path := inProject(db); db != "" && (!pathWithin(beadsDir, path) || !utils.PathsEqual(resolveBeadsDirForDBPath(path), beadsDir)) {
+		return fmt.Errorf("the config bd reads for %s sets db to a path that is outside it or that bd does not match to it, which this read does not follow", remedy.PrintedValue(beadsDir))
 	}
 	return nil
 }

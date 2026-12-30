@@ -200,6 +200,11 @@ func TestManagedLocalProxiedExternalDependency(t *testing.T) {
 			t.Fatal(err)
 		}
 		liveDB := filepath.Join(live.beadsDir, "dolt")
+		// A path inside the provider's .beads that is the live workspace's.
+		alias := filepath.Join(iacBeads, "alias")
+		if err := os.Symlink(live.beadsDir, alias); err != nil {
+			t.Fatal(err)
+		}
 
 		for _, tc := range []struct {
 			name, file, content string
@@ -208,6 +213,8 @@ func TestManagedLocalProxiedExternalDependency(t *testing.T) {
 			{name: ".env BEADS_DIR", file: ".env", content: "BEADS_DIR=" + live.beadsDir + "\n", routed: true},
 			{name: "redirect", file: "redirect", content: live.beadsDir + "\n", routed: true},
 			{name: "config db", file: "config.yaml", content: string(configYAML) + "\ndb: " + liveDB + "\n", routed: true},
+			{name: "config db through a symlink", file: "config.yaml", content: string(configYAML) + "\ndb: " + filepath.Join(alias, "dolt") + "\n", routed: true},
+			{name: "config db in its own .beads", file: "config.yaml", content: string(configYAML) + "\ndb: " + filepath.Join(iacBeads, "dolt") + "\n"},
 			{name: ".env BEADS_DB", file: ".env", content: "BEADS_DB=" + liveDB + "\n"},
 			{name: ".env BD_DB", file: ".env", content: "BD_DB=" + liveDB + "\n"},
 		} {

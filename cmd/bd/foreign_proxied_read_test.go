@@ -500,6 +500,11 @@ func foreignProjectFiles(t *testing.T, root string) map[string]string {
 		if err != nil || d.IsDir() {
 			return err
 		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			files[path] = "-> " + target
+			return err
+		}
 		content, err := os.ReadFile(path)
 		files[path] = string(content)
 		return err
@@ -533,6 +538,14 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 	projectConfig := func(content string) func(*testing.T, fixture) {
 		return func(t *testing.T, f fixture) {
 			writeProjectFile(t, content, f.beadsDir, "config.yaml")
+		}
+	}
+	// nestedDB writes a workspace at dir, relative to the project root, and
+	// sets the project's db key to path.
+	nestedDB := func(dir, path string) func(*testing.T, fixture) {
+		return func(t *testing.T, f fixture) {
+			writeProjectFile(t, `{"dolt_database":"iac"}`, f.root, dir, "metadata.json")
+			projectConfig("db: "+path+"\n")(t, f)
 		}
 	}
 	// otherWorkspace is a second workspace a setting can send bd to.
@@ -784,6 +797,42 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 			}},
 		{name: "project config names its own database path",
 			setup: projectConfig("db: .beads/dolt\n")},
+		{name: "project config names its own database path absolutely",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig("db: "+filepath.Join(f.beadsDir, "dolt")+"\n")(t, f)
+			}},
+		{name: "project config names its own .beads",
+			setup: projectConfig("db: .beads\n")},
+		{name: "project config names a database file in its .beads",
+			setup: projectConfig("db: .beads/beads.db\n")},
+		{name: "project config names its own database path, caller holds a BEADS_DIR",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig("db: .beads/dolt\n")(t, f)
+				t.Setenv("BEADS_DIR", otherWorkspace(t))
+			}},
+		// Lying inside the project's .beads does not settle whose db is.
+		{name: "project config names a nested workspace's database", refusal: "sets db",
+			setup: nestedDB(".beads/nested/.beads", ".beads/nested/.beads/dolt")},
+		{name: "project config names a nested workspace", refusal: "sets db",
+			setup: nestedDB(".beads/nested/.beads", ".beads/nested/.beads")},
+		{name: "project config names a database in a nested workspace not named .beads", refusal: "sets db",
+			setup: nestedDB(".beads/sub", ".beads/sub/dolt")},
+		// bd takes the parent of this path before cleaning it.
+		{name: "project config path steps back out of a nested .beads", refusal: "sets db",
+			setup: nestedDB(".beads/nested/.beads", ".beads/nested/.beads/..")},
+		{name: "project config names a database in an empty nested .beads", refusal: "sets db",
+			setup: projectConfig("db: .beads/nested/.beads/dolt\n")},
+		{name: "project config names a path below the data directory", refusal: "sets db",
+			setup: projectConfig("db: .beads/dolt/iac\n")},
+		{name: "project config names a symlink into another workspace", refusal: "sets db",
+			setup: func(t *testing.T, f fixture) {
+				other := otherWorkspace(t)
+				writeProjectFile(t, "", other, "dolt", "iac", ".dolt", "live")
+				if err := os.Symlink(other, filepath.Join(f.beadsDir, "alias")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				projectConfig("db: .beads/alias/dolt\n")(t, f)
+			}},
 		// Data commands bd runs in an initialized project do not follow these.
 		{name: "project .env names BEADS_DB elsewhere",
 			setup: func(t *testing.T, f fixture) {

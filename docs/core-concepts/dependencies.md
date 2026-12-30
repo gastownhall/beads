@@ -198,9 +198,15 @@ would use:
 - its `.beads/redirect` leads to another workspace
 - its `.beads/.env` sets `BEADS_DIR` to another workspace
 - a `db` key in the user `config.yaml` or in its `.beads/config.yaml` or
-  `config.local.yaml` names a path outside its `.beads`
+  `config.local.yaml` names a path outside its `.beads`, or one inside it that
+  bd does not match to that workspace
 - its `.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
   `dolt_database`
+
+A `db` path is read when it names the project's `.beads`, something directly in
+it, or the data directory its `metadata.json` names. A path into a nested
+workspace, through a symlink into another one, or deeper than the data
+directory is refused.
 
 These are refused whatever your command has set for itself. `BEADS_DB` and
 `BD_DB` in its `.beads/.env` are not: bd's issue commands there still use the
@@ -218,9 +224,9 @@ two directory variables are not compared then. bd itself ignores
 three is extra caution.
 
 Other ways of sending bd elsewhere are not checked: a named remote connected to
-the project's directory with `bd connect`, a project that is a git worktree
-borrowing the main checkout's `.beads`, and a config file in a directory above
-the project.
+the project's directory with `bd connect`, a project that is a git worktree or a
+jj secondary workspace borrowing the main one's `.beads`, and a config file in a
+directory above the project.
 
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
