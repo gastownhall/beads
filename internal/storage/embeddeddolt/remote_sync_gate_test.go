@@ -370,7 +370,10 @@ func TestEmbeddedLenientOpenWarning_OtherRefusalsKeepBluntGuidance(t *testing.T)
 
 	for _, want := range []string{
 		"designated migrator (only ONE machine): " + schema.SharedConsentCommandForced + " && bd dolt push",
-		"every other clone (another already migrated): bd bootstrap",
+		// With the smart gate off this bd's pull cannot adopt, and
+		// bd bootstrap never replaces an existing database: the bullet names
+		// the older release's pull.
+		"every other clone (another already migrated and pushed), with the bd\n      release it used before: <older bd> dolt pull",
 		"Read-only command: continuing on schema v",
 	} {
 		if !strings.Contains(warning, want) {
@@ -379,5 +382,8 @@ func TestEmbeddedLenientOpenWarning_OtherRefusalsKeepBluntGuidance(t *testing.T)
 	}
 	if strings.Contains(warning, "This clone is BEHIND the remote") {
 		t.Errorf("the data-behind body leaked into a non-data-behind refusal; got:\n%s", warning)
+	}
+	if strings.Contains(warning, "bd bootstrap") {
+		t.Errorf("blunt warning names bd bootstrap, which never replaces an existing database; got:\n%s", warning)
 	}
 }

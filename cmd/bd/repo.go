@@ -84,7 +84,7 @@ clones should hydrate too.`,
 		}
 
 		if remotecache.IsRemoteURL(repoPath) {
-			fmt.Fprintf(os.Stderr, "Adding remote repository: %s\n", repoPath)
+			fmt.Fprintf(os.Stderr, "Adding remote repository: %s\n", redactRemoteURL(repoPath))
 		} else {
 			// Check the path that is stored, not the argument: from a cwd
 			// entered through a symlink, the kernel resolves the argument's
@@ -110,22 +110,22 @@ clones should hydrate too.`,
 			return HandleError("failed to load config: %v", err)
 		}
 		if existing, err := findConfiguredRepo(repos.Additional, args[0]); err == nil {
-			return HandleError("failed to add repository: repository already configured: %s", existing)
+			return HandleError("failed to add repository: repository already configured: %s", redactRemoteURL(existing))
 		}
 
 		if err := config.AddRepo(configPath, repoPath); err != nil {
-			return HandleError("failed to add repository: %v", err)
+			return HandleError("failed to add repository: %s", scrubURLCredentials(err.Error()))
 		}
 
 		if jsonOutput {
 			result := map[string]interface{}{
 				"added": true,
-				"path":  repoPath,
+				"path":  redactRemoteURL(repoPath),
 			}
 			return json.NewEncoder(os.Stdout).Encode(result)
 		}
 
-		fmt.Printf("Added repository: %s\n", repoPath)
+		fmt.Printf("Added repository: %s\n", redactRemoteURL(repoPath))
 		fmt.Printf("Run 'bd repo sync' to hydrate issues from this repository.\n")
 		return nil
 	},
@@ -211,7 +211,7 @@ that came from the removed repository.`,
 		}
 
 		if err := config.RemoveRepo(configPath, repoPath); err != nil {
-			return HandleError("failed to remove repository: %v", err)
+			return HandleError("failed to remove repository: %s", scrubURLCredentials(err.Error()))
 		}
 
 		// Evict remote cache if applicable
@@ -226,13 +226,13 @@ that came from the removed repository.`,
 		if jsonOutput {
 			result := map[string]interface{}{
 				"removed":        true,
-				"path":           repoPath,
+				"path":           redactRemoteURL(repoPath),
 				"issues_deleted": deletedCount,
 			}
 			return json.NewEncoder(os.Stdout).Encode(result)
 		}
 
-		fmt.Printf("Removed repository: %s\n", repoPath)
+		fmt.Printf("Removed repository: %s\n", redactRemoteURL(repoPath))
 		if deletedCount > 0 {
 			fmt.Printf("Deleted %d issue(s) from the database\n", deletedCount)
 		}
@@ -280,7 +280,7 @@ repositories configured for hydration.`,
 			}
 			result := map[string]interface{}{
 				"primary":    primary,
-				"additional": repos.Additional,
+				"additional": redactRemoteURLs(repos.Additional),
 			}
 			return json.NewEncoder(os.Stdout).Encode(result)
 		}
@@ -295,7 +295,7 @@ repositories configured for hydration.`,
 		} else {
 			fmt.Println("\nAdditional repositories:")
 			for _, path := range repos.Additional {
-				fmt.Printf("  - %s\n", path)
+				fmt.Printf("  - %s\n", redactRemoteURL(path))
 			}
 		}
 		return nil
@@ -354,23 +354,23 @@ Also triggers Dolt push/pull if a remote is configured.`,
 			if remotecache.IsRemoteURL(repoPath) {
 				cache, err := remotecache.DefaultCache()
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to init cache for %s: %v\n", repoPath, err)
+					fmt.Fprintf(os.Stderr, "Warning: failed to init cache for %s: %v\n", redactRemoteURL(repoPath), err)
 					continue
 				}
 				if _, err = cache.Ensure(ctx, repoPath); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to sync remote %s: %v\n", repoPath, err)
+					fmt.Fprintf(os.Stderr, "Warning: failed to sync remote %s: %v\n", redactRemoteURL(repoPath), err)
 					continue
 				}
 				remoteStore, err := cache.OpenStore(ctx, repoPath, newDoltStoreFromConfig)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to open remote store %s: %v\n", repoPath, err)
+					fmt.Fprintf(os.Stderr, "Warning: failed to open remote store %s: %v\n", redactRemoteURL(repoPath), err)
 					continue
 				}
 
 				issues, err := remoteStore.SearchIssues(ctx, "", types.IssueFilter{})
 				_ = remoteStore.Close() // close eagerly — defer in a loop would leak connections
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to read issues from %s: %v\n", repoPath, err)
+					fmt.Fprintf(os.Stderr, "Warning: failed to read issues from %s: %v\n", redactRemoteURL(repoPath), err)
 					continue
 				}
 
@@ -381,12 +381,12 @@ Also triggers Dolt push/pull if a remote is configured.`,
 					if importErr := store.CreateIssuesWithFullOptions(ctx, issues, "repo-sync", storage.BatchCreateOptions{
 						SkipPrefixValidation: true,
 					}); importErr != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to import from %s: %v\n", repoPath, importErr)
+						fmt.Fprintf(os.Stderr, "Warning: failed to import from %s: %v\n", redactRemoteURL(repoPath), importErr)
 						continue
 					}
 					totalImported += len(issues)
 					if verbose {
-						fmt.Fprintf(os.Stderr, "Imported %d issue(s) from remote %s\n", len(issues), repoPath)
+						fmt.Fprintf(os.Stderr, "Imported %d issue(s) from remote %s\n", len(issues), redactRemoteURL(repoPath))
 					}
 				}
 				continue
@@ -398,7 +398,7 @@ Also triggers Dolt push/pull if a remote is configured.`,
 			// Resolve to absolute path for consistent mtime caching
 			absPath, err := filepath.Abs(expandedPath)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to resolve path %s: %v\n", repoPath, err)
+				fmt.Fprintf(os.Stderr, "Warning: failed to resolve path %s: %v\n", redactRemoteURL(repoPath), err)
 				continue
 			}
 
@@ -406,7 +406,7 @@ Also triggers Dolt push/pull if a remote is configured.`,
 			info, err := os.Stat(jsonlPath)
 			if err != nil {
 				if verbose {
-					fmt.Fprintf(os.Stderr, "Skipping %s: no issues.jsonl found\n", repoPath)
+					fmt.Fprintf(os.Stderr, "Skipping %s: no issues.jsonl found\n", redactRemoteURL(repoPath))
 				}
 				continue
 			}
@@ -416,7 +416,7 @@ Also triggers Dolt push/pull if a remote is configured.`,
 			cachedMtime, _ := store.GetRepoMtime(ctx, absPath)
 			if cachedMtime == currentMtime {
 				if verbose {
-					fmt.Fprintf(os.Stderr, "Skipping %s: JSONL unchanged\n", repoPath)
+					fmt.Fprintf(os.Stderr, "Skipping %s: JSONL unchanged\n", redactRemoteURL(repoPath))
 				}
 				totalSkipped++
 				continue
@@ -431,7 +431,7 @@ Also triggers Dolt push/pull if a remote is configured.`,
 
 			if len(issues) == 0 {
 				if verbose {
-					fmt.Fprintf(os.Stderr, "Skipping %s: no issues in JSONL\n", repoPath)
+					fmt.Fprintf(os.Stderr, "Skipping %s: no issues in JSONL\n", redactRemoteURL(repoPath))
 				}
 				continue
 			}
@@ -445,18 +445,18 @@ Also triggers Dolt push/pull if a remote is configured.`,
 			if err := store.CreateIssuesWithFullOptions(ctx, issues, "repo-sync", storage.BatchCreateOptions{
 				SkipPrefixValidation: true,
 			}); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to import from %s: %v\n", repoPath, err)
+				fmt.Fprintf(os.Stderr, "Warning: failed to import from %s: %v\n", redactRemoteURL(repoPath), err)
 				continue
 			}
 
 			// Update mtime cache
 			if err := store.SetRepoMtime(ctx, absPath, jsonlPath, currentMtime); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to update mtime cache for %s: %v\n", repoPath, err)
+				fmt.Fprintf(os.Stderr, "Warning: failed to update mtime cache for %s: %v\n", redactRemoteURL(repoPath), err)
 			}
 
 			totalImported += len(issues)
 			if verbose {
-				fmt.Fprintf(os.Stderr, "Imported %d issue(s) from %s\n", len(issues), repoPath)
+				fmt.Fprintf(os.Stderr, "Imported %d issue(s) from %s\n", len(issues), redactRemoteURL(repoPath))
 			}
 		}
 

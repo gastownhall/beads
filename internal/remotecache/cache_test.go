@@ -331,3 +331,28 @@ func TestDefaultCache(t *testing.T) {
 		t.Errorf("unexpected cache dir: %s", cache.Dir)
 	}
 }
+
+// TestCacheErrorsNameTheRemoteWithoutCredentials pins that the cache's errors
+// name the remote as doltremote.Redact spells it: the error for a URL with
+// credentials is exactly the error for the same URL without them.
+func TestCacheErrorsNameTheRemoteWithoutCredentials(t *testing.T) {
+	const credential = "cred-4b1e-not-real"
+	const with = "https://x-access-token:" + credential + "@example.com/org/repo"
+	const without = "https://example.com/org/repo"
+	cache := &Cache{Dir: t.TempDir()}
+	for name, op := range map[string]func(url string) error{
+		"Push": func(url string) error { return cache.Push(context.Background(), url) },
+		"OpenStore": func(url string) error {
+			_, err := cache.OpenStore(context.Background(), url, nil)
+			return err
+		},
+	} {
+		errWith, errWithout := op(with), op(without)
+		if errWith == nil || errWithout == nil {
+			t.Fatalf("%s with no cached clone = %v, %v; want errors", name, errWith, errWithout)
+		}
+		if strings.Contains(errWith.Error(), credential) || errWith.Error() != errWithout.Error() {
+			t.Errorf("%s error for a URL with credentials = %q, want %q", name, errWith, errWithout)
+		}
+	}
+}
