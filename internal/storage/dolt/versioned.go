@@ -129,6 +129,21 @@ func (s *DoltStore) PreviousExternalRef(ctx context.Context, issueID string, asO
 	return ref, found, err
 }
 
+// ExternalRefsChangedSince implements storage.ExternalRefChangeLister.
+func (s *DoltStore) ExternalRefsChangedSince(ctx context.Context, asOf time.Time) (map[string]struct{}, bool, error) {
+	var ids map[string]struct{}
+	var ok bool
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		ids, ok, err = issueops.ExternalRefsChangedSinceInTx(ctx, tx, asOf)
+		if err != nil {
+			return wrapQueryError("list changed external refs", err)
+		}
+		return nil
+	})
+	return ids, ok, err
+}
+
 // ChangedIssueIDs returns the set of issue IDs whose data differs between
 // fromCommit and toCommit, derived from dolt_diff over the issues, labels,
 // dependencies, and comments tables. An issue is reported under Removed

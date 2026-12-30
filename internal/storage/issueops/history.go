@@ -129,3 +129,39 @@ func PreviousExternalRefInTx(ctx context.Context, tx *sql.Tx, issueID string, as
 	}
 	return previousRef.String, true, nil
 }
+
+// ExternalRefsChangedSinceInTx implements
+// storage.ExternalRefChangeLister.ExternalRefsChangedSince.
+func ExternalRefsChangedSinceInTx(ctx context.Context, tx *sql.Tx, asOf time.Time) (map[string]struct{}, bool, error) {
+	var base string
+	err := tx.QueryRowContext(ctx,
+		"SELECT commit_hash FROM dolt_log WHERE date <= ? ORDER BY date DESC LIMIT 1", asOf.UTC()).Scan(&base)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to find the commit at %s: %w", asOf.UTC().Format(time.RFC3339), err)
+	}
+	if err := ValidateRef(base); err != nil {
+		return nil, false, err
+	}
+
+	//nolint:gosec // G201: base is validated; dolt_diff takes no bind parameters
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+		SELECT to_id FROM dolt_diff('%s', 'WORKING', 'issues')
+		WHERE to_id IS NOT NULL AND NOT (from_external_ref <=> to_external_ref)
+	`, base))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to diff external_refs: %w", err)
+	}
+	defer rows.Close()
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, false, fmt.Errorf("failed to scan changed external_ref: %w", err)
+		}
+		ids[id] = struct{}{}
+	}
+	return ids, true, rows.Err()
+}

@@ -39,6 +39,7 @@ var _ storage.EventsJournalShapeChecker = (*EmbeddedDoltStore)(nil)
 var _ storage.VersionedHistoryConfigurer = (*EmbeddedDoltStore)(nil)
 var _ storage.VersionedHistoryDeferrer = (*EmbeddedDoltStore)(nil)
 var _ storage.ExternalRefHistoryQuerier = (*EmbeddedDoltStore)(nil)
+var _ storage.ExternalRefChangeLister = (*EmbeddedDoltStore)(nil)
 
 // EmbeddedDoltStore implements storage.DoltStorage backed by the embedded Dolt engine.
 // Each method call takes a short-lived connection (a fresh driver session) on
@@ -1488,6 +1489,18 @@ func (s *EmbeddedDoltStore) PreviousExternalRef(ctx context.Context, issueID str
 		return err
 	})
 	return ref, found, err
+}
+
+// ExternalRefsChangedSince implements storage.ExternalRefChangeLister.
+func (s *EmbeddedDoltStore) ExternalRefsChangedSince(ctx context.Context, asOf time.Time) (map[string]struct{}, bool, error) {
+	var ids map[string]struct{}
+	var ok bool
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
+		var err error
+		ids, ok, err = issueops.ExternalRefsChangedSinceInTx(ctx, tx, asOf)
+		return err
+	})
+	return ids, ok, err
 }
 
 // ---------------------------------------------------------------------------

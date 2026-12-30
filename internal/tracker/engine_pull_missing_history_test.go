@@ -8,6 +8,7 @@ package tracker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -555,6 +556,69 @@ func TestEnginePullMissingHistoryWarningScope(t *testing.T) {
 				if strings.Contains(warnings[0], unwanted) {
 					t.Errorf("warning %q mentions %q", warnings[0], unwanted)
 				}
+			}
+		})
+	}
+}
+
+type changeListerStore struct {
+	*missingHistoryStore
+	changed map[string]struct{}
+	listed  bool
+	err     error
+	lookups []string
+}
+
+func (s *changeListerStore) ExternalRefsChangedSince(context.Context, time.Time) (map[string]struct{}, bool, error) {
+	return s.changed, s.listed, s.err
+}
+
+func (s *changeListerStore) PreviousExternalRef(ctx context.Context, id string, asOf time.Time) (string, bool, error) {
+	s.lookups = append(s.lookups, id)
+	return s.missingHistoryStore.PreviousExternalRef(ctx, id, asOf)
+}
+
+func TestEnginePullHistoryLookups(t *testing.T) {
+	all := []string{"bd-same", "bd-relinked", "bd-wisp"}
+	for _, tc := range []struct {
+		name     string
+		listed   bool
+		err      error
+		want     []string
+		warnings int
+	}{
+		{name: "listed", listed: true, want: []string{"bd-relinked", "bd-wisp"}},
+		{name: "no commit at last_sync", want: all},
+		{name: "list fails", err: errors.New("diff failed"), want: all, warnings: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := overlapLastSync.Add(-24 * time.Hour)
+			same := linkedIssue("bd-same", "EXT-1", "same", old, old)
+			relinked := linkedIssue("bd-relinked", "EXT-2", "relinked", old, old)
+			wisp := linkedIssue("bd-wisp", "EXT-3", "wisp", old, old)
+			wisp.Ephemeral = true
+			store := &changeListerStore{
+				missingHistoryStore: newMissingHistoryStore(same, relinked, wisp),
+				changed:             map[string]struct{}{"bd-relinked": {}},
+				listed:              tc.listed,
+				err:                 tc.err,
+			}
+			store.previousRefs[same.ID] = *same.ExternalRef
+			store.previousRefs[relinked.ID] = ""
+			mock, _ := newOverlapTracker(staleRemote("EXT-1", old), staleRemote("EXT-2", old), staleRemote("EXT-3", old))
+
+			result, err := NewEngine(mock, store, "sync").Sync(t.Context(), SyncOptions{Pull: true})
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if !reflect.DeepEqual(store.lookups, tc.want) {
+				t.Errorf("history lookups = %v, want %v", store.lookups, tc.want)
+			}
+			if result.PullStats.Updated != 1 || relinked.Title != "stale remote title EXT-2" {
+				t.Errorf("PullStats = %+v, relinked title = %q, want only the relinked issue hydrated", result.PullStats, relinked.Title)
+			}
+			if len(result.Warnings) != tc.warnings {
+				t.Errorf("warnings = %q, want %d", result.Warnings, tc.warnings)
 			}
 		})
 	}

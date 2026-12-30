@@ -2165,6 +2165,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not at this bd's schema, names the same older release's pull, which
   fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
 
+- **An incremental tracker pull no longer runs a history query for every
+  linked issue ([#6605](https://github.com/gastownhall/beads/issues/6605)).**
+  bd now asks the store once which links changed since the last sync and
+  checks only those. A Notion pull over 1,186 linked issues went from about
+  six minutes to about six seconds, nearly all of it Notion's API.
+
 - **A claim handed to another worker can be reclaimed again
   ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
   in-progress issue over with `bd update --assignee` drops the old holder's
