@@ -231,6 +231,15 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.5.0",
+		Date:    "2026-12-30",
+		Changes: []string{
+			"STABLE: first stable 1.5.0 release, the first minor release since 1.4. Same code as 1.5.0-rc.3; only the version stamp, release notes and docs' version references changed. From any 1.5.0 release candidate it is a binary swap (no migration since rc.1). From 1.4.x it is a one-way upgrade: schema v74 -> v75 (ignored 31 -> 32) only with consent, and the 1.5.0-rc.3, rc.2 and rc.1 entries below all apply (rc.2 and rc.3 amend rc.1): read '### Upgrading from 1.4.x' under [1.5.0] in CHANGELOG.md first. npm (@beads/bd), PyPI (beads-mcp) and the install scripts serve 1.5.0; Homebrew's beads formula follows once homebrew-core updates it.",
+			"UPGRADE: back up with your current bd, then consent once per database with 'bd migrate schema' (bare 'bd migrate' does not consent; on a proxied-server workspace stop the clients; if the database has a Dolt remote, run 'bd list' first and follow any stop it prints instead of forcing; then run 'bd migrate schema --force'). A database with a Dolt remote is migrated on ONE clone, the designated migrator, which then runs 'bd dolt push'; every other clone takes the migrated database with 'bd dolt pull' and does not migrate: with its 1.4.x bd before installing 1.5, or with 1.5 when it has no unpushed commits or uncommitted changes; a clone with work of its own pulls with the release it was upgraded from. Upgrade every client of a shared store together (bd 1.4.x refuses a v75 database); Dolt 2.6.0 or newer stays required outside embedded mode; an orchestrator sets BD_NO_PERSONAL_REMOTES=1 for the bd it starts; Gas City: upgrade to gc 1.6.0 first, then run the bd command it names for each scope.",
+			"KNOWN: the 1.5.0-rc.3, rc.2 and rc.1 known issues still apply as amended there. Still open: #8983 ('bd dolt pull' on a shared server can exit 1 after it adopted a remote's migration when another client writes during the pull; the adoption succeeded and nothing is lost: run 'bd dolt commit', then 'bd dolt pull' again) and #8995 (with dolt.auto-push=true, 'BD_DOLT_LOCAL_ONLY=false bd dolt pull' also pushes in that run: leave dolt.auto-push off on a local-only clone, or push deliberately).",
+		},
+	},
+	{
 		Version: "1.5.0-rc.3",
 		Date:    "2026-12-29",
 		Changes: []string{

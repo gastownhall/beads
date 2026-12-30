@@ -7,6 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-30
+
+The first stable release of the 1.5 line. Its code is identical to
+1.5.0-rc.3; only the version stamp, these notes and the docs' version references changed. The full list of
+changes since 1.4.2 is in the [1.5.0-rc.3], [1.5.0-rc.2] and [1.5.0-rc.1]
+sections below. Coming from 1.4.x, read **Upgrading from 1.4.x** first: the
+upgrade is one-way. Coming from a 1.5.0 release candidate, it is a binary
+swap, since there has been no migration since rc.1. npm (`@beads/bd`), PyPI
+(`beads-mcp`) and the `install.sh` and `install.ps1` scripts serve 1.5.0
+once the release workflow publishes it; Homebrew's `beads` formula follows
+once homebrew-core updates it.
+
+### Upgrading from 1.4.x
+
+The [1.5.0-rc.1] **Upgrade notes** give the details, as amended by
+[1.5.0-rc.2] and [1.5.0-rc.3]. In short:
+
+- **Back up first, with the bd you have now**: `bd dolt push` for a
+  remote-backed store, then a JSONL export or a `bd backup sync` to a
+  configured destination. The migration is one-way.
+- **The migration needs your consent.** Every 1.4.x database has migration
+  0075 pending, followed by the clone-local migration 0032; together they
+  recompute the `is_blocked` flags that migration 0059 left wrong on older
+  Dolt engines ([#7037](https://github.com/gastownhall/beads/issues/7037)).
+  bd 1.5 refuses the database until you consent, once per database, with
+  `bd migrate schema`; bare `bd migrate` does not consent. On a
+  proxied-server workspace (Gas City's default), stop every client of the
+  workspace first (`gc stop` for a city); if the database has a Dolt remote,
+  run `bd list` first and follow any stop it prints instead of forcing. Then
+  run `bd migrate schema --force`, and restart the clients.
+- **A database with a Dolt remote is migrated on one clone only, the
+  designated migrator.** Run `bd migrate schema` there first, and follow any
+  adopt, pull-first or forked-schema stop it prints instead of forcing; where
+  it names `--force` for the designated migrator, as on a shared server, run
+  `bd migrate schema --force`. Then publish with `bd dolt push`. **Every other
+  clone takes the migrated database by pulling, and does not migrate:** run
+  `bd dolt pull` with its 1.4.x bd after the push and then install 1.5, or,
+  on a clone that already runs 1.5, run `bd dolt pull` with 1.5, which
+  fast-forwards a clone that has no unpushed commits or uncommitted changes
+  (under `dolt.local-only`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull`). A clone
+  with work of its own takes the migration with `bd dolt pull` run by the bd
+  release it was upgraded from, as bd's stop says. On a proxied-server
+  workspace the push and the pull run on the server host.
+- **Upgrade every client of a shared store together**: each machine and
+  clone, any long-running `bd serve` (restart it) and Gas City. After the
+  migration, bd 1.4.x refuses the database with `schema version mismatch:
+  database is at v75, binary knows up to v74`. On a team or gateway server,
+  the server's operator migrates the database (`bts migrate` for a team
+  server), and the clients move together with the server.
+- **Dolt 2.6.0 or newer**, as since 1.4.0: outside embedded mode, bd refuses
+  a `dolt sql-server`, or a `dolt` binary on `PATH`, older than 2.6.0
+  (`bd doctor` is exempt).
+- **Orchestrators**: an orchestrator that runs bd for its own workspaces sets
+  `BD_NO_PERSONAL_REMOTES=1` for every bd it starts (see [1.5.0-rc.2]).
+- **Gas City**: move a city to bd 1.5 only with a Gas City release that
+  supports it (gc 1.6.0). Upgrade Gas City first, then run the bd command it
+  names for each scope.
+- **Scripts and integrations**: `bd init` asks before it adopts the Dolt
+  history of a remote it derived from `git origin`, and exits 1 when it
+  cannot ask (pass `--yes` to adopt, or `--no-adopt`); formulas that set a
+  step's `on_complete` are refused; and a credentials-file section with a
+  `method` key needs bd 1.5 wherever the file is read. The other behavior
+  changes for scripts and agents are listed in the rc sections' **Upgrade
+  notes**.
+
+### Known issues
+
+The **Known issues** of [1.5.0-rc.3], [1.5.0-rc.2] and [1.5.0-rc.1] still
+apply, as amended there. Still open:
+
+- **`bd dolt pull` on a shared server can exit 1 after it has adopted a
+  remote's migration** when another client writes to the same database
+  during the pull. The adoption succeeded and nothing is lost, but the error
+  reads like a failed migration ("failed to commit pending changes before
+  pull", or "pre-existing dirty tables changed during schema migration"). Run
+  `bd dolt commit`, then `bd dolt pull` again. A clearer message is planned
+  ([#8983](https://github.com/gastownhall/beads/issues/8983)).
+- **With `dolt.auto-push=true`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull` also
+  pushes in that run.** The prefix lifts local-only for the whole command,
+  auto-push included, not only for the pull. Leave `dolt.auto-push` off (the
+  default) on a local-only clone, or push deliberately
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).
+
 ## [1.5.0-rc.3] - 2026-12-29
 
 Third release candidate for 1.5.0. It adds no schema migration, so upgrading
