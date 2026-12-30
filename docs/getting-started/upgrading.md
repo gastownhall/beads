@@ -6,12 +6,12 @@ description: Upgrade the bd binary, refresh git hooks, run schema migrations, an
 How to upgrade bd and keep your projects in sync.
 
 <Warning>
-**Beads 1.4.1 migrations are one-way.** Before installing, stop agents, `bd serve` and other writers. Unset `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE` wherever `bd` runs. Either set to `1` can grant consent to the first command. [Back up with your current binary](#back-up-first-with-the-binary-you-have-now). Even reads and exports can fail until you migrate.
+**Beads 1.5 migrations are one-way.** Before installing, stop agents, `bd serve` and other writers. Unset `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE` wherever `bd` runs. Either set to `1` can grant consent to the first command. [Back up with your current binary](#back-up-first-with-the-binary-you-have-now). Even reads and exports can fail until you migrate.
 
 Running `bd migrate schema` grants consent without a prompt. Agents should stop at a refusal and show the operator the options. To go back, [restore the backup](#recovery-after-upgrade).
 </Warning>
 
-If you use Gas City, follow its [1.5.2 upgrade guide](https://github.com/gastownhall/gascity/releases/tag/v1.5.2) first. Gas City 1.5.1 and earlier can't use the migrated database.
+If you use Gas City, upgrade it to [Gas City 1.6.0](https://github.com/gastownhall/gascity/releases/tag/v1.6.0) or later first, then run the bd command it names for each scope. Earlier Gas City releases can't use a database bd 1.5 migrated.
 
 ## Checking for Updates
 
@@ -58,7 +58,7 @@ Use the command that matches your install method.
 | go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
-| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.4.1](#from-source) |
+| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.5.1](#from-source) |
 
 ### Quick install script (macOS/Linux/FreeBSD)
 
@@ -105,7 +105,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 ```bash
 cd beads
 git fetch --tags
-git switch --detach v1.4.1
+git switch --detach v1.5.1
 make build
 sudo mv bd /usr/local/bin/
 ```
@@ -135,9 +135,9 @@ See [Repair blocked flags](#repair-blocked-flags-after-migrating) if you previou
 
 ## Database Migrations
 
-Beads 1.4.0 and 1.4.1 move schema v66 (1.3.x) or v53 (1.2.2 and 1.1.x) to v74.
+Beads 1.5 moves schema v74 (1.4.x) to v75, and an older database (v66 from 1.3.x, or v53 from 1.2.2 and 1.1.x) through v74 to v75.
 
-Coming from 1.4.0 or a 1.4.1 release candidate, 1.4.1 adds no migration: replace the binary, then stop each Dolt server an older bd started, once (`bd dolt stop`; the next command starts a proxied server again, and in server and shared-server mode run `bd dolt start`), so it restarts with its private `secure_file_priv` directory.
+Coming from 1.4.0, a 1.4.1 release candidate or older, also stop each Dolt server an older bd started, once (`bd dolt stop`; the next command starts a proxied server again, and in server and shared-server mode run `bd dolt start`), so it restarts with its private `secure_file_priv` directory.
 
 Check for pending migrations:
 
@@ -212,10 +212,11 @@ not, which drops them out of `bd ready` without any error, or leave a blocked
 issue ready ([#7037](https://github.com/gastownhall/beads/issues/7037)). It
 happens on a Dolt server older than 2.4.0, and the embedded engine of `bd`
 releases that link Dolt older than 2.4.0 (every release through v1.3.x) is
-likely affected too. Upgrading bd does not fix these rows by itself, because
-0059 never runs again.
+likely affected too. Beads 1.5's migration repairs them: migration 0075 and
+the clone-local migration 0032 that follows it recompute every flag. Before
+1.5, upgrading bd did not fix these rows, because 0059 never runs again.
 
-**Beads 1.4.0 and 1.4.1 require the same manual repair as v1.3.4 or earlier.**
+**On Beads 1.4.0 through 1.4.2, as on v1.3.4 or earlier, repair the flags by hand.**
 Run `bd recompute-blocked --json` once in each
 database, and in each clone with wisps. It recomputes every flag from the
 dependency graph and commits the result, so it is safe on any database and
