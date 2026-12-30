@@ -26,7 +26,7 @@ Install a specific version. Do not install `releases/latest` — see
 version to use and why the pin exists.
 
 ```bash
-DOLT_VERSION=2.6.0   # see "Which Dolt version to install" below
+DOLT_VERSION=2.9.0   # see "Which Dolt version to install" below
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m | sed -e 's/^x86_64$/amd64/' -e 's/^aarch64$/arm64/')
@@ -44,14 +44,14 @@ against the pin below.
 
 ### Which Dolt version to install
 
-Beads pins Dolt to **2.6.0**. CI installs that same pin with
+Beads pins Dolt to **2.9.0**. CI installs that same pin with
 `scripts/ci/install-dolt.sh`, which records the per-version measurements and
 the criterion for raising it; raise the pin here and in that script together.
 
 This pin is about the standalone `dolt` CLI, which only server and
 proxied-server mode use. Embedded mode is unaffected either way: it links the
-Dolt 2.6.0 engine into `bd` (`dolthub/driver` v2.4.1 with
-`github.com/dolthub/dolt/go` at the v2.6.0 release, in `go.mod`), no matter
+Dolt 2.9.0 engine into `bd` (`dolthub/driver` v2.9.0 with
+`github.com/dolthub/dolt/go` at the v2.9.0 release, in `go.mod`), no matter
 which `dolt` CLI is on your PATH. The CLI pin tracks that engine, so every mode
 runs the same Dolt.
 
@@ -101,7 +101,7 @@ run against anything older:
 
 The error names what was checked (the binary's path or the server's
 address), the version it reported, the 2.6.0 minimum, and where to get Dolt.
-To fix it, install 2.6.0 with the steps above (or `brew upgrade dolt`, then
+To fix it, install the pinned release with the steps above (or `brew upgrade dolt`, then
 check `dolt version`) and restart any `dolt sql-server` on the new binary:
 for a server `bd` manages, `bd dolt stop` and `bd dolt start`; in a managed
 proxied-server workspace, `bd dolt stop` alone, since the proxy starts its
@@ -166,7 +166,8 @@ immediately calling the procedure:
 | 2.4.2 | yes | **no row** | 0 / 250 |
 | **2.5.0** | yes | correct | 0 / 500 |
 | **2.5.1** | yes | correct | 0 / 500 |
-| **2.6.0** (pinned) | yes | correct | 0 / 500; 0 / 1000 across fresh servers (2026-10-24) |
+| **2.6.0** | yes | correct | 0 / 500; 0 / 1000 across fresh servers (2026-10-24) |
+| **2.9.0** (pinned) | yes | correct | 0 / 1000 across fresh servers (2026-12-23) |
 
 "Opens a database `bd` creates" means `information_schema` reads and writes
 don't fail with `table has unknown fields`. Every row of that column is
@@ -184,6 +185,13 @@ reads of `issues` still succeed on the releases marked "no".
   server starts, so one long-running server under-reports it: that day 2.3.1,
   the positive control, measured 0 / 300 on one server but 31 / 600 across 30
   fresh servers of 20 databases each. Measure across fresh servers.
+- 2.9.0 (2026-12-23, darwin/arm64): 0 / 1000 across 50 fresh servers of 20
+  databases each; the embedded engine (`go.mod`'s `dolthub/dolt/go` at the
+  v2.9.0 release, with `dolthub/driver` v2.9.0) 0 / 100 on one open and
+  0 / 400 across 20 fresh opens. Its CLI serves a database `bd` created in
+  embedded mode, reading `information_schema` and writing `issues` and
+  `labels`, and answers the `MAX`/`MIN` probe with one `NULL` row. No positive
+  control was re-measured that day.
 - 2.6.0: when two histories have more than one merge base (criss-cross
   merges, e.g. federation peers that pull from each other, or branches merged
   into each other), it merges against a virtual base like git's ORT strategy

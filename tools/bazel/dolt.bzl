@@ -10,7 +10,7 @@ MODULE.bazel declares one repository per platform (dolt_<os>_<arch>); only the
 one selected by //tools/bazel:dolt for the execution platform is fetched.
 """
 
-DOLT_VERSION = "2.6.0"
+DOLT_VERSION = "2.9.0"
 
 # sha256 of the upstream release tarballs dolt-<os>-<arch>.tar.gz, keyed by
 # version so that bumping DOLT_VERSION without adding its digests fails instead
@@ -18,6 +18,12 @@ DOLT_VERSION = "2.6.0"
 # sha256 alone). They match the asset digests GitHub reports for the release
 # (`gh api repos/dolthub/dolt/releases/tags/v<version>`).
 DOLT_SHA256 = {
+    "2.9.0": {
+        "darwin-amd64": "43a22835e0805a93d1d2bb5bdc15255c9142049ae804e1dcda011de6142e5d04",
+        "darwin-arm64": "110e1cd8f79c2a33da33f8e11326f00e72b83f62a4bab4dfab8d5468d9d48c3b",
+        "linux-amd64": "1d0fe270b6f923f8fdee6b6f1bea3ab1da1bfed0c924e1ea04f30b86b53d96c5",
+        "linux-arm64": "a2d01a2768721c6a83e6c49d484e8427efb09b24a9f0432883157c270a3e1a4b",
+    },
     "2.6.0": {
         "darwin-amd64": "f20ed1ec96d06d627f601176e80cf630140a063ede0ebf125c28cf0ed4e789a2",
         "darwin-arm64": "018d14904b5a644b3fa88ca2c6b5b940756cace592c69b05a8587a94587e17dd",
