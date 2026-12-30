@@ -114,7 +114,7 @@ func readPasswordFile(path string) (string, string, error) {
 	// since the Lstat.
 	opened, err := f.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return "", "", fmt.Errorf("root password: %s changed while it was being read", path)
+		return "", "", fmt.Errorf("root password: %s %w", path, errFileChanged)
 	}
 	if err := checkPrivate(path, opened); err != nil {
 		return "", "", err

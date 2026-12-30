@@ -32,6 +32,7 @@ go_test(
     name = "managedroot_test",
     srcs = [
         "apply_internal_test.go",
+        "binding_rebind_test.go",
         "binding_test.go",
         "guard_test.go",
         "offline_marker_test.go",

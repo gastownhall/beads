@@ -7,6 +7,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/steveyegge/beads/internal/doltremote"
 )
 
 // remoteSchemes lists URL scheme prefixes recognized as dolt remote URLs.
@@ -218,7 +220,8 @@ func validateSchemeURL(rawURL string) error {
 
 	parsed, err := url.Parse(normalizedURL)
 	if err != nil {
-		return fmt.Errorf("remote URL is malformed: %w", err)
+		// The parse error quotes the URL, credentials included.
+		return doltremote.RedactError(fmt.Errorf("remote URL is malformed: %w", err))
 	}
 
 	// Scheme-specific structural validation
@@ -322,7 +325,7 @@ func ValidateRemoteURLWithPatterns(rawURL string, patterns []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("remote URL %q does not match any allowed pattern", rawURL)
+	return fmt.Errorf("remote URL %q does not match any allowed pattern", doltremote.Redact(rawURL))
 }
 
 func sortedSchemes() []string {
