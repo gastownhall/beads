@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//internal/configfile",
         "//internal/debug",
+        "//internal/doltremote",
         "//internal/doltversion",
         "//internal/githooksenv",
         "//internal/gittraceenv",

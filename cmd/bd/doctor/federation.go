@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dolt"
@@ -139,7 +140,7 @@ func CheckLegacyCLIRemotes(path string) DoctorCheck {
 		for _, remote := range cliRemotes {
 			sqlURL := sqlByName[remote.Name]
 			if !doltutil.RemoteURLsMatch(sqlURL, remote.URL) {
-				missing = append(missing, fmt.Sprintf("%s %s=%s", loc.label, remote.Name, remote.URL))
+				missing = append(missing, fmt.Sprintf("%s %s=%s", loc.label, remote.Name, doltremote.Redact(remote.URL)))
 			}
 		}
 	}
