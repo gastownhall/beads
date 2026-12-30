@@ -383,6 +383,8 @@ var (
 	runPostRunAutoBackup = maybeAutoBackup
 	runPostRunAutoExport = maybeAutoExport
 	runPostRunAutoPush   = maybeAutoPush
+	// runPostRunAutoPushProxied is the proxied post-run's auto-push.
+	runPostRunAutoPushProxied = maybeAutoPushProxied
 )
 
 // isWorkingSetReconcileCommand reports whether cmd's whole purpose is to
@@ -2723,6 +2725,13 @@ var rootCmd = &cobra.Command{
 			// topology, so this stays inert off managed-local.
 			if runsPostCommandMaintenance(cmd.Name(), readonlyMode) && !isPreviewCommand(cmd) && !commandFreeze.Frozen() {
 				runPostRunAutoBackup(rootCtx)
+			}
+			// Auto-push (dolt.auto-push=true, off by default), through the
+			// same provider and for the same command classes as the direct
+			// arm's; maybeAutoPushProxied keeps it to managed-local, where
+			// `bd dolt push` is honored.
+			if proxiedAutoPushRuns(cmd, readonlyMode, commandFreeze.Frozen()) {
+				runPostRunAutoPushProxied(rootCtx)
 			}
 			if uowProvider != nil {
 				_ = uowProvider.Close(rootCtx)

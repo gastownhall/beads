@@ -374,6 +374,18 @@ func (s *proxiedRemoteStore) pull(ctx context.Context, remote string) error {
 	})
 }
 
+// GetCurrentCommit is the HEAD commit, auto-push's change detection
+// (autoPushTarget).
+func (s *proxiedRemoteStore) GetCurrentCommit(ctx context.Context) (string, error) {
+	var hash string
+	err := s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		hash, err = versioncontrolops.CurrentCommit(ctx, conn)
+		return err
+	})
+	return hash, err
+}
+
 // GetConflicts reads the live conflicts (dolt_conflicts), bd sync's positive
 // conflict check.
 func (s *proxiedRemoteStore) GetConflicts(ctx context.Context) ([]storage.Conflict, error) {
@@ -625,6 +637,7 @@ var (
 	_ doltPushStore         = (*proxiedRemoteStore)(nil)
 	_ doltPullStore         = (*proxiedRemoteStore)(nil)
 	_ syncStore             = (*proxiedRemoteStore)(nil)
+	_ autoPushTarget        = (*proxiedRemoteStore)(nil)
 	_ remoteLister          = (*proxiedRemoteStore)(nil)
 	_ gitOriginAdoptStore   = (*proxiedRemoteStore)(nil)
 	_ doltRemoteAddStore    = (*proxiedRemoteStore)(nil)

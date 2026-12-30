@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/storage"
 )
@@ -437,4 +438,98 @@ func TestPushedCommitForState(t *testing.T) {
 			t.Fatalf("pushedCommitForState() = %q, want %q (pre-push fallback)", got, "before")
 		}
 	})
+}
+
+// TestProxiedAutoPushGating pins where the proxied post-run auto-pushes:
+// exactly on the topologies whose "dolt push" registry row is honored (an
+// implicit push must not reach further than the explicit verb), never without
+// a maintenance seam, and only for the command classes the direct arm pushes
+// for: not strict --readonly, not a preview, not under a migration freeze,
+// not a read-only command (GH#2191), not bd serve.
+func TestProxiedAutoPushGating(t *testing.T) {
+	row, ok := LookupCapabilityRow("dolt push", "")
+	if !ok {
+		t.Fatal(`no "dolt push" registry row`)
+	}
+	provider := &sqlmockMaintenanceProvider{}
+	for _, topology := range []ProxyTopology{
+		ProxyTopologyManagedLocal, ProxyTopologyExternalTCP, ProxyTopologyExternalUnix,
+		ProxyTopologyTeamServer, ProxyTopologyUnknown,
+	} {
+		want := row.ruleFor(topology).Outcome == ProxyOutcomeHonored
+		if _, got := proxiedAutoPushTarget(topology, provider); got != want {
+			t.Errorf("proxiedAutoPushTarget(%s) ok = %v, want %v (the dolt push row's answer there)", topology, got, want)
+		}
+		if _, got := proxiedAutoPushTarget(topology, nil); got {
+			t.Errorf("proxiedAutoPushTarget(%s, no provider) ok = true", topology)
+		}
+	}
+
+	commandNamed := func(name string, flags ...string) *cobra.Command {
+		cmd := &cobra.Command{Use: name}
+		for _, f := range flags {
+			cmd.Flags().Bool(f, false, "")
+			if err := cmd.Flags().Set(f, "true"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return cmd
+	}
+	for _, tc := range []struct {
+		name           string
+		cmd            *cobra.Command
+		strictReadonly bool
+		frozen         bool
+		want           bool
+	}{
+		{name: "write command", cmd: commandNamed("create"), want: true},
+		{name: "read-only command", cmd: commandNamed("list")},
+		{name: "preview", cmd: commandNamed("create", "dry-run")},
+		{name: "migration freeze", cmd: commandNamed("create"), frozen: true},
+		{name: "strict readonly", cmd: commandNamed("create"), strictReadonly: true},
+		{name: "serve", cmd: commandNamed(serveCmdName)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proxiedAutoPushRuns(tc.cmd, tc.strictReadonly, tc.frozen); got != tc.want {
+				t.Fatalf("proxiedAutoPushRuns = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunAutoPushReportsFailureOnce pins the shared auto-push body's
+// afterFailure hook (the proxied route's server-environment note): it runs
+// once for a failed push, not at all for a successful one.
+func TestRunAutoPushReportsFailureOnce(t *testing.T) {
+	t.Setenv("BD_DOLT_AUTO_PUSH", "")
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// metadata.json so FindBeadsDir accepts the directory.
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEADS_DIR", beadsDir)
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	reports := 0
+	pushErr := errors.New("push to origin/main: permission denied")
+	target := &fakeAutoPushTarget{commit: "c1", push: func(context.Context) error { return pushErr }}
+	_, _ = captureStdio(t, func() { runAutoPush(context.Background(), target, func(error) { reports++ }) })
+	if reports != 1 {
+		t.Fatalf("afterFailure ran %d times for a failed push, want 1", reports)
+	}
+	reports = 0
+	if err := os.Remove(filepath.Join(beadsDir, "push-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	target = &fakeAutoPushTarget{commit: "c2", push: func(context.Context) error { return nil }}
+	_, _ = captureStdio(t, func() { runAutoPush(context.Background(), target, func(error) { reports++ }) })
+	if reports != 0 {
+		t.Fatalf("afterFailure ran %d times for a successful push, want 0", reports)
+	}
 }
