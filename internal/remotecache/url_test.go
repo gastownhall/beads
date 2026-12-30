@@ -372,3 +372,40 @@ func TestCacheKey(t *testing.T) {
 		t.Errorf("CacheKey length = %d, want 16", len(k1))
 	}
 }
+
+// TestValidationErrorsNameTheRemoteWithoutCredentials pins that the URL
+// validators name a failing remote URL without its credentials: the error for
+// a malformed URL (whose parse error quotes it), and for one outside the
+// allowed patterns, is exactly the error for the same URL without credentials.
+// Ensure reports the same error.
+func TestValidationErrorsNameTheRemoteWithoutCredentials(t *testing.T) {
+	const credential = "cred-6a2c-not-real"
+	for _, tc := range []struct {
+		name     string
+		url      string
+		validate func(url string) error
+	}{
+		{"malformed", "https://%s127.0.0.1:9x/org/repo", ValidateRemoteURL},
+		{"outside the allowed patterns", "https://%s127.0.0.1:9/org/repo", func(u string) error {
+			return ValidateRemoteURLWithPatterns(u, []string{"dolthub://myorg/*"})
+		}},
+		{"Ensure of a malformed URL", "https://%s127.0.0.1:9x/org/repo", func(u string) error {
+			_, err := (&Cache{Dir: t.TempDir()}).Ensure(t.Context(), u)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			with := tc.validate(strings.Replace(tc.url, "%s", "x-access-token:"+credential+"@", 1))
+			without := tc.validate(strings.Replace(tc.url, "%s", "", 1))
+			if with == nil || without == nil {
+				t.Fatalf("validation passed: %v, %v", with, without)
+			}
+			if strings.Contains(with.Error(), credential) || with.Error() != without.Error() {
+				t.Errorf("error for a URL with credentials = %q, want %q", with, without)
+			}
+			if !strings.Contains(without.Error(), "127.0.0.1") {
+				t.Errorf("error does not name the URL: %q", without)
+			}
+		})
+	}
+}

@@ -11,8 +11,8 @@ import (
 // designated-migrator route names `bd migrate schema --force`, the forced verb
 // every topology accepts (gastownhall/beads#8975), and its adopt route is the
 // pull, which adopts an existing clone where `bd bootstrap` never replaces one
-// (gastownhall/beads#8974; with the smart gate opted out it keeps the
-// re-clone, see TestAdoptsByPull).
+// (gastownhall/beads#8974; with the smart gate opted out it names the older
+// release's pull instead, see TestAdoptsByPull).
 const bluntRemoteBody = "\n" +
 	"  This database syncs with a remote. Applying schema migrations on more than\n" +
 	"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
