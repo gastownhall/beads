@@ -57,7 +57,7 @@ func (s *Store) GetReadyWork(ctx context.Context, filter types.WorkFilter) ([]*t
 // in favor of. The request is built by the same encoder and dialed through the
 // same door, so the two spellings of "list ready work" cannot drift apart.
 func (s *Store) GetReadyWorkWithCounts(ctx context.Context, filter types.WorkFilter) ([]*types.IssueWithCounts, error) {
-	rows, _, err := s.readyBridgePage(ctx, "GetReadyWorkWithCounts", filter)
+	rows, _, _, err := s.readyBridgePage(ctx, "GetReadyWorkWithCounts", filter)
 	return rows, err
 }
 
@@ -87,9 +87,15 @@ func (s *Store) GetReadyWorkWithCountsAndTotal(ctx context.Context, filter types
 	if err != nil {
 		return nil, 0, s.inexpressible(op, err)
 	}
-	rows, hasMore, err := s.readyBridgePage(ctx, op, filter)
+	rows, hasMore, total, err := s.readyBridgePage(ctx, op, filter)
 	if err != nil {
 		return nil, 0, err
+	}
+	if total >= 0 {
+		// The metadata fallback read the whole filtered set and counted it
+		// (gastownhall/beads#8991); a server that ignored the filter would
+		// count rows that do not match.
+		return rows, total, nil
 	}
 	if !hasMore {
 		return rows, len(rows), nil
@@ -103,7 +109,7 @@ func (s *Store) GetReadyWorkWithCountsAndTotal(ctx context.Context, filter types
 	}, &body); err != nil {
 		return nil, 0, err
 	}
-	total := int(body.Total)
+	total = int(body.Total)
 	if total < len(rows) {
 		total = len(rows)
 	}
@@ -111,11 +117,19 @@ func (s *Store) GetReadyWorkWithCountsAndTotal(ctx context.Context, filter types
 }
 
 // readyBridgePage is the one listReadyWork request both bridge listings make,
-// returning the rows and the server's has_more.
-func (s *Store) readyBridgePage(ctx context.Context, op string, filter types.WorkFilter) ([]*types.IssueWithCounts, bool, error) {
+// returning the rows and the server's has_more. total is the size of the whole
+// filtered set when this call learned it, which only the metadata fallback
+// does, and -1 otherwise.
+//
+// A METADATA FILTER is checked on the answer (gastownhall/beads#8991), as in
+// Reader.Ready: the request goes out as it always has, and only a row the
+// filter does not admit, which proves the server ignored it, sends the
+// listing to readyByMetadata. Against bd serve every row matches, so the
+// requests and the answer are unchanged.
+func (s *Store) readyBridgePage(ctx context.Context, op string, filter types.WorkFilter) (rows []*types.IssueWithCounts, hasMore bool, total int, err error) {
 	params, err := encode.ReadyBridgeParams(filter)
 	if err != nil {
-		return nil, false, s.inexpressible(op, err)
+		return nil, false, -1, s.inexpressible(op, err)
 	}
 	// A legacy filter spells unlimited as Limit <= 0, and the encoder therefore
 	// emits no `limit` for it — which the server reads as ITS default of 100,
@@ -125,7 +139,7 @@ func (s *Store) readyBridgePage(ctx context.Context, op string, filter types.Wor
 	// truncated, and never the wire's own `limit=0` (unlimited_read.go).
 	readCap, err := boundUnlimitedPage(params, filter.Limit <= 0)
 	if err != nil {
-		return nil, false, err
+		return nil, false, -1, err
 	}
 	readCap = tightenUnlimitedPage(params, readCap, filter.MaxRows)
 	var body apigen.ReadyPage
@@ -135,27 +149,49 @@ func (s *Store) readyBridgePage(ctx context.Context, op string, filter types.Wor
 		Path:   wire.PathReady,
 		Query:  params,
 	}, &body); err != nil {
-		return nil, false, err
+		return nil, false, -1, err
 	}
 	// filter.Lite IS ReadyRequest.Brief — internal/workapi assigns one to the
 	// other — so the two doors have to stamp the same marker or the same request
 	// answers differently depending on which one it came in. That agreement is
 	// the whole of E-WorkFilter.Lite's retirement note.
-	rows := wireRows(body.Items, filter.Lite)
+	rows = wireRows(body.Items, filter.Lite)
+	if metadata := newMetadataFilter(filter.HasMetadataKey, filter.MetadataFields); !metadata.admitsAllRows(rows) {
+		// A legacy filter spells unlimited as Limit <= 0 (see above).
+		limit := filter.Limit
+		if limit < 0 {
+			limit = 0
+		}
+		rows, hasMore, total, err := s.readyByMetadata(ctx, params, limit, filter.Lite, metadata)
+		if err != nil {
+			return nil, false, -1, err
+		}
+		// MaxRows bounds the rows the caller is handed, which here are the
+		// rows that match, as it bounds the matching rows a local read
+		// returns.
+		if filter.MaxRows > 0 && len(rows) > filter.MaxRows {
+			return nil, false, -1, &storageops.ErrTooManyRows{
+				Found:  len(rows),
+				Cap:    filter.MaxRows,
+				Source: filter.MaxRowsSource,
+			}
+		}
+		return rows, hasMore, total, nil
+	}
 	// The cap bounds the rows this client accepted off the wire, which for a
 	// cursorless operation is one page. It still fires: a caller whose page is
 	// wider than their cap gets exit 2 rather than a silently oversized answer.
 	if filter.MaxRows > 0 && len(rows) > filter.MaxRows {
-		return nil, false, &storageops.ErrTooManyRows{
+		return nil, false, -1, &storageops.ErrTooManyRows{
 			Found:  len(rows),
 			Cap:    filter.MaxRows,
 			Source: filter.MaxRowsSource,
 		}
 	}
 	if err := checkUnlimitedPage(wire.OpListReadyWork, readCap, len(rows), body.HasMore); err != nil {
-		return nil, false, err
+		return nil, false, -1, err
 	}
-	return rows, body.HasMore, nil
+	return rows, body.HasMore, -1, nil
 }
 
 // GetIssue serves getIssue. It is the `bd list --parent` walk's

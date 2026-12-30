@@ -55,6 +55,12 @@ func TestClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t *testin
 	conformance.RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t, ctx, fixture)
 }
 
+func TestClaimerLeasesAClaimThatHasNoLease(t *testing.T) {
+	fixture, ctx, cleanup := newDoltClaimerFixture(t, "clnolease")
+	defer cleanup()
+	conformance.RunClaimerLeasesAClaimThatHasNoLease(t, ctx, fixture)
+}
+
 func TestClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween(t *testing.T) {
 	fixture, ctx, cleanup := newDoltClaimerFixture(t, "clstart")
 	defer cleanup()

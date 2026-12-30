@@ -601,7 +601,16 @@ func (r *issueSQLRepositoryImpl) Claim(ctx context.Context, id, actor string, op
 		if currentAssignee.Valid {
 			assignee = currentAssignee.String
 		}
+		// Lockstep with the primary path's idempotent re-claim.
+		leaseGranted := false
+		if !opts.UseWispsTable && currentStatus == types.StatusInProgress && issueops.ActorMatches(assignee, actor) {
+			leaseGranted, err = issueops.GrantMissingLeaseInTx(ctx, r.runner, id, actor, now)
+			if err != nil {
+				return domain.ClaimRowResult{}, fmt.Errorf("db: Claim %s: %w", id, err)
+			}
+		}
 		return domain.ClaimRowResult{
+			LeaseGranted:          leaseGranted,
 			Updated:               false,
 			CurrentAssignee:       assignee,
 			CurrentAssigneeIsPool: slices.Contains(pools, assignee),
