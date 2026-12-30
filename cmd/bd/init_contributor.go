@@ -65,7 +65,7 @@ func runContributorWizard(ctx context.Context, store storage.DoltStorage) error 
 	isFork, upstreamURL := detectForkSetup()
 
 	if isFork {
-		fmt.Printf("%s Detected fork workflow (upstream: %s)\n", ui.RenderPass("✓"), upstreamURL)
+		fmt.Printf("%s Detected fork workflow (upstream: %s)\n", ui.RenderPass("✓"), redactRemoteURL(upstreamURL))
 	} else {
 		fmt.Printf("%s No upstream remote detected\n", ui.RenderWarn("⚠"))
 		fmt.Println("\n  For fork workflows, add an 'upstream' remote:")
@@ -95,7 +95,7 @@ func runContributorWizard(ctx context.Context, store storage.DoltStorage) error 
 	hasPushAccess, originURL := checkPushAccess()
 
 	if hasPushAccess {
-		fmt.Printf("%s You have push access to origin (%s)\n", ui.RenderPass("✓"), originURL)
+		fmt.Printf("%s You have push access to origin (%s)\n", ui.RenderPass("✓"), redactRemoteURL(originURL))
 		fmt.Printf("  %s You can commit directly to this repository.\n", ui.RenderWarn("⚠"))
 		fmt.Println()
 		fmt.Print("Do you want to use a separate planning repo anyway? [Y/n]: ")
@@ -113,7 +113,7 @@ func runContributorWizard(ctx context.Context, store storage.DoltStorage) error 
 			return nil
 		}
 	} else {
-		fmt.Printf("%s Read-only access to origin (%s)\n", ui.RenderPass("✓"), originURL)
+		fmt.Printf("%s Read-only access to origin (%s)\n", ui.RenderPass("✓"), redactRemoteURL(originURL))
 		fmt.Println("  Planning repo recommended to keep experimental work separate.")
 	}
 
@@ -282,7 +282,7 @@ func autoConfigureForkContributor(ctx context.Context, store storage.DoltStorage
 	// Explicit --role=maintainer on a fork: acknowledge fork, skip routing.
 	if roleFlag == "maintainer" {
 		if !quiet {
-			fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), upstreamURL)
+			fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), redactRemoteURL(upstreamURL))
 			fmt.Printf("    Contributor routing skipped (--role=maintainer).\n")
 			fmt.Printf("    To set up contributor routing later: bd init --contributor\n")
 		}
@@ -292,7 +292,7 @@ func autoConfigureForkContributor(ctx context.Context, store storage.DoltStorage
 	// Already configured: idempotent re-init.
 	if existing, err := store.GetConfig(ctx, "routing.contributor"); err == nil && existing != "" {
 		if !quiet {
-			fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), upstreamURL)
+			fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), redactRemoteURL(upstreamURL))
 			fmt.Printf("    Contributor routing already configured → %s\n", remedy.PrintedValue(existing))
 			fmt.Printf("    Skipping auto-setup. To reconfigure: bd init --contributor\n")
 		}
@@ -301,7 +301,7 @@ func autoConfigureForkContributor(ctx context.Context, store storage.DoltStorage
 	if src := config.GetValueSource("routing.contributor"); src != config.SourceDefault {
 		if yamlVal := strings.TrimSpace(config.GetString("routing.contributor")); yamlVal != "" {
 			if !quiet {
-				fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), upstreamURL)
+				fmt.Printf("\n  %s Fork detected (upstream: %s)\n", ui.RenderWarn("⚠"), redactRemoteURL(upstreamURL))
 				fmt.Printf("    Contributor routing configured via config.yaml → %s\n", remedy.PrintedValue(yamlVal))
 				fmt.Printf("    Skipping auto-setup. To reconfigure: bd init --contributor\n")
 			}
@@ -366,7 +366,7 @@ func autoConfigureForkContributor(ctx context.Context, store storage.DoltStorage
 
 	if !quiet {
 		fmt.Printf("\n%s Fork detected — configuring contributor routing\n", ui.RenderAccent("▶"))
-		fmt.Printf("  upstream: %s\n\n", upstreamURL)
+		fmt.Printf("  upstream: %s\n\n", redactRemoteURL(upstreamURL))
 		fmt.Printf("  %s Planning repo: %s\n", ui.RenderPass("✓"), planningPath)
 		fmt.Printf("  %s Issues will route to planning repo (routing.mode=auto)\n", ui.RenderPass("✓"))
 		fmt.Printf("  %s Sync remote set to upstream\n", ui.RenderPass("✓"))
