@@ -5,7 +5,9 @@
 # candidate, with every historical binary it runs pre-pinned in
 # HISTORICAL_RELEASE_DIR (lib/binary.sh downloads nothing then), the
 # source-built v0.9.1 as SOURCE_TAG_SQLITE_BIN for that release, and, for the
-# releases that need it, the pinned external Dolt runtime as DOLT_BIN.
+# releases that need one, an external Dolt: the pinned runtime as DOLT_BIN for
+# a server-Dolt lane, the hermetic Dolt as DOLT_ORACLE_BIN for a wisp-plane
+# lane.
 #
 # The first argument is the release. The BUILD file passes the paths as
 # runfiles-relative paths ($(rootpath ...), relative to the working
@@ -21,6 +23,10 @@ export CANDIDATE_BIN HISTORICAL_RELEASE_DIR
 if [[ -n "${DOLT_BIN:-}" ]]; then
 	DOLT_BIN="$(abs "$DOLT_BIN")"
 	export DOLT_BIN
+fi
+if [[ -n "${DOLT_ORACLE_BIN:-}" ]]; then
+	DOLT_ORACLE_BIN="$(abs "$DOLT_ORACLE_BIN")"
+	export DOLT_ORACLE_BIN
 fi
 if [[ -n "${SOURCE_TAG_SQLITE_BIN:-}" ]]; then
 	SOURCE_TAG_SQLITE_BIN="$(abs "$SOURCE_TAG_SQLITE_BIN")"

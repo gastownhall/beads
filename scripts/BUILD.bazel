@@ -149,6 +149,7 @@ go_test(
         "install_dolt_test.go",
         "install_sh_test.go",
         "oracle_a_script_test.go",
+        "os_keychain_script_test.go",
         "pr_preflight_test.go",
         "pre_push_suite_test.go",
         "pull_dolt_image_test.go",
@@ -159,6 +160,7 @@ go_test(
         "update_nix_vendorhash_test.go",
         "update_nix_vendorhash_unix_test.go",
         "upgrade_smoke_loop_test.go",
+        "verify_amd64_isa_test.go",
         "verify_android_elf_test.go",
     ],
     data = [
@@ -351,6 +353,7 @@ go_test(
     data = [
         "//:CHANGELOG.md",
         "//:docs/getting-started/upgrading.md",
+        "//:engdocs/cli-compatibility.md",
     ],
     deps = ["//internal/testutil/bazeltest"],
 )

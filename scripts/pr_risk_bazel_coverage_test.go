@@ -963,11 +963,14 @@ func TestBazelRetiredLanesCannotBeNarrowed(t *testing.T) {
 		// case instead of skipping it.
 		"//internal/httpclient:httpclient_served_test": {
 			[]string{"$(rootpath :served_pinned_shards.txt)", "$(rootpath :httpclient_test)", "-test.v", "-test.count=1", "-test.timeout=19m"},
-			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_EMBEDDED_DOLT": "1"},
+			// CREDHELPER_FAKE_BIN: see http_served_test below.
+			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_EMBEDDED_DOLT": "1", "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)"},
 		},
 		"//backend/http:http_served_test": {
 			[]string{"$(rootpath :served_pinned_shards.txt)", "$(rootpath :http_test)", "-test.v", "-test.count=1", "-test.timeout=19m"},
-			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_BD_BINARY": "$(rlocationpath //cmd/bd:bd_for_tests)", "BEADS_TEST_EMBEDDED_DOLT": "1"},
+			// CREDHELPER_FAKE_BIN locates the credential helper test double
+			// for the e2e helper test; it narrows nothing.
+			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_BD_BINARY": "$(rlocationpath //cmd/bd:bd_for_tests)", "BEADS_TEST_EMBEDDED_DOLT": "1", "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)"},
 		},
 		// The served command corpus (backend/http/corpus/README.md), with the
 		// same switches as http_served_test.
@@ -1010,6 +1013,12 @@ func TestBazelRetiredLanesCannotBeNarrowed(t *testing.T) {
 		// No legacy job's: the server storage tier's one target that PR Risk
 		// never ran, the whole versioncontrolops_test binary on a required
 		// local dolt sql-server (its Compact tests skip everywhere else).
+		// No legacy job's either: doltserver_test's integration-tagged
+		// lifecycle tests on the pinned dolt (they skip everywhere else).
+		"//internal/doltserver:doltserver_dolt_test": {
+			[]string{"$(rootpath :doltserver_test)"},
+			map[string]string{},
+		},
 		"//internal/storage/versioncontrolops:versioncontrolops_dolt_test": {
 			[]string{"$(rootpath :versioncontrolops_test)"},
 			map[string]string{"BEADS_TEST_DOLT_SERVER": "local", "BEADS_TEST_REQUIRE_DOLT_CONTAINER": "1"},
