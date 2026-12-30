@@ -427,6 +427,10 @@ func TestRetryAfterIsParsedAndBounded(t *testing.T) {
 		// Server-controlled input: an unbounded honor is a server parking the
 		// caller's process for as long as it likes.
 		{"past the bound is clamped, not dropped", "3600", 30 * time.Second, 30 * time.Second},
+		// Past what a Duration can hold: clamped, not wrapped to a short or
+		// negative wait.
+		{"overflowing to negative", "9223372037", 30 * time.Second, 30 * time.Second},
+		{"overflowing to a short wait", "18446744074", 30 * time.Second, 30 * time.Second},
 		{"a date in the past", "Mon, 02 Jan 2006 15:04:05 GMT", 30 * time.Second, 0},
 	}
 	for _, tc := range cases {
@@ -888,4 +892,86 @@ func TestIdempotencyExpiredReconstructsTheTypedRefusal(t *testing.T) {
 	if !errors.As(bare, &expired) || !expired.ClosedAt.IsZero() || expired.ID != "" {
 		t.Errorf("bare 410 = %+v, want an IdempotencyExpiredError with no id and the zero time", expired)
 	}
+}
+
+// cellUnsupportedClose is what a Beads Cloud cell answers a close that carries
+// a revision guard. Its BDP backend keeps opaque per-resource revisions, so it
+// cannot honor bd's integer expected_version, and it refuses the request before
+// writing anything. The code is the cell's own; this client's table does not
+// know it, so the status decides.
+const cellUnsupportedClose = `{"title":"Not Implemented","status":501,"code":"unsupported",` +
+	`"detail":"operation \"Close(ExpectedVersion)\" is not supported by the bdp backend","request_id":"r501"}`
+
+func guardedClose(t *testing.T) Request {
+	t.Helper()
+	path, err := IssueMethodPath("bd-1", MethodClose)
+	if err != nil {
+		t.Fatalf("IssueMethodPath: %v", err)
+	}
+	return Request{Op: OpCloseIssue, Method: http.MethodPost, Path: path, IssueID: "bd-1", Actor: "a",
+		Body: map[string]string{"actor": "a", "expected_version": "7"}}
+}
+
+// TestA501IsAnUnsupportedOperation pins the 501 arm of the default branch. A 501
+// says the server cannot do what was asked, so the caller gets the portable
+// *issueops.ErrUnsupported, which a guarded write's classifier and every degrade
+// path already match. It must not be ErrServerFault, which says the server
+// failed at something it can do.
+func TestA501IsAnUnsupportedOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		req  Request
+	}{
+		{"a cell refusing a revision-guarded close", cellUnsupportedClose, guardedClose(t)},
+		{"a 501 that is not a problem document", `<html><title>501 Not Implemented</title></html>`, listIssues()},
+		{"a 501 with no body", ``, listIssues()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseWith(t, http.StatusNotImplemented, tc.body, nil, tc.req)
+			var unsup *issueops.ErrUnsupported
+			if !errors.As(err, &unsup) {
+				t.Fatalf("err = %v (%T), want it to reach *issueops.ErrUnsupported", err, err)
+			}
+			if unsup.Op != tc.req.Op || unsup.Backend != "http" || unsup.Capability != "" {
+				t.Errorf("ErrUnsupported = %+v, want Op %q, Backend http and no capability", *unsup, tc.req.Op)
+			}
+			if errors.Is(err, ErrServerFault) {
+				t.Error("a 501 still reads as a server fault")
+			}
+			var problem *ProblemError
+			if !errors.As(err, &problem) {
+				t.Fatalf("err is %T, want *ProblemError", err)
+			}
+			if problem.Status != http.StatusNotImplemented {
+				t.Errorf("Status = %d, want 501", problem.Status)
+			}
+			if problem.Retryable() {
+				t.Error("a 501 is retryable; the same request is refused for as long as the server runs over that backend")
+			}
+		})
+	}
+
+	t.Run("the server's own words stay the text", func(t *testing.T) {
+		msg := refuseWith(t, http.StatusNotImplemented, cellUnsupportedClose, nil, guardedClose(t)).Error()
+		for _, want := range []string{
+			"closeIssue: bd serve at ",
+			"answered 501 unsupported",
+			`operation "Close(ExpectedVersion)" is not supported by the bdp backend`,
+			"(request_id r501)",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Error() = %q, want it to contain %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("a code the client knows still decides", func(t *testing.T) {
+		// TestCodeIsTheOnlyDispatchKey's rule: the table outranks the status.
+		err := refuseWith(t, http.StatusNotImplemented, `{"status":501,"code":"internal","request_id":"r502"}`, nil, listIssues())
+		var unsup *issueops.ErrUnsupported
+		if errors.As(err, &unsup) || !errors.Is(err, ErrServerFault) {
+			t.Errorf("a 501 coded internal = %v, want ErrServerFault", err)
+		}
+	})
 }

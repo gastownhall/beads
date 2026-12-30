@@ -196,6 +196,31 @@ func testReclaimExpiredLease(t *testing.T, f Factory) {
 	}
 }
 
+// testReclaimAfterHandoff: a claim handed to a second worker by a plain update
+// is recoverable once that worker has claimed it. The update drops the first
+// worker's lease, so the second worker's claim has to grant the one reclaim
+// reads.
+func testReclaimAfterHandoff(t *testing.T, f Factory) {
+	s := f(t)
+	must(t, s.CreateIssue(ctx(), withDefaults(&types.Issue{ID: "rc-3", Title: "T"}), "a"))
+	must(t, s.ClaimIssue(ctx(), "rc-3", "worker1"))
+	must(t, s.UpdateIssue(ctx(), "rc-3", map[string]interface{}{"assignee": "worker2"}, "worker1"))
+	must(t, s.ClaimIssue(ctx(), "rc-3", "worker2"))
+
+	got, err := s.GetIssue(ctx(), "rc-3")
+	must(t, err)
+	if got.LeaseExpiresAt == nil {
+		t.Fatal("the new holder's claim has no lease")
+	}
+
+	// As in testReclaimExpiredLease, a cutoff past the lease horizon.
+	reclaimed, err := s.ReclaimExpiredLeases(ctx(), -time.Hour, types.ReclaimFilter{}, "reaper")
+	must(t, err)
+	if len(reclaimed) != 1 || reclaimed[0].ID != "rc-3" || reclaimed[0].PreviousOwner != "worker2" {
+		t.Errorf("reclaimed = %+v, want rc-3 taken back from worker2", reclaimed)
+	}
+}
+
 // testReclaimSkipsFreshLease: a live claim (fresh, unexpired lease) is left untouched.
 func testReclaimSkipsFreshLease(t *testing.T, f Factory) {
 	s := f(t)

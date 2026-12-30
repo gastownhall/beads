@@ -2533,7 +2533,7 @@ func warnJSONLWithoutDoltRemote(reason string) {
 	if originURL, err := gitOriginGetURL(); err == nil && originURL != "" {
 		// The URL is the git origin, set by whoever cloned the repository:
 		// it goes into the command only as one shell word.
-		url, note := remedy.CommandArg(runtime.GOOS, normalizeRemoteURL(originURL), "<url>")
+		url, note := remedy.CommandArg(runtime.GOOS, redactRemoteURL(normalizeRemoteURL(originURL)), "<url>")
 		fmt.Fprintf(os.Stderr, "beads: repair: bd dolt remote add origin %s && bd dolt push%s\n", url, note)
 		return
 	}

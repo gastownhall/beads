@@ -70,10 +70,12 @@ Sync & Data:
   vc                Version control operations
 
 Setup & Configuration:
+  auth              Inspect and manage the credential bd sends to an HTTP server
   bootstrap         Non-destructive database setup for fresh clones and recovery
   config            Manage configuration settings
-  connect           Attach this workspace to a remote bd serve over HTTP
+  connect           Connect this directory to a named remote or a service URL
   context           Show effective backend identity and repository context
+  disconnect        Disconnect this directory from a named remote or service URL
   dolt              Configure Dolt database settings
   forget            Remove a persistent memory
   hooks             Manage git hooks for beads integration
@@ -88,6 +90,7 @@ Setup & Configuration:
   quickstart        Quick start guide for bd
   recall            Retrieve a specific memory
   remember          Store a persistent memory
+  remote            Manage personal HTTP and BDP services
   setup             Setup integration with AI editors
   where             Show active beads location
 
@@ -162,6 +165,7 @@ Flags:
       --no-color                  Disable color output (also: NO_COLOR=1 or CLICOLOR=0)
   -q, --quiet                     Suppress non-essential output (errors only)
       --readonly                  Read-only mode: block write operations (for worker sandboxes)
+  -R, --remote string             Use a named service for this command
       --sandbox                   Sandbox mode: disables Dolt auto-push
   -v, --verbose                   Enable verbose/debug output
   -V, --version                   Print version information

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -955,4 +956,32 @@ func TestCheckYamlConfigUpdates(t *testing.T) {
 			t.Fatal("want the writer's value validation to reject hierarchy.max-depth=0")
 		}
 	})
+}
+
+// TestPersonalRemotesUnderAFileHomeAreAbsent: a user config directory below
+// a file (HOME is not a directory) holds no named-remote registry, as a
+// missing file holds none, so a command that needs no named remote still
+// runs and bd reports the unusable HOME itself where it matters.
+func TestPersonalRemotesUnderAFileHomeAreAbsent(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Every variable that names the user configuration directory on some
+	// OS, so no run reads the real one: HOME and XDG_CONFIG_HOME on Unix,
+	// USERPROFILE and APPDATA on Windows.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(blocker, "xdg"))
+	t.Setenv("HOME", filepath.Join(blocker, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(blocker, "home"))
+	t.Setenv("APPDATA", filepath.Join(blocker, "appdata"))
+	r, err := LoadPersonalRemotes()
+	if err != nil {
+		t.Fatalf("LoadPersonalRemotes below a file = %v, want an empty registry", err)
+	}
+	if len(r.Remotes) != 0 || len(r.Directories) != 0 || r.Default != "" {
+		t.Fatalf("LoadPersonalRemotes below a file = %+v, want an empty registry", r)
+	}
+	if !IsAbsentPath(&os.PathError{Op: "open", Path: blocker, Err: syscall.ENOTDIR}) {
+		t.Error("ENOTDIR is not an absent path")
+	}
 }

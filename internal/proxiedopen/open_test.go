@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 )
 
 // TestZeroOptionsAreTheSafePosture pins that a caller who fills in nothing
@@ -117,15 +118,12 @@ func TestEnsureConfigGeneratesALoopbackConfig(t *testing.T) {
 	if port, _, ok := CutManagedPortRecord(body[len(ManagedConfigMarker):]); !ok || port != cfg.Port() {
 		t.Errorf("port record = %d (ok %t), want listener.port %d", port, ok, cfg.Port())
 	}
-	// The proxied server runs as the user with a passwordless root, as the
-	// server-mode one does, so its config confines SQL file access the same
-	// way: to a directory beside the root that Beads does not create. The
-	// directory follows the root and not beadsDir, because repositories that
-	// share a root share this config.
-	filesDir := filepath.Join(rootParent, doltserver.ServerFilesDirName)
-	if got := cfg.SystemVars()["secure_file_priv"]; got != filesDir {
-		t.Errorf("system_variables.secure_file_priv = %v, want %s", got, filesDir)
+	// The generated config sets no secure_file_priv: the launch sets the
+	// root's private directory, wherever the workspace is moved later.
+	if got, ok := cfg.SystemVars()["secure_file_priv"]; ok {
+		t.Errorf("system_variables.secure_file_priv = %v, want it unset in the generated config", got)
 	}
+	filesDir := filepath.Join(rootParent, doltserver.ServerFilesDirName)
 	for _, dir := range []string{filesDir, filepath.Join(beadsDir, doltserver.ServerFilesDirName)} {
 		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
 			t.Errorf("EnsureConfig created %s (stat error %v); Beads leaves it to the operator", dir, err)
@@ -133,29 +131,45 @@ func TestEnsureConfigGeneratesALoopbackConfig(t *testing.T) {
 	}
 }
 
-// TestEnsureConfigNamesTheDefaultRootsSibling pins the directory for the
-// default root, <beadsDir>/dolt: it is .beads/dolt-server-files, the one the
-// server-mode config names, so the docs can give one path for both modes.
-func TestEnsureConfigNamesTheDefaultRootsSibling(t *testing.T) {
-	beadsDir := t.TempDir()
-	t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", "dolt")
-	path, err := EnsureConfig(beadsDir)
+// TestValidateConfigRefusesWhatTheLaunchCannotConfine: a config the proxy
+// child could not launch a confined server from (server.ErrFileConfinement)
+// is refused when it is validated, before any child is spawned, with the
+// reason and the config's path. A config an earlier bd generated, which sets
+// no secure_file_priv, is not refused: its launch adds the setting.
+func TestValidateConfigRefusesWhatTheLaunchCannotConfine(t *testing.T) {
+	t.Setenv("BD_TEST_SFP_KEY", "SECURE_FILE_PRIV")
+	base, err := RenderLegacyConfig(54321)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(beadsDir, "dolt", ConfigFileName); path != want {
-		t.Fatalf("config path = %s, want %s", path, want)
+	for name, tc := range map[string]struct{ extra, want string }{
+		"an anchored system_variables": {"system_variables: &sv {max_connections: 200}\n",
+			"system_variables carries the YAML anchor &sv, which bd does not edit"},
+		"a placeholder that adds a second spelling": {"system_variables:\n  ${BD_TEST_SFP_KEY}: ''\n",
+			"more than once"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, append(append([]byte{}, base...), tc.extra...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := ValidateConfig(path)
+			if !errors.Is(err, server.ErrFileConfinement) {
+				t.Fatalf("ValidateConfig = %v, want server.ErrFileConfinement", err)
+			}
+			for _, want := range []string{tc.want, path} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("ValidateConfig = %v, want it to say %q", err, want)
+				}
+			}
+		})
 	}
-	body, err := os.ReadFile(path)
-	if err != nil {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := servercfg.NewYamlConfig(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := cfg.SystemVars()["secure_file_priv"], filepath.Join(beadsDir, doltserver.ServerFilesDirName); got != want {
-		t.Errorf("system_variables.secure_file_priv = %v, want %s", got, want)
+	if err := ValidateConfig(path); err != nil {
+		t.Errorf("ValidateConfig of a config an earlier bd generated = %v, want nil", err)
 	}
 }
 

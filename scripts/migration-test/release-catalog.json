@@ -2558,6 +2558,72 @@
           "digest": "sha256:175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
         }
       }
+    },
+    {
+      "version": "v1.4.0",
+      "sum": "h1:gF0kWKS/PTQHeTgjCMvPMbJvqtWLOgnypg4cqyqDiZI=",
+      "go_mod_sum": "h1:502ov3WYJmonuqJv50/jzGqugn3udaaIAu5g/f+Iunc=",
+      "origin": {
+        "hash": "98652e20e06d6e1f5d20c54533dd5640119f6bc2",
+        "ref": "refs/tags/v1.4.0"
+      },
+      "source_zip": {
+        "sha256": "d6419342a59dc8ffffe43fe5a2945419fd9f121c412060ea3b8773d49dd0fe62",
+        "size": 20176038
+      },
+      "github_release": {
+        "html_url": "https://github.com/gastownhall/beads/releases/tag/v1.4.0",
+        "source_relation": "matches_proxy_origin",
+        "linux_amd64_asset": {
+          "size": 56216877,
+          "name": "beads_1.4.0_linux_amd64.tar.gz",
+          "digest": "sha256:aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d"
+        }
+      }
+    },
+    {
+      "version": "v1.4.1",
+      "sum": "h1:I748KEVer3QU9pH2iRtvA4G0UbS67DSVVZVHF4hjago=",
+      "go_mod_sum": "h1:j+p1Pz1PqjG0YMUBS0kKOmb4sRjsVG48eesYAXimV0M=",
+      "origin": {
+        "hash": "10e87ad8dcc56494b6ba48f729d3366ecdb2c394",
+        "ref": "refs/tags/v1.4.1"
+      },
+      "source_zip": {
+        "sha256": "cceb44cd9d5fe014b711e23906d12b7db419c5fcd96fc2069dc4ee526357624b",
+        "size": 20596745
+      },
+      "github_release": {
+        "html_url": "https://github.com/gastownhall/beads/releases/tag/v1.4.1",
+        "source_relation": "matches_proxy_origin",
+        "linux_amd64_asset": {
+          "size": 56356034,
+          "name": "beads_1.4.1_linux_amd64.tar.gz",
+          "digest": "sha256:52198be6685886f30a0f05d2888f1c5731c500ae3fb48f330f53ddb98a979160"
+        }
+      }
+    },
+    {
+      "version": "v1.4.2",
+      "sum": "h1:0eqoPKbD8h+aT6Ndb5jUruN7CaBDf2vhx3PWQn8US7g=",
+      "go_mod_sum": "h1:j+p1Pz1PqjG0YMUBS0kKOmb4sRjsVG48eesYAXimV0M=",
+      "origin": {
+        "hash": "581c4b783230bee1a89d4f4818922f19881697cc",
+        "ref": "refs/tags/v1.4.2"
+      },
+      "source_zip": {
+        "sha256": "ec607a600caaaba1726c3bea360bb890d20273f6dacf1d490c83fc89be7cb486",
+        "size": 20621229
+      },
+      "github_release": {
+        "html_url": "https://github.com/gastownhall/beads/releases/tag/v1.4.2",
+        "source_relation": "matches_proxy_origin",
+        "linux_amd64_asset": {
+          "size": 56362176,
+          "name": "beads_1.4.2_linux_amd64.tar.gz",
+          "digest": "sha256:14b7d8edd3c45a1799f45bdfdfcf1a57dd85a83ec05432d9bcc8f4eb434d676b"
+        }
+      }
     }
   ],
   "repository_tag_drift": [
@@ -2627,7 +2693,14 @@
       "v1.3.2-rc.2",
       "v1.3.2-rc.3",
       "v1.3.3-rc.1",
-      "v1.3.4-rc.1"
+      "v1.3.4-rc.1",
+      "v1.4.0-rc.1",
+      "v1.4.0-rc.2",
+      "v1.4.0-rc.3",
+      "v1.4.0-rc.4",
+      "v1.4.1-rc.1",
+      "v1.4.1-rc.2",
+      "v1.4.1-rc.3"
     ],
     "repository_only_stable_tags": [
       "v0.57.12",

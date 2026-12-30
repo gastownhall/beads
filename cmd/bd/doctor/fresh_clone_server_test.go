@@ -524,3 +524,18 @@ func TestDoctorChecksNameConfiguredValuesEscaped(t *testing.T) {
 		})
 	}
 }
+
+// TestFreshCloneServerResultNamesSyncRemoteWithoutCredentials pins that the
+// fresh-clone check names a configured sync.remote without credentials: the
+// result for a URL with them is exactly the result for the same URL without.
+func TestFreshCloneServerResultNamesSyncRemoteWithoutCredentials(t *testing.T) {
+	const credential = "cred-55a0-not-real"
+	with := freshCloneServerResult(false, "beads", "127.0.0.1", 3309, "", "https://x-access-token:"+credential+"@example.com/org/repo")
+	without := freshCloneServerResult(false, "beads", "127.0.0.1", 3309, "", "https://example.com/org/repo")
+	if with != without || strings.Contains(with.Message+with.Detail+with.Fix, credential) {
+		t.Errorf("fresh-clone result for a credentialed sync.remote = %+v, want %+v", with, without)
+	}
+	if !strings.Contains(without.Message+without.Detail+without.Fix, "https://example.com/org/repo") {
+		t.Errorf("fresh-clone result does not name the sync remote: %+v", without)
+	}
+}
