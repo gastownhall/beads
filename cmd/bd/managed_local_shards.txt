@@ -24,7 +24,11 @@
 # TestManagedLocalProxiedTeamServerCloneInitKeepsTrackedConfig (1s) after them,
 # and TestManagedLocalProxiedServeRecoversAfterIdleExit (36s: waiting out a
 # proxy idle exit plus recovery) at its rbe-west measurement (2026-11-18).
-# Seconds per shard: 98 102 107
+# TestManagedLocalProxiedDoltSync (27s) and TestManagedLocalProxiedDoltAutoPush
+# (3s), the proxied Dolt sync routes (gastownhall/beads#7913), were added
+# afterwards on shards 1 and 2, the lightest, at their rbe-west measurements
+# (2026-12-30).
+# Seconds per shard: 125 105 107
 #
 # <shard> <TestName>
 1 TestManagedLocalProxiedAutoBackup
@@ -32,9 +36,11 @@
 1 TestManagedLocalProxiedCapabilityMatrix
 1 TestManagedLocalProxiedDoltStartRefusesOverLiveProxy
 1 TestManagedLocalProxiedDoltStartRefusesWithProxyDown
+1 TestManagedLocalProxiedDoltSync
 1 TestManagedLocalProxiedStopStartInterleave
 1 TestManagedLocalProxiedTrackerUOWConformance
 2 TestManagedLocalProxiedBackendCleanExitRetiresProxy
+2 TestManagedLocalProxiedDoltAutoPush
 2 TestManagedLocalProxiedDoltLifecycleLeavesOtherTopologiesAlone
 2 TestManagedLocalProxiedForeignListenerNotAdopted
 2 TestManagedLocalProxiedLifecycleSmoke
