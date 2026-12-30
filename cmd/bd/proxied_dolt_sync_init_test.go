@@ -162,3 +162,67 @@ func TestManagedLocalProxiedInitOriginAdoptionConsent(t *testing.T) {
 		t.Fatalf("--no-adopt imported %s issue(s)", got)
 	}
 }
+
+// TestManagedLocalProxiedReinitLocal (#6312): on a managed-local proxied
+// workspace `bd init --proxied-server --reinit-local` takes ADR-0002's destroy
+// confirmation (no token non-interactively: exit 12, the database untouched),
+// moves the database aside with the token and starts a working empty one, and
+// still refuses with exit 10 when the remote has Dolt history and
+// --discard-remote was not passed.
+func TestManagedLocalProxiedReinitLocal(t *testing.T) {
+	requireManagedLocalProxiedEnv(t)
+	bd := buildEmbeddedBD(t)
+
+	dir := newProxiedSyncRepo(t, "")
+	if out, err := bdProxiedSyncInit(t, bd, dir, "ri", "--non-interactive", "--quiet"); err != nil {
+		t.Fatalf("bd init: %v\n%s", err, out)
+	}
+	kept := bdProxiedCreate(t, bd, dir, "before reinit")
+	root := filepath.Join(dir, ".beads", "dolt")
+	asides := func() []string {
+		m, _ := filepath.Glob(filepath.Join(root, "ri.reinit-*"))
+		return m
+	}
+
+	out, err := bdProxiedSyncInit(t, bd, dir, "ri", "--non-interactive", "--reinit-local")
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != ExitDestroyTokenMissing {
+		t.Fatalf("reinit-local without a token: err=%v, want exit %d\n%s", err, ExitDestroyTokenMissing, out)
+	}
+	if len(asides()) != 0 {
+		t.Fatalf("the refused reinit moved the database aside: %v", asides())
+	}
+	if got := bdProxiedShow(t, bd, dir, kept.ID); got.Title != "before reinit" {
+		t.Fatalf("the database after the refused reinit: %+v", got)
+	}
+
+	if out, err := bdProxiedSyncInit(t, bd, dir, "ri", "--non-interactive", "--reinit-local", "--destroy-token", FormatDestroyToken("ri")); err != nil {
+		t.Fatalf("reinit-local with the token: %v\n%s", err, out)
+	}
+	moved := asides()
+	if len(moved) != 1 {
+		t.Fatalf("want the old database moved aside to one ri.reinit-* directory, got %v", moved)
+	}
+	if _, err := os.Stat(filepath.Join(moved[0], ".dolt")); err != nil {
+		t.Fatalf("the moved-aside database is not intact: %v", err)
+	}
+	if issues := bdProxiedListJSON(t, bd, proxiedProject{dir: dir}); len(issues) != 0 {
+		t.Fatalf("the new database has issues: %+v", issues)
+	}
+	if got := bdProxiedCreate(t, bd, dir, "after reinit"); got.ID == "" {
+		t.Fatal("bd create in the reinitialized workspace returned no id")
+	}
+
+	// Remote safety comes first: a remote with Dolt history refuses.
+	src := newPublishedProxiedSource(t, bd, newDoltGitRemote(t), "rs")
+	out, err = bdProxiedSyncInit(t, bd, src.dir, "rs", "--non-interactive", "--reinit-local", "--destroy-token", FormatDestroyToken("rs"))
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != ExitRemoteDivergenceRefused {
+		t.Fatalf("reinit-local over a remote with Dolt history: err=%v, want exit %d\n%s", err, ExitRemoteDivergenceRefused, out)
+	}
+	if m, _ := filepath.Glob(filepath.Join(src.dir, ".beads", "dolt", "rs.reinit-*")); len(m) != 0 {
+		t.Fatalf("the refused reinit moved the database aside: %v", m)
+	}
+	if got := bdProxiedShow(t, bd, src.dir, src.issueID); got.Title != "published from the source" {
+		t.Fatalf("the database after the refused reinit: %+v", got)
+	}
+}

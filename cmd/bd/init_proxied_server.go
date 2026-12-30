@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/steveyegge/beads/internal/proxiedopen"
 	"os"
@@ -53,6 +54,10 @@ type initProxiedServerInput struct {
 	assumeYes              bool // --yes: consent to adopting git origin's Dolt history (GH#6099)
 	discardRemote          bool // --discard-remote (ADR-0002)
 	force                  bool // --force, the deprecated alias already folded into reinitLocal
+	// destroyTokenPrefix is the --prefix input the destroy confirmation
+	// derives the expected token from, as on the direct route (runInit's
+	// destroyTokenPrefix): before config/dirname fallback and normalization.
+	destroyTokenPrefix string
 }
 
 func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxiedServerInput) error {
@@ -100,8 +105,18 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 		}
 	}
 
-	if err := checkExistingBeadsData(in.prefix); err != nil {
-		return err
+	// --reinit-local bypasses the local data-safety guard only (ADR-0002), and
+	// only on a managed-local workspace, whose database bd owns: the destroy
+	// confirmation below (runProxiedReinitLocal) takes its place. Elsewhere
+	// the database belongs to a server bd does not own, or to
+	// beads-team-server, and the guard keeps refusing, saying why.
+	if initBeadsDir := resolveInitBeadsDir(); !in.reinitLocal || !proxiedInitManagedLocal(in, initBeadsDir) {
+		if err := checkExistingBeadsData(in.prefix); err != nil {
+			if in.reinitLocal && errors.Is(err, errWorkspaceAlreadyInitialized) {
+				return proxiedReinitLocalRefusal(initBeadsDir, proxiedInitTopology(in, initBeadsDir))
+			}
+			return err
+		}
 	}
 
 	cwd, err := os.Getwd()
@@ -155,6 +170,13 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 		}
 		if remote, err = decideProxiedInitRemote(ctx, cwd, in, prefix, dbDir); err != nil {
 			return err
+		}
+		if in.reinitLocal {
+			release, err := runProxiedReinitLocal(ctx, beadsDir, dbName, in)
+			if err != nil {
+				return err
+			}
+			defer release()
 		}
 	}
 

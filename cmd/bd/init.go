@@ -613,7 +613,9 @@ consents ahead of time. Without --yes, non-interactive and --json runs refuse.
 
 On a managed-local proxied-server workspace a remote with Dolt history is
 cloned into the directory the workspace's Dolt server serves, as on the direct
-route, with the same safety checks and consent rules.
+route, with the same safety checks and consent rules. There a re-initialization
+with --reinit-local moves the existing database aside to
+<database>.reinit-<unix time> instead of deleting it.
 
 Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
   Skips all interactive prompts, using sensible defaults:
@@ -977,6 +979,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				assumeYes:              assumeYes,
 				discardRemote:          discardRemote,
 				force:                  force,
+				destroyTokenPrefix:     destroyTokenPrefix,
 			}); err != nil {
 				// runInitProxiedServer runs the same checkExistingBeadsData
 				// the route below does, but it runs it inside itself — so
@@ -3247,17 +3250,52 @@ func runInitReinitPreflight(reinitLocal bool, prefix, destroyToken string, id in
 		// reinit replaces the database it could not read.
 		return initRepointUnreadableError(id, err)
 	}
-	if err != nil || count == 0 {
-		return nil
-	}
+	return confirmInitReinitDestroy(initReinitConfirmation{
+		prefix:       prefix,
+		destroyToken: destroyToken,
+		count:        func() (int, error) { return count, err },
+		warn:         func(n int) { printInitReinitWarning(id, n) },
+	})
+}
 
-	printInitReinitWarning(id, count)
+// initReinitConfirmation is one destructive re-initialization's
+// confirmation: how to count the issues it replaces and how to warn about
+// them. The direct route and the proxied-server route share it.
+type initReinitConfirmation struct {
+	prefix, destroyToken string
+	count                func() (int, error)
+	warn                 func(count int)
+	// warnUnknown, when set, makes a count that cannot be read take the
+	// confirmation too, worded for an unknown count. When nil an unreadable
+	// count proceeds without confirmation, the direct route's historical
+	// rule: the reinit replaces the database it could not read.
+	warnUnknown func(err error)
+}
+
+// confirmInitReinitDestroy asks for the typed confirmation on a TTY (decline:
+// ExitLocalExistsRefused) or the matching --destroy-token otherwise
+// (ExitDestroyTokenMissing) before a re-initialization replaces a database
+// that holds issues. A database with none needs no confirmation.
+func confirmInitReinitDestroy(c initReinitConfirmation) error {
+	count, err := c.count()
+	var phrase, subject string
+	switch {
+	case err != nil && c.warnUnknown == nil:
+		return nil
+	case err != nil:
+		c.warnUnknown(err)
+		phrase, subject = "destroy the existing database", "a database whose issues could not be counted"
+	case count == 0:
+		return nil
+	default:
+		c.warn(count)
+		phrase, subject = fmt.Sprintf("destroy %d issues", count), fmt.Sprintf("%d issues", count)
+	}
 	if term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(os.Stderr, "Type 'destroy %d issues' to confirm: ", count)
+		fmt.Fprintf(os.Stderr, "Type '%s' to confirm: ", phrase)
 		scanner := bufio.NewScanner(os.Stdin)
 		scanner.Scan()
-		expected := fmt.Sprintf("destroy %d issues", count)
-		if strings.TrimSpace(scanner.Text()) != expected {
+		if strings.TrimSpace(scanner.Text()) != phrase {
 			fmt.Fprintf(os.Stderr, "\nAborted. Database was NOT modified.\n")
 			return &exitError{Code: ExitLocalExistsRefused}
 		}
@@ -3270,12 +3308,12 @@ func runInitReinitPreflight(reinitLocal bool, prefix, destroyToken string, id in
 	// error text must not echo a complete destructive invocation. See
 	// 'bd help init-safety' for the token format. This closes the
 	// 58f5989bf failure class where an agent copy-pasted the suggestion.
-	expectedToken := FormatDestroyToken(prefix)
-	if destroyToken == expectedToken {
+	expectedToken := FormatDestroyToken(c.prefix)
+	if c.destroyToken == expectedToken {
 		fmt.Fprintf(os.Stderr, "Destroy token accepted. Proceeding with re-initialization.\n")
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Refusing to destroy %d issues in non-interactive mode.\n", count)
+	fmt.Fprintf(os.Stderr, "Refusing to destroy %s in non-interactive mode.\n", subject)
 	fmt.Fprintf(os.Stderr, "  See 'bd help init-safety' for the required --destroy-token format.\n")
 	fmt.Fprintf(os.Stderr, "  Or export issue records first: bd export > issue-export.jsonl\n")
 	return &exitError{Code: ExitDestroyTokenMissing}
