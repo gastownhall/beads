@@ -72,7 +72,7 @@ func rankingCorpus() (issues []*types.Issue, trueA, trueB, choreA, choreB, tmplA
 		"Name the first segment", "Schedule the review cadence",
 		"Close the discovery phase", "Publish the internal brief",
 		"Rehearse the demo script", "Sign off the budget line",
-		"Archive the spike notes", "Hand back the shared licence",
+		"Archive the spike notes", "Hand back the shared license",
 	}
 	for i, step := range steps {
 		issues = append(issues, &types.Issue{
@@ -97,7 +97,7 @@ func rankingCorpus() (issues []*types.Issue, trueA, trueB, choreA, choreB, tmplA
 		"Stream the build log to the dashboard",
 		"Audio drops out during the weekly call",
 		"Phone number formatting is wrong on export",
-		"Music licence renewal for the intro clip",
+		"Music license renewal for the intro clip",
 		"Play the onboarding video automatically",
 		"Device inventory is out of date",
 		"Speakers for the meeting room are unassigned",
@@ -105,7 +105,7 @@ func rankingCorpus() (issues []*types.Issue, trueA, trueB, choreA, choreB, tmplA
 		"Express delivery option missing at checkout",
 		"Handset provisioning takes three days",
 		"Stream the metrics into the warehouse",
-		"Audio normalisation for podcast uploads",
+		"Audio normalization for podcast uploads",
 		"Phone tree routes to the wrong queue",
 		"Music metadata import drops the album field",
 		"Play-by-play replay for failed jobs",

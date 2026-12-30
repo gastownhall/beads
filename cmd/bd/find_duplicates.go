@@ -572,7 +572,7 @@ func findMechanicalDuplicates(issues []*types.Issue, threshold float64) []duplic
 }
 
 // findMechanicalDuplicatesWeighted scores every issue pair under the named token
-// weighting. weightingRaw reproduces the pre-IDF behaviour exactly: unit token
+// weighting. weightingRaw reproduces the pre-IDF behavior exactly: unit token
 // weights over title and description read as one flat document.
 func findMechanicalDuplicatesWeighted(issues []*types.Issue, threshold float64, weighting string) []duplicatePair {
 	emit := func(scoreOf func(i, j int) float64) []duplicatePair {
@@ -669,10 +669,10 @@ func clusterDuplicates(pairs []duplicatePair) []duplicateCluster {
 		memberIDs := []string{a, b}
 
 		// Grow by complete linkage: a candidate must be adjacent to every
-		// member. Candidates can only come from the first member's neighbours,
+		// member. Candidates can only come from the first member's neighbors,
 		// since one not adjacent to it cannot be adjacent to all. Iterate them
 		// in sorted order: ranging a map here would make cluster membership
-		// depend on Go's randomised map order and the output irreproducible.
+		// depend on Go's randomized map order and the output irreproducible.
 		candidates := make([]string, 0, len(adj[a]))
 		for cand := range adj[a] {
 			candidates = append(candidates, cand)
