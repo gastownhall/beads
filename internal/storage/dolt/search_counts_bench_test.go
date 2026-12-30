@@ -112,11 +112,12 @@ func BenchmarkPerfSearchWithCountsLabelPage(b *testing.B) {
 
 // BenchmarkPerfSearchWithCountsUnboundedProbe times a counted listing with no
 // bound, end to end (#8703): a status filter and a label filter that overflow
-// the ids-first probe, and a label filter that stays within it. It measures
-// whatever the build does, so running it on two builds against one server
-// compares them. It takes the server and BEADS_BENCH_COUNTS_WISPS settings of
-// BenchmarkPerfSearchWithCountsLabelPage; "wide-label" needs more than about
-// 4000 wisps to overflow.
+// the ids-first probe, and one of each that stays within it. A probe with a
+// label filter keeps its ORDER BY, so the label listings are controls. It
+// measures whatever the build does, so running it on two builds against one
+// server compares them. It takes the server and BEADS_BENCH_COUNTS_WISPS
+// settings of BenchmarkPerfSearchWithCountsLabelPage; "wide-label" needs more
+// than about 4000 wisps to overflow.
 func BenchmarkPerfSearchWithCountsUnboundedProbe(b *testing.B) {
 	store, cleanup := setupBenchStore(b)
 	defer cleanup()
@@ -125,12 +126,16 @@ func BenchmarkPerfSearchWithCountsUnboundedProbe(b *testing.B) {
 	wisps := countsBenchWisps(b)
 	seedCountsBench(ctx, b, store.db, wisps)
 	b.Logf("fixture: %d wisps, %d issues", wisps, wisps/15)
+	// The newest 200 wisps: every issue is older, so the closed ones among them
+	// are the whole read.
+	recent := countsBenchBase.Add(time.Duration(wisps/15)*time.Minute + time.Duration(wisps-201)*time.Second)
 
 	for _, listing := range []struct {
 		name   string
 		filter types.IssueFilter
 	}{
 		{"wide-status", types.IssueFilter{Statuses: []types.Status{types.StatusClosed}}},
+		{"narrow-status", types.IssueFilter{Statuses: []types.Status{types.StatusClosed}, CreatedAfter: &recent}},
 		{"wide-label", types.IssueFilter{Labels: []string{countsBenchLabel}}},
 		{"narrow-label", types.IssueFilter{Labels: []string{countsBenchNarrowLabel}}},
 	} {
@@ -176,12 +181,16 @@ const (
 	countsBenchBatch       = 500
 )
 
+// countsBenchBase is the first issue's created_at. Issues follow a minute apart
+// and wisps a second apart after the last of them.
+var countsBenchBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // seedCountsBench writes the fixture with multi-row INSERTs in one
 // transaction and returns how many wisps carry the target label.
 func seedCountsBench(ctx context.Context, tb testing.TB, db *sql.DB, wisps int) int {
 	tb.Helper()
 	rng := rand.New(rand.NewSource(1)) //nolint:gosec // deterministic fixture
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	base := countsBenchBase
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		tb.Fatal(err)
