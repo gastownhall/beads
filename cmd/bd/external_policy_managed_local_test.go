@@ -187,6 +187,70 @@ func TestManagedLocalProxiedExternalDependency(t *testing.T) {
 			t.Errorf("the read created files in the hollow project: %v", entries)
 		}
 	})
+
+	// Last: it rewrites the provider's own settings. The provider's database
+	// still holds the closed capability, so reading it would release ready,
+	// while bd run in the provider answers from live, where it is open.
+	t.Run("provider routed to another workspace", func(t *testing.T) {
+		live := bdManagedLocalInit(t, bd, "iac", time.Minute)
+		open := bdProxiedCreate(t, bd, live.dir, "provision the live db", "--labels", "provides:dbready")
+		iacBeads := filepath.Join(iac.dir, ".beads")
+		configYAML, err := os.ReadFile(filepath.Join(iacBeads, "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveDB := filepath.Join(live.beadsDir, "dolt")
+
+		for _, tc := range []struct {
+			name, file, content string
+			routed              bool // bd run in the provider follows it
+		}{
+			{name: ".env BEADS_DIR", file: ".env", content: "BEADS_DIR=" + live.beadsDir + "\n", routed: true},
+			{name: "redirect", file: "redirect", content: live.beadsDir + "\n", routed: true},
+			{name: "config db", file: "config.yaml", content: string(configYAML) + "\ndb: " + liveDB + "\n", routed: true},
+			{name: ".env BEADS_DB", file: ".env", content: "BEADS_DB=" + liveDB + "\n"},
+			{name: ".env BD_DB", file: ".env", content: "BD_DB=" + liveDB + "\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(iacBeads, tc.file)
+				before, readErr := os.ReadFile(path)
+				if readErr != nil && !os.IsNotExist(readErr) {
+					t.Fatal(readErr)
+				}
+				t.Cleanup(func() {
+					var err error
+					if readErr != nil {
+						err = os.Remove(path)
+					} else {
+						err = os.WriteFile(path, before, 0o600)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				})
+				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				listed, listErr := managedLocalRead(t, bd, iac, nil, "list", "--json", "--label", "provides:dbready")
+				if strings.Contains(listed, open.ID) != tc.routed {
+					t.Fatalf("bd list in the provider read the live workspace: %t, want %t\n%s\n%s",
+						!tc.routed, tc.routed, listed, listErr)
+				}
+
+				readyIDs, stderr := managedLocalReady(t, bd, app)
+				blockedIDs := managedLocalBlocked(t, bd, app)
+				if tc.routed {
+					assertBlocked(t, readyIDs, blockedIDs, ready)
+					if !strings.Contains(stderr, `"iac" is unavailable`) {
+						t.Errorf("want the provider refused:\n%s", stderr)
+					}
+				} else if !slices.Contains(readyIDs, ready) || slices.Contains(blockedIDs, ready) {
+					t.Errorf("%s: want ready; ready=%v blocked=%v\nstderr:\n%s", ready, readyIDs, blockedIDs, stderr)
+				}
+			})
+		}
+	})
 }
 
 // TestManagedLocalProxiedExternalDependencyWrongRoot pins that a server root

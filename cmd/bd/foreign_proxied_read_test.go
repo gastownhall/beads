@@ -535,6 +535,12 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 			writeProjectFile(t, content, f.beadsDir, "config.yaml")
 		}
 	}
+	// otherWorkspace is a second workspace a setting can send bd to.
+	otherWorkspace := func(t *testing.T) string {
+		t.Helper()
+		_, beadsDir := proxiedDependencyProject(t, "iac", nil)
+		return beadsDir
+	}
 	// callerConfig loads the config of a workspace bd runs in.
 	callerConfig := func(t *testing.T, content string) {
 		t.Helper()
@@ -728,6 +734,69 @@ func TestOpenExternalDependencyProjectProxiedServerRoot(t *testing.T) {
 				userConfig(t, sharedOn)
 				projectConfig("Dolt:\n  Shared-Server: false\n")(t, f)
 				callerConfig(t, sharedOff)
+			}},
+
+		// bd run inside the project can select another workspace altogether, and
+		// a database left behind here would answer for it.
+		{name: "project .env routes to another workspace", refusal: "BEADS_DIR",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DIR", otherWorkspace(t)) }},
+		{name: "project .env routes elsewhere, caller exports its own BEADS_DIR", refusal: "BEADS_DIR",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DIR", otherWorkspace(t))
+				t.Setenv("BEADS_DIR", otherWorkspace(t))
+			}},
+		{name: "project .env routes to a missing workspace", refusal: "BEADS_DIR",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DIR", "gone/.beads") }},
+		{name: "project .env names its own workspace",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DIR", f.beadsDir) }},
+		{name: "project .env names its own workspace relatively",
+			setup: func(t *testing.T, f fixture) { projectEnv(t, f, "BEADS_DIR", ".beads") }},
+		{name: "only the caller holds a BEADS_DIR",
+			setup: func(t *testing.T, _ fixture) { t.Setenv("BEADS_DIR", otherWorkspace(t)) }},
+		{name: "project redirects to another workspace", refusal: "redirects",
+			setup: func(t *testing.T, f fixture) {
+				writeProjectFile(t, otherWorkspace(t)+"\n", f.beadsDir, "redirect")
+			}},
+		// bd ignores a redirect whose target holds no workspace.
+		{name: "project redirect to nothing",
+			setup: func(t *testing.T, f fixture) {
+				writeProjectFile(t, filepath.Join(t.TempDir(), ".beads")+"\n", f.beadsDir, "redirect")
+			}},
+		{name: "project redirect to itself",
+			setup: func(t *testing.T, f fixture) { writeProjectFile(t, ".beads\n", f.beadsDir, "redirect") }},
+		{name: "project config names another database path", refusal: "sets db",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig("db: "+filepath.Join(otherWorkspace(t), "dolt")+"\n")(t, f)
+			}},
+		{name: "project local config names another database path", refusal: "sets db",
+			setup: func(t *testing.T, f fixture) {
+				projectConfig(sharedOff)(t, f)
+				writeProjectFile(t, "DB: ../elsewhere/.beads/dolt\n", f.beadsDir, "config.local.yaml")
+			}},
+		// bd merges a config.local.yaml only beside a config.yaml.
+		{name: "local file with no project config beside it",
+			setup: func(t *testing.T, f fixture) {
+				writeProjectFile(t, "db: ../elsewhere/.beads/dolt\n", f.beadsDir, "config.local.yaml")
+			}},
+		{name: "user config names another database path", refusal: "sets db",
+			setup: func(t *testing.T, _ fixture) {
+				userConfig(t, "db: "+filepath.Join(otherWorkspace(t), "dolt")+"\n")
+			}},
+		{name: "project config names its own database path",
+			setup: projectConfig("db: .beads/dolt\n")},
+		// Data commands bd runs in an initialized project do not follow these.
+		{name: "project .env names BEADS_DB elsewhere",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BEADS_DB", filepath.Join(otherWorkspace(t), "dolt"))
+			}},
+		{name: "project .env names BD_DB elsewhere",
+			setup: func(t *testing.T, f fixture) {
+				projectEnv(t, f, "BD_DB", filepath.Join(otherWorkspace(t), "dolt"))
+			}},
+		{name: "only the caller holds database paths",
+			setup: func(t *testing.T, _ fixture) {
+				t.Setenv("BEADS_DB", filepath.Join(otherWorkspace(t), "dolt"))
+				t.Setenv("BD_DB", filepath.Join(otherWorkspace(t), "dolt"))
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

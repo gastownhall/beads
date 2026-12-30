@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
@@ -23,6 +24,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/externaldeps"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/internal/workspacegate"
 )
@@ -57,6 +59,9 @@ func openForeignProxiedReader(ctx context.Context, beadsDir string, cfg *configf
 	// ResolveProxiedTopology's configfile.Load migrates a legacy config.json
 	// when there is no metadata.json.
 	if _, err := os.Stat(configfile.ConfigPath(beadsDir)); err != nil {
+		return nil, err
+	}
+	if err := checkForeignSelection(beadsDir); err != nil {
 		return nil, err
 	}
 	gates, err := holdForeignWorkspaceGates(ctx, beadsDir)
@@ -154,6 +159,53 @@ func requireForeignProjectID(ctx context.Context, provider uow.UnitOfWorkProvide
 			remedy.PrintedValue(database), remedy.PrintedValue(got), remedy.PrintedValue(want))
 	}
 	return nil
+}
+
+// checkForeignSelection refuses a project that sends bd run inside it to
+// another workspace. This read takes the workspace at beadsDir and follows
+// nothing, so a database left behind there would answer for the one the
+// project uses. Three of a project's settings move its data commands: a
+// .beads/redirect, BEADS_DIR in its .beads/.env, and a db key in its config
+// files. They are read from the project itself, so a value this process holds
+// does not hide them. BEADS_DB and BD_DB do not move data commands, which find
+// the project's own workspace first.
+func checkForeignSelection(beadsDir string) error {
+	refuse := func(file, what string) error {
+		return fmt.Errorf("%s %s, which this read does not follow", remedy.PrintedValue(filepath.Join(beadsDir, file)), what)
+	}
+	if !utils.PathsEqual(beads.FollowRedirect(beadsDir), beadsDir) {
+		return refuse(beads.RedirectFileName, "redirects to another workspace")
+	}
+	// A relative path is one from the project root, where bd there runs.
+	inProject := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return filepath.Join(filepath.Dir(beadsDir), path)
+	}
+	if dir := foreignDotenv(beadsDir)["BEADS_DIR"]; strings.TrimSpace(dir) != "" && !utils.PathsEqual(inProject(dir), beadsDir) {
+		return refuse(".env", "sets BEADS_DIR to another workspace")
+	}
+	db, err := config.WorkspaceString(beadsDir, "db")
+	if err != nil {
+		return err
+	}
+	// bd binds a path inside a .beads to that workspace, so only one outside
+	// this one can move it.
+	if db != "" && !pathWithin(beadsDir, inProject(db)) {
+		return fmt.Errorf("the config bd reads for %s sets db to a path outside it, which this read does not follow", remedy.PrintedValue(beadsDir))
+	}
+	return nil
+}
+
+// pathWithin reports whether path is dir or lies inside it, as written or with
+// symlinks resolved.
+func pathWithin(dir, path string) bool {
+	within := func(dir, path string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && filepath.IsLocal(rel)
+	}
+	return within(dir, path) || within(utils.NormalizePathForComparison(dir), utils.NormalizePathForComparison(path))
 }
 
 // checkForeignServerRoot refuses a managed project whose own settings put its

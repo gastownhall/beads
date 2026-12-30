@@ -191,20 +191,36 @@ identity or another one leaves the dependency blocking.
 `BEADS_DOLT_DATA_DIR` and shared-server mode count unless the project's sidecar
 sets `root_path`. `BEADS_SKIP_IDENTITY_CHECK=1` turns that check off.
 
-A project is also not read when bd run inside it could use a different database
-than this read would, and the dependency stays blocking. That is so when its
-`.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
-`dolt_database`, whether or not your command has a value of its own for that
-variable. For a managed server it is also so when `dolt.shared-server` is on for
-one of you and not the other, or when the project's `.beads/.env` sets
-`BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_PROXIED_SERVER_CONFIG`,
-`BEADS_DOLT_DATA_DIR` or `BEADS_SHARED_SERVER_DIR` to a value your command does
-not have. A sidecar `root_path` or an exported
+A project is also not read, and the dependency stays blocking, when its own
+settings send bd run inside it to another workspace or database than this read
+would use:
+
+- its `.beads/redirect` leads to another workspace
+- its `.beads/.env` sets `BEADS_DIR` to another workspace
+- a `db` key in the user `config.yaml` or in its `.beads/config.yaml` or
+  `config.local.yaml` names a path outside its `.beads`
+- its `.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
+  `dolt_database`
+
+These are refused whatever your command has set for itself. `BEADS_DB` and
+`BD_DB` in its `.beads/.env` are not: bd's issue commands there still use the
+project's own workspace.
+
+For a managed server it is also refused when `dolt.shared-server` is on for one
+of you and not the other, or when the project's `.beads/.env` sets one of these
+to a value your command does not have: `BEADS_PROXIED_SERVER_ROOT_PATH`,
+`BEADS_PROXIED_SERVER_CONFIG`, `BEADS_SHARED_SERVER_DIR` in shared-server mode,
+or `BEADS_DOLT_DATA_DIR` outside it. A sidecar `root_path` or an exported
 `BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so shared-server mode and the
 two directory variables are not compared then. bd itself ignores
 `BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` and
 `BEADS_SHARED_SERVER_DIR` in a project's `.beads/.env`, so refusing on those
 three is extra caution.
+
+Other ways of sending bd elsewhere are not checked: a named remote connected to
+the project's directory with `bd connect`, a project that is a git worktree
+borrowing the main checkout's `.beads`, and a config file in a directory above
+the project.
 
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just

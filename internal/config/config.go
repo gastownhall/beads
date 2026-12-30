@@ -484,7 +484,8 @@ func initialize(beadsDirSetting string) error {
 
 // mergeConfigFiles loads configPaths, ordered lowest priority first, into cv,
 // then the config.local.yaml beside primaryConfigPath, if there is one. It
-// returns the local file it merged.
+// returns that local file's path, whether or not the file exists, and "" when
+// there is no primaryConfigPath.
 func mergeConfigFiles(cv *viper.Viper, configPaths []string, primaryConfigPath string) (string, error) {
 	cv.SetConfigFile(configPaths[0])
 	if err := cv.ReadInConfig(); err != nil {
@@ -524,14 +525,37 @@ func mergeConfigFiles(cv *viper.Viper, configPaths []string, primaryConfigPath s
 }
 
 // WorkspaceBool is GetBool(key) as bd run inside the workspace at beadsDir
-// would answer it, without touching the loaded configuration. It merges the
-// files Initialize merges there, the user config.yaml files and then the
-// workspace's config.yaml with the config.local.yaml beside it, so keys match
-// and values convert as they do there. envValue is the value of key's BD_
-// environment variable as bd there would see it, "" for none. Unlike
-// Initialize it reads no other directory's project config, and a file that
-// cannot be read or parsed is an error.
+// would answer it, without touching the loaded configuration. It reads the
+// files workspaceConfig merges. envValue is the value of key's BD_ environment
+// variable as bd there would see it, "" for none.
 func WorkspaceBool(beadsDir, key, envValue string) (bool, error) {
+	wv, err := workspaceConfig(beadsDir)
+	if err != nil {
+		return false, err
+	}
+	if envValue != "" {
+		wv.Set(key, envValue)
+	}
+	return wv.GetBool(key), nil
+}
+
+// WorkspaceString is GetString(key) as the config files of the workspace at
+// beadsDir answer it for bd run inside it: WorkspaceBool for a string, without
+// the environment.
+func WorkspaceString(beadsDir, key string) (string, error) {
+	wv, err := workspaceConfig(beadsDir)
+	if err != nil {
+		return "", err
+	}
+	return wv.GetString(key), nil
+}
+
+// workspaceConfig merges the files Initialize merges for bd run inside the
+// workspace at beadsDir, the user config.yaml files and then the workspace's
+// config.yaml with the config.local.yaml beside it, so keys match and values
+// convert as they do there. Unlike Initialize it reads no other directory's
+// project config, and a file that cannot be read or parsed is an error.
+func workspaceConfig(beadsDir string) (*viper.Viper, error) {
 	var configPaths []string
 	for _, path := range UserConfigYamlSearchPaths() {
 		if userConfigPathExists(path) {
@@ -545,20 +569,17 @@ func WorkspaceBool(beadsDir, key, envValue string) (bool, error) {
 	case os.IsNotExist(err):
 		primary = ""
 	default:
-		return false, fmt.Errorf("reading workspace config: %w", err)
+		return nil, fmt.Errorf("reading workspace config: %w", err)
 	}
 
 	wv := viper.New()
 	wv.SetConfigType("yaml")
 	if len(configPaths) > 0 {
 		if _, err := mergeConfigFiles(wv, configPaths, primary); err != nil {
-			return false, fmt.Errorf("parsing workspace config: %w", err)
+			return nil, fmt.Errorf("parsing workspace config: %w", err)
 		}
 	}
-	if envValue != "" {
-		wv.Set(key, envValue)
-	}
-	return wv.GetBool(key), nil
+	return wv, nil
 }
 
 // dropProjectPaths returns userPaths minus any entry naming the same file as
