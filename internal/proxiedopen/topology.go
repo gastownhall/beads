@@ -153,7 +153,8 @@ func FreshStoreRefusal(beadsDir string, topology Topology) error {
 	}
 	consequence := "Starting a managed server there would run 'dolt init' and create a new, empty database; " +
 		"every later bd command in this workspace would then read and write that empty database instead of the one it was meant to share."
-	initRemedies := "\nTo restore it from a bd backup: bd init --proxied-server, then bd backup restore --force <dir>" +
+	initRemedies := "\nIf this workspace syncs with a Dolt remote (sync.remote, or refs/dolt/data on git origin), bd bootstrap clones its database into that root." +
+		"\nTo restore it from a bd backup: bd init --proxied-server, then bd backup restore --force <dir>" +
 		"\nTo create a new, empty database here: bd init --proxied-server"
 	if topology.TeamServer {
 		// beads-team-server provisions a team-server database and bd never
