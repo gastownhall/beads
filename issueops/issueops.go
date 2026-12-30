@@ -604,9 +604,11 @@ type Lifecycle interface {
 	// idempotent close. A close of an issue that is not already closed answers
 	// to the close guards before close policy: a template returns
 	// *TemplateReadOnlyError, forced or not; unforced, a pinned issue returns
-	// *PinnedError and one assigned to someone other than Actor (compared
-	// separator-insensitively) returns *CloseNotAssigneeError, matching
-	// ErrNotOwner. An unforced close with open children returns
+	// *PinnedError and one claimed by someone other than Actor — assigned and
+	// in_progress or hooked; compared separator-insensitively — returns
+	// *CloseNotAssigneeError, matching ErrNotOwner. An assignee on an issue in
+	// any other status is a label, not a claim, and does not fence the close
+	// (OPS-1413). An unforced close with open children returns
 	// CloseOpenChildrenError without mutation. Force bypasses the pin, the
 	// assignee fence, and blocker and open-child policy, and reports
 	// OpenChildren, including for an idempotent re-close. A refusal or

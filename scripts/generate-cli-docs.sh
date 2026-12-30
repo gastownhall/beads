@@ -141,6 +141,13 @@ generate_all() {
     # (a pinned legacy bd stages under website/, not build/cli-docs).
     rm -rf "$root/build/cli-docs"
     "$BD" help --docs-root "$root"
+    # Released binaries label the standalone reference "Latest" even for older pins.
+    if [ -n "$PINNED_BD" ]; then
+        local pin ref="$root/docs/CLI_REFERENCE.md"
+        pin="$(awk '!/^[[:space:]]*#/ && NF { print $1; exit }' "$PROJECT_ROOT/docs/cli-docs.pin")"
+        awk -v pin="$pin" 'NR == 3 { sub(/^Reference for bd Latest\./, "Reference for bd " pin ".") } 1' "$ref" > "$ref.tmp"
+        mv -f "$ref.tmp" "$ref"
+    fi
     (cd "$PROJECT_ROOT" && go run -tags=gms_pure_go ./tools/docsmint "$root")
     # A pinned legacy emitter (bd <= v1.1.0) stages Docusaurus pages under
     # website/; docsmint has consumed them, so drop the scaffolding.

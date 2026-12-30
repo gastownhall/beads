@@ -12,8 +12,9 @@ import (
 
 // fakeDoltEnv, when set, makes this test binary act as a stand-in `dolt`
 // (see fakeDolt). TestMain checks it before anything else. Tests reach it
-// through a `dolt` shim on PATH that execs this binary; see
-// installFakeDolt in startowned_test.go, which repeats these names.
+// through a `dolt` shim on PATH that execs a `dolt`-named symlink to this
+// binary; see installFakeDolt in startowned_test.go, which repeats these
+// names.
 const (
 	fakeDoltEnv      = "BEADS_TEST_FAKE_DOLT"
 	fakeDoltDelayEnv = "BEADS_TEST_FAKE_DOLT_DELAY"
@@ -32,6 +33,9 @@ const (
 	// fakeDoltVersionEnv is the version `dolt version` reports, 2.6.0 when
 	// unset.
 	fakeDoltVersionEnv = "BEADS_TEST_FAKE_DOLT_VERSION"
+	// fakeDoltEnvFileEnv names a file the fake's sql-server writes the
+	// DOLT_ROOT_PASSWORD and DOLT_ROOT_HOST it was started with to.
+	fakeDoltEnvFileEnv = "BEADS_TEST_FAKE_DOLT_ENVFILE"
 )
 
 var fakeDoltConfigPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
@@ -87,6 +91,17 @@ func fakeDolt(args []string) int {
 	if port == 0 {
 		fmt.Println("fake dolt: no port")
 		return 2
+	}
+	if path := os.Getenv(fakeDoltEnvFileEnv); path != "" {
+		var b strings.Builder
+		for _, name := range []string{"DOLT_ROOT_PASSWORD", "DOLT_ROOT_HOST"} {
+			if v, ok := os.LookupEnv(name); ok {
+				fmt.Fprintf(&b, "%s=%s\n", name, v)
+			} else {
+				fmt.Fprintf(&b, "%s unset\n", name)
+			}
+		}
+		_ = os.WriteFile(path, []byte(b.String()), 0o600) //nolint:gosec // G306/G304: test-controlled path
 	}
 	if path := os.Getenv(fakeDoltLaunchesEnv); path != "" {
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // G304: test-controlled path

@@ -24,7 +24,9 @@ go_library(
     importpath = "github.com/steveyegge/beads/cmd/bd/setup",
     visibility = ["//visibility:public"],
     deps = [
+        "//internal/beads",
         "//internal/config",
+        "//internal/configfile",
         "//internal/git",
         "//internal/recipes",
         "//internal/templates",
@@ -41,6 +43,7 @@ go_test(
         "claude_artifacts_golden_test.go",
         "claude_test.go",
         "codex_test.go",
+        "connected_test.go",
         "cursor_test.go",
         "factory_test.go",
         "gemini_test.go",

@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
@@ -40,10 +41,12 @@ var _ storage.VersionedHistoryDeferrer = (*EmbeddedDoltStore)(nil)
 var _ storage.ExternalRefHistoryQuerier = (*EmbeddedDoltStore)(nil)
 
 // EmbeddedDoltStore implements storage.DoltStorage backed by the embedded Dolt engine.
-// Each method call opens a short-lived connection, executes within an explicit
-// SQL transaction, and closes the connection immediately. This minimizes the
-// time the embedded engine's write lock is held, reducing contention when
-// multiple processes access the same database concurrently.
+// Each method call takes a short-lived connection (a fresh driver session) on
+// the store's engine, executes within an explicit SQL transaction, and closes
+// the connection immediately. The store reuses one engine across calls and
+// releases it once idle (engine_slot.go), which keeps the time it holds the
+// embedded engine short, reducing contention when multiple processes access
+// the same database concurrently.
 //
 // The dolthub/driver/v2 handles its own concurrency internally. File-level locking
 // is only used during bd init to protect one-time initialization steps.
@@ -58,8 +61,8 @@ type EmbeddedDoltStore struct {
 	// instance only (storage.EventsJournalConfigurer); never process-global.
 	eventsJournalEnabled atomic.Bool
 	// journalShape caches the ONE INFORMATION_SCHEMA probe SetEventsJournalEnabled
-	// runs on activation (issueops.ProbeJournalShape, PR A1), over a short-lived
-	// connection since this store has no persistent db handle. Nil means the
+	// runs on activation (issueops.ProbeJournalShape, PR A1), as one operation
+	// on the store's engine. Nil means the
 	// journal is disabled or the probe produced no shape; transactions then get
 	// the canonical column list — see journalActivationErr.
 	journalShape atomic.Pointer[issueops.JournalShape]
@@ -80,6 +83,9 @@ type EmbeddedDoltStore struct {
 	// migrations) were skipped and write transactions are refused
 	// (bd-6dnrw.32).
 	readOnly bool
+	// engine is the embedded engine this store reuses across operations, and
+	// the slot that serializes them (engine_slot.go).
+	engine *engineSlot
 	// intent records why this store was opened, controlling how lenient
 	// initSchema is about pending-migration refusals it would otherwise treat
 	// as fatal. Unlike readOnly, a non-strict intent still allows writes
@@ -93,13 +99,38 @@ type EmbeddedDoltStore struct {
 // first fragment continued that sentence on the same line; it now always leads
 // the warning and so starts its own line, which is why the opening sentence is
 // wrapped as a full line rather than as a continuation.
-const lenientSharedGateGuidance = "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
-	"  migration unless you are the single designated migrator (only ONE\n" +
-	"  clone may migrate a shared remote, else the schema forks; #4259):\n" +
-	"    • designated migrator (only ONE machine): bd migrate --force && bd dolt push\n" +
-	"    • every other clone (another already migrated): bd bootstrap\n" +
-	"    • several machines: only ONE migrates; sync each other clone and run\n" +
-	"      bd dolt pull after the migrator pushes, before upgrading it\n"
+//
+// The adopt bullet names `bd dolt pull` wherever that adopts
+// (RemoteMigrateGateError.AdoptsByPull, gastownhall/beads#8974): its open
+// fetches and fast-forwards a clone with nothing of its own to lose, while
+// `bd bootstrap` never replaces an existing database. With the smart gate
+// opted out this bd's pull cannot adopt, so that stop names the pull with the
+// bd release the clone used before (RemoteMigrateGateError.OlderReleasePull),
+// as the stop's own block does. Under dolt.local-only a plain pull fetches
+// nothing, so the bullet names the pull that syncs anyway (RemoteSyncDisabled,
+// schema.LocalOnlyPullCommand).
+func lenientSharedGateGuidance(gateErr *schema.RemoteMigrateGateError) string {
+	adopt := "    • every other clone (another already migrated and pushed), with the bd\n" +
+		"      release it used before: " + gateErr.OlderReleasePull() + "\n"
+	if gateErr.RemoteSyncDisabled {
+		adopt += "      (remote sync is off here; the prefix syncs that one pull)\n"
+	}
+	if gateErr.AdoptsByPull() {
+		adopt = "    • every other clone (another already migrated and pushed): bd dolt pull\n"
+		if gateErr.RemoteSyncDisabled {
+			adopt = "    • every other clone (another already migrated and pushed):\n" +
+				"      " + schema.LocalOnlyPullCommand + "\n" +
+				"      (remote sync is off here; the prefix syncs that one pull)\n"
+		}
+	}
+	return "  This is a coordination decision, not an auto-fix - do NOT run a\n" +
+		"  migration unless you are the single designated migrator (only ONE\n" +
+		"  clone may migrate a shared remote, else the schema forks; #4259):\n" +
+		"    • designated migrator (only ONE machine): bd migrate schema --force && bd dolt push\n" +
+		adopt +
+		"    • several machines: only ONE migrates; sync each other clone and run\n" +
+		"      bd dolt pull after the migrator pushes, before upgrading it\n"
+}
 
 // lenientGateWarningBody preserves the generic migrate-or-adopt guidance for
 // blunt gate refusals while allowing smart-gate decisions to explain their
@@ -114,7 +145,7 @@ func lenientGateWarningBody(gateErr *schema.RemoteMigrateGateError) string {
 	if gateErr.Decision != "" || gateErr.IsDataBehind() {
 		return "Warning: " + gateErr.UserMessage()
 	}
-	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance + gateErr.Notes()
+	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance(gateErr) + gateErr.Notes()
 }
 
 // openIntent classifies why a store is being opened. openStrict fails the
@@ -156,6 +187,16 @@ const (
 	// own precondition, not granted a general exemption. Used by
 	// OpenForRemoteSync.
 	openRemoteSync
+	// openRemoteSyncAdopt is openRemoteSync for the one pull that may also
+	// adopt a remote another clone already migrated
+	// (gastownhall/beads#8974): `bd dolt pull` of the default remote with
+	// remote sync enabled. It tolerates exactly what openRemoteSync
+	// tolerates, and in addition fetches the default remote's branch before
+	// the migrate gate routes, so a clone whose last fetch predates the
+	// migrator's push takes the gate's loss-free fast-forward instead of
+	// stopping. A dolt.local-only pull, or a pull of another remote, opens
+	// with openRemoteSync and fetches nothing. Used by OpenForRemoteSyncAdopt.
+	openRemoteSyncAdopt
 )
 
 // lenientGateWarning renders the complete stderr warning for an open that is
@@ -167,12 +208,12 @@ const (
 // to be the terminator of the two non-data-behind arms, moved to the front).
 //
 // #6575/#6660: lenientSharedGateGuidance is the blunt migrate-or-adopt block.
-// On data-behind its bullets are measurably wrong — `bd migrate --force`
+// On data-behind its bullets are measurably wrong — the forced migrate
 // applies the migration this stop exists to prevent, the `bd dolt push` after
 // it is rejected non-fast-forward while the clone is still behind, and
 // `bd bootstrap` no-ops against an existing workspace. On the smart decisions
 // they are instead redundant with the shaped body — and, for the
-// `bd migrate --force` bullet, contradicted by it (fork-skew's body says
+// forced-migrate bullet, contradicted by it (fork-skew's body says
 // migrating cannot un-fork the schema). Either way gateErr's own UserMessage
 // is where the right body lives, already branched per decision and, for
 // data-behind, per fast-forward vs diverged pull. Printing %v (Error(), the
@@ -189,14 +230,14 @@ const (
 func lenientGateWarning(intent openIntent, gateErr *schema.RemoteMigrateGateError) string {
 	body := lenientGateWarningBody(gateErr)
 	switch intent {
-	case openRemoteSync:
+	case openRemoteSync, openRemoteSyncAdopt:
 		// This is the refusal's own prescribed remedy running. It gets
 		// the short confirmation rather than the full data-behind body:
 		// toleratesGateRefusal admits only the data-behind stop here, so
 		// the operator has necessarily just been handed that body by the
 		// command this pull is unblocking, and re-printing "pull first"
 		// at the moment they are finally doing it is noise. What it must
-		// never do is name `bd migrate --force`.
+		// never do is name a forced migrate.
 		return fmt.Sprintf(
 			"Warning: %[1]v\n"+
 				"  Remote-sync command: continuing on schema v%[2]d without migrating, so\n"+
@@ -263,7 +304,7 @@ func (s *EmbeddedDoltStore) toleratesGateRefusal(gateErr *schema.RemoteMigrateGa
 	switch s.intent {
 	case openReadOnlyCommand, openWorkingSetReconcile:
 		return true
-	case openRemoteSync:
+	case openRemoteSync, openRemoteSyncAdopt:
 		return gateErr.IsDataBehind()
 	default: // openStrict
 		return false
@@ -301,6 +342,28 @@ func (s *EmbeddedDoltStore) toleratesMigrationRefusal() bool {
 // strict for the reason toleratesMigrationRefusal gives.
 func (s *EmbeddedDoltStore) toleratesConsentRefusal() bool {
 	return s.intent == openWorkingSetReconcile
+}
+
+// remoteHasStoredPeerCredentials reports whether remote is also a federation
+// peer whose row stores a username or a password (gastownhall/beads#8974).
+// withPeerAuth authenticates such a remote with the stored pair and never
+// with the environment's, so the pull's pre-gate fetch, which can only use
+// the environment's, must not run for it. It reads the row on db, the
+// connection initSchema already holds: the store's own connections are not
+// available until the open completes. A database without the table has no
+// peers.
+func remoteHasStoredPeerCredentials(ctx context.Context, db schema.DBConn, remote string) (bool, error) {
+	var username sql.NullString
+	var password []byte
+	err := db.QueryRowContext(ctx,
+		"SELECT username, password_encrypted FROM federation_peers WHERE name = ?", remote).Scan(&username, &password)
+	switch {
+	case errors.Is(err, sql.ErrNoRows), dberrors.IsTableNotExist(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read federation peer %s: %w", remote, err)
+	}
+	return username.String != "" || len(password) > 0, nil
 }
 
 // errClosed is returned when a method is called after Close.
@@ -343,6 +406,7 @@ func newStore(ctx context.Context, beadsDir, database, branch string, intent ope
 		database: database,
 		branch:   branch,
 		intent:   intent,
+		engine:   newEngineSlot(),
 	}
 
 	if err := s.initSchema(ctx); err != nil {
@@ -404,6 +468,7 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		database: database,
 		branch:   branch,
 		readOnly: true,
+		engine:   newEngineSlot(),
 	}
 
 	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
@@ -461,16 +526,15 @@ func logBlockedRecheckFailure(pending issueops.BlockedRecheck, err error) {
 // committed unblocking write recorded, on a fresh snapshot
 // (gastownhall/beads#6716).
 //
-// Embedded transactions serialize: commitConn opens a fresh OpenSQL handle
-// per transaction, and OpenSQL (open.go) waits in a backoff with no elapsed
-// time limit for the engine, so a second handle blocks until the first has
-// been cleaned up. Two transactions therefore never run against overlapping
-// snapshots in one process, and the skew of #6716 cannot occur here; no
-// embedded reproduction exists. The recheck is kept so the embedded store
-// honors the same contract as the server store — a stale row recorded by
-// one transaction is settled after its commit — and it runs only after the
-// first handle's cleanup, so it cannot deadlock on itself. It runs no SQL
-// when nothing was recorded.
+// Embedded operations serialize: each holds the store's engine slot
+// (engine_slot.go) for its whole run, including its commit, so two
+// transactions never run against overlapping snapshots in one store, and the
+// skew of #6716 cannot occur here; no embedded reproduction exists. The
+// recheck is kept so the embedded store honors the same contract as the
+// server store — a stale row recorded by one transaction is settled after its
+// commit — and it runs as its own operation after the first has released the
+// slot, so it cannot deadlock on itself. It runs no SQL when nothing was
+// recorded.
 //
 // It runs on issueops.BlockedRecheckContext: the write it follows is durable,
 // so the repair must outlive that write's cancellation, and a recheck must
@@ -502,76 +566,79 @@ func (s *EmbeddedDoltStore) commitConn(ctx context.Context, commit bool, fn func
 		return
 	}
 
-	var db *sql.DB
-	var cleanup func() error
-	db, cleanup, err = OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
-		return
-	}
-
 	committed := false
-	defer func() {
-		err = joinTransactionCleanupError(err, cleanup(), committed)
-	}()
-
-	var tx *sql.Tx
-	tx, err = db.BeginTx(ctx, nil)
-	if err != nil {
-		err = fmt.Errorf("embeddeddolt: begin tx: %w", err)
-		return
-	}
-	// The activation switch deliberately does NOT depend on the cached shape:
-	// an enabled store whose probe produced no shape writes with the canonical
-	// column list, so a table the journal cannot run against fails the write
-	// loudly instead of letting the mutation commit with no journal row
-	// (storage.EventsJournalShapeChecker). Reads (commit=false callers) are
-	// never gated by this switch — only by the shape — since ReadEventsJournal
-	// has no enabled/disabled concept of its own.
-	clearJournalScope := issueops.ScopeEventsJournalTransaction(tx, s.eventsJournalEnabled.Load())
-	defer clearJournalScope()
-	clearJournalShapeScope := issueops.ScopeEventsJournalShape(tx, s.journalShape.Load())
-	defer clearJournalShapeScope()
-	// Only a transaction that commits answers a pending switch: a read rolls
-	// back whatever it does, so the row is read inside the first write and
-	// costs a read-only command nothing. A write whose read fails is rolled
-	// back before fn runs (issueops.VersionedHistorySwitch.ResolveIn).
-	versioned := s.versionedHistory.Enabled()
-	if commit {
-		if versioned, err = s.versionedHistory.ResolveIn(ctx, tx); err != nil {
-			err = errors.Join(err, tx.Rollback())
-			return
+	var cleanupErr error
+	err, cleanupErr = s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return false, fmt.Errorf("embeddeddolt: begin tx: %w", err)
 		}
-	}
-	clearVersionScope := issueops.ScopeVersionedHistoryTransaction(tx, versioned)
-	defer clearVersionScope()
-	clearRecheckScope := issueops.ScopeBlockedRecheckTransaction(tx)
-	defer clearRecheckScope()
+		// Ends the transaction before withEngine disposes the engine when fn
+		// panics; every other path below finishes tx itself.
+		finished := false
+		defer func() {
+			if !finished {
+				_ = tx.Rollback()
+			}
+		}()
+		// rollback finishes tx after a failure; the engine stays reusable
+		// when the rollback itself succeeded.
+		rollback := func(opErr error) (bool, error) {
+			finished = true
+			rbErr := tx.Rollback()
+			return rbErr == nil, errors.Join(opErr, rbErr)
+		}
+		// The activation switch deliberately does NOT depend on the cached shape:
+		// an enabled store whose probe produced no shape writes with the canonical
+		// column list, so a table the journal cannot run against fails the write
+		// loudly instead of letting the mutation commit with no journal row
+		// (storage.EventsJournalShapeChecker). Reads (commit=false callers) are
+		// never gated by this switch — only by the shape — since ReadEventsJournal
+		// has no enabled/disabled concept of its own.
+		clearJournalScope := issueops.ScopeEventsJournalTransaction(tx, s.eventsJournalEnabled.Load())
+		defer clearJournalScope()
+		clearJournalShapeScope := issueops.ScopeEventsJournalShape(tx, s.journalShape.Load())
+		defer clearJournalShapeScope()
+		// Only a transaction that commits answers a pending switch: a read rolls
+		// back whatever it does, so the row is read inside the first write and
+		// costs a read-only command nothing. A write whose read fails is rolled
+		// back before fn runs (issueops.VersionedHistorySwitch.ResolveIn).
+		versioned := s.versionedHistory.Enabled()
+		if commit {
+			if versioned, err = s.versionedHistory.ResolveIn(ctx, tx); err != nil {
+				return rollback(err)
+			}
+		}
+		clearVersionScope := issueops.ScopeVersionedHistoryTransaction(tx, versioned)
+		defer clearVersionScope()
+		clearRecheckScope := issueops.ScopeBlockedRecheckTransaction(tx)
+		defer clearRecheckScope()
 
-	if fnErr := fn(tx); fnErr != nil {
-		err = errors.Join(fnErr, tx.Rollback())
-		return
-	}
+		if fnErr := fn(tx); fnErr != nil {
+			return rollback(fnErr)
+		}
 
-	if !commit {
-		err = tx.Rollback()
-		return
-	}
+		if !commit {
+			return rollback(nil)
+		}
 
-	if cErr := commitEmbeddedTx(tx); cErr != nil {
-		err = cErr
-		return
-	}
-	committed = true
-	pending = issueops.TakeBlockedRecheck(tx)
+		finished = true
+		if cErr := commitEmbeddedTx(tx); cErr != nil {
+			return false, cErr
+		}
+		committed = true
+		pending = issueops.TakeBlockedRecheck(tx)
+		return true, nil
+	})
+	err = joinTransactionCleanupError(err, cleanupErr, committed)
 	return
 }
 
 // SetEventsJournalEnabled activates the journal for this store instance only.
 //
 // Activating probes bd_events_journal's actual shape ONCE
-// (issueops.ProbeJournalShape, PR A1), over a short-lived connection opened
-// and closed just for the probe since this store keeps no persistent db
-// handle, and caches the result for this instance's lifetime;
+// (issueops.ProbeJournalShape, PR A1), as one operation on the store's
+// engine, and caches the result for this instance's lifetime;
 // EventsJournalActivationError reports whether that probe found a shape the
 // journal cannot run against. The open and the probe share one
 // issueops.JournalShapeProbeTimeout, and either failing to run degrades to
@@ -598,12 +665,18 @@ func (s *EmbeddedDoltStore) SetEventsJournalEnabled(enabled bool) {
 // probeJournalShape runs issueops.ProbeJournalShape over a connection opened
 // and closed just for it.
 func (s *EmbeddedDoltStore) probeJournalShape(ctx context.Context) (*issueops.JournalShape, error) {
-	db, cleanup, err := OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
+	var shape *issueops.JournalShape
+	probed := false
+	err, _ := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		probed = true
+		var probeErr error
+		shape, probeErr = issueops.ProbeJournalShape(ctx, db)
+		return true, probeErr
+	})
+	if err != nil && !probed {
 		return nil, fmt.Errorf("journal: open connection to probe shape: %w", err)
 	}
-	defer func() { _ = cleanup() }()
-	return issueops.ProbeJournalShape(ctx, db)
+	return shape, err
 }
 
 // EventsJournalActivationError implements storage.EventsJournalShapeChecker:
@@ -651,19 +724,23 @@ func (s *EmbeddedDoltStore) ApplySchemaMigrations(ctx context.Context) (int, err
 	if s.readOnly {
 		return 0, ErrReadOnly
 	}
-	db, cleanup, err := OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
+	var applied int
+	opened := false
+	err, _ := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		opened = true
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return true, fmt.Errorf("embeddeddolt: pin connection: %w", err)
+		}
+		defer conn.Close()
+		var migrateErr error
+		applied, migrateErr = schema.MigrateUp(ctx, conn)
+		return true, migrateErr
+	})
+	if err != nil && !opened {
 		return 0, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}
-	defer func() { _ = cleanup() }()
-
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("embeddeddolt: pin connection: %w", err)
-	}
-	defer conn.Close()
-
-	return schema.MigrateUp(ctx, conn)
+	return applied, err
 }
 
 func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
@@ -752,6 +829,48 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 		// ever changes — e.g. initSchema starts running on a store that can
 		// report readOnly true — wire it here too.
 	}
+	// gastownhall/beads#8974: `bd dolt pull`'s own open fetches the ref the
+	// gate is about to read. Without that, a clone whose last fetch predated
+	// the migrator's push looked level with the remote, so the router took
+	// it for a first-mover and the migration-consent refusal then failed the
+	// open — the pull never ran, and never saw the migration it was run to
+	// adopt. With the ref fresh, the fast-forward below adopts it. Only the
+	// openRemoteSyncAdopt intent arms this: a dolt.local-only pull, or a
+	// pull of another remote, must not fetch the default remote here.
+	//
+	// It authenticates the way the pull does for a remote with no stored
+	// federation credentials (withPeerAuth's fallback): DOLT_REMOTE_USER and
+	// DOLT_REMOTE_PASSWORD from the environment. A remote that does have a
+	// federation peer row with credentials is not fetched here at all
+	// (remoteHasStoredPeerCredentials): resolving the stored pair needs a
+	// store connection this half-open store cannot take, and fetching with
+	// the ambient pair instead would send the environment's credentials to
+	// a remote whose peer row stores its own, which withPeerAuth refuses to
+	// do. If the fetch is skipped or fails, routing reads the cached ref, as
+	// before, and the refusal says why. A skip returns
+	// schema.ErrRefreshSkippedForPeer, so the refusal names the fetch that
+	// works rather than asking for this one to be fixed: every pull's open
+	// skips it the same way. ExplicitPull is set for symmetry
+	// with server mode; an embedded store is not shared, so the fast-forward
+	// ran here already.
+	if s.intent == openRemoteSyncAdopt {
+		adopt.ExplicitPull = true
+		adopt.Refresh = func(ctx context.Context, db schema.DBConn, remote string) error {
+			stored, err := remoteHasStoredPeerCredentials(ctx, db, remote)
+			if err != nil {
+				return err
+			}
+			if stored {
+				return schema.ErrRefreshSkippedForPeer
+			}
+			federationEnvMutex.Lock()
+			defer federationEnvMutex.Unlock()
+			if s.branch == "" {
+				return versioncontrolops.Fetch(ctx, db, remote, remoteAuthUser())
+			}
+			return versioncontrolops.FetchBranch(ctx, db, remote, s.branch, remoteAuthUser())
+		}
+	}
 	if err := schema.CheckRemoteMigrateGateWithAdopt(ctx, conn, adopt); err != nil {
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) && s.toleratesGateRefusal(gateErr) {
@@ -774,6 +893,11 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 	// Embedded mode relies on the dolthub/driver/v2's local file/concurrency
 	// controls; schema.MigrateUpWithLock requires a sql-server session lock.
 	if _, err := schema.MigrateUp(ctx, conn); err != nil {
+		// gastownhall/beads#8974: a pull whose pre-gate fetch failed, or was
+		// skipped for a federation peer, can pass the gate on its last fetch
+		// (the first-mover arm) and be refused here instead of adopting. This
+		// refusal is all the operator sees, so it says the fetch failed.
+		adopt.AnnotateConsentRefusal(err)
 		var consentErr *schema.MigrateConsentError
 		if s.toleratesConsentRefusal() && errors.As(err, &consentErr) {
 			fmt.Fprint(os.Stderr, consentErr.WorkingSetWarning())
@@ -1043,7 +1167,12 @@ func (s *EmbeddedDoltStore) GetProvenanceByRef(ctx context.Context, ref string) 
 // process-scoped cache). When other references remain, Close is a no-op — the
 // store stays alive for the remaining callers. When the last reference calls
 // Close (or if the store was created directly via newStore), the underlying
-// resources are released.
+// resources are released: the final Close waits for the operation in
+// progress, if any, then releases the engine, and Closes racing it return
+// once it has. Operations still waiting to start fail with a closed-store
+// error. Because Close waits for running operations, it must not be called
+// from inside one of the store's own callbacks (a RunInTransaction function,
+// for one): that operation cannot finish until Close returns.
 //
 // It is safe to call multiple times.
 func (s *EmbeddedDoltStore) Close() error {
@@ -1051,8 +1180,11 @@ func (s *EmbeddedDoltStore) Close() error {
 		return nil
 	}
 	if s.closed.CompareAndSwap(false, true) {
+		err := s.closeEngine()
 		s.cleanGitRemoteCacheGarbage()
+		return err
 	}
+	<-s.engine.disposed
 	return nil
 }
 

@@ -403,7 +403,7 @@ var createCmd = &cobra.Command{
 					return HandleError("failed to initialize remote cache: %v", err)
 				}
 				if _, err := remoteCache.Ensure(rootCtx, repoPath); err != nil {
-					return HandleError("failed to sync remote %s: %v", remedy.PrintedValue(repoPath), err)
+					return HandleError("failed to sync remote %s: %v", remedy.PrintedValue(redactRemoteURL(repoPath)), err)
 				}
 				targetStore, err = remoteCache.OpenStore(rootCtx, repoPath, newDoltStoreFromConfig)
 				if err != nil {
@@ -602,7 +602,7 @@ var createCmd = &cobra.Command{
 			Dependencies:            createDependencyRequests(depSpecs),
 			WaitsFor:                waitsForRequest(waitsForSpec),
 			ForceIDPrefix:           forceCreate,
-			IDPrefix:                createIDPrefixOverride(),
+			IDPrefix:                createIDPrefixOverrideFor(store),
 			DefaultPriority:         priorityDefault,
 		})
 		if err != nil {
@@ -652,7 +652,7 @@ var createCmd = &cobra.Command{
 
 		if remoteCache != nil {
 			if pushErr := remoteCache.Push(rootCtx, repoPath); pushErr != nil {
-				return HandleError("failed to push to %s: %v\nThe issue was created locally but not synced to the remote.", remedy.PrintedValue(repoPath), pushErr)
+				return HandleError("failed to push to %s: %v\nThe issue was created locally but not synced to the remote.", remedy.PrintedValue(redactRemoteURL(repoPath)), pushErr)
 			}
 		}
 
@@ -885,6 +885,19 @@ func createIDPrefixOverride() string {
 	return overlayYAMLPrefix("")
 }
 
+// createIDPrefixOverrideFor is createIDPrefixOverride for the store a create
+// goes to. A connected workspace's server owns its project's prefix, and the
+// config.yaml issue-prefix there only mirrors it (`bd connect` records it, and
+// refuses one that disagrees), so it overrides nothing: sending it would make
+// every unforced `bd create --id` refuse, since the v0 wire carries no
+// id_prefix (W-CreateRequest.IDPrefix).
+func createIDPrefixOverrideFor(s storage.DoltStorage) string {
+	if storeIsRemoteBackend(s) {
+		return ""
+	}
+	return createIDPrefixOverride()
+}
+
 func selectCreateIDPrefix(global bool, yamlPrefix, storePrefix string) string {
 	if global {
 		return storePrefix
@@ -1046,7 +1059,7 @@ func openDryRunTargetStore(ctx context.Context, repoPath string) (storage.DoltSt
 		// Do not add writes here; dry-runs must not mutate cached remotes.
 		store, err := cache.OpenStore(ctx, repoPath, newPreviewStoreFromConfig)
 		if err != nil {
-			return nil, fmt.Errorf("dry-run parent lookup requires an existing cached remote store for %s: %w", remedy.PrintedValue(repoPath), err)
+			return nil, fmt.Errorf("dry-run parent lookup requires an existing cached remote store for %s: %w", remedy.PrintedValue(redactRemoteURL(repoPath)), err)
 		}
 		return store, nil
 	}
@@ -1257,9 +1270,13 @@ func ensureBeadsDirForPath(ctx context.Context, targetPath string, sourceStore s
 //     that file. A config it cannot read is refused too, since it may say
 //     the same; a null left by commenting a key out reads as unset, as bd
 //     reads it there;
-//   - one bd's own command admission refuses there (admitForeignWorkspace),
-//     such as a SQLite-era repo or a legacy Dolt root: a fresh database
-//     beside it would hide its data and silence that refusal;
+//   - one bd's own command admission refuses there
+//     (admitForeignWorkspaceForEmbeddedInit), such as a SQLite-era repo or a
+//     legacy Dolt root: a fresh database beside it would hide its data and
+//     silence that refusal. So is a current-era Dolt root nothing in it
+//     selects a server for, whatever server mode or dolt.shared-server the
+//     launcher's configuration selects: the database written here is
+//     embedded;
 //   - one whose legacy config.json does not load (malformed, not a JSON
 //     object, or unreadable), with admission's "loading config: ..." error:
 //     bd run there refuses it, and the metadata.json written here would
@@ -1339,7 +1356,7 @@ func refuseUninitializableTarget(beadsDir string) error {
 	if _, err := configfile.LoadForDiscovery(beadsDir); err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	if _, err := admitForeignWorkspace(beadsDir); err != nil {
+	if _, err := admitForeignWorkspaceForEmbeddedInit(beadsDir); err != nil {
 		return err
 	}
 	// A legacy config.json beside nothing discovery treats as a workspace
