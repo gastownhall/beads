@@ -83,12 +83,22 @@ func TestEmbeddedBackup(t *testing.T) {
 			DatabaseSize struct {
 				Bytes int64 `json:"bytes"`
 			} `json:"database_size"`
+			Dolt struct {
+				Destinations []struct {
+					Name string `json:"name"`
+					URL  string `json:"url"`
+				} `json:"destinations"`
+			} `json:"dolt"`
 		}
 		if err := json.Unmarshal([]byte(jsonOut), &status); err != nil {
 			t.Fatalf("parse backup status JSON: %v\noutput: %s", err, jsonOut)
 		}
 		if status.DatabaseSize.Bytes <= 0 {
 			t.Errorf("database_size.bytes = %d, want > 0; output: %s", status.DatabaseSize.Bytes, jsonOut)
+		}
+		if len(status.Dolt.Destinations) != 1 || status.Dolt.Destinations[0].Name != "default" ||
+			!strings.HasSuffix(status.Dolt.Destinations[0].URL, "/dolt-backup-status") {
+			t.Errorf("dolt.destinations = %+v, want the one default destination; output: %s", status.Dolt.Destinations, jsonOut)
 		}
 	})
 

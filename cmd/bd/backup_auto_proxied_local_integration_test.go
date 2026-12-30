@@ -55,6 +55,13 @@ func TestManagedLocalProxiedAutoBackup(t *testing.T) {
 	if state.LastDoltCommit == "" || state.Timestamp.IsZero() {
 		t.Fatalf("auto-backup did not record its watermark: %+v", state)
 	}
+	// Status must list the destination the auto-backup registered (GH#5209):
+	// the real lister on the proxied route, not an injected one.
+	if dests := readProxiedBackupDestinations(t, bd, p); !slices.ContainsFunc(dests, func(d backupDestinationJSON) bool {
+		return d.Name == "backup_export" && strings.HasSuffix(d.URL, "/.beads/backup")
+	}) {
+		t.Fatalf("dolt.destinations = %+v, want backup_export at .beads/backup", dests)
+	}
 	wantIDs := proxiedIssueIDs(t, bd, p)
 	if !slices.Contains(wantIDs, created) {
 		t.Fatalf("precondition: %s missing from %v", created, wantIDs)
@@ -215,6 +222,35 @@ func readProxiedAutoBackupState(t *testing.T, bd string, p proxiedProject) backu
 		t.Fatalf("parse backup status JSON: %v\n%s", err, out)
 	}
 	return status.Backup
+}
+
+// backupDestinationJSON is one dolt.destinations row of `bd backup status --json`.
+type backupDestinationJSON struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// readProxiedBackupDestinations reads dolt.destinations through
+// `bd backup status --json`.
+func readProxiedBackupDestinations(t *testing.T, bd string, p proxiedProject) []backupDestinationJSON {
+	t.Helper()
+	out, err := bdProxiedRun(t, bd, p.dir, "backup", "status", "--json")
+	if err != nil {
+		t.Fatalf("bd backup status --json: %v\n%s", err, out)
+	}
+	start := strings.Index(string(out), "{")
+	if start < 0 {
+		t.Fatalf("bd backup status --json produced no JSON:\n%s", out)
+	}
+	var status struct {
+		Dolt struct {
+			Destinations []backupDestinationJSON `json:"destinations"`
+		} `json:"dolt"`
+	}
+	if err := json.Unmarshal(out[start:], &status); err != nil {
+		t.Fatalf("parse backup status JSON: %v\n%s", err, out)
+	}
+	return status.Dolt.Destinations
 }
 
 // proxiedIssueIDs lists every issue ID in the workspace, sorted.
