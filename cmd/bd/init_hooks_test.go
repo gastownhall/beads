@@ -471,6 +471,37 @@ func TestInjectRemoveHookSectionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHookSectionMissingEndPreservesUserCommands(t *testing.T) {
+	const before = "#!/bin/sh\necho custom-before\n"
+	for _, name := range managedHookNames {
+		t.Run(name, func(t *testing.T) {
+			section := generateHookSection(name)
+			damaged, ok := strings.CutSuffix(section, hookSectionEndLine()+"\n")
+			if !ok {
+				t.Fatal("generated section has no final END line")
+			}
+			for _, tc := range []struct {
+				name, broken, after string
+			}{
+				{"adjacent", damaged, "echo custom-after\n"},
+				{"separated", damaged, "\necho custom-after\n"},
+				{"older stamp", strings.Replace(damaged, hookSectionBeginLine(), hookSectionBeginPrefix+" v0.57.0 ---", 1), "echo custom-after\n"},
+				{"marker in user text", damaged, "echo custom-after\necho '# --- BEGIN BEADS INTEGRATION'\n"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					input := before + "\n" + tc.broken + tc.after
+					if got := injectHookSection(input, section); got != before+"\n"+section+tc.after {
+						t.Errorf("repair changed surrounding commands:\n%s", got)
+					}
+					if got, found := removeHookSection(input); !found || got != before+tc.after {
+						t.Errorf("removal changed surrounding commands (found %v):\n%s", found, got)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestInjectHookSection(t *testing.T) {
 	section := generateHookSection("pre-commit")
 
