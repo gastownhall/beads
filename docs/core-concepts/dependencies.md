@@ -243,9 +243,8 @@ directory, and a `db` key there can move its data commands unless `BEADS_DIR`,
 exported only where the project's users run `bd` are invisible to your command.
 So point `external_projects` at the root of the workspace that holds the live
 database (not a linked worktree, a subdirectory or the `.beads` directory
-itself), and update it when that moves. Run inside the project the way its users
-run it, `bd context` names the remote or `.beads` directory selected there. A
-refused project stays blocking, and the warning names it but not the reason.
+itself), and update it when that moves. A refused project stays blocking, and
+the warning names it but not the reason.
 
 If the project's sidecar names an external Dolt server,
 `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
