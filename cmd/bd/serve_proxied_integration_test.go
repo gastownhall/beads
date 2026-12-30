@@ -66,7 +66,7 @@ func (s *syncBuffer) String() string {
 func startServe(t *testing.T, bd, dir string, env []string, args ...string) *serveProcess {
 	t.Helper()
 
-	cmd := exec.Command(bd, append([]string{"serve", "--addr", "127.0.0.1:0"}, args...)...)
+	cmd := exec.Command(bd, append(append([]string{"serve", "--addr", "127.0.0.1:0"}, serveProtocolArgs()...), args...)...)
 	cmd.Dir = dir
 	cmd.Env = env
 

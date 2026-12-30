@@ -1,0 +1,20 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: batchGetIssues
+POST /sys/packages/asbuilt/batchGetIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "ids",
+      "value": [
+        "bd-1"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

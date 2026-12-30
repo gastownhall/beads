@@ -7,22 +7,5543 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd -C <linked worktree>` selects the repository's shared `.beads`, not
+  a `.beads` in a folder above the worktree** (#7782, reported by
+  @Perttulands; first fixed by @rjgeng in #7792). When a linked Git worktree
+  had no usable `.beads` at its root, path-based discovery (`bd -C <path>`
+  and `bd doctor --check=export <path>`) walked on past the worktree and took
+  the first `.beads` in a parent folder, which could belong to an unrelated
+  project, so `bd -C <worktree>` selected a different store than `bd` run
+  inside the worktree. It now selects the repository's shared `.beads`, or
+  the target of that directory's `redirect` file, as `bd` in the worktree
+  already did. A valid `redirect` at the worktree's root is now followed
+  even when its target holds no database; the old walk skipped it when the
+  shared `.beads` held one. The `.beads` at the worktree's root still wins
+  when it holds a database with its metadata, and when it holds only project
+  files and the shared `.beads` (or its redirect target) holds no database.
+  A folder above the worktree is still used when the shared `.beads` does
+  not exist or, after its redirect is followed, holds no project files.
+
+## [1.5.1] - 2026-12-30
+
+A patch release on [1.5.0] with one fix, the root-password race: a
+proxied-server workspace that bd opened under two HOMEs at once could lose
+its Dolt root password, after which every bd command on it failed. 1.5.1
+ships the same code as 1.5.0 plus that fix, merged on `main` first
+([#9063](https://github.com/gastownhall/beads/pull/9063)) and cherry-picked
+onto `release/1.5.0`. Only proxied-server workspaces are affected, and no
+command, flag or help text changed.
+
+1.5.1 adds no schema migration: the schema stays at v75 and the ignored
+schema at v32, so upgrading from 1.5.0 is a binary swap. Coming from 1.4.x,
+read **Upgrading from 1.4.x** under [1.5.0] first: the upgrade is one-way.
+npm (`@beads/bd`), PyPI (`beads-mcp`) and the `install.sh` and `install.ps1`
+scripts serve 1.5.1 once the release workflow publishes it; Homebrew's
+`beads` formula follows once homebrew-core updates it.
+
+### Upgrade notes
+
+- **Every bd, and every program built with the beads library, that opens a
+  shared store must be on 1.5.1.** bd 1.4.1 through 1.5.0, and programs
+  built with those beads versions (Gas City 1.6.0 builds in beads 1.5.0 and
+  opens stores in process), do not take the new lock and can still replace
+  the password while a 1.5.1 bd is using the store. Until every participant
+  is on 1.5.1, give them all the same key: copy one participant's
+  `root-binding.key` to every place that holds a key, as a copy owned by
+  the same user (not a symlink) with mode 0600. bd refuses a symlinked key,
+  and it replaces a key with a looser mode by a new one (printing a
+  one-time note), which undoes the workaround. The key's directory,
+  `.beads/private`, must be mode 0700: bd tightens a looser one itself, but
+  refuses one that any user can write. A participant's key is:
+  - `$HOME/.beads/private/root-binding.key`, unless `~/.beads` cannot be
+    used (HOME is unset or relative, `~/.beads` is not a directory you can
+    write, or it does not exist and HOME cannot be written) or `~/.beads` is
+    inside a git work tree;
+  - otherwise `<dir>/bd-<uid>/private/root-binding.key`, where `<dir>` is
+    `$XDG_RUNTIME_DIR` if it is an absolute directory you own that no one
+    else can write, else `$TMPDIR` if it is absolute, else `/tmp`; bd
+    refuses a `bd-<uid>` directory whose mode is not 0700. Every HOME of
+    that user that falls back with the same `XDG_RUNTIME_DIR` and `TMPDIR`
+    shares this one file.
+- **A workspace that is already locked out** needs a manual recovery: with
+  every client stopped (for Gas City, `gc stop`), run `bd dolt stop`, move
+  `.beads/dolt/.doltcfg/privileges.db` aside, then run `bd dolt secure-root`
+  and one bd command, both under the same HOME. Without
+  `bd dolt secure-root`, a first command under a HOME whose key does not
+  bind `root_password` restarts the server with a root account that has no
+  password, open to every local user until a bd whose key binds the file
+  runs, or indefinitely if that HOME is gone (`bd dolt secure-root` closes
+  it then too). Moving privileges.db aside also removes any other SQL users
+  and grants on that server. Restart the clients only once every
+  participant is on 1.5.1 or they all share one key; otherwise an old
+  participant can lock the store out again.
+
+### Fixed
+
+- **A proxied-server root that bd opens under two HOMEs at once keeps its
+  root password.** bd binds `root_password` under a key kept for the HOME
+  it runs with (`~/.beads/private/root-binding.key` by default), so bd
+  processes with different HOMEs on one workspace (an orchestrator's
+  supervisor and its agents, or Gas City's convergence gate scripts, which
+  run with `HOME=<city>`) re-bind the file in turn. Two re-binds at once
+  could write an empty password; the next open set that file aside and made
+  a new password, which the running server did not have. From then on every
+  bd command on the workspace failed with "the server refuses root both
+  with the password stored in root_password and with an empty one", while
+  `root_password.unbound-*` files piled up in `.beads/dolt/`. bd now
+  re-binds or sets aside the file only while it holds a lock beside it
+  (`root_password.lock`), deciding on one read of it, and never writes an
+  empty password. This affects proxied-server workspaces that bd 1.4.1 or
+  newer created, or that `bd dolt secure-root` secured; older passwordless
+  roots are not affected. Under a single HOME, bd behaves as before.
+
+### Known issues
+
+- **Two HOMEs that open a brand-new workspace at the same time, before its
+  server first starts, can still replace each other's password** and lock
+  it out the same way. Behavior there is unchanged from 1.5.0, and the
+  window is only the first start. Run the first bd command (or `bd init`)
+  under one HOME before other HOMEs use the workspace, or share the key
+  (see **Upgrade notes**).
+
+## [1.5.0] - 2026-12-30
+
+The first stable release of the 1.5 line. Its code is identical to
+1.5.0-rc.3; only the version stamp, these notes and the docs' version references changed. The full list of
+changes since 1.4.2 is in the [1.5.0-rc.3], [1.5.0-rc.2] and [1.5.0-rc.1]
+sections below. Coming from 1.4.x, read **Upgrading from 1.4.x** first: the
+upgrade is one-way. Coming from a 1.5.0 release candidate, it is a binary
+swap, since there has been no migration since rc.1. npm (`@beads/bd`), PyPI
+(`beads-mcp`) and the `install.sh` and `install.ps1` scripts serve 1.5.0
+once the release workflow publishes it; Homebrew's `beads` formula follows
+once homebrew-core updates it.
+
+### Upgrading from 1.4.x
+
+The [1.5.0-rc.1] **Upgrade notes** give the details, as amended by
+[1.5.0-rc.2] and [1.5.0-rc.3]. In short:
+
+- **Back up first, with the bd you have now**: `bd dolt push` for a
+  remote-backed store, then a JSONL export or a `bd backup sync` to a
+  configured destination. The migration is one-way.
+- **The migration needs your consent.** Every 1.4.x database has migration
+  0075 pending, followed by the clone-local migration 0032; together they
+  recompute the `is_blocked` flags that migration 0059 left wrong on older
+  Dolt engines ([#7037](https://github.com/gastownhall/beads/issues/7037)).
+  bd 1.5 refuses the database until you consent, once per database, with
+  `bd migrate schema`; bare `bd migrate` does not consent. On a
+  proxied-server workspace (Gas City's default), stop every client of the
+  workspace first (`gc stop` for a city); if the database has a Dolt remote,
+  run `bd list` first and follow any stop it prints instead of forcing. Then
+  run `bd migrate schema --force`, and restart the clients.
+- **A database with a Dolt remote is migrated on one clone only, the
+  designated migrator.** Run `bd migrate schema` there first, and follow any
+  adopt, pull-first or forked-schema stop it prints instead of forcing; where
+  it names `--force` for the designated migrator, as on a shared server, run
+  `bd migrate schema --force`. Then publish with `bd dolt push`. **Every other
+  clone takes the migrated database by pulling, and does not migrate:** run
+  `bd dolt pull` with its 1.4.x bd after the push and then install 1.5, or,
+  on a clone that already runs 1.5, run `bd dolt pull` with 1.5, which
+  fast-forwards a clone that has no unpushed commits or uncommitted changes
+  (under `dolt.local-only`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull`). A clone
+  with work of its own takes the migration with `bd dolt pull` run by the bd
+  release it was upgraded from, as bd's stop says. On a proxied-server
+  workspace the push and the pull run on the server host.
+- **Upgrade every client of a shared store together**: each machine and
+  clone, any long-running `bd serve` (restart it) and Gas City. After the
+  migration, bd 1.4.x refuses the database with `schema version mismatch:
+  database is at v75, binary knows up to v74`. On a team or gateway server,
+  the server's operator migrates the database (`bts migrate` for a team
+  server), and the clients move together with the server.
+- **Dolt 2.6.0 or newer**, as since 1.4.0: outside embedded mode, bd refuses
+  a `dolt sql-server`, or a `dolt` binary on `PATH`, older than 2.6.0
+  (`bd doctor` is exempt).
+- **Orchestrators**: an orchestrator that runs bd for its own workspaces sets
+  `BD_NO_PERSONAL_REMOTES=1` for every bd it starts (see [1.5.0-rc.2]).
+- **Gas City**: move a city to bd 1.5 only with a Gas City release that
+  supports it (gc 1.6.0). Upgrade Gas City first, then run the bd command it
+  names for each scope.
+- **Scripts and integrations**: `bd init` asks before it adopts the Dolt
+  history of a remote it derived from `git origin`, and exits 1 when it
+  cannot ask (pass `--yes` to adopt, or `--no-adopt`); formulas that set a
+  step's `on_complete` are refused; and a credentials-file section with a
+  `method` key needs bd 1.5 wherever the file is read. The other behavior
+  changes for scripts and agents are listed in the rc sections' **Upgrade
+  notes**.
+
+### Known issues
+
+The **Known issues** of [1.5.0-rc.3], [1.5.0-rc.2] and [1.5.0-rc.1] still
+apply, as amended there. Still open:
+
+- **`bd dolt pull` on a shared server can exit 1 after it has adopted a
+  remote's migration** when another client writes to the same database
+  during the pull. The adoption succeeded and nothing is lost, but the error
+  reads like a failed migration ("failed to commit pending changes before
+  pull", or "pre-existing dirty tables changed during schema migration"). Run
+  `bd dolt commit`, then `bd dolt pull` again. A clearer message is planned
+  ([#8983](https://github.com/gastownhall/beads/issues/8983)).
+- **With `dolt.auto-push=true`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull` also
+  pushes in that run.** The prefix lifts local-only for the whole command,
+  auto-push included, not only for the pull. Leave `dolt.auto-push` off (the
+  default) on a local-only clone, or push deliberately
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).
+
+## [1.5.0-rc.3] - 2026-12-29
+
+Third release candidate for 1.5.0. It adds no schema migration, so upgrading
+from 1.5.0-rc.2 is a binary swap; coming from 1.4.x, the consented migration
+and the [1.5.0-rc.1] and [1.5.0-rc.2] **Upgrade notes** still apply, as
+amended below. It adds seven fixes, each merged on `main` first and
+cherry-picked onto `release/1.5.0`: a short bd command keeps `GOMAXPROCS` at 4
+or below; the remote-migrate stops name the pull that adopts or syncs instead
+of `bd bootstrap` ([#8982](https://github.com/gastownhall/beads/issues/8982),
+[#8995](https://github.com/gastownhall/beads/issues/8995)); a claim handed to
+another worker can be reclaimed again
+([#8996](https://github.com/gastownhall/beads/issues/8996)); `bd auth status`
+reports the saved login it sends
+([#9004](https://github.com/gastownhall/beads/issues/9004)); `bd remote
+logout` leaves the URL signed out with a clear error
+([#9005](https://github.com/gastownhall/beads/issues/9005)); an embedded pull
+refusal names the fetch that works when the pull skipped a peer-backed
+`origin`; and bd prints remote URLs without their credentials and warns when
+it records one that has them. No command, flag or help text changed since
+rc.2. The backport PRs are #9015 (of #9009), #9022 (of #9019), #9024 (of
+#9023), #9028 (of #9011), #9029 (of #9021), #9033 (of #9025) and #9035 (of
+#9020); #9017 (of #9016), #9027 (of #9010) and #9032 (of #9031) change tests
+only and carry no entry.
+
+### Upgrade notes
+
+Coming from 1.5.0-rc.2, only these items are new.
+
+- **Short commands run on at most four Ps.** Every bd command except a
+  long-running server now keeps `GOMAXPROCS` at most 4 for its whole run, the
+  watch, follow and stream modes (`bd list --watch`, `bd show --watch`,
+  `bd events tail --follow`, `bd pull`) included. `bd serve` and the
+  database proxy bd spawns (`db-proxy-child`) keep the runtime default. A
+  command that needs more parallelism takes an explicit `GOMAXPROCS`, which
+  still wins when Go honors it; a value Go ignores (empty, non-numeric, zero
+  or negative) does not lift the bound. The bound is applied in the process,
+  so the Dolt `sql-server` or database proxy that bd spawns does not inherit
+  it.
+- **The remote-migrate stops name the pull that adopts or syncs, not
+  `bd bootstrap`.** For a clone with unpushed commits or uncommitted changes,
+  the stop now says to run `bd dolt pull` with the bd release the clone was
+  upgraded from, which merges the migrated database with the clone's own
+  work, and to save a copy with that release first; in proxied-server mode
+  that pull runs on the server host, and under `dolt.local-only` with
+  `BD_DOLT_LOCAL_ONLY=false`
+  ([#8982](https://github.com/gastownhall/beads/issues/8982)). Under
+  `dolt.local-only`, the stop for a clone behind its remote names
+  `BD_DOLT_LOCAL_ONLY=false bd dolt pull`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)). In embedded
+  mode, when the pull skipped fetching an `origin` that is also a federation
+  peer with stored credentials, the refusal says so and names the fetch that
+  works: `bd federation status --peer origin` with the bd release the
+  database was last used with, then `bd dolt pull`.
+- **Tools that read those stops' `--json` options:** the adopt option of the
+  plain adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off now
+  carries an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. A tool that runs an option's
+  `commands` must handle an empty list. No key or the shape of the block
+  changes.
+- **`bd auth status` reports the saved login it sends**
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)): with a login
+  that `bd remote login` saved for the server's URL, `--json` reports
+  `active` as `saved_login` with a `saved_login` object, and a saved login
+  that every request would fail on is an error (exit 1). A script that reads
+  `active` or the exit status should expect both.
+- **Remote URLs in bd's output no longer show credentials.** The sync
+  remote, Dolt and federation remotes, the git origin and upstream, and
+  multi-repo remote URLs are printed without credentials everywhere bd shows
+  them, `--json` included; the URL bd stores is unchanged. When bd records a
+  URL that may contain credentials as `sync.remote` in a `.beads/config.yaml`
+  that git tracks, it now says so on stderr and suggests supplying them
+  through the environment or a git credential helper.
+- **Gas City:** rc.3 changes no command, flag or help text, so a bd
+  inventory generated from 1.5.0-rc.2 still matches.
+- **Release candidate testers:** 1.5.0-rc.3 is published as a GitHub
+  prerelease only. Homebrew, npm, PyPI and the `install.sh` and `install.ps1`
+  scripts stay on 1.4.2 until 1.5.0 ships.
+
+### Fixed
+
+- **A short `bd` command no longer starts a thread per CPU.** bd ran package
+  initialization on 4 Ps but handed `GOMAXPROCS` back to every CPU the host
+  has before the command ran. Garbage collection and parallel work then
+  started up to about 60 OS threads in a single `bd list` on a 192-CPU host,
+  against about 10 on 4 Ps, in the same wall time. A 192-CPU host running
+  ~500 concurrent bd processes exhausted its systemd slice's task limit, and
+  thread creation failed in the process supervising them. Every command
+  except a long-running server now keeps `GOMAXPROCS` at most 4 for its
+  whole run. `bd serve` and the database proxy bd spawns (`db-proxy-child`)
+  get the runtime default, as before; the watch, follow and stream modes
+  (`list --watch`, `show --watch`, `events tail --follow`, `pull`) keep the
+  bound. An explicit `GOMAXPROCS` that Go honours still wins; a value Go
+  ignores (empty, non-numeric, zero or negative) does not lift the bound.
+  The bound is applied in the process, not written to the environment, so a
+  Dolt `sql-server` or database proxy that bd spawns does not inherit it.
+
+- **`bd auth status` reports the saved login it sends
+  ([#9004](https://github.com/gastownhall/beads/issues/9004)).** A login that
+  `bd remote login` saved for the server's URL is sent ahead of the
+  credential ladder, but `bd auth status` reported the ladder's rung, and
+  `--check` sent the saved login while naming that rung. It now reports the
+  saved login (in `--json`, `active` is `saved_login`, with a `saved_login`
+  object giving its `scope` and `state`), marks the ladder's configured rungs
+  as not reached, and names the saved login when the server refuses it. A
+  saved login that every request would fail on is reported as an error (exit
+  1), and `--check` then sends nothing. With `BD_NO_PERSONAL_REMOTES` set,
+  the ladder's credential is reported and sent, as before.
+
+- **`bd remote logout` leaves the URL signed out with a clear error
+  ([#9005](https://github.com/gastownhall/beads/issues/9005)).** Logging out
+  of a URL's own login (`bd remote logout <url>`, or `bd remote logout` with
+  no NAME in a directory connected to the URL) left the URL's default
+  selection naming the removed login. Every later command against the URL
+  failed with "no login for account at this endpoint, run bd remote login
+  again", and a second logout refused with "no saved login selected for this
+  destination". The URL still sends no credential after a logout, but its
+  selection is now marked signed out, commands against it fail with "signed
+  out of <url>; run bd remote login <url>", and a repeated logout succeeds.
+  A selection that an earlier logout left naming the removed login is
+  treated the same way. `bd remote login <url>` signs the URL in again, and
+  for a signed-out URL it now works from any directory, connected to the URL
+  or not, since the directories connected to it may be gone. Other URLs'
+  logins and named remotes are unchanged.
+
+- **A claim handed to another worker can be reclaimed again
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
+  in-progress issue over with `bd update --assignee` drops the old holder's
+  lease. When the new holder then ran `bd update --claim`, bd answered
+  success but granted no lease, so if that worker died before its first
+  heartbeat, `bd reclaim` never took the issue back. The claim now grants the
+  missing lease, on every backend. It records no history, and does not renew
+  a lease the holder already has.
+
+- **In embedded mode, a `bd dolt pull` refusal no longer asks for a fetch it
+  skipped to be fixed.** The pull's open does not fetch an `origin` that is
+  also a federation peer with stored credentials, and every pull skips it the
+  same way. The refusal now says so and names the fetch that works: run
+  `bd federation status --peer origin` with the bd release the database was
+  last used with, then `bd dolt pull` again (`refresh_error` under `--json`
+  says the fetch was skipped). The note for a failed fetch is unchanged.
+
+- **The remote-migrate stop for a clone behind its remote names a pull that
+  runs under `dolt.local-only`
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).** Under
+  `dolt.local-only` the stop said to run `bd dolt pull`, which prints
+  `Nothing to pull.` there, so following it led back to the same stop. It now
+  names `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, as the adopt stops do, in its
+  text, its `--json` option, `expected` and `hint`, and the upgrade notice
+  (`... --global` under `--global`). No key or the shape of the `--json` block
+  changes, and without `dolt.local-only` the stop is unchanged.
+
+- **The remote-migrate `--json` options and agent directive no longer send a
+  clone that has a database to `bd bootstrap`.** The adopt option of the plain
+  adopt stop, of the adopt-fast-forward stop when this bd's pull cannot
+  fast-forward the clone, and of the stop shown with the smart gate off ran
+  `bd bootstrap`, which never replaces an existing database, and the plain
+  adopt `hint` and `expected` described a destructive re-clone. Those options
+  now carry an empty `commands` list, because the pull that adopts runs with
+  the bd release the clone was upgraded from, which bd cannot name; the
+  option's `risk` and the `hint` say so. No key or the shape of the block
+  changes. The fork-skew option is unchanged.
+
+- **The remote-migrate stop shown with the smart gate off no longer ends on
+  `bd bootstrap` for a clone that has a database.** `bd bootstrap` never
+  replaces an existing database, so that remedy did nothing where it was
+  printed, and pushing first is refused once the remote holds the migration.
+  With `BD_SMART_GATE=0` the stop names `bd dolt pull` with the bd release the
+  clone was upgraded from, as the plain adopt stop does. Its first line is
+  unchanged.
+
+- **The remote-migrate stop for a clone with work of its own names a pull
+  that adopts the migration.** When another clone had migrated and pushed
+  the remote and this clone had unpushed commits or uncommitted changes (such
+  as the commit `bd init --remote` leaves), the stop said to run
+  `bd bootstrap`, which never replaces an existing database, and to push
+  first, which is refused once the remote holds the migration. It now says to
+  run `bd dolt pull` with the bd release the clone was upgraded from, which
+  merges the migrated database with the clone's own work, and to save a copy
+  with that release first: the pull runs on the server host in proxied-server
+  mode, and with `BD_DOLT_LOCAL_ONLY=false` under `dolt.local-only`. Its first
+  line is unchanged. The notice printed on the first command after an upgrade
+  names the same pull for this stop instead of `bd bootstrap`, and under
+  `--global` the hint after the stop names that pull with `--global` instead
+  of a migrate step; the `--json` risk and hint give the older release's
+  export and pull the same flag. The adopt-fast-forward stop, when the remote
+  is not at this bd's schema, names the same older release's pull, which
+  fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
+
+- **bd prints a remote URL without its credentials, and warns when it
+  records one that has them.** `bd dolt remote add origin <url>`, `bd init`,
+  `bd bootstrap`, and `bd dolt push` or `bd sync` adopting the git origin
+  record the URL as `sync.remote` in `.beads/config.yaml`, which git tracks;
+  when the URL may contain credentials, they now say so on stderr (where git
+  tracks the file: not in a stealth workspace) and suggest supplying them
+  through the environment or a git credential helper. The sync remote, Dolt
+  and federation remotes, the git origin and upstream, and multi-repo remote
+  URLs are printed without credentials everywhere bd shows them, `--json`
+  included (for example `bd dolt remote add`, `bd dolt remote list`,
+  `bd context`, `bd config get` and `validate`, the adoption prompt and
+  refusal, and init and bootstrap). The URL is still stored as given.
+
+### Known issues
+
+The [1.5.0-rc.2] **Known issues** still apply, with these changes:
+
+Fixed:
+
+- **The remote-migrate stop for a clone with unpushed commits or uncommitted
+  changes names the pull that adopts the migration**
+  ([#8982](https://github.com/gastownhall/beads/issues/8982)): `bd dolt pull`
+  with the bd release the clone was upgraded from, which merges the migrated
+  database with the clone's own work, instead of `bd bootstrap` (see
+  **Fixed**). That pull, rc.2's workaround, is how such a clone takes the
+  migration.
+- **A claim handed to another worker can be reclaimed again**
+  ([#8996](https://github.com/gastownhall/beads/issues/8996)), an issue rc.2
+  did not list (see **Fixed**).
+- **Under `dolt.local-only`, the stop for a clone behind its remote names a
+  pull that runs there**, `BD_DOLT_LOCAL_ONLY=false bd dolt pull`: the first
+  part of [#8995](https://github.com/gastownhall/beads/issues/8995) (see
+  **Fixed**).
+
+Still open:
+
+- **`bd dolt pull` on a shared server can exit 1 after it has adopted a
+  remote's migration** when another client writes to the same database
+  during the pull. The adoption succeeded and nothing is lost, but the error
+  reads like a failed migration ("failed to commit pending changes before
+  pull", or "pre-existing dirty tables changed during schema migration"). Run
+  `bd dolt commit`, then `bd dolt pull` again. A clearer message is planned
+  ([#8983](https://github.com/gastownhall/beads/issues/8983)).
+
+Newly listed:
+
+- **With `dolt.auto-push=true`, `BD_DOLT_LOCAL_ONLY=false bd dolt pull` also
+  pushes in that run.** The prefix lifts local-only for the whole command,
+  auto-push included, not only for the pull. Leave `dolt.auto-push` off (the
+  default) on a local-only clone, or push deliberately
+  ([#8995](https://github.com/gastownhall/beads/issues/8995)).
+
+## [1.5.0-rc.2] - 2026-12-28
+
+Second release candidate for 1.5.0. It adds no schema migration, so
+upgrading from 1.5.0-rc.1 is a binary swap; coming from 1.4.x, the consented
+migration and the [1.5.0-rc.1] **Upgrade notes** still apply, as amended
+below. It adds four fixes and one feature, each merged on `main` first and
+cherry-picked onto `release/1.5.0`: `bd dolt pull` now adopts a remote that
+another clone already migrated
+([#8974](https://github.com/gastownhall/beads/issues/8974)), so a clone that
+already runs 1.5 no longer needs bd 1.4.x to take the migration; bd's migrate
+remedies name `bd migrate schema --force`, the form every topology accepts
+([#8975](https://github.com/gastownhall/beads/issues/8975)); `bd serve` no
+longer leaves its database proxy running on a server-mode workspace
+([#8985](https://github.com/gastownhall/beads/issues/8985)); the http backend
+re-applies metadata filters that a server ignored
+([#8991](https://github.com/gastownhall/beads/issues/8991)); and named
+remotes and accounts for personal HTTP and BDP services (`bd remote`, `-R`),
+with an OS keychain token store. The backport PRs are #8986 (of #8978),
+#8987 (of #8980), #8988 (of #8971), #8992 (of #8990) and #8997 (of #8993).
+The changes below also correct rc.1's **Known issues**.
+
+### Upgrade notes
+
+Coming from 1.5.0-rc.1, only these items are new. Coming from 1.4.x, read the
+[1.5.0-rc.1] **Upgrade notes** first; the first two items below amend them.
+
+- **A clone that already runs 1.5 adopts a remote another clone migrated
+  with `bd dolt pull`**
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)). In embedded
+  and server mode the pull now fetches before the remote-migrate gate and
+  fast-forwards a clone that has no unpushed commits or uncommitted changes
+  to the migrated database. It migrates nothing itself, so that clone needs
+  no consent. On a shared server the fast-forward promotes the schema for
+  every client of that server, and the pull says so: upgrade every client
+  first. Under `dolt.local-only`, run `BD_DOLT_LOCAL_ONLY=false bd dolt pull`,
+  which syncs that one pull and leaves the setting as it is; for the global
+  database, `bd dolt pull --global`. The [1.5.0-rc.1] route, `bd dolt pull`
+  with 1.4.x before installing 1.5, still works, and a clone with unpushed
+  commits or uncommitted changes still needs it (see **Known issues**). A
+  proxied-server workspace still adopts only where its database lives, on its
+  server host. When the remote cannot be reached, the pull now waits for the
+  connection timeout (about 30 seconds) before it refuses.
+- **bd's own migrate remedies match these notes**
+  ([#8975](https://github.com/gastownhall/beads/issues/8975)): refusals,
+  their `--json` options and the version-bump notice name
+  `bd migrate schema --force` for the designated migrator and `bd dolt pull`
+  for a clone that adopts, so each works where bd says to run it. The
+  plain adopt stop still names `bd bootstrap` for a clone with unpushed or
+  uncommitted work (see **Known issues**, #8982).
+- **Orchestrators: set `BD_NO_PERSONAL_REMOTES=1` for every bd you start on
+  your own workspaces.** With named remotes, `BD_REMOTE` or a directory's
+  `bd connect NAME` connection sends a bd command to a user's personal
+  service, inside a workspace too unless `BEADS_DIR`, `BEADS_DB` or `BD_DB`
+  names the workspace, and outside a workspace the user's default remote
+  stands in for one. A login that `bd remote login` saved for a
+  `bd connect URL` directory is sent to that service. With the variable set,
+  only `-R NAME` or a qualified `//NAME/ID` selects a named remote, and
+  requests use the ordinary credential ladder. A project `.beads/.env`
+  cannot set `BD_REMOTE`, `BD_NO_PERSONAL_REMOTES` or any `BD_TOKEN_*`
+  variable.
+- **Where saved logins live:** `bd remote login` keeps a bearer in the OS
+  keychain (macOS Keychain, the Secret Service over D-Bus, the Windows
+  Credential Manager) when the save and a read back finish within 3 seconds,
+  and otherwise, or for a token too large for it, in an owner-only file under
+  `secrets/` beside the user `config.yaml` (`~/.config/bd/secrets` by
+  default), with a one-line note. That file store is unencrypted at rest. A
+  locked desktop keychain can show its unlock dialog; bd waits at most 3
+  seconds for each keychain operation, and after one fails it does not ask
+  the keychain again during that command. The FreeBSD release always uses the
+  file store. To keep a bearer out of both stores, log in with
+  `--token-env` (bd reads the named `BD_TOKEN_*` variable when it uses the
+  login) or `--provider`.
+- **`bd connect` tries BDP only when v0 is missing**: with `--protocol auto`
+  (the default), bd tries BDP discovery only when v0 answers 404, 405, 406 or
+  415, no longer after an authentication failure or a server error. Connect
+  a service that speaks only BDP with `--protocol bdp`.
+- **A project `.beads/.env` no longer sets any `BD_TOKEN_*` variable**, such
+  as a `BD_TOKEN_BUDGET` of your own tooling; bd ignores it there with a
+  warning. Set such variables in the shell.
+- **Metadata-filtered claims over `bd connect` are no longer one server
+  transaction** ([#8991](https://github.com/gastownhall/beads/issues/8991)).
+  `bd ready --claim` with `--metadata-field` or `--has-metadata-key`, and a
+  Go program that claims through the http backend with a metadata filter,
+  no longer send the server's claim-next request. bd lists the ready front,
+  re-checks each row, claims a matching row by id, and releases it again
+  (only while this actor still holds it) when its metadata changed before
+  the claim. A row can therefore change between the listing and the claim,
+  and under contention the claim fails with `lost N races for ready work on
+  bd serve at <url>; re-run to take the next one` rather than reporting an
+  empty queue: a worker loop should re-run on it. When the first 25 ready rows
+  hold no match, bd reads the whole ready front once, up to
+  `BEADS_HTTP_UNLIMITED_READ_CAP` (10000 rows by default), and refuses past
+  it. A metadata-filtered count costs one or two extra count requests, and
+  against a server that ignores the filter it fails as an unsupported
+  operation instead of reporting a wrong number. Claims and counts without a
+  metadata filter are unchanged.
+- **Stop the database proxies an earlier `bd serve` left running** on
+  server-mode workspaces: this release stops leaving them behind, but does
+  not stop the ones already running. The
+  [#8985](https://github.com/gastownhall/beads/issues/8985) entry under
+  **Fixed** says how to find and stop them.
+- **Gas City:** gc `main` and its `release/v1.6.0` branch compare bd's help
+  tree exactly, and rc.2 adds `bd remote`, `bd disconnect` and the global
+  `-R`/`--remote` flag, so they need a bd inventory generated from
+  1.5.0-rc.2.
+- **Packagers:** rc.2 adds the Go dependencies `github.com/zalando/go-keyring`
+  v0.2.9, `github.com/danieljoos/wincred` v1.2.3 (Windows only) and
+  `github.com/godbus/dbus/v5` v5.2.4 (Linux), so `default.nix`'s `vendorHash`
+  changes, and every release archive now ships `THIRD_PARTY_LICENSES`.
+- **Release candidate testers:** 1.5.0-rc.2 is published as a GitHub
+  prerelease only. Homebrew, npm, PyPI and the `install.sh` and `install.ps1`
+  scripts stay on 1.4.2 until 1.5.0 ships.
+
+### Added
+
+- **Named remotes: `bd remote` keeps personal HTTP and BDP services under a
+  name, with their own logins.** `bd remote add NAME URL` registers a
+  service in your user `config.yaml` without contacting it (`--protocol
+  auto`, `bdp` or `v0`), and `-R NAME`, `BD_REMOTE` or `bd connect NAME` (for
+  a directory and its subdirectories) selects it; `bd remote list`, `show`,
+  `remove` and `default` manage the registry, and `bd show //NAME/ID` reads
+  named destinations. The first use pins the verified protocol, the project
+  ID and the BDP scope. `bd remote login NAME` verifies a credential against
+  the service before saving the login: a bearer typed at a prompt, read from
+  standard input (`--with-token`) or a private file (`--token-file`, which
+  Windows refuses), or named as a `BD_TOKEN_*` variable bd reads when it
+  uses the login (`--token-env`); or an external provider chosen with
+  `--provider ID` (a credential helper from the personal `authn.json`
+  catalog, or a credentials-file `[remote "ID"]` or `[host:port]` section).
+  A saved bearer goes to the OS keychain (macOS Keychain, the Secret Service
+  over D-Bus, the Windows Credential Manager) when the save and a read back
+  that confirms it finish within 3 seconds, and otherwise, or when the token
+  is too large for it, to an owner-only file under `secrets/` beside your
+  user `config.yaml` (`~/.config/bd/secrets`, or
+  `$XDG_CONFIG_HOME/bd/secrets`;
+  on Windows `%USERPROFILE%\.config\bd\secrets`, or `%APPDATA%\bd\secrets`
+  when your `config.yaml` is there, kept private by the profile's ACL), with
+  a one-line note. The file store is unencrypted at rest. The login book
+  records which store holds each login, and a login in the file store is
+  read without asking the keychain. The FreeBSD release, built without cgo,
+  has no keychain and always uses the file store. After a keychain call
+  fails bd does not ask the keychain again for the rest of the command; a
+  locked desktop keychain can show its unlock dialog, and bd waits at most 3
+  seconds for each keychain operation (a read, or a save or removal with its
+  read back). `bd remote logout`, `whoami`, `status [--check]` and
+  `providers` complete the set: `bd remote logout URL` and `whoami URL`
+  reach the login saved for a URL from any directory, and `bd remote remove
+  NAME` also removes the login only that name used. The name is removed even
+  when that login's saved bearer cannot be: bd keeps the login, says why
+  (`loginKeptReason` in JSON), and `bd remote logout URL`, which also removes
+  the logins at its URL that no name uses and reports how many, removes it
+  later; `bd remote whoami URL` counts them. A login to a
+  directory's `bd connect URL` connection prints the URL and what TLS trusts
+  there first, and token input for it must name that URL. A project
+  `.beads/.env` cannot set `BD_REMOTE` or a `BD_TOKEN_*` variable. On
+  Windows, `bd remote` ignores the provider catalog and the credentials
+  file's provider sections. New dependencies: `github.com/zalando/go-keyring`
+  v0.2.9; `github.com/danieljoos/wincred` v1.2.3, on Windows only; and
+  `github.com/godbus/dbus/v5` v5.2.4, for the Secret Service on Linux (it
+  was in the module graph at v5.0.4 but never compiled, and v5.2.4 is a
+  deliberate step above the v5.2.2 go-keyring requires). Their license
+  notices are in THIRD_PARTY_LICENSES, which every release archive now
+  ships, the macOS archives included.
+
+- **`BD_NO_PERSONAL_REMOTES` turns off ambient remote selection.** Set to
+  `1`, `true` or `yes` in the caller's environment (empty means unset), it
+  makes bd ignore `BD_REMOTE`, `bd connect NAME` directory connections and
+  the user default, so only `-R NAME` or a qualified `//NAME/ID` selects a
+  named remote, and outside a workspace bd fails as it did before named
+  remotes. bd also stops sending the login `bd remote login` saved for a
+  `bd connect URL` directory; requests use the ordinary credential ladder.
+  `bd remote login`, `logout` and `whoami` with no NAME refuse instead of
+  acting on that login; the forms that name a remote or the URL still work.
+  A project `.beads/.env` cannot set it. An orchestrator that runs bd for its
+  own workspaces sets it, so a user's personal registry and logins cannot
+  redirect its agents' bd or speak for them.
+
+- **`bd disconnect` disconnects the current directory** from a named remote
+  (`bd connect NAME`) or a service URL (`bd connect URL`), as `bd connect
+  --clear` does. The registration and its login stay. Disconnect before
+  switching a directory between a name and a URL.
+
+- **`bd call` and `bd bdp call` take `--named-arguments`**, for a BDP
+  service that requires named Call arguments: the arguments go as one named
+  JSON object, and the Call is never retried. Without the flag the array
+  encoding is unchanged.
+
+- **Qualified writes: `bd update //NAME/ID`, `bd close //NAME/ID` and
+  `bd delete //NAME/ID` act on an issue of a named remote.** A qualified
+  write names one destination. A qualified `bd delete` takes positional IDs
+  only (no `--from-file`) and previews unless given `--force`. Qualified
+  operands cannot be combined with `-C`, `--db`, `--database`, `--global`,
+  `--scope` or a literal `--id`.
+
+- **`bd connect --json` and `bd context --json` report
+  `protocol_preference`**: the protocol choice the connection was made with
+  (`auto`, `bdp` or `v0`), beside the verified `protocol`.
+
+### Changed
+
+- **`bd connect` tries BDP only when v0 is missing, not when it fails.**
+  With `--protocol auto` (now a value you can give; it is still the
+  default), bd tries v0 first and tries BDP discovery only when v0 answers
+  404, 405, 406 or 415. It used to try BDP discovery after any error from
+  v0, authentication failures and server errors included. A forced
+  `--protocol v0` that gets a 404 suggests `--protocol bdp` without probing
+  the service again.
+
+- **A project `.beads/.env` no longer sets any `BD_TOKEN_*` variable**, such
+  as a `BD_TOKEN_BUDGET` of your own tooling. A named remote's `--token-env`
+  login reads its bearer from such a variable, and every process bd starts
+  would inherit one imported from a repository. bd ignores them there with
+  a warning; set them in your shell.
+
+### Fixed
+
+- **Migrate remedies name `bd migrate schema --force`, the forced verb every
+  topology accepts ([#8975](https://github.com/gastownhall/beads/issues/8975)).**
+  The remote-migrate refusal's designated-migrator step, its `--json` option,
+  the lenient-open warning and the bootstrap and init guidance named
+  `bd migrate --force`, which a proxied-server workspace refuses. The warning
+  a forced migration prints said `(bd migrate --force)` even when
+  `bd migrate schema --force` was typed, and the version-bump notice on a
+  remote-backed store said to run `bd migrate`, which only refuses there. They
+  now name `bd migrate schema --force`, and the notice names the
+  designated-migrator step directly. On a clone that is behind its remote in
+  commits it has not pulled, the notice names only `bd dolt pull`, never a
+  forced migrate, which
+  would wedge that clone (#6575). A read on a remote-backed store reached
+  through `bd serve` no longer suggests the bare `bd migrate schema`, whose
+  consent is not read when a remote is configured. `bd migrate --force` still
+  works where it did.
+
+- **`bd dolt pull` adopts a remote that another clone already migrated
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)).** A clone that
+  installed the new bd before pulling the designated migrator's push could not
+  adopt the migration without the old binary. The pull's own store open ran
+  the remote-migrate gate against the clone's last fetch, which still showed
+  the remote at the clone's schema, so the open refused before the pull could
+  fetch: with the shared-store stop in server mode, with the
+  migration-consent refusal in embedded mode. After a manual fetch, a shared
+  server still would not fast-forward, and the stop's remedy, `bd bootstrap`,
+  failed there with `Error 1007 ... database exists`. The pull's open now
+  fetches first. When the remote is at this bd's schema and the clone has no
+  unpushed commits or uncommitted changes, it fast-forwards the clone to the
+  migrated database and migrates nothing itself. On a shared server that
+  promotes the schema for every client of the server, and the pull says so.
+  The remote-migrate stops and the upgrade notice name `bd dolt pull` as the
+  adopt route instead of `bd bootstrap`, which never replaces an existing
+  database (`bd dolt pull --global` when the command targeted the global
+  database). A clone with unpushed commits or uncommitted changes is still
+  refused, and so is a pull of a remote that no clone has migrated; neither
+  moves the clone. Only a pull of the default remote with remote sync enabled
+  fetches before the gate: under `dolt.local-only`, or for
+  `bd dolt pull <other-remote>`, the open fetches nothing, as before; under
+  `dolt.local-only` the stops that adopt by pulling name
+  `BD_DOLT_LOCAL_ONLY=false bd dolt pull`, which syncs that one pull and
+  leaves the setting as it is. The fetch takes the pull's own route and
+  credentials; an embedded `origin` that is a federation peer with stored
+  credentials is not fetched by it. When the remote cannot be reached, the
+  pull now waits for the connection timeout (about 30 seconds) before it
+  refuses. When the fetch fails or is skipped, the refusal says so, whether it
+  is a remote-migrate stop or the migration-consent refusal (`refresh_error`
+  under `--json`). On a bd-owned server, any open that fast-forwards to a
+  migrated remote now rebuilds its connection pool, as a migrating open does.
+
+- **`bd serve` no longer leaves its database proxy running after it exits
+  ([#8985](https://github.com/gastownhall/beads/issues/8985)).** On a
+  server-mode workspace (`bd init --server`), serve reaches the Dolt server
+  through a `bd db-proxy-child` process of its own. The child runs in its own
+  session and was started with no idle timeout (`--idle-timeout -1ns`), so it
+  survived serve's SIGTERM and SIGKILL and the death of its Dolt server, and
+  every serve on a host left one behind (one host had 81, about 8 GiB). The
+  child now carries serve's process identity (`--owner-pid`,
+  `--owner-birth`) and a 5-second idle timeout. It does not idle out while
+  serve runs, so a quiet period still costs no proxy restart. Once serve is
+  gone, by any exit, it exits 5 seconds after its last connection closes. A
+  child whose record another bd has replaced in its root no longer counts on
+  serve, and idles out the same way. Where bd cannot check whether serve is
+  still running (an access-denied error on Windows, for example), the child
+  stays up rather than exit under a live serve. Proxied-server workspaces
+  are unchanged: their proxy carries no owner and keeps its configured idle
+  timeout. Proxies that an earlier serve left running are not stopped by
+  this change. Each one's command line has `--idle-timeout -1ns`, no
+  `--owner-pid`, and `--root` set to a server-mode workspace's proxy
+  directory: `<workspace>/.beads/dolt`, or for a shared server
+  `~/.beads/shared-server/dolt` (`$BEADS_SHARED_SERVER_DIR/dolt` when that
+  is set). List the candidates with `ps -eo pid,args | grep '[d]b-proxy-child'`
+  and stop them with `kill <pid>`. On Windows, list them with
+  `Get-CimInstance -ClassName Win32_Process | Where-Object { $_.CommandLine -like '*db-proxy-child*' } | Select-Object ProcessId, CommandLine`
+  and stop them with `Stop-Process -Id <pid>`. A proxied-server workspace
+  configured with `--proxied-server-idle-timeout 0` also runs its proxy with
+  `-1ns`; that proxy is not an orphan.
+
+- **The http backend re-applies metadata filters that a server ignored
+  ([#8991](https://github.com/gastownhall/beads/issues/8991)).** Some servers
+  ignore `metadata_field` and `has_metadata_key` and fail open. Against one of
+  them, `bd list` and `bd ready` with `--metadata-field` or
+  `--has-metadata-key` showed rows that do not match, `bd count` counted them,
+  and a metadata-filtered claim (`bd ready --claim`) could claim one. The http
+  client now:
+  - re-checks every row a listing or ready read returns against the filter,
+    with bd serve's rules: a key counts as present even when its value is
+    null, and a value compares as its unquoted text, case-sensitively, with
+    numbers compared numerically and arrays and objects as JSON. The request
+    goes out as before. Only when a returned row fails the filter, which
+    means the server ignored it, does the client fall back: `bd list` walks
+    the listing page by page until it has enough matching rows, and a ready
+    read fetches the whole ready front, up to `BEADS_HTTP_UNLIMITED_READ_CAP`
+    (10000 rows by default) and refused past it, then applies `--limit`. The
+    fallback asks for full rows rather than brief ones, since a brief row may
+    lack metadata, and the ready total it reports is the number of matching
+    rows. When every returned row matches, the rows are the right ones,
+    though `has_more` and the ready total may still count rows a server
+    applying the filter would have left out.
+  - trusts a metadata-filtered count (`bd count`, a grouped count, the ready
+    count) only from a server that applies the filter. It first asks the same
+    count with an impossible metadata filter, and when the answer is not 0 it
+    refuses with an unsupported-operation error that names the ignored filter
+    rather than report the number. That costs one or two extra count requests.
+  - never sends a metadata-filtered claim to the server's `claimNext`. It lists
+    the ready front, re-checks each row, claims a matching row by id, and
+    releases it again (only if this actor still holds it) when its metadata
+    changed before the claim. A metadata-filtered claim therefore no longer
+    happens in one server transaction: a row can change between the listing
+    and the claim, and under contention the claim reports lost races rather
+    than an empty queue. Claims without a metadata filter are unchanged.
+
+  Against bd serve, which applies both filters, listings and ready reads send
+  the same requests and return the same answers as before. A
+  metadata-filtered count costs one or two extra count requests, and a
+  metadata-filtered claim takes the listing-and-claim path described above.
+
+### Known issues
+
+The [1.5.0-rc.1] **Known issues** still apply, with these changes:
+
+- **Fixed: a clone that already runs 1.5 can take a remote that another clone
+  migrated** ([#8974](https://github.com/gastownhall/beads/issues/8974)):
+  `bd dolt pull` adopts it when the clone has no unpushed commits or
+  uncommitted changes (see **Upgrade notes**). rc.1's workaround, a pull with
+  1.4.x, is now needed only for the case below. Proxied-server workspaces
+  are not covered: no bd command adopts a migrated remote there, as in rc.1.
+- **Fixed: `bd migrate schema --force` no longer attributes its consent
+  warning to `(bd migrate --force)`**
+  ([#8975](https://github.com/gastownhall/beads/issues/8975)).
+- **Still open: a clone with unpushed commits or uncommitted changes cannot
+  adopt a migrated remote with 1.5 alone**
+  ([#8982](https://github.com/gastownhall/beads/issues/8982)). Its
+  `bd dolt pull` stops at the remote-migrate gate's plain adopt stop, whose
+  remedy, `bd bootstrap`, never replaces an existing database: on a shared
+  server it fails with `Error 1007: can't create database … database exists`,
+  and where a local copy exists it reports `Nothing to do.` Pushing first is
+  rejected too, because the remote is ahead. Workaround: run `bd dolt pull`
+  on that clone with 1.4.x (such as 1.4.2), which merges the migrated
+  history; bd 1.5 then opens the result.
+- **New: `bd dolt pull` can exit 1 right after it adopted, when another
+  client of a shared server writes during the pull**
+  ([#8983](https://github.com/gastownhall/beads/issues/8983)). It reports
+  `failed to commit pending changes before pull: …` or
+  `failed to initialize schema: schema migration: pre-existing dirty tables
+  changed during schema migration: <tables>`, but the clone did adopt the
+  migrated schema and nothing was lost. Do not force a migration: run
+  `bd dolt commit`, then `bd dolt pull` again.
+
+## [1.5.0-rc.1] - 2026-12-27
+
+First release candidate for 1.5.0, the first minor release since 1.4.
+`release/1.5.0` was cut from `main` on 2026-12-27 (eaf5b2b835); from here on
+it takes only release-critical fixes, each merged on `main` first and
+cherry-picked onto the branch. It carries every change in 1.4.1 and 1.4.2,
+which were forward-ported to `main`; their entries are in those sections,
+not here. Coming from 1.4.x it is a one-way upgrade: bd 1.5 adds schema
+migration 0075 (v74 to v75) and the clone-local migration 0032, which
+recompute the `is_blocked` flags that migration 0059 left wrong on older Dolt
+engines ([#7037](https://github.com/gastownhall/beads/issues/7037)), and it
+applies them only with your explicit consent. Neither changes a table or
+column. The Dolt server floor (2.6.0), the embedded Dolt engine and the Go
+version the release binaries are built with (1.27.5) are unchanged. The
+headline changes are pluggable authentication for `bd connect` workspaces
+(OAuth 2.0 client credentials and credential helpers in the credentials file,
+and the new `bd auth status`, `token`, `login` and `logout` commands), the
+EXPERIMENTAL Beads Protocol (BDP) on `bd serve` and `bd connect`, `bd init`
+asking before it adopts the Dolt history of a remote it derived from
+`git origin`, `bd show --head`, lease lengths for claims (`--ttl`), and some
+75 fixes.
+
+### Upgrade notes
+
+Coming from 1.4.x, read this section before installing: 1.5 is a one-way
+upgrade, and some commands change what they accept or print. Each item is
+described in full by its entry further down. Coming from 1.4.0 or 1.4.1,
+the notes of the 1.4.x releases after yours apply too ([1.4.1], [1.4.2]).
+Coming from 1.3.x or older, start with the [1.4.0] **Upgrade notes**, which
+apply to 1.5 too: bd 1.5 takes such a
+database through 1.4.0's migrations and 0075 in one step, with the same
+consent, and needs Dolt 2.6.0 or newer on every server.
+
+#### Before you install
+
+- **Back up with the bd you have now**: `bd dolt push` for a remote-backed
+  store, then a JSONL export or a `bd backup sync` to a configured
+  destination. The migration below is one-way.
+- **Upgrade every bd that shares a database together**: each machine and
+  clone, any long-running `bd serve` (restart it) and Gas City. After the
+  migration, bd 1.4.x refuses the database with
+  `schema version mismatch: database is at v75, binary knows up to v74 (1 migration ahead)`.
+  `BD_IGNORE_SCHEMA_SKEW=1` (or `bd --ignore-schema-skew <command>`) lets a
+  1.4.x bd open it anyway. For this release that is safe, because 0075
+  changes no schema, but treat it as a bridge until that bd is upgraded.
+- **Gas City:** move a city to bd 1.5 only with a Gas City release that
+  supports it (planned as gc 1.6.0). Upgrade Gas City first, then run the bd
+  command it names for each scope. gc `main` and its `release/v1.6.0` branch
+  compare bd's help tree exactly, and 1.5 adds commands and flags, so they
+  need a bd inventory generated from 1.5.0-rc.1.
+
+#### The schema migration
+
+- **Every 1.4.x database has migration 0075 pending, followed by the
+  clone-local migration 0032.** 0075 records that the database owes a full
+  recompute of its `is_blocked` flags, and 0032 runs it, in the same command.
+  bd 1.5 refuses the database until you consent, in embedded mode for read
+  commands too. In embedded mode it says `This database is at schema v74;
+  this bd release uses schema v75.`; a server-mode store prints the
+  shared-server or remote-migrate gate instead. Consent once per database
+  with `bd migrate schema`. Bare
+  `bd migrate` does not consent: while 0075 is pending it is refused like any
+  other command, and the database stays at v74.
+- **Embedded (the default) or server mode:** run `bd migrate schema`. On a
+  shared server, upgrade every client first, then run it once from one
+  workspace (add `--global` for the shared global database).
+- **In embedded or server mode, a database with a Dolt remote is migrated
+  on one clone only**, the designated migrator. Run `bd migrate schema`
+  there first: in server mode a read command such as `bd list` does not
+  show the remote-migrate gate's
+  stops. If it prints an adopt, pull-first or forked-schema stop, follow that
+  stop instead of forcing. If it refuses and names `--force` for the
+  designated migrator, as it does on a shared server, run
+  `bd migrate schema --force`. Then publish with `bd dolt push`. Every other
+  clone takes the migrated database instead: after the push, run
+  `bd dolt pull` there with its 1.4.x bd (such as 1.4.2), then install 1.5
+  straight away. The pull brings schema v75 and the repaired flags, so
+  nothing is pending and that clone needs no consent; on its first open
+  under 1.5 it recomputes only its own wisps, which never replicate.
+- **Proxied-server workspaces** (Gas City's default) refuse the bare
+  `bd migrate schema` with `migrate schema is not supported in proxied-server
+  mode without --force`, because migrating promotes the schema underneath
+  every library client connected to the proxy's backend. Stop every client of
+  the workspace (for a Gas City city, `gc stop`). If the database has a Dolt
+  remote, run `bd list` first, and if it prints a stop (adopt, pull first, or
+  forked schema), follow it instead of forcing. Then run
+  `bd migrate schema --force` in the workspace (with a Dolt remote, on one
+  clone of that remote only) and restart the clients (`gc start`). A proxied
+  workspace refuses `bd dolt push` and `bd dolt pull`, and no bd command
+  there adopts a remote another clone has migrated: publish the migrated
+  database, and pull it into each other clone before that clone moves to
+  1.5, where its database lives, on its server host (see **Known issues**).
+- **Team server or gateway server:** the server owns the schema, and bd never
+  migrates it. Its operator upgrades the database (`bts migrate` for a team
+  server); there is no client-side step. bd 1.5 refuses a team server's v74
+  database until then, with no override, and bd 1.4.x refuses it afterwards,
+  so upgrade the clients together with the server.
+- **`bd connect` workspaces** have no local database. Consent happens on the
+  host that runs `bd serve`, with the step for its setup above. A 1.5
+  `bd serve` refuses to start on a database with 0075 pending.
+- **The recompute** runs in the command that applies 0075, right after it.
+  On a terminal, a database that holds at least one issue prints
+  `Recomputing is_blocked for every issue and wisp` and then
+  `flipped N is_blocked flag(s)`. It checks every issue and wisp against the
+  dependency graph, so on a large database this one command takes noticeably
+  longer. Rows keep their `updated_at`, and bd commits `issues`,
+  `dependencies` and `metadata` together in one commit whose message starts
+  `schema: repair is_blocked flags left by 0059`. The recompute writes no
+  mutation journal rows, so a consumer that reads readiness only from the
+  journal must refresh its snapshot. If the command is interrupted, the next
+  command that migrates the database (in embedded mode, any command) finishes
+  the recompute without asking for consent again.
+- **A clone that already runs 1.5 cannot take the migrated database with
+  1.5 alone:** while 0075 is pending, bd 1.5 refuses `bd dolt pull` there,
+  and a clone whose last fetch came before the migrator's push still looks
+  level with its remote, so it refuses with the consent message. Do not
+  consent on that clone: run `bd dolt pull` there once with 1.4.x, then use
+  1.5 again.
+- **A misleading line on a clone level with its remote**
+  ([#8837](https://github.com/gastownhall/beads/issues/8837)): a command
+  other than `bd migrate schema` on an embedded clone, or a write on a
+  server-mode clone whose server bd started for that workspace alone, can
+  print `Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic
+  schema migration to a remote-backed database …` and then refuse with the
+  consent message. Nothing was applied. On the designated migrator, run
+  `bd migrate schema`, then `bd dolt push`.
+
+#### Authentication on `bd connect` workspaces
+
+- **A credentials-file section with a `method` key needs bd 1.5 wherever the
+  file is read.** A `[host:port]` section of the credentials file
+  (`BEADS_CREDENTIALS_FILE`, or `~/.config/beads/credentials`) can now say
+  `method = client_credentials` (bd mints its own OAuth 2.0 access token with
+  the client credentials grant) or `method = helper` (bd runs a
+  `bd-credential-<name>` helper). bd 1.4.x reads only a section's `password`,
+  so it sends a request to that server with no credential when the section has
+  none. Move every bd, and every tool that runs bd, to 1.5 before you add
+  one. A bd that does not support a section's `method` fails every request to
+  that server with an error that names the file, the section and the method,
+  unless the section also has a `password`, which that bd sends with a
+  warning.
+- **New commands:** `bd auth status [<url>]` shows which credential bd would
+  send to the workspace's server, without sending it or running a token
+  command or helper (`--check` makes one authenticated handshake);
+  `bd auth token [<url>]` prints the resolved token for scripts;
+  `bd auth login` and `bd auth logout` run a helper's `login` and `logout`
+  actions, or prove and forget a `client_credentials` token. `bd auth status`,
+  `login` and `logout` never print a token or a secret.
+- **`client_credentials` tokens are cached on disk** in `auth/cc/` beside the
+  credentials file in use, so short-lived bd processes share one token. bd
+  writes `auth/` with mode `0700` and a `.gitignore` of `*`, never writes the
+  client secret, and falls back to a per-process cache with a warning when it
+  cannot trust the directory. `token_cache = process` in the section opts
+  out.
+- **Refusals:** `BEADS_HTTP_TOKEN_COMMAND` now fails on a token whose
+  `token_type` is `DPoP`. A project `.beads/.env` can no longer set a
+  `BEADS_CREDENTIAL_*` variable or a `BEADS_*`/`BD_*` key ending in
+  `_SECRET` (except `BD_LINEAR_OAUTH_CLIENT_SECRET`): set them in the shell or
+  the user config.
+- **A refused credential is named:** the final 401 error says which rung of
+  the credential ladder the refused credential came from, or that none was
+  configured for the server, and adds the server's challenge. `bd serve` now
+  sends `WWW-Authenticate: Bearer realm="beads"` on every 401, BDP included,
+  with an `error` code when the request carried a `Bearer` header.
+
+#### Changed behavior for scripts and agents
+
+- **`bd init` asks before adopting the Dolt history of a remote it derived
+  from `git origin`**, and exits 1 when it cannot ask (no TTY, `CI`,
+  `--non-interactive`, `--json`). A script that relied on the adoption passes
+  `bd init --yes`; one that wants a fresh database passes `--no-adopt` or sets
+  `BD_NO_REMOTE_ADOPT=1`. A remote named with `--remote` or `sync.remote`
+  still bootstraps without asking, and so does `bd bootstrap`.
+- **Formulas that set a step's `on_complete` are refused** by `bd cook` and
+  `bd mol pour`, `wisp`, `bond` and `seed`
+  ([#3782](https://github.com/gastownhall/beads/issues/3782)). bd never ran
+  the field. Remove it, and run `bd mol bond` once per item to fan out.
+- **`bd update <id> --claim` refuses an issue with a live local blocker**
+  (`blocks`, `waits-for` or `conditional-blocks` on an issue that is neither
+  closed nor pinned) with exit 1; `--force` claims it anyway. Against a
+  `bd serve` older than 1.5, `bd update --claim --force` fails before it sends
+  anything. `bd ready --claim` and `bd close --continue` claim as before.
+- **`bd ready`, `bd list --ready` and `bd ready --claim` leave out the
+  children of a parent deferred without a date** (plain `bd defer`): list
+  them with `bd ready --include-deferred`, or `bd undefer` the parent.
+- **`bd defer` and `bd undefer` exit 1 when any id fails**, including
+  `bd undefer` of an issue that is not deferred. A script that runs
+  `bd undefer` defensively should check the status first or tolerate exit 1.
+- **A failed `bd update` of one id prints one line**, without the
+  `Error: 1 of 1 issues failed to update` summary; the exit codes are
+  unchanged.
+- **`bd remember <key>`:** a bare argument made of lowercase letters and
+  digits joined by single dots or hyphens is always read as that exact key,
+  so it prints that memory or exits 1. Text of that shape that used to be
+  stored needs `--key`.
+- **Dates:** `YYYY-MM-DD HH:MM` is accepted. Input that starts with a dashed
+  date but is not a supported form (`2026-02-30`, `2026-1-15`, `11-07-2026`,
+  `08:30 PM`, trailing text) is an error, where it used to be read as a time
+  today.
+- **Empty label filters are refused:** `bd list` and `bd ready` with
+  `--label-pattern ""` or `--label-regex ""`, and `bd migrate issues` with a
+  `--label` that holds no label, exit 1 instead of running unfiltered. A
+  script that passes the flag from a variable that may be empty must drop the
+  flag when it is.
+- **`bd config unset` refuses an unset that would change more than the key**
+  (a value that wraps onto later lines, a flow-style mapping, a key whose
+  anchor an alias uses); the file is left byte-identical.
+- **`bd repo add` stores a relative path as the absolute path it names**, in
+  the version-controlled `.beads/config.yaml`, so add an entry that every
+  clone should hydrate as a `~/` path. `bd repo remove` refuses an empty or
+  unconfigured path before it deletes any issue. An entry an older bd stored
+  as a relative path is not rewritten and still matches only the spelling it
+  was stored under.
+- **`bd init` refuses a `BEADS_DIR` that names the project root of an
+  initialized workspace** (instead of its `.beads`), and `bd import` and
+  `bd bootstrap` refuse it as no workspace.
+- **`no-db` is retired:** `bd config set no-db` is refused, and a leftover
+  `no-db: true` (or `BD_NO_DB=true`) prints a warning on each command that
+  opens the database until you remove it (`bd config unset no-db`). The key
+  had no effect.
+- **An embedded workspace without `metadata.json`** now opens the one
+  database it holds, and refuses when it holds several: restore
+  `metadata.json` from a backup or version control (do not run `bd init`
+  over the databases), or name one with `BEADS_DOLT_SERVER_DATABASE=<name>`,
+  which is now refused, not created, when it names none of them.
+- **On a proxied-server workspace, `--database` or a name-form `--db` that
+  selects another project's database fails** with
+  `PROJECT IDENTITY MISMATCH`. `BEADS_SKIP_IDENTITY_CHECK=1` reaches another
+  project deliberately; a workspace whose local `project_id` is stale needs
+  it even for its own project's databases.
+- **`bd -C <linked worktree>`** now uses the repository's shared `.beads`
+  rather than a beads project in a folder above the worktree.
+- **`bd linear sync` with the type-keyed `linear.state_map` that
+  `bd linear --help` shows** stops before it writes anything (`--pull` alone
+  still runs) on a team where another state shares a type with one named
+  after it (Done beside Canceled, Todo beside Backlog), until you set
+  `linear.outbound_state_map.open` and `linear.outbound_state_map.closed`.
+- **Git hooks:** run `bd hooks install` once per repository to pick up the
+  managed hook changes: a `pre-commit` or `pre-push` hook that times out
+  with a chained `<hook>.old` gate refuses, a chained gate runs when `bd` is
+  not on the hook's `PATH`, and a chained gate's exit 3 fails the hook. With
+  `hooks.manage: false` (new), bd stops installing and checking hooks, and
+  `gitignore.manage: false` stops it editing `.gitignore` files.
+- **`.beads/.gitignore`:** in an existing server-mode workspace,
+  `bd doctor --fix` adds the five machine-local files bd writes after init
+  and untracks committed copies. In embedded and proxied-server workspaces,
+  add them by hand (`dolt-backup.json`, `dolt-backup-state.json`,
+  `dolt-config.log`, `.auto-import-issues.jsonl`, `dolt-mode-migration.json`)
+  and `git rm --cached` any committed copy.
+- **On macOS, the user config moves to `~/.config`** (`$XDG_CONFIG_HOME` when
+  set): bd no longer reads `~/Library/Application Support/bd/config.yaml` or
+  `beads/PRIME.md` there, apart from a one-time carry of the metrics settings
+  and per-machine keys. Run `bd doctor` to list the settings that differ and
+  the commands that move them; without `node_id`, the replica guard of
+  `bd reclaim` is off.
+- **CI that ran the bare `bd migrate schema` as a proxied-server check must
+  stop**: it now exits 1 there (`proxy.migrate.unsupported`).
+- **A pre-push integrity check that fails without reporting damage** is
+  refused as `pre-push integrity check failed` (or `timed out`,
+  `interrupted`), no longer as `dangling chunk reference`: scripts that match
+  the old text should expect the new ones. The push is still refused.
+- **Event and journal consumers:** an update-shaped event's `old_value`
+  holds the pre-image of only the fields the update changed, not the whole
+  issue (existing rows are untouched); derived `is_blocked` journal records
+  name the causing request's actor; the audit sidecar gains `claimed`
+  entries for `bd ready --claim` and `bd close --claim-next`.
+- **`bd recompute-blocked` and `bd doctor --fix` leave a flag alone** when
+  the blocker is a wisp this clone does not have, and report the count
+  (`rows_abstained` in `--json`).
+- **Mixed versions during the upgrade:** a bd older than 1.5 can still merge
+  overlapping whole-set label edits with a 1.5 bd's, and a pull can now
+  conflict on a parent's `child_counters` row when a delete or rename on one
+  clone races a child create on another.
+
+#### HTTP backend (`bd connect`), `bd serve` and the Go library
+
+- **Upgrade `bd serve` together with its clients.** Against a `bd serve`
+  that does not advertise them, a 1.5 client refuses `bd update --claim
+  --force` and a label prefix removal before sending (`bd set-state` then
+  removes the exact labels it read, as before), and the server answers
+  `bd reclaim --dry-run` with `unknown_parameter`. `--ttl` on a claim or
+  heartbeat is refused over `bd connect`.
+- **Writes are resent once more:** a write that a hosted gateway refused with
+  503 `unavailable`/`not_forwarded` before forwarding it is sent again within
+  the read-retry bounds; every other refusal of a write is still reported,
+  never resent. A server's 501 is now `conditional_write_unsupported` for an
+  `--if-revision` write.
+- **`bd serve` logs:** the `event=request` line of a request whose token the
+  `--auth-token-file` accepted ends with `auth_method=static-bearer`; a
+  strict parser of that line must accept the field.
+- **EXPERIMENTAL BDP:** `bd serve --protocol bdp|both` and
+  `bd connect --protocol bdp`; the default `--protocol v0` mounts nothing new.
+  `bd show` reads a selector holding `/` as a BDP path and refuses `ID@REV`
+  on a bd ID; an existing ID with `/` or `@` is read with `bd show --id`.
+- **Go API:** `GetEpicsEligibleForClosure` also returns childless open epics,
+  so filter on `EligibleForClose`. Library callers match a blocked claim with
+  `ErrClaimBlocked` and override it with
+  `issueops.UpdateRequest.ForceClaimBlocked`; a 501 whose code bd does not
+  know matches `*beads.ErrUnsupported`, not `bdhttp.ErrServerFault`. An
+  out-of-tree backend that runs `conformance.RunRoleContracts` with a journal
+  fixture must supply `JournalMutations.As` and stamp the request's actor on
+  its derived `is_blocked` updates. An embedded store now keeps one Dolt
+  engine per burst of work: do not `Close` it from inside one of its own
+  callbacks (a `RunInTransaction` function, for example), and close it
+  before removing its directory. Another process that opens the same
+  embedded database waits for the burst to end.
+
+#### Release candidate testers
+
+- 1.5.0-rc.1 is published as a GitHub prerelease only. Homebrew, npm, PyPI
+  and the `install.sh` and `install.ps1` scripts stay on 1.4.2 until 1.5.0
+  ships.
+
 ### Security
 
-- **Release binaries are built with Go 1.27.4.** Go 1.27.0-1.27.3 (and
-  releases before 1.26.11) can crash an HTTP/1 server that bounds request
-  bodies with `http.MaxBytesReader` when a handler reads past the limit while
-  response headers are written concurrently (GO-2026-6859, CVE-2026-97054).
-  `bd serve` bounds its JSON bodies with `MaxBytesReader` but reads them fully
-  before writing any header, so no bd handler is known to hit the race;
-  govulncheck still reports it reachable through `net/http`. 1.27.4 also fixes
-  eleven build-time advisories in the go command, cgo, the compiler and the
-  linker (GO-2026-6848 through GO-2026-6858). `go.mod` keeps `go 1.27.3`, the
-  minimum for programs that import beads, and adds `toolchain go1.27.4`, so
-  building from a checkout selects Go 1.27.4 (fetched automatically unless
-  `GOTOOLCHAIN=local`; offline builders need it installed). Builds through
-  `go install ...@version`, Nix and Homebrew use the installing Go: use Go
-  1.27.4 or newer there. (#8431)
+- **`BEADS_HTTP_TOKEN_COMMAND` refuses a DPoP-bound token, and
+  `.beads/.env` refuses `BEADS_CREDENTIAL_*` and `*_SECRET` keys.** A token
+  command whose JSON says `"token_type": "DPoP"` (any case, surrounding
+  space trimmed; a type with anything but printable ASCII is refused too)
+  now fails with an error naming the command's variable, since bd cannot
+  sign DPoP proofs; `Bearer`, `N_A` and an absent type are accepted, and a
+  non-string `token_type` is ignored. The Dolt credential command is unaffected. A
+  project `.beads/.env` can no longer set a `BEADS_CREDENTIAL_*` variable or
+  a `BEADS_*`/`BD_*` key ending in `_SECRET` (the documented
+  `BD_LINEAR_OAUTH_CLIENT_SECRET` stays admitted), so a cloned repository
+  cannot supply a credential a credentials-file section might name.
+
+- **A kept `secure_file_priv` is checked where the server would write.**
+  With `BEADS_DOLT_SECURE_FILE_PRIV=keep`, bd refuses a config's own
+  `secure_file_priv` inside your home directory (other than under
+  `~/.beads`), inside the workspace or inside a git work tree. bd judged the
+  path as written once it was cleaned, so three kinds of value were
+  accepted: one with a `..` after a symlink (the system applies `..` after
+  following the link, and Dolt gets the value as written), a directory not
+  created yet reached through a symlink into your home directory or the
+  workspace, and on Windows a directory not created yet spelled with an 8.3
+  short name of your home directory. bd now refuses any value with a `..`
+  element. It resolves the deepest existing directory of the path through
+  its symlinks (on Windows, to its long name) and joins the rest back on. It
+  compares the home directory and the workspace in their resolved form too,
+  without regard to case on Windows. A Windows junction or mount point is
+  followed to where it leads. bd also compares every existing directory on
+  the path with your home directory, `~/.beads` and the workspace by
+  identity. bd also now refuses a value whose path runs through a
+  symlink it cannot resolve (dangling or looping), a directory it cannot
+  search, or a file used as a directory. A value that holds the workspace
+  (a directory above it, through which SQL could read and write the
+  repository and its `.beads`) or that holds `~/.beads` is refused, as one
+  that holds the home directory already was. And a value that is a leading
+  part of the text of the home directory's, `~/.beads`'s or the workspace's
+  path (`/home/m` for `/home/me`) is refused, since the server compares
+  paths as text (without regard to case on Windows and macOS). bd's own
+  directories, `~/.beads/private` (which holds the key bd binds its files
+  with), `~/.beads/secure-file-priv`, `~/.beads/shared-server` (or the
+  directory `BEADS_SHARED_SERVER_DIR` names) and the fallback directory
+  `<temp>/bd-<uid>` when it exists, are treated like the
+  home directory, with no `~/.beads` exception: a value that is one of
+  them, is inside one, holds one or is a leading part of one's text is
+  refused. For the same reason as the text comparison, bd now also warns
+  about a `secure_file_priv` in a directory other users can write (outside
+  Windows, and not when only your own private group can write it): a
+  directory created beside it whose name starts with its name counts as
+  inside it.
+
+- **The one-time notice for a passwordless proxied-server root is bound to
+  that root.** bd records that it has shown the notice in
+  `.bd_root_passwordless_noticed` in the server root. Any file of that name
+  kept the notice from being shown, including one committed to the
+  repository or copied from another root. The record now carries a MAC
+  under your per-user key over the server root's path, as the shared-root
+  record does; a record without a valid one is ignored, the notice is shown,
+  and the record is rewritten. The `.beads/.gitignore` bd writes for a new
+  workspace now ignores bd's notice records, and `bd doctor` flags tracked
+  copies of them.
+
+### Added
+
+- **`client_credentials` tokens are shared across bd processes.** A token
+  minted for a `method = client_credentials` section is cached in
+  `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
+  directory, else `~/.config/beads`), so a city's many short bd processes
+  mint about once per token lifetime instead of once each, which keeps a
+  machine key inside its token endpoint's mint budget. On a miss bd takes the
+  entry's lock, re-reads it and mints only if still needed; the wait is
+  bounded at 65 s (one full mint, its retry included), after which bd mints
+  anyway. A 401 drops the shared entry only if it still holds the refused
+  token, under the same lock, so a burst of 401s across processes mints
+  once; a request that gives up stops waiting for that lock. The directories
+  are `0700`, the entries `0600`, written atomically; the client secret is
+  never written, only its HMAC under a per-directory random key
+  (`auth/cc/hmac.key`, published whole through a hard link, so a failed or
+  interrupted first write never leaves a short key behind), so a rotated
+  secret never reuses an old token.
+  `auth/` gets a `.gitignore` of `*`. bd uses the cache only if `auth/`,
+  `auth/cc/`, `hmac.key` and each entry are owned by you, grant nothing to
+  group or other and are not symbolic links; otherwise, or when the directory
+  cannot be written, it warns once and keeps tokens in the process, never
+  failing the command or changing a mode. Entries that expired more than an
+  hour ago are deleted, each under its own lock, as are temporary files a
+  crash left behind. On Windows the cache is used only inside the user
+  profile. `token_cache = process` opts out.
+  `bd auth status` reports the cache mode, its directory and the freshest
+  matching entry's expiry; it matches entries on the section's configuration,
+  since it never reads the secret.
+
+- **`method = client_credentials` in the credentials file: bd mints its own
+  OAuth access token for a `bd connect` server.** A `[host:port]` section with
+  `method = client_credentials`, `token_endpoint`, `client_id` and
+  `client_secret_file` (an absolute path to an owner-only file) or
+  `client_secret_env` (the name of a variable a project `.beads/.env` can never
+  set) makes bd request a token with the RFC 6749 §4.4 client credentials
+  grant and send it as a Bearer to that server only. `scope`, `audience`,
+  `resource` and `token_endpoint_auth_method` (`client_secret_basic`, the
+  default, or `client_secret_post`) are optional. Tokens are reused until
+  shortly before they expire, shared across bd processes (above); a 401 drops
+  the refused token and mints once more, however many requests saw it. A failed
+  mint answers for the next one in the same process for 5 s, or for the
+  token endpoint's longer `Retry-After` up to 5 minutes. An inline
+  `client_secret`, an unknown, repeated or mixed-case key, plain http to a
+  non-loopback token endpoint and a DPoP token type are refused; errors name
+  the file and section, never a value. This replaces the `curl` recipe in
+  `BEADS_HTTP_TOKEN_COMMAND`. Sections without `method`, the environment
+  rungs and the Dolt password lookup are unchanged. The spec is
+  `engdocs/design/oauth-client-credentials.md`; issuer discovery comes later.
+
+- **`bd auth login [<url>]` and `bd auth logout [<url>]`.** They act on the
+  workspace's server (or `<url>`) through the credentials-file section's
+  method. For `method = helper`, login runs the helper's `login` action in
+  bd's foreground process group with the terminal, so it can prompt and
+  receives Ctrl-C, and logout runs its `logout` action in a process group of
+  its own. An interrupted bd kills either; a login helper gets SIGINT first
+  and 0.5s to clean up, and bd restores the terminal settings it had before
+  the helper started, so a helper killed at a passphrase prompt cannot leave
+  echo off. For `method = client_credentials`, login mints one token to prove
+  the client id and secret (kept for the next command when the disk token
+  cache is in use), and logout deletes the section's entries in bd's token
+  cache, including those a rotated secret left, without reading the secret or
+  calling the token endpoint; a cache bd cannot trust is left alone with a
+  warning and exit 1. A token from `BEADS_HTTP_TOKEN` or
+  `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has nothing to log in to
+  or out of: bd says how it is configured and exits 3. With no section for the
+  server, login exits 1 and shows a section to add. `--json` prints a stable
+  object (schema_version 1). Neither verb prints a token or a secret, and
+  logout deletes only files bd owns. A helper's `interaction_required` error
+  now points at `bd auth login <origin>` alone.
+
+- **`method = helper` in the credentials file runs a
+  `bd-credential-<name>` helper.** A `[host:port]` section with
+  `method = helper` and `helper = <name>` (looked up on `PATH`; a result
+  relative to the working directory is refused) or `helper = /absolute/path`
+  runs a `beads.credential/v1` helper (engdocs/design/credential-helper-v1.md)
+  with argv `[<helper>, get]` and the request in `BEADS_CREDENTIAL_REQUEST`.
+  bd removes every `BEADS_*`/`BD_*` variable, every variable a `.beads/.env`
+  may set or did set, and every `client_secret_env` variable from the
+  helper's environment; kills the helper's process group after 30s; caps
+  stdout at 64 KiB and keeps 4 KiB of stderr; refuses a response that breaks
+  the protocol's framing, carries a reserved `token`/`username` member or is
+  not the kind the action expects; negotiates the protocol version once per
+  helper; and caches the token per helper, server, resource and
+  `helper.<key>` configuration for the process. After a 401 bd asks the
+  helper for a new token with `refresh: true`, the refused token's SHA-256
+  and the server's filtered challenge, at most once per refused token.
+  `bd auth status` names the helper, its path and its `helper.<key>` keys
+  without running it. A section selecting the helper refuses unknown,
+  repeated and mixed-case keys.
+
+- **A refused credential on a `bd connect` workspace says what was refused.**
+  The http client now parses the `WWW-Authenticate` challenge on every 401
+  (RFC 9110 §11.6.1, bounded; a value that is not clean text is dropped, never
+  altered). The final error names the rung the refused credential came from,
+  or says no credential was configured for the server's origin, and adds the
+  server's `error` and `realm`, quoted and capped. Credential providers can
+  implement the new optional `RefreshChallenge`, which is told the exact
+  `Authorization` value the server refused.
+
+- **`bd auth status` and `bd auth token` show the credential bd sends to an
+  HTTP server.** `bd auth status [<url>] [--check] [--json]` walks the
+  credential ladder for the workspace's server (or `<url>`) without sending
+  anything or running the token command, and reports the rung that would be
+  used: `BEADS_HTTP_TOKEN`, `BEADS_HTTP_TOKEN_COMMAND`, or the credentials
+  file (which file, which section spelling, and whether it holds a password
+  or a `method`), each rung's state, and what is known about a cached token.
+  An unsupported `method`, or a `password` a method makes bd ignore, is a
+  warning. It never prints a token or a secret. `--check` makes one
+  authenticated handshake and reports accepted, or the refusal with the
+  server's challenge; the exit status is 0, 1 (a broken rung, a check that
+  could not complete, or a 403) or 2 (refused). `--json` has a versioned
+  schema.
+  `bd auth token [<url>]` prints the token the ladder resolves, for scripts;
+  it refuses a terminal unless `--force`, and without `<url>` (the workspace
+  target, which a cloned repository can supply) it prints only to a
+  terminal. A 401's hint now points at `bd auth status --check`. For every
+  command on an http workspace, an `http_target.json` url that does not
+  parse is no longer repeated in the error when it contains `@` (which may
+  carry a credential), and one that names no host is refused, unrepeated,
+  when the workspace is opened.
+
+- **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
+  `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
+  (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
+  discovery, `/sys/capabilities`, `get`, sync `call` on every v0 operation as
+  `sys/packages/asbuilt/<operationId>`, `sys/packages/stdlib/reflect`, and
+  the `sys/changes` changefeed. `bd connect <url> --protocol bdp` (detected
+  when a v0 handshake fails and BDP discovery answers) runs bd's issue
+  commands over BDP calls, and `bd connect` with no url reports the target,
+  its protocol and, for BDP, the version. New commands work against any BDP
+  service: `bd bdp get|list|revisions|create|put|update|delete|call|pull`,
+  the top-level aliases `bd call`, `bd pull` and `bd reflect`, and
+  `bd asbuilt` and `bd stdlib`, command trees built from the service's
+  reflection. Read-only mode (`--readonly`, or `readonly: true`) refuses the
+  BDP writes and every call bd cannot show only reads. Design and known gaps:
+  `engdocs/design/bdp.md`. (#8731)
+
+- **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
+  changes nothing.** Until now `bd reclaim` had no preview, so the only way
+  to see what it would revert was to run it. `--dry-run` applies the same
+  grace window, scope filters and replica guard to the same snapshot, prints
+  `Would reclaim N stale-lease issue(s):` with the usual per-row lines, and
+  writes no lease, issue, event, version row or version commit and fires no
+  `on_update` hook. It is a read, so `--readonly` allows it. `--json` output
+  gains `dry_run` in every case, and a previewed row carries an empty
+  `revision` because none was minted. The role carries it as
+  `ReclaimRequest.DryRun` and `ReclaimResult.DryRun`, and `bd serve` as
+  `dry_run` on `POST /v0/beads/issues:reclaim` (additive; a server without it
+  answers `unknown_parameter` and sweeps nothing).
+
+- **`--ttl <duration>` on `bd update --claim`, `bd ready --claim` and
+  `bd heartbeat`: a worker chooses its lease length.** A claim's lease
+  expires the default lease length after the claim or the last heartbeat,
+  and a worker that shells out to bd had no flag to change that for its own
+  claims: it had to heartbeat within the default or lose its claim to
+  `bd reclaim`. `--ttl` takes a Go duration (`30m`, `2h`) and sets the
+  lease the command arms or refreshes to expire that long from now. The
+  length is per call: a heartbeat without `--ttl` resets the expiry to now
+  plus the default length, so a worker that claimed with `--ttl 2h` passes
+  `--ttl 2h` on every heartbeat. A zero or negative duration, and `--ttl`
+  without `--claim` on `bd update` or `bd ready`, are usage errors. A
+  re-claim of an issue the actor already holds leaves the lease as it was
+  and says so on stderr; so does a claim of a wisp (an ephemeral or
+  no-history issue, which has no lease) through either command. The flag is
+  honored on the embedded, Dolt server and proxied-server routes, and
+  refused on the remote `bd serve` backend, whose claim and heartbeat
+  requests carry no lease length (divergence ledger rows `F-update-ttl`,
+  `F-ready-ttl` and `F-heartbeat-ttl`). Without the flag nothing changes.
+
+- **`hooks.manage` and `gitignore.manage`: per-repository opt-outs from bd's
+  hook and .gitignore management.** A repository that runs its own hook manager
+  or keeps its own `.beads/.gitignore` had no durable way to stop bd writing
+  them: `no-hooks` only turns off the issue-lifecycle hook runner,
+  `bd init --skip-hooks` lasts one invocation, and `doctor.suppress.*` only
+  hides a `bd doctor` warning. Set either key to `false` in the tracked
+  `.beads/config.yaml` (`bd config set hooks.manage false`). With
+  `hooks.manage: false`, `bd hooks install` and `bd migrate hooks --apply`
+  refuse with a message naming where the key is set and exit non-zero, while
+  `bd init`, `bd config apply` and `bd doctor --fix` skip the hooks;
+  `bd config drift`, `bd doctor` (`--check-health` too) and `bd info` stop
+  reporting them. With `gitignore.manage: false`, `bd init`, `bd bootstrap`,
+  `bd connect` and `bd doctor --fix` leave `.beads/.gitignore` and the project
+  `.gitignore` untouched; `bd init` then commits only its own files under
+  `.beads`, never the database, and `bd doctor` still warns, with no fix,
+  while `.beads/.gitignore` lacks a pattern bd requires. A user-level `false`
+  applies to every repository. Both keys default to `true` (bd-cxm9r).
+
+- **`bd list --include-all-types`: one flag for every hidden kind of row.**
+  `ListRequest.IncludeAllTypes` — the union that lifts every default type or
+  plane suppression (templates, gates, infra types, the ephemeral wisp plane,
+  and any suppression added later) — is now reachable from `bd list`, which
+  previously exposed only the four narrow `--include-*` flags. It says nothing
+  about status: the default done/frozen and pinned exclusions still apply, as
+  does the default page limit. `--all` is unchanged and its help now says what
+  it actually does — lift the default status and pinned exclusions and the
+  default limit — while pointing at the new flag for the type/plane axis;
+  passing both lifts both sets of default exclusions, which is not the same as
+  an unfiltered listing (explicit filters, `--exclude-type` and an explicit
+  `--limit` still apply). `--wisp-type` accepts the new flag as a plane
+  selector. The current `bd serve` HTTP transport refuses the flag with its
+  existing typed error, as it already does for every other caller of that
+  field (GH#5694, first fixed by @kyoto-bonsai in #8191).
+
+- **`bd dolt drop-database <name>` drops one named database from the
+  workspace's Dolt server.** Deleting a workspace's `.beads` directory never
+  removes its database from a shared server, and no command dropped a
+  project's database by name. It asks before dropping (`[y/N]`; pass `--yes`
+  in scripts and agents), and refuses the server's system databases,
+  `beads_global`, the workspace's own database, the one `--database`
+  selects, the connection's current database and test databases (`bd dolt
+  clean-databases` owns those). It never purges: the database stays
+  recoverable with `CALL DOLT_UNDROP('<name>')` until the server's dropped
+  databases are purged.
+  ([#6099](https://github.com/gastownhall/beads/issues/6099))
+
+- **`bd rename-prefix <new> --mint-only` changes the prefix for new issues
+  only.** It sets `issue_prefix` and adds the old prefix to
+  `allowed_prefixes`, so existing IDs, text references, explicit `--id`
+  values and children of existing issues (`bd create --parent taxdb-u6ch`)
+  keep working while new roots mint under the new prefix. No issue is
+  enumerated or rewritten. `--dry-run` reports the change without writing it,
+  `--json` writes one object (`old_prefix`, `new_prefix`, `mint_only`,
+  `dry_run`, `allowed_prefixes_added`), `--repair` is refused alongside it,
+  and a `config.yaml` `issue-prefix` that would still win for `bd create` is
+  named on stderr. A dependency between an old-prefix and a new-prefix issue
+  does not block: storage keeps an edge between two prefixes as a reference
+  to another repository, which `bd ready` ignores, and the command says so on
+  stderr. A later `bd rename-prefix <new> --repair` consolidates the prefixes
+  and re-points those dependencies; while every issue still carries the old
+  prefix, it (like `bd rename-prefix <new>`) renames them all instead of
+  refusing `<new>` as the current prefix. (#6591)
+
+- **`bd show --head`** prints a short view of a long issue
+  ([#7187](https://github.com/gastownhall/beads/issues/7187)): the last 1 KB
+  of the notes in place of the description, design, notes and acceptance
+  criteria, and the last 3 comments (`--comments-tail N` changes the count).
+  The notes are cut from the end, on a line start where one is near and
+  never inside a character, because notes are appended to and the newest
+  state is last. One line after the comments names what was withheld and its
+  size, or says that nothing was. The header, labels, metadata and both
+  dependency lists print as before, and a comment is never cut, so the view
+  is short but has no fixed size. `--head` is refused with `--short`,
+  `--long`, `--refs`, `--children`, `--thread`, `--as-of`, `--watch` and
+  `--include-comments`. Nothing is stored or moved, and `bd show` without
+  the flag prints what it printed before.
+
+- **`bd show --head --json`** returns the same short view as JSON
+  ([#7187](https://github.com/gastownhall/beads/issues/7187)): one object
+  per issue with the keys of `bd show --json`, where `description`, `design`
+  and `acceptance_criteria` are absent, `notes` is the last 1 KB of the
+  field, and `comments` holds the last 3 comment bodies (`--comments-tail N`
+  changes the count, and `0` keeps them all; `--include-comments` is refused
+  with `--head`, because it asks for every body). Each dependency row is
+  reduced as by `--brief-deps`, because a full row carries that issue's own
+  description and notes. A `withheld` object counts what was left out
+  (`description_bytes`, `design_bytes`, `notes_bytes`,
+  `acceptance_criteria_bytes`, `comments`). It is always present, and all
+  zero for an issue the view shows whole, so a reader can tell the short
+  view from a full record. `comment_count` is still the count of all
+  comments. The view is cut from the answer that
+  `bd show --json --include-comments --brief-deps` reads, so the read
+  contract and the HTTP API are unchanged: the output is short, and the read
+  still fetches every comment. `bd show --json` without `--head` returns
+  what it returned before.
+
+- **`bd doctor --check=export` reports store issues missing from the
+  auto-export file.** It compares the IDs of the issues auto-export writes
+  (persistent issues that are not templates or infra types and were not
+  created by an `export.exclude_owners` identity) with the IDs in the file it
+  writes (`export.path`, else `issues.jsonl`, or `global-issues.jsonl` under
+  `--global`). Missing IDs are a warning with exit 0 that gives the count, up
+  to five sorted samples and the refresh command,
+  `bd export -o <resolved-path>`; `--json` prints one object (`check`,
+  `status`, `path`, `export_auto`, `in_scope`, `in_file`, `missing`,
+  `missing_ids`, `message`). Extra IDs in the file never warn. A present
+  file is compared even with `export.auto` off; a missing file warns only
+  when `export.auto` is on and there is something to export, and with
+  `export.auto` off its status is `not_applicable`. It checks IDs only, not
+  record contents, and is not a backup check. The check is read-only,
+  `--fix` and `--clean` included: it opens the store read-only, skips the
+  post-command auto-commit, export, `git add`, backup and push, and refuses
+  an embedded workspace with no database yet (a fresh clone) with a
+  `bd bootstrap` hint instead of creating one. It inspects the workspace bd
+  selected (`BEADS_DIR`, `--db` or the current directory) and refuses a path
+  argument that names another one. It also runs in embedded mode; bare
+  `bd doctor` and `--check=artifacts` do not run it.
+  ([#6955](https://github.com/gastownhall/beads/issues/6955))
+
+### Changed
+
+- **A credentials-file section with a `method` key is no longer read as "no
+  credential" by an http workspace.** bd now reads the whole `[host:port]`
+  section of the credentials file (`BEADS_CREDENTIALS_FILE`, or the default
+  path) for a `bd connect` server. A section whose `method` this bd does not support, with no
+  `password`, fails every request to that server with an error naming the
+  file, the section and the method, where it used to send the request with
+  no credential. With a `password` beside the method, bd sends the password
+  and warns once per process, so one file can serve older and newer bd. A
+  method section whose keys are split across IPv6 spellings or repeated
+  headers is an error; put them in one section. A section without `method`
+  reads exactly as before, and the Dolt server's credentials lookup is
+  unchanged.
+
+- **`bd show` reads a selector holding `/` as a BDP path id, and refuses
+  `ID@REV` on a bd ID.** A selector with `/` (`issues/team-a/bd-42`, pinned
+  as `issues/team-a/bd-42@REV`) is read with BDP `get` from a workspace
+  connected with `--protocol bdp`, and refused on any other workspace; an
+  answer of another revision than the pinned one is an error. A bd ID pinned
+  with `@REV` is refused before anything is read, since bd issues keep no
+  revision a read can select (`ID@current` and `ID@unpinned` are the ID). An
+  existing ID that contains `/` or `@` is still read with
+  `bd show --id <ID>`. (#8714, part of #8715)
+
+- **On macOS, bd no longer reads `~/Library/Application
+  Support/bd/config.yaml` or `~/Library/Application Support/beads/PRIME.md`.**
+  Probing those paths on every launch could raise a macOS 26 privacy prompt
+  ("would like to access data from other apps"). bd now resolves its macOS
+  user config directory as it does on Linux: `$XDG_CONFIG_HOME` when set,
+  otherwise `~/.config`. That directory holds both files, `bd/config.yaml` and
+  `beads/PRIME.md`, so the defaults are `~/.config/bd/config.yaml` and
+  `~/.config/beads/PRIME.md`, and a set `XDG_CONFIG_HOME` is now honored on
+  macOS for both. Apart from `bd doctor`, bd reads the old config only when
+  the new one has no `metrics.disabled` (normally once, after upgrading). It
+  then carries your metrics settings (`metrics.disabled`, `metrics.endpoint`,
+  `metrics.notice_shown`) into the new config, keeping any value the new
+  config already sets, and in the same write the per-machine settings
+  `bd config set` writes there: `node_id` unless the new config sets it or
+  `bd config unset` removed it, and `mail.delegate` and
+  `dolt.remotesapi-port` only when bd creates the new config (bd read those
+  two from `~/.config/bd/config.yaml` alone whenever it existed). If the old
+  file exists but cannot be read or parsed, nothing is carried, metrics are
+  left off and bd says so (`bd metrics on` re-enables them). If the new config
+  cannot be written (for example, a read-only `~/.config`), bd does not touch
+  the old folder and metrics stay off on macOS until the user config sets
+  `metrics.disabled` or `BD_DISABLE_METRICS` is set (`BD_DISABLE_METRICS` set
+  to `0`, `false` or empty turns metrics on). Metrics on macOS also stay off,
+  silently, when the user config has a commented-out `metrics` block,
+  unparseable YAML, a top level that is not a mapping (for example a file
+  holding only `---`), a `metrics` key that is not a section, a dangling
+  symlink or a non-bool `metrics.disabled`; `bd metrics on` or
+  `bd metrics off` settles it (first fix unparseable YAML, a non-mapping top
+  level or a non-section `metrics` key, and create the target folder of a
+  dangling symlink). On macOS bd leaves a `.lock` file named after the user
+  config (`config.yaml.lock`), or after its target when the config is a
+  symlink to an existing file. Other settings left in the old file stop
+  applying. So do the per-machine settings when bd never reads the old file:
+  `BD_DISABLE_METRICS` or `DO_NOT_TRACK` turns metrics off, the new config
+  already has `metrics.disabled`, or one of the cases above keeps bd out of
+  the old folder. Without `node_id`, the guard that keeps `bd reclaim` from
+  reverting leases another replica granted is off. Run `bd doctor` to list the
+  settings that differ and the commands to move them. On every platform, a
+  dangling `config.yaml` symlink no longer crashes bd at startup, and shell
+  completion no longer writes the user config. Paths and output are unchanged
+  on Linux and Windows.
+  ([#8113](https://github.com/gastownhall/beads/issues/8113))
+
+- **BREAKING (fail-closed): formulas that set a step's `on_complete` are
+  refused.** `bd cook` and `bd mol pour`, `wisp`, `bond` and `seed` now fail
+  with a validation error naming each step that sets it (in steps, children,
+  loop bodies and expansion templates). 0.37.0 declared the field, but bd
+  never executed it: such a formula cooked and poured cleanly, and completing
+  the step spawned nothing. To fan out per item with bd, run `bd mol bond`
+  once per item. `bd formula show --json` and `convert` still display the
+  field. (#3782, reported by jjgarzella)
+
+- **`bd migrate schema` is refused on proxied-server workspaces unless you
+  pass `--force`.** On those workspaces opening the store applies the
+  migration, which changed the schema underneath every library client
+  connected to the proxy's backend without warning; the proxy does not track
+  those clients. The bare command now exits 1 with the typed refusal
+  `proxy.migrate.unsupported` (`mutates: false`, reason `design`) before
+  anything is opened, and `BD_ALLOW_REMOTE_MIGRATE=1` does not get past it.
+  Stop the clients, run `bd migrate schema --force`, then restart them; the
+  forced command prints a generic reminder to stderr and leaves stdout to its
+  report. If the database has a Dolt remote, that `--force` also confirms you
+  are its single designated migrator, so the remote-migrate gate's adopt and
+  pull-first stops do not run. The refusal says so and tells you to run a
+  read command such as `bd list` first and to follow any of those stops it
+  prints instead of forcing; the reminder repeats the caveat. That read
+  prints the stop even when it cannot run on the database's current schema,
+  as on a 1.3.4 database, and then fails with it. On a team-server
+  workspace, where the forced command only verifies the schema, the refusal
+  and the reminder say that instead. CI jobs that ran the bare command as a
+  proxied check must stop doing so. The forced `--json` report still has no
+  `applied` count; treat its absence as unknown, not zero. Guidance that
+  prescribed the bare command for proxied workspaces now names the forced
+  form: the shared-no-remote gate block, its JSON `expected` field and
+  options, the `--global` consent hint, and a read command's warning on the
+  blunt remote-backed stop, which also names adopting instead, stopping the
+  library clients and pushing from the server host. The shared data-behind
+  stop, which already named the forced form, now also says to stop the
+  library clients first. Direct workspaces are unchanged.
+  ([#6656](https://github.com/gastownhall/beads/issues/6656))
+
+- **`bd init` asks before adopting the Dolt history of a remote it derived
+  from `git origin`, and refuses when it cannot ask.** On a fork-less clone,
+  `origin` is the upstream project, so a plain `bd init` imported that
+  project's whole issue history and identity, wired it as Dolt remote
+  `origin` and wrote it as `sync.remote`, without asking. Interactively,
+  `bd init` now names the URL and asks once (`[y/N]`, default no), and a
+  decline stops init. A run that cannot ask (no TTY, `CI`,
+  `--non-interactive`, `--json`) now exits 1 instead of adopting.
+  **Migration:** a script that relied on the automatic adoption passes
+  `bd init --yes` (`-y`); one that wants a fresh database passes
+  `--no-adopt` or sets `BD_NO_REMOTE_ADOPT=1`, which derives no remote from
+  `git origin` at all (no probe, clone or wiring) and wins over `--yes`. A
+  remote named with `--remote` or `sync.remote` still bootstraps without
+  asking, including a `sync.remote` committed to the cloned repository's
+  `.beads/config.yaml`, and so does `bd bootstrap`.
+  ([#6099](https://github.com/gastownhall/beads/issues/6099))
+
+- **An update-shaped event's `old_value` is the pre-image of the fields the
+  update changed, not the whole issue.** `claimed`, `unclaimed`, `status_changed`,
+  `closed`, `reopened` and `updated` rows in `events` (and `wisp_events`) used to record
+  `json.Marshal(oldIssue)` in `old_value` beside a `new_value` holding only the
+  update map: 5-6 KB per row on a workspace with sizeable descriptions, so the
+  events table outgrew every comment and every issue body together. `old_value`
+  now carries the old issue projected onto the keys the update touched, in the
+  Issue's own JSON encoding with sorted keys (a claim records
+  `{"assignee":null,"status":"open"}`; a field the old row did not carry is
+  `null`), so `bd history` shows a symmetric per-field diff and the row costs
+  tens of bytes. Nothing in bd parsed `old_value` back into an issue; the events
+  journal (`bd_events_journal.issue_json`) remains the replayable full
+  snapshot. Existing rows are untouched. The `historyoffequiv` and
+  `createbatchequiv` goldens are re-recorded for the new `old_value` (only the
+  `events`/`wisp_events` digests move).
+
+- **`bd update <id> --claim` refuses an issue with a live local blocker.** A
+  claim by id used to take an issue the dependency graph still blocked, so an
+  agent could start work it could not finish. The claim now applies the
+  blocker check `bd close` applies: a `blocks`, `waits-for` or
+  `conditional-blocks` dependency on an issue that is neither closed nor
+  pinned refuses it with `cannot claim blocked issue: <id> is blocked by
+  [<blockers>] (use --force to override)` and exit 1, and nothing is written
+  (no assignee, status, lease, event or history entry); the other ids of a
+  multi-id `bd update` are still claimed. `--force` claims it anyway. An
+  unresolved external dependency still refuses the claim, with or without
+  `--force`. Not refused: a block inherited only from a parent, an
+  `is_blocked` flag with no live blocker behind it, and a repeat claim by the
+  agent that already holds the issue. `bd ready --claim`, `bd close
+  --continue` and `POST /v0/beads/issues/{id}:claim` claim as before. Over
+  `bd serve`, `PATCH /v0/beads/issues/{id}` with `claim: true` answers the
+  refusal with `409 not_claimable` and a `blockers` member and accepts
+  `force_claim_blocked: true` as the override; the behavior token
+  `issues.update.forceClaimBlocked` advertises both. Against a `bd serve`
+  that does not advertise it (one older than this change, which never
+  refuses a blocked claim), `bd update --claim --force` fails before it
+  sends anything, also when `--force` was meant for `--notes`: claim without
+  `--force`, then overwrite the notes with a separate `bd update --force
+  --notes`. Library callers match the refusal with `ErrClaimBlocked`
+  (`beads`, `issueops`) and override it with
+  `issueops.UpdateRequest.ForceClaimBlocked`. (#7049, #8360, from @sjarmak)
+
+- **A `bd list` page no longer costs what the whole match set does.** On
+  the local backends (embedded and server), when `--offset` plus `--limit`
+  is under 200 (bd reads one extra row to tell whether more follow) and the
+  sort is one SQL can express, bd now selects the page's ids first, with the
+  same filter, order and limit, and loads labels, counts, parent and
+  dependencies for those ids only. It used to aggregate every label,
+  dependency and comment row in the store before applying the limit. At 46k
+  wisps a one-label, 50-row page went from about 680 ms to about 50 ms with
+  Dolt table statistics off, and from about 500 ms to about 16 ms with them
+  on. Unbounded reads, `--sort id` and larger pages keep the previous
+  query. The by-IDs counts query behind it, which `bd ready` also uses, now
+  matches reverse blockers through each target column's index instead of a
+  `COALESCE` no index serves. The rows returned are unchanged, including on
+  stores that still hold a dependency row with two targets. (#7635)
+
+- **An unbounded `bd list` that matches few rows no longer costs what the
+  whole store does.** On the local backends, a read with no limit (or one
+  above 200) first probes for up to 201 matching ids. If 200 or fewer come
+  back, those are all the matches, and bd loads labels, counts, parent and
+  dependencies for them only; otherwise it runs the previous query. At 46k
+  wisps, an unbounded one-label read matching 91 wisps went from about
+  900 ms to about 58 ms with Dolt table statistics off. Wider reads pay one
+  capped id scan, within run-to-run noise there. The rows returned are
+  unchanged.
+
+- **An embedded store starts its Dolt engine once per burst of work, not
+  once per operation**
+  ([#5397](https://github.com/gastownhall/beads/issues/5397)). Every
+  operation on an embedded workspace opened and tore down a whole Dolt
+  engine (connector, engine and chunk-journal bootstrap), so a command that
+  ran N operations paid for N engine startups. A store now opens its engine
+  on its first operation, runs its operations on it one at a time, each in
+  a fresh SQL session, and releases it once the store has been idle for
+  about 200 ms, or when the store is closed. Another `bd` process that
+  opens the same database waits until then, where before it could get in
+  between two operations; the 200 ms is a target for idle time, not a bound
+  on that wait, and a store that stays busy keeps the engine. Library
+  callers of an embedded store (from `beads.OpenBestAvailable`, for
+  example): the final `Close` now waits for the operation in progress, so
+  it must not be called from inside one of the store's own callbacks, such
+  as a `RunInTransaction` function, and the store must be closed before its
+  directory is removed, because releasing an engine whose directory is gone
+  aborts the process (`fatal error closing table persister`).
+
+- **On a proxied-server workspace, `--database` and a name-form `--db` refuse
+  a database that holds another beads project**
+  ([#5572](https://github.com/gastownhall/beads/issues/5572)). A
+  proxied-server workspace that is not team-server managed never compared
+  its project identity with that of the database an override selected, so
+  `bd --database <name>` could read or write another project's issues
+  without a word; team-server workspaces already refused. When the override
+  names a database other than the configured one (compared without regard
+  to case) and that database stores a `_project_id` other than the
+  workspace's `project_id`, the command now fails with
+  `PROJECT IDENTITY MISMATCH`, naming both IDs and the database, before the
+  command runs and before anything is created or migrated there: reads,
+  writes, `--dry-run` previews and `bd sql --database` alike. A database
+  with no beads identity (one that does not exist yet, a non-beads database,
+  or one without a `_project_id`) still opens, the configured database is
+  not checked, and no identity is minted or adopted.
+  `BEADS_SKIP_IDENTITY_CHECK=1` reaches another project deliberately; it
+  does not relax the team-server check. A workspace whose local `project_id`
+  is stale (a plain `bd init --proxied-server` that adopted an existing
+  database keeps the ID it minted, #7576) is refused even on an excursion
+  into a database of its own project; the same variable gets past it. The
+  `--database` usage and `bd sql --help` describe the refusal.
+
+- **`no-db` is retired: `bd config set no-db` is refused, and an old
+  `no-db: true` is ignored with a warning**
+  ([#7387](https://github.com/gastownhall/beads/issues/7387)). The
+  JSONL-only mode the key selected is gone and nothing read the key any
+  more, so every command opened the Dolt database whatever it said, while
+  the `config.yaml` that `bd init` writes and the configuration reference
+  still offered it. `bd config set no-db` (and `set-many`) now fails with
+  `Error: no-db is obsolete and cannot be set.` and changes nothing;
+  `bd config unset no-db` still removes the key from the workspace
+  `config.yaml`. A `no-db: true` in any `config.yaml` or `config.local.yaml`,
+  or `BD_NO_DB=true`, makes each command that opens the database print one
+  warning on stderr until it is removed from the file that sets it (or
+  `BD_NO_DB` is unset). New `config.yaml` files no longer mention the key.
+  (The configuration-reference fix is from #7393 by @rjgeng.)
+
+- **`bd list` and `bd ready` refuse an empty `--label-pattern` or
+  `--label-regex`, and `bd migrate issues` refuses a `--label` that holds
+  no label** ([#6636](https://github.com/gastownhall/beads/issues/6636);
+  co-authored by @quad341, with a check ported from #6632).
+  `--label-pattern ""` and `--label-regex ""` dropped the label filter, so
+  the listing, or the issue `bd ready --claim` claimed, was chosen as if the
+  flag were absent, and a `--label-pattern` of only whitespace matched no
+  label, so the listing came back empty. `bd migrate issues --label ""`
+  (and the hidden `bd migrate-issues` spelling) selected every issue in
+  `--from` that the other filters allowed, with no prompt under `--yes` or
+  `--json`, while `--label "  "` and `--label ",,"` matched nothing. Each
+  of these now exits 1 with an error naming the flag, such as
+  `--label-pattern was supplied but contains no pattern` or `--label was
+  supplied but contains no usable label` (one JSON error object on stdout
+  under `--json`), and `bd migrate issues` refuses before it reads either
+  repository or asks for confirmation. To run without a label filter, omit
+  the flag. A `--label-regex` of only whitespace is still accepted, since it
+  matches labels that contain a space, and an accepted pattern is used as
+  given. `bd migrate issues --label` now trims each label and drops blank
+  and repeated ones, so `--label " frontend "` matches `frontend`. Outside
+  proxied-server mode, `bd ready --explain`, `--gated` and `--mol` still
+  accept an empty pattern; they ignore label filters there.
+
+- **`bd serve`'s request log line names the method that accepted the
+  credential.** On a server started with `--auth-token-file` (or
+  `BEADS_SERVE_TOKEN_FILE`), the `event=request` line of each request whose
+  bearer token is in the file now ends with `auth_method=static-bearer`.
+  The field never carries the credential, and it is absent wherever no
+  credential was accepted, such as on a refused request, on `GET /healthz`
+  and on a server without a token file. `engdocs/SERVE_RUNBOOK.md`
+  documents it.
+
+### Fixed
+
+- **A burst of 401s on one token re-runs `BEADS_HTTP_TOKEN_COMMAND` once
+  when the command prints a new token.** 1.4.2 made a 401 drop the command's
+  cached token and run the command again (#8905), but every request in a
+  burst dropped whatever token was cached by the time it refreshed, so the
+  command ran once per refused request. The wire client now hands the
+  provider the exact token the server refused, and the cache entry is dropped
+  only while it still holds that token; resolves that miss together share one
+  run of the command, also across clients in one process. Every request in
+  the burst retries once with the new token. A command that prints the
+  refused token again is not retried, and one that fails stops the refused
+  token from being sent again; in either case each further 401 of the burst
+  runs the command again, as in 1.4.2. With the default credential ladder,
+  the final 401 also says which settings to check.
+
+- **Every `bd serve` 401 carries an RFC 6750 Bearer challenge with a realm,
+  BDP included.** v0 401s said only `WWW-Authenticate: Bearer`, and BDP 401s
+  sent no challenge at all, which RFC 9110 requires. Both now send
+  `Bearer realm="beads"` when the request has no Bearer credential, with
+  `error="invalid_request"` added for a `Bearer` header with no token and
+  `error="invalid_token"` for a token the server does not accept. The 400
+  for an ambiguous credential (more than one carrier, only on a server with
+  more than one authenticator) carries `error="invalid_request"`. With more
+  than one authenticator each member's challenge is its own field line, and
+  the one carrying the error code comes first. A BDP call or pull that relays
+  a 401 from the inner v0 check (a token file rotated between the two checks)
+  carries that check's challenge too.
+  Response bodies are unchanged, and bd's client still maps the 401 to
+  "bd serve refused the credential".
+
+- **`bd defer`, `bd undefer`, `bd note`, `bd priority` and `bd edit` work on a
+  `bd connect` workspace, and a failed `bd defer` or `bd undefer` exits 1.**
+  All five failed there with `operation "UpdateIssue" not supported by the
+  http backend`, and `bd defer` and `bd undefer` still exited 0, so a script
+  or an agent read the issue as deferred or reopened when nothing was
+  written. Over `bd connect` each now sends the server's `updateIssue`, the
+  operation `bd update` already sends:
+  - `bd defer` sets the status, the `--until` date and the `--reason` in one
+    request. The server appends the reason to the notes, as
+    `bd update --append-notes` does.
+  - `bd undefer` clears the date and reopens a deferred issue.
+  - `bd note` appends.
+  - `bd priority` sets the priority.
+  - `bd edit` writes the field the editor changed. It replaces notes whole,
+    as on a local workspace.
+
+  On every workspace, `bd defer` and `bd undefer` now exit 1 when any id
+  fails. That includes `bd undefer` of an issue that is not deferred, so a
+  script that runs `bd undefer` defensively should check the issue's status
+  first or tolerate exit 1. The other ids still run, `--json` still prints the
+  ones that landed, and on an embedded workspace they are committed before the
+  exit. Local workspaces write as before. One difference remains: over
+  `bd connect`, deferring, undeferring or editing a template is refused, as a
+  `bd update` of one is. An embedded or direct server-mode workspace still
+  writes it, and a proxied-server workspace already refuses to edit one.
+  (#8919, #7972)
+
+- **A credential command nobody waits for any more is killed, and a child it
+  leaves holding its output no longer holds the run.** When every caller
+  waiting on a shared run of `BEADS_HTTP_TOKEN_COMMAND` or
+  `BEADS_DOLT_CREDENTIAL_COMMAND` gives up (bd interrupted by a signal, a
+  request deadline), the process bd started for it, the shell (`sh -c`; on
+  Windows `cmd.exe /C`), is killed (SIGKILL) before the last caller returns,
+  even if it ignores SIGTERM, and the next resolve starts a fresh run. The
+  helper dies with it only if the shell replaced itself with the helper:
+  bash and zsh do that for a single simple command, but dash (`/bin/sh` on
+  Debian and Ubuntu) and `cmd.exe` start every command as a child, as every
+  shell does for a compound command or a pipeline, and such a helper can
+  outlive a bd that exits right after. Start the command with `exec` to make
+  the helper the process bd signals. A helper that exits but leaves a
+  background child holding stdout or stderr is now released 2 s after it
+  exits, keeping what it printed, instead of when the child exits. When a
+  run hangs past the 30 s timeout, the process bd started gets SIGTERM on
+  POSIX, so a helper it runs directly can restore the terminal, and is
+  killed 2 s later if it ignores it. Only that one process is signalled, not
+  its process group, so a helper that prompts on the terminal keeps working
+  (on an interactive Ctrl-C the terminal already sends it SIGINT).
+
+- **A claim lost on a `bd connect` workspace names its holder, in one line.**
+  `bd update --claim` of a bead another actor holds printed the wire
+  diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
+  409 already_claimed: issue is claimed by another actor`, although the
+  server's refusal names the holder. It now prints the line a local workspace
+  prints, `Error updating <id>: issue already claimed by <holder>` (for an
+  open bead assigned to someone else, the local route's "already assigned to"
+  copy), composed from the problem's `assignee` and `issue_status` members,
+  and `--json`'s `failed[].error` carries the same words. A refusal that names
+  no holder keeps the wire text. The exit code is unchanged.
+
+- **A `bd update` of one id that fails prints one line.** Text mode no longer
+  adds the `Error: 1 of 1 issues failed to update` summary, which repeated the
+  inline refusal, as `bd close` already does for one id. A batch of more than
+  one id still ends with the summary, `--json` still emits its failure report
+  for one id, and the exit codes (1, or 13 for a guard mismatch) are
+  unchanged.
+
+- **A clone no longer clears `is_blocked` on issues that are blocked by a
+  wisp it does not have.** Dependencies replicate and wisps do not, so a clone
+  holds the edge without the wisp. The recompute read the missing wisp as a
+  closed blocker, cleared the flag, and committed that to the versioned
+  `issues` table, where it replicated back and the two databases traded the
+  same rows on every sync. `bd recompute-blocked`, `bd doctor --fix` and the
+  recompute that follows a pull now leave such a row's flag as they find it,
+  whoever set it. So they do for the children of a blocked epic that depends
+  on such a wisp and has no blocker outside its own children otherwise,
+  because the clone cannot tell whether that wisp lies inside the epic. A
+  blocker the clone can see still marks the row, and a closed row is still
+  cleared. A flag a local blocker set therefore stays set after that blocker
+  closes, until a pull brings the other database's value or the dependency on
+  the missing wisp is removed. `bd doctor` reports how many rows it left alone
+  on its Blocked State line, and `bd recompute-blocked` reports the same
+  count: a line of text when it is not zero, and a `rows_abstained` member
+  beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
+  backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
+  so the member is present in every answer.
+
+- **`bd dep list` with many ids no longer costs a search and an issue read
+  per id** outside proxied-server mode. The multi-id listing resolved its
+  arguments one at a time before it read their edges: against a Dolt server,
+  5000 ids took about 20 seconds where a proxied-server workspace on the same
+  database took under one. It now settles every argument that names a stored
+  issue exactly as typed in the one read that brings its edges back, and
+  resolves only the rest one at a time (a partial id, an id routed to another
+  database, an id that names nothing). The output and the warnings are
+  unchanged. A workspace connected to a `bd serve` backend gains the same way:
+  the batch sends one `listDependencies` request where it also sent a
+  `getIssue` per id.
+
+- **`bd show` no longer prints `Lease: expires expired` for a lapsed lease.**
+  An in_progress issue keeps its lease row after the lease runs out, until
+  `bd reclaim` sweeps it, and the lease line then printed the verb twice and
+  no time. It now reads `Lease: expired 3 hours ago`; a live lease still reads
+  `Lease: expires in 3 mins`.
+
+- **`bd init` refuses a `BEADS_DIR` that names the project root of an
+  initialized workspace** ([#7034](https://github.com/gastownhall/beads/issues/7034),
+  first fixed for `bd init` by @rjgeng in #7047).
+  Since an explicit `BEADS_DIR` became authoritative (#6938), `bd init` with
+  `BEADS_DIR` set to the project root, instead of to its `.beads`, exited 0
+  and wrote `metadata.json`, `config.yaml`, `README.md` and a second database
+  into the project root, beside the real workspace. Init now refuses with
+  exit 1 before it creates anything, `--force` included, and names the
+  `.beads` directory that was meant. A project root whose `.beads` holds only
+  a redirect to a workspace is refused the same way, and so is a project root
+  that holds files of its own which discovery reads as workspace files (a
+  `config.yaml`, a `metadata.json` that is not beads metadata, a `*.db`
+  file). A `metadata.json` or `config.json` of the project's own is not
+  taken for beads metadata because it has a `database` or `backend` setting
+  (`{"database": "postgres://localhost/app"}`). In the same situation
+  the "no beads database found" error of every other command now adds a note
+  that `BEADS_DIR` is set to a directory with no workspace and names the
+  `.beads` directory inside it. A `BEADS_DIR` that names a new or empty
+  directory is initialized as before. `bd import` with `BEADS_DIR` at such a
+  project root gets the same "no beads database found" refusal and note,
+  the project roots with files of their own included, and in server mode
+  as well: it used to create an empty `embeddeddolt` store in the project
+  root, fail with "issue_prefix config is missing", and leave the store
+  behind, after which the other commands run with the same `BEADS_DIR`
+  were no longer refused. In server mode (`BEADS_DOLT_SERVER_MODE=1`, for
+  example, or `dolt.mode: server` in the user's config), and in any mode
+  once the project root held such a store, it took a `config.json` of the
+  project's own for the workspace's metadata instead, moved it into a
+  `metadata.json` and removed it. A store directory in the project root
+  (`embeddeddolt`, or `dolt`) does not turn the refusal off. With `--json`
+  the refusal is on stderr, as for the other commands. `bd bootstrap` with
+  `BEADS_DIR` at such a project root gets the same refusal and note, with
+  exit 1, `--dry-run` included. A project root that held nothing but its
+  `.beads`, with no `refs/dolt/data` on `origin`, was refused before, with
+  "No active beads workspace found" and no word about `BEADS_DIR`. In the
+  other shapes bootstrap took the project root as its target and read the
+  metadata of the workspace in the directory above it. Where that directory held one, bootstrap cloned a database into
+  the project root when `origin` carried `refs/dolt/data`, and created a
+  fresh one there, named for the workspace above, when the project root held
+  a file of its own that discovery reads as a workspace file; `--dry-run`
+  printed that plan and exited 0. Where the directory above held none,
+  bootstrap failed with "not a beads workspace: .beads directory not found"
+  for that directory. A `config.json` of the project's own beside such a
+  file was taken for legacy beads metadata, replaced by a `metadata.json`
+  and removed, by `--dry-run` too. With `--json`, `bd bootstrap` prints its
+  no-workspace payload with a `suggestion` that names the `.beads` directory
+  meant.
+
+- **`bd gc` and `bd doctor --fix` no longer skip a delete that collides with
+  a concurrent write.** On a Dolt sql-server, deleting an issue while another
+  client commits a write to that same issue loses Dolt's commit-time merge:
+  the server rolls the delete back with a serialization failure (Error 1213).
+  The store's `DeleteIssue` and `DeleteIssues` were the last issue writes
+  that ran as a single attempt, so the error reached the caller. `bd gc`'s
+  decay phase and the `bd doctor --fix` stale-closed and patrol-pollution
+  cleanups print it as a warning, leave the issue in place and exit 0. Both
+  entry points now replay the rolled-back delete, as create, update, close,
+  claim and sweep already do.
+
+- **GitLab push no longer creates the issue again when GitLab's web address is
+  not `gitlab.url`.** GitLab writes its own `external_url` into the `web_url`
+  of every issue, whatever address the API was reached at, and that URL
+  becomes the bead's `external_ref`. For an instance reached at another
+  address (an internal name, an IP, a proxy) the tracker did not recognize its
+  own ref, unless the host happened to contain `gitlab`, and each
+  `bd gitlab sync` that pushed created one more copy of the issue and moved
+  the link to it. The new `gitlab.web_url` (`GITLAB_WEB_URL`) names the address
+  GitLab shows in issue links; refs under it are recognized beside those under
+  `gitlab.url`, a task created as a GitLab work item is linked under it, and it
+  is never contacted. Until it is set, a create whose returned link would not
+  be recognized warns and names the key, because the copies already made are
+  not removed and the next push would add another.
+  A default port spelled in `gitlab.url` (`https://host:443`) no longer keeps
+  refs from matching: hosts are compared without it.
+
+- **bd no longer deletes a `config.json` that sets nothing beads reads**
+  (GH#7034). Loading a workspace's metadata migrates a pre-`metadata.json`
+  `config.json`: it writes `metadata.json` and removes the old file. It did
+  that for any `config.json` it could parse, in whatever directory was taken
+  for the workspace. With `BEADS_DIR` set to a project root that holds a
+  `config.yaml` of its own (the root instead of its `.beads`), `bd prime`,
+  `bd config show`, `bd dolt show`, `bd dolt status`, `bd dolt set` and
+  `bd dolt test` deleted the project's own `config.json` and left a
+  `metadata.json` holding `{"database": ""}` in its place. A `config.json`
+  in which no beads field has a value is now left untouched, and both
+  metadata loaders treat the directory as having no metadata; one that beads
+  wrote is migrated as before. A `config.json` that uses one of beads' own
+  keys, such as `database`, is still taken for beads metadata.
+
+- **A close, a batch close, a dependency removal or an update to a non-active
+  status that races another unblocking write keeps its own Dolt commit**
+  ([#7035](https://github.com/gastownhall/beads/issues/7035)).
+  On a server-mode store the post-commit blocked-state recheck published
+  before the operation's own Dolt commit. The recheck stages the whole
+  `issues` table, so the operation's row went into the commit named
+  `bd: recheck blocked after ...` and the operation's commit, whose message
+  carries its provenance, had nothing left to stage and never reached
+  `dolt log`. The operation's commit is now minted first and the recheck's
+  follows it, the order the dependency-removal and wisp paths already keep.
+  No row was lost before; only the history line was.
+
+- **`--dry-run` and `--inspect` previews no longer run post-command
+  auto-backup, auto-export or auto-push** (#8561, from #8325 by @scarson).
+  On the direct route a preview of a write command still took a real backup
+  and wrote `issues.jsonl`, `export-state.json` or `push-state.json`. On an
+  embedded workspace it printed `Warning: auto-backup failed: embeddeddolt:
+  store is read-only` and used up the backup interval, so the next real
+  write skipped its backup. The proxied route already skipped the backup for
+  a preview.
+
+- **`bd epic status` lists every open epic** (#5720). It showed only epics
+  with at least one parent-child child, so an epic with no linked children
+  was silently missing, including one whose only issues were created with
+  `--id <epic>.1` and never linked. Each non-closed epic now appears once;
+  one with no linked children shows `0/0 children closed (0%)` and is never
+  eligible for closure. Counts still come from parent-child dependencies
+  only (`bd children` also lists dotted-ID issues by their ID, so the two can
+  differ); link a child with `bd create --parent` or `bd dep add <child>
+  <epic> --type parent-child`. `bd epic close-eligible`, `bd mol stale` and
+  `bd doctor` still act only on eligible epics. Library callers:
+  `GetEpicsEligibleForClosure` now returns a `{0, 0, false}` row for each
+  childless open epic as well, on both backends; code that treated every row
+  as closeable must filter on `EligibleForClose`.
+
+- **`bd vc merge --strategy ours|theirs` concludes a merge whose only
+  problem is a foreign-key violation** (#4992 follow-up). A merge with no row
+  conflict can still stop on a foreign-key cascade violation, for example
+  when one side deleted an issue the other side labeled. The command left
+  that merge open with the violation in the working set; in server mode it
+  then failed with "merge succeeded but is_blocked recompute failed". It now
+  deletes the rows that reference the deleted issue and commits the merge,
+  or aborts it when bd cannot repair the violation, the way `bd dolt pull`
+  settles such a merge. It also refuses to start while another merge is
+  open, such as one an older bd left that way, instead of aborting that
+  merge or concluding it as this one; `bd conflicts list` shows what the
+  open merge needs. In server mode the merge also stops leaving its
+  conflict-tolerance session settings on a pooled connection, where a later
+  transaction on that connection could keep merge conflicts or constraint
+  violations in the working set instead of rolling back.
+
+- **`bd mol bond` on a proxied-server launcher follows prefix routes.** The
+  proxied route resolved both operands in the served database only, so
+  bonding a formula to a molecule that a `routes.jsonl` rig holds failed with
+  `'<id>' not found as issue or formula`. It now plans the bond the way the
+  direct route does: each operand is looked up in the served database, then
+  through its prefix route (opened read-only), then as a formula. A bond whose
+  operands share a routed rig spawns and attaches in that rig's own
+  transaction and leaves the served database untouched; a bond between the
+  served database and a rig, or between two rigs, is refused before anything
+  is written. A route that fails to open or refuses (for example a rig that is
+  itself a proxied-server workspace) keeps its own error unless a formula has
+  the operand's name, and a dry run previews without a writable open. A bond
+  that stays in the served database still commits once.
+
+- **A worktree database without metadata no longer hides the shared
+  workspace** (#6552). In a linked Git worktree or a jj secondary workspace, a
+  `.beads` database with no `metadata.json` or `config.json`, usually left
+  behind by a command that fell back to embedded mode there, outranked the
+  main repository's workspace for good, so `bd` read and wrote the wrong
+  store. Discovery (`bd` in the worktree, `bd -C`, and the `FindBeadsDir` and
+  `FindDatabasePath` library calls) now uses the shared `.beads` instead when
+  its metadata is readable, and warns once per process on stderr, naming both
+  directories and the databases found in the skipped one. A worktree database
+  with its own metadata, a `.beads/redirect`, `BEADS_DIR` and `BEADS_DB` keep
+  their precedence. Discovery never opens, changes or deletes the skipped
+  database: back it up before removing it; `docs/reference/worktrees.md`
+  shows how to inspect a copy.
+
+- **`bd update --assignee -`, `bd assign <id> -`, `bd batch`'s
+  `update <id> assignee=-` and their whitespace-only forms now unassign the
+  issue** (#8203, reported and first fixed by @atbrace). They stored the
+  literal `-` or spaces, which every emptiness check (claim,
+  `bd ready --unassigned`, the reassign fence) reads as assigned, so an issue
+  meant to go back to the pool stayed held. A `-`, alone or with spaces
+  around it, and whitespace-only text now clear the assignee exactly as
+  `--assignee ''` does; any other value is stored verbatim, and
+  `--if-assignee` still matches literally. `bd create` keeps storing the
+  value as given. Issues that already hold a `-` or blank assignee keep it;
+  clear one with `bd update <id> --if-assignee '<stored value>' --assignee ''`.
+
+- **Counter mode no longer hands out an ID that an existing issue or wisp
+  already holds** (#8456; first fixed by @quad341 in #6754, stacked into
+  #6831, and #6845). An explicit `--id`, an import or a wisp does not move
+  the `issue_id_mode=counter` counter, so it could fall behind a row that
+  already used its next number. The next `bd create` without an ID was then
+  refused with "issue already exists" on every retry, while `bd q`,
+  `bd todo add`, `bd batch` creates, `bd create --form` without dependencies
+  and tracker sync silently replaced that issue's content and exited 0. If
+  you use counter mode with explicit or imported IDs, `bd history <id>` shows
+  whether such an issue was overwritten. The counter now skips every number
+  a live issue, a wisp or a retired ID holds and returns the next free one,
+  however far it lags: past 1,000 held numbers in a row, as a large import
+  ahead of the counter leaves, it skips the rest of the run in one read
+  instead of failing every create. Its counter tests for the server and
+  embedded stores are ported from #6754.
+
+- **`bd rename-prefix --repair` keeps each issue's suffix instead of minting
+  a new hash ID.** `taxdb-u6ch` becomes `kb-u6ch`, `cre-db-c2a.3` becomes
+  `kb-c2a.3`, and issues already on the target prefix (including custom IDs
+  like `kb-adr-0001`) are left alone. Source IDs are split by the database's
+  `issue_prefix`, its `allowed_prefixes` and the prefixes found on the rows,
+  so declaring `cre-db` in `allowed_prefixes` maps `cre-db-wxyz` to
+  `kb-wxyz`. When a family's root is taken by a live issue, by an earlier
+  family, or by a retired ID, the whole family (root and dotted children)
+  moves to one fresh `kb-<8 hex>` root and the move is reported. Text
+  references inside the renamed issues follow the renames (text in issues
+  already on the target prefix is left as it is), and so do dependencies,
+  including edges across the old prefixes. Such an edge is re-pointed by
+  removing and re-adding it in a transaction of its own, so it records the
+  repair's actor and time; that includes an edge between two prefixes that a
+  database from before the dependency-target split, or `bd rename`, already
+  keeps as a local one. Parent-child edges are re-pointed first, so every
+  other edge is checked against the re-pointed hierarchy. An edge storage
+  refuses to re-add (the re-add is checked like a new edge, and an edge
+  stored across prefixes never went through the hierarchy check) is left as
+  it was and reported. So is a blocking edge without which storage would
+  accept a parent-child edge it refused for a cycle, such as an epic's close
+  gate on a child already on the target prefix: re-pointed, it would start
+  to block while the child stays detached. The run still sets
+  `issue_prefix`; any other failure stops the run and names the edges
+  refused before it. `--dry-run` reports the same renames and collisions the
+  real run makes. `--repair --json` now
+  writes one object (`target_prefix`, `prefixes_found`, `issues_repaired`,
+  `issues_unchanged`, `dry_run`, `renames`, `collisions`, and
+  `unrepointed_edges`, which only a real run fills) with no progress text.
+  (#6591)
+
+- **A derived `is_blocked` journal record now names the user whose change
+  caused it.** When a mutation flips a bead's readiness — the subject of
+  `bd dep remove` itself, the dependents a close, reopen or status change
+  unblocks or blocks, the descendants of a re-parented or blocked parent —
+  the events journal records that flip as a separate `update`, and that
+  record carried no `actor`. A consumer that holds every record of a user's
+  change to that user read it as system/unknown. Every journaled change a
+  request causes, including derived `is_blocked` updates, now carries that
+  request's actor, the same value the request's own record carries, on every
+  engine and on the post-commit recheck. A derived record still names no one
+  when no request is behind it (a pull's or merge's recompute,
+  `bd recompute-blocked`, `bd doctor --fix`, the Decay-phase deletes of
+  `bd gc` outside proxied-server mode, `bd repo remove`), when the request
+  itself named no actor (for example a served delete or sweep sent without
+  one), when a delete goes through a storage delete call that takes no actor
+  (a local `bd mol burn` or `bd mol squash`, or `bd cook`'s proto delete,
+  whose own `delete` and `dep_remove` records name no one either), or when it
+  comes from a post-commit recheck covering writes by different actors. No
+  wire shape changes: `actor` was already an optional member of every record,
+  so `wire_revision` is unchanged. An out-of-tree backend that runs
+  `conformance.RunRoleContracts` with a journal fixture must now supply
+  `JournalMutations.As`, because the new derived-actor case seeds as one
+  identity and mutates as another (`AddParentChild` and `SetStatus` stay
+  optional), and must stamp the request's actor on its derived `is_blocked`
+  updates.
+
+- **Generated child ids no longer re-mint a suffix a removed or renamed
+  child used** (part of
+  [#4750](https://github.com/gastownhall/beads/issues/4750); the issue stays
+  open for the JSONL leg). An explicit create of `P.N`, a rename into or
+  out of `P.N`, and every removal of `P.N`
+  (`bd delete`, plain `bd purge`/`bd prune`, wisp deletes, source-repo
+  deletes) raise the surviving parent's counter to at least `N`, in the
+  parent's own plane, so the next generated child continues past it. The
+  counter never decreases, no tombstone is written, an explicit
+  `bd create --id P.N` still succeeds, and a parent deleted with its
+  children keeps no counter. Limits: deleting and recreating the parent
+  drops its counter, raw SQL deletes bypass the reservation, a rebuild from
+  `issues.jsonl` loses the counter (the export format carries no counter
+  state), and suffix history already lost before the upgrade is not
+  recovered. On clones synced with `bd dolt pull`, a delete or rename that
+  raises a parent's missing or lagging counter can now conflict with a
+  child another clone created under the same parent: the pull fails on a
+  conflict in that parent's `child_counters` row, as parallel child creates
+  already do ([#4796](https://github.com/gastownhall/beads/issues/4796)).
+
+- **`bd kv set` and `bd kv clear` now commit their write** (#7523). Both
+  wrote their `config` row without a Dolt commit, in embedded and direct
+  SQL-server mode alike, so the row sat in the working set until a later
+  command such as `bd dolt commit` staged config, and `bd dolt push` did not
+  publish it. With auto-commit on, each now adds one commit. On a SQL server
+  that commit takes only `kv.*` config rows, as `bd remember` and `bd forget`
+  do: when another write left an internal config key (such as `issue_prefix`)
+  uncommitted, the commit is refused, and the command still succeeds, since
+  its write has landed, with a stderr warning naming the key. Under
+  `dolt.auto-commit` `batch` or `off` the write waits for `bd dolt commit`,
+  as other writes do. (builds on PR #7717 by harry-miller-trimble)
+
+- **Overlapping whole-set label edits on one issue now serialize instead of
+  merging, and `bd set-state` leaves one value per dimension** (#5657). Two
+  label edits on the same issue that overlapped both committed: two `bd update
+  --set-labels` calls ended with the union of both sets, and two `bd
+  set-state` calls on one dimension could leave both values, which a later `bd
+  set-state` never removed. An edit that decides which labels to drop from the
+  set it read (`--set-labels`, `bd set-state`, and a `labels` replacement over
+  the HTTP API or the Go SDK) now also rewrites a clone-local coordination
+  record for that issue, so the second of two such edits conflicts at commit
+  and is replayed against the labels the first one committed. `bd set-state`
+  now removes every label of the dimension (each label starting with
+  `<dimension>:`) in the same update that adds the new value, so it also
+  repairs a dimension that already holds two values. Adds and removes of named
+  labels (`--add-label`, `--remove-label`, `bd label add`, `remove` and
+  `propagate`, `bd cook --persist`) never touch the record, so they cannot
+  fail on it. They stay literal: two writers that each move `state:a` to a
+  different value with `--remove-label`/`--add-label` can still leave both,
+  the same result as running them one after the other; use `bd set-state` for
+  a dimension that must hold one value. The HTTP API carries the dimension
+  removal as `remove_label_prefixes` on `PATCH /v0/beads/issues/{id}` and
+  `labels.remove_prefixes` on an `issues:batchApply` update item, behind the
+  new `issues.update.labelPrefixes` capability, and the Go SDK's
+  `issueops.LabelPatch` gains `RemovePrefixes`. Against a `bd serve` without
+  the capability, bd refuses a prefix removal before sending it, and `bd
+  set-state` removes the exact labels it read, as before. `bd label rename`,
+  the create/import label upsert and `bd promote` do not take part in the
+  coordination yet, and a bd older than this release never writes the record,
+  so its label edits can still merge with a newer bd's during an upgrade.
+
+- `bd backup restore` explains a post-restore commit that Dolt refuses with
+  `table has unknown fields` (GH#7569). The restore step has already run by
+  then, but bd printed only the engine error. It now says the workspace's
+  database may already hold the backup contents, that whether the commit was
+  recorded and whether the data can be read is unknown, and that the backup
+  may be in a newer storage format than the restoring engine reads. It names
+  the engine to upgrade (the Dolt engine built into `bd` in embedded mode;
+  the Dolt server in server mode, which for a server bd starts is the `dolt`
+  on `PATH`, picked up after `bd dolt stop` and `bd dolt start`) and says to
+  verify the recovery in a separate, freshly initialized workspace, as the
+  native-backup route of the database-corruption runbook now describes.
+  `bd bootstrap` prints the same guidance when its restore fails this way.
+  The version pair reported there, an embedded Dolt 2.2.3 reading a backup
+  written by Dolt 2.4.2, no longer applies: embedded mode now runs the Dolt
+  2.6.0 engine.
+
+- `bd dolt clean-databases` connects to the server the workspace's store
+  uses when a unix socket is configured. It dialed TCP at the configured
+  host and port only, so beside a live socket it cleaned the test databases
+  of whatever server listened at that port, and it refused a server only a
+  socket names for want of a port. It now dials the live socket first, else
+  TCP, as the store does. `bd dolt drop-database` uses the same connection.
+
+- The documented meaning of `dependency_count` and `dependent_count` is
+  corrected; the counts themselves are unchanged
+  ([#5688](https://github.com/gastownhall/beads/issues/5688)). On `bd list`,
+  `bd ready` and `bd export` rows, and on `/v0/beads/issues` and
+  `/v0/beads/ready`, they count `blocks` edges only, so an epic whose
+  dependents are all parent-child children reports `dependent_count: 0`;
+  `bd show` counts every edge type. Neither is a count of open dependents.
+  Automation that gates on a list row's `dependent_count` (for example
+  "never close an issue with open dependents") should switch to
+  `bd dep list <id> --direction=up --json` and filter by status; see the
+  JSON Output Schema Contract's consumer guidelines.
+
+- A live `dolt sql-server` is recognized again when the `ps` state column is
+  empty. macOS 26 leaves the state empty for many `ps` rows, and the process
+  list parser read the executable path as the state, which dropped the
+  leading `dolt` from the command: a running server then vanished from the
+  process list `bd` uses to verify recorded server PIDs, reclaim ports and
+  clean up stale servers. Rows are now recognized with or without a state
+  column. A server running under a debugger, whose state macOS 26 shows as
+  just `X`, is recognized too; only zombie (`Z`) rows are skipped (#7121,
+  reported by @SimplicityGuy, first fixed by @vishnujayvel in #7130).
+
+- The process list recognizes a dolt server by whole command words: the
+  command must name the dolt executable — the word `dolt` or a path ending
+  in `/dolt` — before a whole `sql-server` argument. `cat
+  /etc/dolt/sql-server.yaml`, `dolt-helper sql-server`, `docker run
+  dolthub/dolt-sql-server` and `vim …/dolt/sql-server.log` no longer look
+  like a dolt server to the port-reclaim and stale-server paths. Global
+  flags between the executable and the subcommand still match, as do shell
+  stand-ins that launch a `dolt`-named script; an executable renamed away
+  from `dolt` (say `dolt-2.6`) is not recognized. Neither is a server
+  started through a `dolt` wrapper on `PATH` that execs a binary with
+  another name (`dolt.real`), so `bd` would lose track of the server it
+  started: such a wrapper must exec a binary named `dolt` or keep `argv[0]`
+  (bash's `exec -a "$0"`).
+
+- `bd linear sync` no longer pushes to a workflow state just because it is
+  named after its own type when another state of a type mapped to the same
+  status exists. With the type-keyed `linear.state_map` from
+  `bd linear --help`, on a team with Backlog, Todo, In Progress, Done and
+  Canceled, every closed issue went to "Canceled" although "Done" was mapped
+  too, and every open issue went to "Backlog" over "Todo": the `canceled` key
+  matched the state named "Canceled" as a name choice. Such a state now
+  counts only by type, so the push stops with the type-fallback ambiguity
+  error that names `linear.outbound_state_map.<status>` as the fix. The same
+  applies to a config that sets only `canceled = closed` on a team that also
+  has another canceled-type state such as "Duplicate". A name key that is not
+  a type still wins: `linear.state_map.done = closed` next to
+  `linear.state_map.canceled = closed` now pushes closed issues to "Done"
+  instead of reporting that closed maps to multiple Linear states (#3288,
+  fixed by @kyoto-bonsai in #8100). **Upgrading:** with that help map on such
+  a team, every push now stops before it writes anything, and so does a
+  plain `bd linear sync`, pull included, because it checks the push mapping
+  first (`--pull` alone still runs). Set `linear.outbound_state_map.open` and
+  `linear.outbound_state_map.closed` to the states to push to, such as `Todo`
+  and `Done`; `bd linear --help` now shows both lines. A team with a second
+  started-type state such as "In Review" needs
+  `linear.outbound_state_map.in_progress` as well, as it already did. Another
+  name key wins the same way: `duplicate = closed` next to the type keys sends
+  closed issues to "Duplicate" unless `linear.outbound_state_map.closed` is
+  set. Issues that earlier syncs put in "Canceled" or "Backlog" this way stay
+  there: sync counts their state as matching and leaves them until another
+  pushed field changes, so move any you want elsewhere by hand.
+
+- A failed server-mode push, pull, fetch, federation sync or `bd backup sync`
+  to a cloud destination now says why it may have failed: the transfer runs in
+  the Dolt server's process, which reads cloud credentials (`AWS_*`,
+  `GOOGLE_*`/`GCS_*`, `AZURE_STORAGE_*`, `OCI_*`) and `DOLT_REMOTE_PASSWORD`
+  from its own environment, not bd's. That is true whether bd uses SQL or the
+  `dolt` CLI. The error keeps its original text and appends one note naming the
+  variables bd holds that the server reads instead, with the remedy: set them
+  where the server starts and restart it (`bd dolt stop`, then `bd dolt start`,
+  for a bd-managed server). The note carries no URL or values and is added only
+  when it applies. The server-mode troubleshooting docs no longer claim the
+  CLI route refreshes the server's credentials, and the `bd backup sync`,
+  `bd dolt push` and `bd dolt pull` help now explains where the server reads
+  them (#5953, reported by @jonesmabea).
+
+- In proxied-server mode, the proxy no longer shuts down as idle while it is
+  serving a steady stream of short `bd` commands (#7191). Its idle watcher
+  looked at the open-connection count once per tick, so a connection that
+  opened and closed between two ticks went unseen. Each authenticated
+  connection's start and end now restart the idle timeout, so the proxy exits
+  a full timeout after its last client finishes. Connections that never
+  authenticate still do not keep it up.
+
+- **`bd show` in embedded and server-mode workspaces no longer suggests a
+  cross-store ID never existed** (#5259). An ID whose prefix this
+  workspace's store does not issue (`issue_prefix` or `allowed_prefixes`),
+  and that no configured route searched for, may live in a store bd never
+  asked, yet its miss printed the same "may have never existed" hint as a
+  missing local ID. That hint now names the requested and configured
+  prefixes, says the miss does not mean the issue is absent elsewhere, and
+  points at running the command from a workspace attached to the store that
+  issues the prefix or adding a prefix route to the workspace's
+  `routes.jsonl`. The error line and exit status are unchanged.
+  Proxied-server and HTTP workspaces keep the existing hint: over HTTP,
+  choosing the new one would add settings reads to every miss. Builds on
+  #8144 by kyoto-bonsai.
+
+- A database that crossed migration 0059 on a Dolt engine with
+  dolthub/dolt#11886 (dolt before 2.4.0, or bd's embedded engine before the
+  same fix) no longer keeps the wrong `is_blocked` flags it left, which hid
+  unblocked issues from `bd ready` or showed blocked ones. Migration 0075
+  records the repair and the clone-local step after it recomputes every flag
+  and commits issues, dependencies and metadata together; a repair left
+  unfinished, or pulled from a peer before its repair commit, finishes on
+  the next open that migrates (in embedded mode a read command too) with
+  no new consent, after one `bd dolt commit` when the pass was killed
+  during its recompute. Each clone recomputes its own wisps once. The
+  repair writes no mutation journal rows, so journal consumers must
+  refresh their readiness snapshot, and its count is flag flips, not rows
+  0059 broke.
+  [Upgrading](docs/getting-started/upgrading.md) covers the clone-local wisp
+  limitation and the `bd recompute-blocked` remedy for v1.3.4 and earlier
+  (#7037).
+
+- A git hook's `bd export` (pre-commit) and `bd import` (post-merge,
+  post-checkout) steps now run the same `bd` as the hook. They used to run
+  whichever `bd` came first on `PATH`, so a hook whose `bd` was started by
+  absolute path, an alias or a hook manager could hand them to an older `bd`
+  that failed to open the database: commits warned `pre-commit export
+  warning: exit status 1` and left out their issue export (GH#5922). bd's own
+  hooks start `bd` from `PATH`, so an older `bd` first on git's `PATH` still
+  runs the whole hook: `bd hooks install` and `bd init` now warn on stderr
+  when `PATH` selects a different `bd` file, or none. See "Hooks run a
+  different bd than your shell" in the troubleshooting guide.
+
+- **A store create that fails and rolls back no longer leaves the IDs it
+  filled on the caller's structs** (#8457, first fixed by @quad341 in #6754
+  and #6831). `CreateIssue` and `CreateIssues` (server and embedded mode)
+  mint an empty `issue.ID` and fill empty comment IDs, and `CreateIssues`
+  backfills empty dependency sources, before later checks can fail, such as
+  an over-length label. On a failed create those fields stayed set, so an SDK
+  caller retrying the same struct took the explicit-ID upsert path and, in
+  counter mode, could overwrite the issue a peer had since created with the
+  rolled-back ID. When the transaction rolled back they are now empty again;
+  an error wrapping `storage.ErrCommitIndeterminate` keeps them. `bd create`
+  was not affected.
+
+- **`bd init`'s guards and destroy count are about the database the workspace
+  uses, not the one `--database`, `--server-host` or `--server-port` names**
+  (GH#6172, #7954). A re-init that named another database counted and
+  witnessed a mix of the two: an exported `BEADS_DOLT_SERVER_DATABASE` that
+  init's own open ignores, and init's target endpoint. A count that failed
+  there read as zero, so a populated workspace could be repointed with no
+  confirmation. Every guard now reads the database `metadata.json` records, at
+  the endpoint the workspace's commands dial, logging in with that endpoint's
+  credentials. `bd init --reinit-local` naming another database is a repoint:
+  a populated configured database takes the `destroy N issues` confirmation
+  under a warning that names both databases, an empty one proceeds with one
+  `Repointing this workspace from database A to B` notice, a missing one gets
+  the missing-database refusal that `--recreate-missing` lifts, and one that
+  exists but cannot be read is refused (exit 1) whatever `--recreate-missing`
+  or `--destroy-token` say. A plain `bd init` naming another database over a
+  live one is refused as already initialized, a `.beads/redirect` stub is
+  guarded as the workspace it points at, and a re-init whose workspace
+  another `bd init` changed while it waited for the init gate is refused;
+  re-run it. A repoint to another server stops the Dolt server bd runs for
+  the workspace, whose port file would otherwise keep its commands on the old
+  database. See [init-repoint](docs/recovery/init-safety.md#init-repoint).
+
+- On Windows, a backup directory on a drive spelled with a lower-case letter
+  (`c:\Users\...`, as PowerShell keeps it) no longer fails every backup
+  remote registration with `invalid port` (auto-backup warned on every
+  command). bd now builds `file:///C:/...` for a drive path, the form Dolt
+  reads as a drive, for auto-backup, `bd backup init` and `bd backup restore`
+  (#6019, reported by @lexWooooo).
+
+- `bd mol wisp gc --closed --force` deletes closed wisps 200 per transaction
+  instead of all of them (up to 5000) in one, on the direct and the
+  proxied-server route alike. Before, a run cut short by a caller's timeout
+  rolled back to nothing, so on a large store every retry started over and
+  none finished. Now the batches it committed stay deleted. A run that stops
+  reports what they deleted, says how many selected wisps were not confirmed
+  deleted and that running the command again deletes the rest, and exits 1;
+  under `--json` that is one object with `remaining_count`, `error` and
+  `hint` beside the usual keys. The direct route no longer looks each
+  selected wisp up again before deleting it, and a forced run whose
+  5000-wisp scan comes back full says more closed wisps may remain
+  (`candidates_capped` in `--json`) (#4684, first fixed by kyoto-bonsai in
+  #8103).
+
+- **`bd delete` no longer marks a live descendant's id as deleted in its
+  neighbors' text.** The rewrite of citations to `[deleted:<id>]` took `.` for
+  a word boundary, and a hierarchical child's id is its parent's id plus
+  `.<n>`, so deleting `fx-k0008.1` turned "step fx-k0008.1.2 failed" into
+  "step [deleted:fx-k0008.1].2 failed" while `fx-k0008.1.2` was still live; a
+  `--cascade` gave `[deleted:fx-k0008].1.2`, and deleting a descendant first
+  nested markers. A `.` followed by an id character is now part of the id,
+  while a sentence-ending `.` still ends a citation. A `.` that follows an id
+  character joins too, so `x.be-1` and either id in `bd-1.bd-2` are left
+  alone, as is a file name such as `be-1.md`; the old rule rewrote them all.
+  Two citations separated by one character ("be-1 be-1") are now both
+  rewritten; before, only the first was. Every route (direct, proxied server,
+  `bd serve`) rewrites by the same rule, and the unforced single-issue
+  `bd delete` preview applies it too, so it no longer lists a neighbor that
+  cites only a descendant; on a proxied-server workspace that preview still
+  lists every connected issue as one whose text may be rewritten. (#8451,
+  from #7377 by @A3Ackerman)
+
+- **On direct-server and embedded workspaces, a tracker pull after
+  `bd compact` or `bd flatten` no longer overwrites unpushed local edits.**
+  When history at the tracker's `last_sync` was gone, the pull treated every
+  linked issue as newly linked, fetched it again and applied the remote copy
+  past the conflict guard, so local edits made since the last sync were lost
+  (a dry run listed every linked issue as a candidate). An issue with no
+  history at `last_sync` is now re-fetched only when it was created at or
+  after that sync; older issues go through the normal conflict checks. The
+  pull prints one warning naming the older issues changed since that sync
+  whose links it could not verify. Such an issue that was linked to another
+  remote issue since then is not re-fetched, and a push writes its local
+  content to that remote issue, so after `bd compact` or `bd flatten` run
+  `bd <tracker> sync --dry-run` first, which changes nothing, and check the
+  issues the warning names before a real sync. Linked ephemeral and
+  `--no-history` beads never have history, so every pull fetched them again
+  and applied the remote copy over their local edits. Now one created
+  before `last_sync` also goes through the normal conflict checks, and no
+  warning names it; one linked to another remote issue since then is not
+  re-fetched either. Proxied-server workspaces do not read history during a
+  pull and are unchanged. (#7294)
+
+- GitHub sync leaves an issue transferred out of the configured repository
+  alone. GitHub follows the transfer, so fetching the bead's issue returned it
+  under the other repository's URL: conflict detection compared the bead with
+  it, a push could write the bead over it, and a pull by bead ID imported it
+  as a new bead or wrote it over a bead linked to its new URL. Pull, push and
+  the conflict check now skip it, with a warning naming the configured
+  repository; push and the conflict check do so once sync has read the
+  repository's current name from GitHub. A push also says when it skips a
+  bead linked outside the configured repository, in one line for a bulk push
+  and once per bead for a push by ID, and a pull says when an issue came back
+  under a URL outside it. A ref still names the configured repository when
+  it spells the host with a `www.` prefix, without `https://`, with an
+  explicit default port or with a trailing dot, and the host of the
+  repository's own URL counts as its host too, so an API proxy in front of
+  `github.com` keeps syncing (#7948).
+
+- **`bd rename` now rewrites the old ID in `close_reason` and in the renamed
+  issue's own text, and reports the references it leaves.** It rewrote
+  references only in other issues' title, description, design, notes and
+  acceptance criteria, so a closed issue's "duplicate of <old>" reason and the
+  renamed issue's self-references kept the dead ID. It also matched the old ID
+  on word boundaries, so renaming a parent rewrote a dotted child ID such as
+  `<old>.1`, and renaming `bd-auth` rewrote `bd-auth-v2`; only the old ID on
+  its own is rewritten now. Comment text and short forms of a child ID
+  (`12x.39` for `abc-12x.39`) are still not rewritten, since either may name
+  another bead, for example after a collision repair: `bd rename` now lists
+  them, with each issue and field it rewrote. A failed reference update no
+  longer stops the rest; it is reported as possibly landed, and the rename
+  still succeeds (#7040).
+
+- `bd github push` and `bd github sync` on a GitHub Enterprise host whose
+  name does not contain `github.com` no longer take a bead linked to an
+  issue on that host for an unlinked one: a push updates the linked issue
+  instead of creating a second issue and relinking the bead to it. An issue
+  URL now counts as GitHub's when it contains `github.com`, in any letter
+  case, or sits on the host of `github.url` (#7948).
+
+- `bd serve` on a proxied-server workspace now answers a request whose proxy
+  lookup fails, such as a cold start that overruns the proxy's 15s start
+  deadline, with 503 `db_unavailable` and `Retry-After` instead of 500
+  `internal`, so readiness probes and clients retry it as they retry any
+  other unreachable database. The failed connection's error keeps its text
+  and is marked `uow.ErrEndpointUnavailable` (#8135).
+
+- `--defer "2026-11-07 08:30"` (no seconds) is now stored as 08:30 on
+  2026-11-07 instead of 11:07 today (#8167). Date flags (`--defer`, `--due`,
+  `bd defer --until`) and query date filters accept `YYYY-MM-DD HH:MM` and
+  `YYYY-MM-DDTHH:MM`, read in local time like the forms with seconds. Input
+  that starts with a dashed date but is not a supported form (an invalid
+  date such as `2026-02-30`, a missing or extra digit such as `2026-1-15` or
+  `2026-011-07`, another field order such as `11-07-2026`, a leading space,
+  `08:30 PM`, a zone suffix on a minute form, trailing text) is now an error
+  instead of being read as a time today.
+
+- `bd doctor`'s "bd prime Command/Output" and "Prime Documentation" checks now
+  run the bd binary that is running doctor, in the workspace being diagnosed
+  (GH#8130). They ran whichever `bd` came first on PATH, in the caller's
+  working directory, so `bd doctor <path>` checked the wrong workspace, a
+  missing PATH `bd` was reported as a broken `bd prime`, and a different
+  installed bd version could open, and migrate, the database being diagnosed.
+  The child now runs as `bd -C <path> prime --no-memories`: it uses the
+  workspace bd resolves from `<path>`, a linked git worktree included, and
+  opens no database, so it cannot migrate one past `--readonly` or a migration
+  freeze. A failed check shows the end of the child's output and the exact
+  command to rerun. Whether `bd` is on PATH is still reported by
+  "CLI Availability".
+
+- A `pre-commit` or `pre-push` hook that hits `BEADS_HOOK_TIMEOUT` now
+  refuses when a chained `<hook>.old` gate sits beside it. `bd` runs that
+  chain and was stopped mid-wait, so the chain's result is unknown (it may
+  already have passed before beads hung), yet the hook warned and let the
+  commit or push through. It now exits with the timeout
+  helper's status (124 or 142) and says the chained hook is not known to have
+  passed; raise `BEADS_HOOK_TIMEOUT` or use `--no-verify`. Other hooks, and
+  gate hooks with no chained hook, still warn and continue. Run
+  `bd hooks install` to update installed hooks.
+
+- A chained `<hook>.old` gate now runs when `bd` is not on the hook's `PATH`
+  (GH#6751). The managed hook section ran everything, the chain included,
+  only when `bd` was found, so a commit from a GUI client, cron or a minimal
+  shell skipped a refusing pre-commit or pre-push gate and went through. The
+  section now runs the `.old` beside the hook itself in that case and fails
+  only when it fails. Run `bd hooks install` to update installed hooks.
+
+- A managed git hook now fails when its chained `<hook>.old` exits 3, as it
+  does for every other status. The hook section read a 3 from `bd hooks run`
+  as "database not initialized" and let the git operation through, but
+  `bd hooks run` never opens the database, so that 3 was always the chained
+  hook's own refusal. Run `bd hooks install` to update installed hooks.
+
+- **`.beads/.gitignore` now ignores the machine-local files bd writes
+  after init.** `dolt-backup.json` and `dolt-backup-state.json`
+  (`bd backup init`/`sync`), `dolt-config.log` (`bd dolt set`),
+  `.auto-import-issues.jsonl` (the JSONL auto-import stamp) and
+  `dolt-mode-migration.json` (the resume journal of the
+  `bd migrate from-<mode>-to-<mode>` switches) sat beside `backup/`, which
+  matches only that directory, so a `git add .` committed them; three of
+  them hold absolute local paths. New workspaces ignore all five. In an
+  existing server-mode workspace, `bd doctor` shows an "Outdated
+  .beads/.gitignore" warning until `bd doctor --fix` appends the five
+  names, and the same fix untracks copies already committed, leaving them
+  on disk. `bd doctor` is not yet supported in embedded (the `bd init`
+  default) or proxied-server workspaces, so there, add the five names to
+  `.beads/.gitignore` by hand and run `git rm --cached` on any copy already
+  committed (#8318, builds on PR #8364 by rjgeng).
+
+- A workspace whose `.beads/dolt/` holds data, with a version witness from bd
+  1.0 or newer, no `.beads/embeddeddolt/` repository, and nothing selecting a
+  Dolt server this run, is refused instead of opened. Since v1.3.0 the witness
+  admitted it, and the open created an empty embedded database beside the root
+  and answered from it: `bd list` printed no issues and exited 0. bd now
+  refuses with `Dolt data root .beads/dolt without a server selection` and
+  changes nothing; restoring the server selection reaches the data again
+  (`docs/getting-started/upgrading.md#current-era-dolt-root-without-a-server-selection`)
+  (GH#6259).
+
+- **`bd config unset` no longer leaves part of a wrapped value behind, or
+  changes more of `config.yaml` than the key**
+  ([#7684](https://github.com/gastownhall/beads/pull/7684)). An unset comments
+  out the lines that match the key. A value that started on the key's line and
+  wrapped onto the next (a `{...}` or `[...]` collection, a quoted string or a
+  plain value spread over lines, in either spelling) had only its first line
+  commented out: the command succeeded, and the rest of the value stayed
+  behind, to re-read as a key nobody set (`branch: b}` became `sync.branch`),
+  to turn the enclosing section into a string, or to stop the file from
+  parsing. That unset is now refused, and the same value written on one line
+  still unsets. A flat `sync.remote` in a top level written in flow style
+  (`{sync.remote: a, node_id: b}`) used to exit 0 while the value stayed live;
+  it is now refused like any key in a flow-style mapping. Every unset is also
+  checked by its effect before it writes, and refused when the edit would
+  change anything but the key: a duplicate of the key whose value wraps, a
+  wrapped value in a later YAML document, an anchor on the key's line that an
+  alias further down still uses, a value under an anchor that an alias or a
+  merge (`<<: *s`) reads elsewhere, or an edit that would stop bd from reading
+  the file. An unset in a file that nests more than 64 levels deep is refused
+  too, because it costs too much to check. A refused unset leaves the file
+  byte-identical. Unsetting a key that is not set remains a successful no-op,
+  and no longer edits a line inside another value that only looks like the
+  key.
+
+- **`bd import` on a proxied-server workspace mints IDs again when a write
+  conflict makes it start over** (#8455). The whole import is one unit of
+  work, replayed after a deadlock, lock wait timeout or serialization
+  failure (MySQL 1213/1205, SQLSTATE 40001/40P01). The engine writes the IDs
+  it mints onto the imported records, so the replay read the rolled-back
+  attempt's IDs as IDs the input supplied and upserted under them. A record
+  with no ID could then be stale-rejected against an issue another writer
+  had created under that ID in the meantime, or, with `--allow-stale`,
+  written over it; even with no other writer, counter mode left the issue
+  counter behind the imported rows, so a later create could be handed one of
+  their IDs. Each replay now clears the IDs the input left empty (an issue's
+  ID, a dependency's source, a comment's ID) and assigns them again. IDs the
+  input supplied are kept, and `bd import` still reports the IDs that were
+  committed.
+
+- `bd import` no longer fails with "Error 1062: duplicate primary key" when a
+  comment's id is already stored with different text, author or time; the
+  failure rolled back the chunk and a re-run did not converge. Comments merge
+  additively: the stored comment is kept (also under `--allow-stale`), and a
+  default re-import of such an otherwise unchanged issue writes nothing. A
+  comment id stored on a different issue now fails with an error naming the
+  comment and both issues (#7114).
+
+- **`bd remember <key>` recalls a long or dotted key instead of overwriting
+  another memory** ([#7275](https://github.com/gastownhall/beads/issues/7275)).
+  A bare argument was read as a key only when the key derived from it was the
+  argument itself, so a key with more than eight segments, over 60 bytes, or a
+  dot (`bd remember api.v2`) was stored as content under its derived key
+  (`api-v2`), replacing any memory already there. A bare argument made of
+  lowercase letters and digits joined by single dots or hyphens is now always
+  read as that exact key: `bd remember` prints its memory, or exits 1 without
+  writing anything. When only the derived key holds a memory, the refusal adds
+  a hint naming that key and its `bd recall` command. Text of that shape that
+  used to be stored now needs `--key` (`bd remember api.v2 --key <key>`).
+
+- **A #4356 untrack scratch table left only at HEAD is now swept.** When
+  `__temp__ignored_schema_migrations_untrack` was committed at HEAD but already
+  dropped from the working set, the open-time reconcile saw nothing to do, so
+  the uncommitted deletion stayed behind and `bd dolt pull` refused it. The
+  reconcile now also checks HEAD for the scratch table and sweeps that state;
+  it never treats a scratch that is absent from the working set as a source of
+  cursor rows, which would otherwise fail every writable open of a store whose
+  cursor table is also missing. This costs one more bounded read on each
+  writable open of a healthy database.
+
+- **A store whose `dependencies` table is keyed on columns other than `id`
+  opens when its foreign keys have no recorded index.** The repair that runs
+  before migration 0053 on such a table (#4690) ran a bare
+  `ALTER TABLE dependencies DROP PRIMARY KEY`. Dolt refuses that while
+  `fk_dep_issue` or `fk_dep_issue_target` has no backing index recorded, which
+  is the state of a key added with `FOREIGN_KEY_CHECKS` off, as migration 0043
+  adds them, until a later write records one. The open then failed with
+  `Error 1553 ... can't drop index 'PRIMARY': needed in foreign key constraint
+  fk_dep_issue`. On the 2.6.0 engine that is a store with no write since the
+  keys were added, or one that only gained issues. The repair now drops the
+  two keys around its primary-key swap and re-adds them, checked, in the same
+  statement. First it deletes the edges the keys refuse, those whose
+  `issue_id` or `depends_on_issue_id` names an issue that does not exist, as
+  the keys' `ON DELETE CASCADE` does when the issue is deleted, and logs how
+  many it deleted. Before, the repair kept such edges. (#8931)
+
+- **An unusable `HOME` no longer reads as a missing database in embedded
+  mode (#8819).** When Dolt could not use `HOME` (or `DOLT_ROOT_PATH`) for its
+  global configuration, every command on a healthy embedded store failed with
+  `Error 1049: database not found`, and `bd init` panicked. bd now refuses
+  before opening, naming the variable and the path (`--json` adds
+  `dolt_root_source` and `dolt_root`), leaves the store unchanged, and does
+  not create the directory; `bd doctor --check=export` reports it the same
+  way.
+
+- **`bd repo add` and `bd repo remove` agree on which directory a path
+  names, and `bd repo remove` deletes nothing until it has matched an
+  entry** (#8189, #8826, bd-59llyl; first fixed by @mtccressall in #6295).
+  `bd repo add` stored a relative target as typed, and each later command
+  resolved it against its own working directory, so `bd repo sync` run
+  elsewhere hydrated another repository or skipped the entry. It now stores
+  a relative target as the absolute path it names, and prints that path in
+  its text and `--json` output; absolute paths, remote URLs and `~` paths
+  are stored as typed. Because `.beads/config.yaml` is version-controlled,
+  such an entry names one machine's layout: wherever that path holds no
+  `.beads/issues.jsonl`, `bd repo sync` skips it and says so only with
+  `--verbose`. Add an entry that every clone should hydrate as a `~/` path.
+  Entries an older version stored as relative paths are not rewritten.
+  `bd repo remove` deleted the issues hydrated under its argument before it
+  looked the argument up, so a spelling that was not configured lost those
+  issues and then failed with `repository not found`, and
+  `bd repo remove ""` deleted every issue with an empty `source_repo`, the
+  primary repository's own issues included. It now refuses an empty
+  argument (`repository path must not be empty`), a path that is not
+  configured and a missing or invalid `config.yaml` before it deletes any
+  issue, and removes the hydrated issues of the entry it matched.
+  `bd doctor` compares `repos.additional` entries by the directory each
+  names, so a relative routing target still matches the stored absolute
+  path. `bd repo remove` and the "already configured" refusal of
+  `bd repo add` match a configured repository by the directory it names, so
+  a working directory reached through a symlink no longer makes remove
+  report "repository not found" or add store a second entry for the same
+  directory. A `~` entry and the absolute path of the directory it names
+  are one repository to both commands as well. An entry an older version
+  stored as a relative path still matches only the spelling it was stored
+  under.
+
+- **Claims now reach the `.beads/interactions.jsonl` audit sidecar**
+  ([#6146](https://github.com/gastownhall/beads/issues/6146)). With
+  `audit.enabled` on, `bd update --claim` wrote no rows, and `--claim
+  --status` dropped the assignee. It now writes the same status and assignee
+  `field_change` rows an explicit update writes; their old values come from
+  a read just before the write, so they are advisory under concurrency.
+  `bd ready --claim` and
+  `bd close --claim-next`, which return no prior state, append a new
+  `claimed` entry with the claimed issue's status and assignee and no old
+  values. Through `--proxied-server`, `bd update` (an explicit `--status`,
+  `--assignee` or `--priority` too), `bd ready --claim` and
+  `bd close --claim-next` wrote nothing and now write the same entries.
+  Consumers that only read `field_change` must learn `claimed` to see these
+  claims. The sidecar stays best-effort and partial (`bd create` and
+  `bd comment` still append nothing); `bd audit --help` points replay
+  consumers at the events journal (`bd events tail`).
+
+- **A `bd connect` workspace sends a write again when a hosted gateway turned
+  it away before sending it on.** Beads Cloud's gateway answers 503 when the
+  project's in-flight slots are full, and it refuses the request before it
+  reaches the project's service. The CLI never resends a write after a 503,
+  so each such refusal failed the command, and claims, creates, updates and
+  closes were lost whenever a busy project filled its slots: two cities on
+  one project, or one client polling hard. The gateway marks this refusal
+  with `code` `unavailable` and `reason` `not_forwarded`, with a
+  `Retry-After`. A write that gets it is now sent again, unchanged, within
+  the read retry's bounds: at most 3 attempts, the gateway's `Retry-After`
+  (or a backoff from 200ms when it names none), up to 1s of jitter, and no
+  more than 10s of waits before jitter. Every other refusal of a write is
+  still reported and never resent: the gateway's 503 without that marker,
+  `bd serve`'s own 503s, a 429, and the gateway's 502 `outcome_unknown`, a
+  write that may have been applied. Against a gateway that does not send the
+  marker, and over BDP, writes behave as before.
+
+- **On a `bd connect` workspace, a server's 501 Not Implemented is an
+  unsupported operation, not a server failure.** `bd update`, `bd close`,
+  `bd reopen`, `bd assign` and `bd delete` with `--if-revision` reported a 501
+  as an ordinary failure with no machine code. They now report
+  `conditional_write_unsupported` (exit 1), the code `--if-revision` already
+  uses for a local backend that cannot honor the guard, so a caller such as
+  Gas City can stop sending it. A Beads Cloud cell answers 501 to such a write,
+  because its backend cannot honor bd's revision token; behind the hosted
+  gateway the change takes effect once the gateway relays the cell's 501,
+  which today it answers as 502 `outcome_unknown`. For library callers, a 501
+  whose code bd does not know (or that has none) now matches
+  `*beads.ErrUnsupported` instead of `bdhttp.ErrServerFault`.
+
+- **`bd ready` hides the children of a parent deferred without a date.**
+  Plain `bd defer` sets the status to `deferred` and leaves `defer_until`
+  empty, but ready work counted a parent as deferred only while its
+  `defer_until` lay in the future, so the direct children of an
+  indefinitely deferred parent stayed in `bd ready` and `bd list --ready`,
+  and `bd ready --claim` could claim one. A parent now counts as deferred
+  when its status is `deferred` or its `defer_until` is in the future, on
+  the embedded, server-mode and proxied-server routes alike, counts and
+  totals included. `bd ready --include-deferred` lists those children again
+  (the deferred parent itself stays out), and `bd undefer <parent>` returns
+  them. Only direct children are hidden; grandchildren stay ready, as under
+  a dated deferral. A dated deferral whose date has passed also hides its
+  children until a `bd ready` that can write wakes the parent, so
+  `bd --readonly ready`, which listed them before, now leaves them out until
+  then. ([#7300](https://github.com/gastownhall/beads/issues/7300), first
+  fixed by @drakeo338 in #7304)
+
+- **Auto-export no longer skips the first issue after an empty export, or
+  an uncommitted write on an embedded workspace**
+  ([#6955](https://github.com/gastownhall/beads/issues/6955)). With
+  `export.auto` on, two cases left `.beads/issues.jsonl` short of `bd list`
+  without a word. An export of an empty store, such as the one that runs
+  right after opting in on a new workspace, started the `export.interval`
+  throttle, so the first `bd create` inside the interval was not exported
+  and the file did not appear until a later eligible write; an empty export
+  now keeps the previous timestamp. And on an embedded workspace with
+  `dolt.auto-commit` set to `batch` or `off`, where a write stays in the
+  working set and HEAD does not move, auto-export compared HEAD and took the
+  write for no change; it now compares a hash of the working set, as server
+  mode already did. On an embedded workspace the first automatic export
+  after upgrading may therefore run once with nothing changed.
+  `export.interval` remains a minimum gap between automatic exports, not a
+  staleness deadline: without another eligible write or an explicit
+  `bd export`, the file can lag indefinitely. A manual `bd export` that left
+  out issues, also reported in #6955, is not changed.
+
+- **An embedded workspace without `metadata.json` opens the database it
+  holds instead of creating a new, empty one**
+  ([#4135](https://github.com/gastownhall/beads/issues/4135)).
+  `.beads/metadata.json` names the workspace's database. Without it, bd
+  opened the default database, `beads`, creating it beside a workspace
+  database of another name, so reads answered from an empty database and a
+  write could land there instead of in the real one. With exactly one
+  database under `.beads/embeddeddolt/`, bd now opens that one and names it
+  on stderr (`using database "<name>" (the only database in the
+  workspace)`). With several and nothing selecting one, a command that opens
+  the store fails before opening any database, lists them, and suggests
+  restoring `metadata.json` or naming one for the command with
+  `BEADS_DOLT_SERVER_DATABASE=<name> bd ...`. When the workspace holds
+  databases, a `BEADS_DOLT_SERVER_DATABASE` that names none of them is
+  refused instead of created. A workspace that holds no database still
+  opens `beads`, or the database the variable names. Do not run `bd init`
+  over the existing databases to get past the refusal; restore
+  `metadata.json` from a backup or from version control instead.
+
+- **`bd -C <linked worktree>` uses the repository's shared `.beads`, not a
+  project in a folder above the worktree** (part of
+  [#7782](https://github.com/gastownhall/beads/issues/7782), first fixed by
+  @rjgeng in #7792). Path-based discovery walked up from a linked Git
+  worktree past its root before it tried the shared `.beads` of the
+  worktree's repository, so for a worktree placed under another beads
+  project's directory, `bd -C` read and wrote that project's store. Once the
+  walk reaches the worktree's root it now takes the shared `.beads`, as `bd`
+  run inside the worktree already did. The worktree's own `.beads` still
+  wins when it holds a database with metadata or a valid `redirect` file,
+  and a folder above the worktree is still used when the shared `.beads`
+  does not exist or holds no project files. `bd -C` still takes precedence
+  over an exported `BEADS_DIR`, the other half of #7782, which stays open.
+
+- **A non-root service account can keep its workspace in its own home below
+  `/var/lib`** ([#6323](https://github.com/gastownhall/beads/issues/6323),
+  first fixed by @swedeinasia-flow in #6326). bd refuses a `.beads` in
+  system directories, `/var` among them, and checked that list before it
+  looked at the account's home, so an account homed at `/var/lib/<service>`
+  got `BEADS_DIR points to unsafe location` from `bd context` and the other
+  commands that resolve the repository context. A path below `/var/lib` is
+  now admitted when, with symlinks resolved, it lies inside the current
+  account's home, the effective uid is not 0, and that home is an existing
+  directory strictly below `/var/lib` owned by the effective uid.
+  `/var/lib` itself, other directories under it, homes owned by another uid
+  (root's included), runs as root and non-Unix platforms keep the refusal.
+
+- **A pre-push `dolt fsck` that fails without reporting damage no longer
+  reads as corruption**
+  ([#4258](https://github.com/gastownhall/beads/issues/4258)). Before it
+  pushes through the dolt CLI, bd runs `dolt fsck --quiet`. An fsck that
+  failed without a finding, such as one killed with no output or one where
+  dolt printed only a warning, was refused as `dangling chunk reference`,
+  bd's corruption refusal, and a warning printed before a deadline or a
+  cancellation turned the timeout or interruption into the same refusal.
+  `dangling chunk reference` now needs a finding in fsck's output: a
+  `Corrupt Chunks` or `Commit Errors` report, or
+  `WARNING: Chunk journal is corrupted`. A deadline or a cancellation is
+  refused as `pre-push integrity check timed out` or
+  `pre-push integrity check interrupted`, warning or not, and any other
+  failure as `pre-push integrity check failed`, which quotes the error and
+  fsck's output (or `(no output)`), says the store is not necessarily
+  corrupt, names the database directory to run `dolt fsck` in, and warns
+  against bypassing the check with a direct `dolt push`. bd still refuses
+  the push in every one of these cases. A pre-push refusal that quotes
+  Dolt's `Found dangling references to` is no longer taken for the remote's
+  refusal of that name. `docs/recovery/sync-failures.md` covers all four
+  refusals under "Push refused by the pre-push integrity check".
+
+- **A schema-migration attempt that fails on a Dolt server no longer leaves
+  its session in the connection pool**
+  ([#6504](https://github.com/gastownhall/beads/issues/6504)). When a
+  migration pass in server or proxied-server mode failed with an error bd
+  retries, such as a lock wait timeout (MySQL 1205), the failed attempt's
+  session went back to the pool. The retry could run on it, and on a
+  proxied-server workspace, once the retry succeeded, so could the opened
+  store's own queries, although the failed migration may have left that
+  session mid-script, for example between `SET FOREIGN_KEY_CHECKS = 0` and
+  its restore. A failed attempt now closes its session, so the retry and
+  later queries start on a fresh one. A successful attempt keeps its
+  session, and retry decisions and error text are unchanged. On a
+  proxied-server workspace the retry therefore opens a new connection, and
+  a failure to connect there is not retried.
+
+- **beads-mcp keeps the CLI's comment counts, and `show` can return comment
+  bodies.** The MCP server's models dropped `comment_count` and
+  `comments_omitted` from bd's JSON, so a `show`, `list` or `ready` response
+  whose comment bodies were left out looked complete. All three now carry
+  both fields, in minimal rows and compacted previews too; `null` means bd
+  did not report the value, not "no comments". `show` stays count-only by
+  default; `show(include_comments=True)` or `fields=["comments"]` returns the
+  bodies in CLI order (bd 1.0.5 or later, the first release with
+  `bd show --include-comments`), and `brief=True` never returns them.
+  `fields=` also accepts `comment_count` and `comments_omitted`. (first
+  proposed by @mark-miyagi in #5982)
+
+- **`bd promote --help` points a no-history bead at
+  `bd update <id> --persistent`.** `bd promote` refuses a bead that is
+  no-history but not ephemeral (one created with `--no-history`, for
+  example) with `<id> is not a wisp (already persistent)`, even though such
+  a bead may be stored in the wisps table, and nothing said what to run
+  instead. The help and the wisps workflow page (`docs/workflows/wisps.md`)
+  now name `bd update <id> --persistent`, which turns such a bead into a
+  regular issue. Which beads `bd promote` accepts, and its refusal, are
+  unchanged.
+
+- **A migration pass again refuses before an ignored migration can change
+  a table with uncommitted changes**
+  ([#5168](https://github.com/gastownhall/beads/issues/5168), #8394). 1.4.0
+  dropped the mid-pass check: if a sentinel table such as `wisps` went
+  missing during a pass, an ignored migration already counted as applied
+  became pending again and could rewrite a dirty committable table.
+  `MigrateUp` now repeats the dirty-table check right before the ignored
+  series and refuses with an error naming the tables; the next command
+  repeats the refusal as the usual dirty-table error, which `bd dolt commit`
+  clears.
+
+### Known issues
+
+The [1.4.0] **Known issues** still apply, with their workarounds, except
+these, which this release fixes or narrows:
+
+- **Stores that crossed migration 0059 under 1.3.x no longer hide ready
+  work** ([#7037](https://github.com/gastownhall/beads/issues/7037)):
+  migration 0075 recomputes their `is_blocked` flags, so a separate
+  `bd recompute-blocked` is no longer needed once a database is at v75.
+- **Concurrent label writers**
+  ([#5657](https://github.com/gastownhall/beads/issues/5657)): whole-set
+  label edits on one issue now serialize, and `bd set-state` leaves one value
+  per dimension. Adds and removes of named labels stay literal, and a bd older
+  than 1.5 can still merge its label edits with a 1.5 bd's.
+- **The embedded default-database fallback is narrowed**
+  ([#4381](https://github.com/gastownhall/beads/issues/4381)): an embedded
+  workspace without `metadata.json` now opens the one database it holds, and
+  with several it refuses instead of creating an empty `beads` database
+  (#4135, under **Fixed**).
+
+One of those that still apply matters more for this upgrade: **on a
+proxied-server workspace no bd command adopts a remote that another clone has
+already migrated.** Take the migrated database where the database lives, on
+its server host, before you upgrade that workspace; the [1.4.0-rc.4]
+**Known issues** give a manual route for a managed-local workspace.
+
+New in this release:
+
+- **On a clone level with its remote, a plain command can print a smart-gate
+  "auto-applying" line and then refuse with the consent message**
+  ([#8837](https://github.com/gastownhall/beads/issues/8837)). Nothing was
+  applied.
+- **With 1.5 alone, a clone that already runs it cannot take a remote that
+  another clone has migrated**
+  ([#8974](https://github.com/gastownhall/beads/issues/8974)). While 0075 is
+  pending, its `bd dolt pull`
+  stops at the gate, and the `bd bootstrap` the gate suggests fails on a
+  shared server with `Error 1007: can't create database … database exists`.
+  Pull once with 1.4.x (such as 1.4.2), then use 1.5 again; do not consent on
+  that clone.
+- **`bd migrate schema --force` attributes its consent warning to
+  `(bd migrate --force)`**
+  ([#8975](https://github.com/gastownhall/beads/issues/8975)). The wording
+  is cosmetic: wherever a forced migration is meant, run
+  `bd migrate schema --force`, which works in every mode.
+- **BDP is EXPERIMENTAL** and has known gaps, listed in
+  `engdocs/design/bdp.md`.
+
+Also open, and not in the [1.4.0] list:
+
+- **During a migration freeze, `bd ready` and `bd list --ready` in embedded
+  and proxied-server mode still wake deferred issues whose date has passed,
+  and commit that to the frozen store**
+  ([#7634](https://github.com/gastownhall/beads/issues/7634)): do not run
+  either command in those modes until you thaw (server mode skips the write
+  during a freeze).
+
+## [1.4.2] - 2026-12-21
+
+A patch release on [1.4.1] with three fixes to the HTTP transport. Only
+`bd connect` workspaces (the HTTP backend) are affected; embedded,
+server-mode, shared-server and proxied-server workspaces behave as in 1.4.1.
+
+1.4.2 adds no schema migration: the schema stays at v74 and the ignored
+schema at v31, so upgrading from 1.4.1 is a binary swap. Coming from 1.4.0
+or older, the [1.4.1] notes apply unchanged.
+
+### User-visible changes
+
+- **A multi-id `bd dep list` over `bd connect` exits 1 at a request-level
+  failure.** When a request fails for a reason that is not about the id
+  being listed (a refused credential, a 429 or 5xx after any retry, an
+  unreachable server, a failed token command), the command stops,
+  exits 1 and, with `--json`, prints an `{"error": …}` object instead of the
+  dependency array. 1.4.1 skipped the id and went on, so it printed a
+  silently incomplete list with exit 0. Scripts that run a batch
+  `bd dep list` should check its exit code. An id that does not resolve is
+  still skipped with a warning.
+- **Read retry budgets.** A read the server turns away with a 429 is now
+  retried, within a 10 s budget. The 503 retry budget is now 10 s as well,
+  down from up to 2×30 s: a `Retry-After` that would carry the waits past
+  10 s is not waited out, and the command fails at once with the server's
+  answer. Writes are still never resent.
+
+### Gas City
+
+- Gas City already reads most refused batched `bd dep list` runs as errors,
+  but a refusal whose message contains "not found" (for example a token
+  command that is not installed) is read as "no edges". The Gas City release
+  that treats every refused batched dep list as an error is planned for
+  gc 1.6.
+- 1.4.2 changes no command, flag or help text, so gc main and its
+  `release/v1.6.0` branch, which compare bd's help tree exactly, keep
+  matching a bd inventory generated from 1.4.1.
+
+### Release channels
+
+As for 1.4.1: npm (`@beads/bd`), PyPI (`beads-mcp`, the MCP server) and the
+`install.sh` and `install.ps1` scripts serve 1.4.2 once the release workflow
+publishes it. Homebrew's `beads` formula is not published by the release
+workflow; it follows once homebrew-core updates it. Release binaries are
+still built with Go 1.27.5.
+
+### Fixed
+
+- **A `bd connect` workspace authenticated by `BEADS_HTTP_TOKEN_COMMAND`
+  re-runs the command when a token nears expiry or is refused.** When the
+  server refused a token the command's cache still considered valid (revoked,
+  an over-reported lifetime, or a server clock ahead of this one), the 401
+  retry re-resolved to the same cached token and was skipped, so every request
+  was refused until that cached expiry. A 401 now drops the refused token and
+  runs the command again. A long-running command, such as a batch
+  `bd dep list` over thousands of ids, also re-runs it 10 seconds before the
+  expiry it reported (`expirationTimestamp` or `expires_in`), at most once
+  every 5 seconds; if that early re-run fails, the token is used until it
+  actually expires. A command that reports no expiry, a static
+  `BEADS_HTTP_TOKEN` and a credentials-file token are held for the life of the
+  process, as before. An `expires_in` too large to represent is treated as not
+  reported. An orchestrator that wants its long-running children to refresh
+  should pass them `BEADS_HTTP_TOKEN_COMMAND`, not a token it resolved itself.
+
+- **A multi-id `bd dep list` stops at a request failure instead of skipping
+  every id.** In a batch, an id that failed to resolve was reported as a
+  `(skipped)` warning and the batch went on, even when the failure was about
+  the request rather than the id: a 401 after the client's refresh and retry,
+  a 403 or 407, a 429 or 5xx the client's retry did not get past, an
+  unreachable or stalled server, a token command that failed, or an
+  interrupted command. Every remaining id then failed the
+  same way. A batch of a few thousand ids sent a few thousand refused
+  requests to a server that was already refusing, then printed the ids that
+  got through as if they were the full listing, with exit 0. Such a failure
+  now ends the command: it exits 1 and, with `--json`, prints an
+  `{"error": …}` object on stdout instead of the dependency array. An id
+  that does not resolve (not found, ambiguous, a 400, 404 or 422 about the
+  id) is still skipped with a warning.
+
+- **A `bd connect` workspace comes back to a read that a 429 turned away.**
+  A rate-limiting gateway in front of an HTTP store answers 429 with
+  `Retry-After` when a caller is over its budget, and the CLI failed the
+  command on it, including on the context read a process makes before the
+  first command that needs the server's capability list, which had no retry
+  at all. A read (a GET, the
+  POST batch get, the context read) and the idempotent lease heartbeat are now
+  retried after a 429 the way a 503 `busy` or `db_unavailable` answer already
+  was, and the context read is retried after either. Writes are still never
+  resent: the v0 wire carries no idempotency key a server could deduplicate a
+  resend by. The retry budget changes for 503s too: one read makes at most 3
+  attempts, as before, but the waits the server asked for (each
+  `Retry-After`, or a backoff from 200ms doubling to at most 5s when it named
+  none) may add up to at most 10s, where before each of the 2 retries honored
+  a `Retry-After` of up to 30s. Two of `bd serve`'s 5s contention answers still
+  fit; a `Retry-After` that would carry the total past 10s, such as a single
+  one above 10s, is not waited out, and the command fails at once with the
+  server's answer. Up to 1s of random jitter is added to each wait, outside
+  the 10s, so processes turned away together do not come back together, and
+  it never decides whether a retry happens. A `Retry-After` too large for a
+  duration is clamped like any other value past the 30s bound instead of
+  wrapping to a short or negative wait.
+
+### Documentation
+
+- `docs/recovery/upgrade.md` no longer says that 1.4.1 sets a root password
+  on every proxied-server workspace; it names the workspaces an older bd
+  cannot open (one 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one
+  secured with `bd dolt secure-root`).
+
+## [1.4.1] - 2026-12-21
+
+Stable release of 1.4.1, a patch release on [1.4.0]. It ships the same code
+as [1.4.1-rc.3]; the only change since that candidate is the version stamp.
+This section is a summary for 1.4.0 users. The full notes are in the
+[1.4.1-rc.3], [1.4.1-rc.2] and [1.4.1-rc.1] sections below: rc.1 describes
+the fixes, rc.2 adds the security changes and more `bd connect` fixes, and
+rc.3 changes when bd sets the proxied-server root password; its
+**Corrections to earlier notes** amend the rc.2 section.
+
+1.4.1 adds no schema migration: the schema stays at v74 and the ignored
+schema at v31. Upgrading from 1.4.0 or any 1.4.1 release candidate is
+therefore a binary swap. Coming from 1.3.x or older, the [1.4.0] upgrade
+notes apply unchanged: the migration to v74 is one-way and needs your
+consent. After upgrading, stop each Dolt server an older bd started, once
+(see **Security**).
+
+### Release channels
+
+The candidates were GitHub prereleases only. The release workflow publishes
+npm (`@beads/bd`) and PyPI (`beads-mcp`, the MCP server) only for a tag
+without a prerelease suffix, and the GitHub release of such a tag is not a
+prerelease, so npm, PyPI and the `install.sh` and `install.ps1` scripts
+(which install GitHub's latest release) now serve 1.4.1. Homebrew's `beads`
+formula is not published by the release workflow; it follows once
+homebrew-core updates it.
+
+**Packagers:** release binaries are built with Go 1.27.5 and
+`golang.org/x/net` v0.64.0. `go.mod` keeps `go 1.27.3` and moves to
+`toolchain go1.27.5`; `go install ...@version`, Nix and Homebrew build with
+the installing Go, so use Go 1.27.5 or newer there (see [1.4.1-rc.1]).
+
+### Security
+
+- **Every Dolt server bd manages is confined to a private
+  `secure_file_priv` directory.** Proxied, server-mode and shared servers
+  run with `secure_file_priv` set to `~/.beads/secure-file-priv/<id>/files`,
+  a private directory bd creates and checks at every start, so SQL
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reach only
+  that directory. A proxied server gets the setting through a
+  private launch copy of its config; bd does not edit the config file. A
+  running server keeps its old setting until it restarts, so after
+  upgrading, stop each Dolt server an older bd started, once: `bd dolt stop`
+  (the next command starts a proxied server again; in server and
+  shared-server mode, then run `bd dolt start`). Until then bd warns once per
+  command about a managed server that runs without the setting. What it does
+  not cover is in the [1.4.1-rc.2] **Security** section.
+- **New proxied-server workspaces get a Dolt root password; existing ones opt
+  in.** On a proxied-server workspace with a server root of its own that bd
+  creates (`bd init --proxied-server`, or the first start on a server root no
+  server has run on yet), bd creates a random password, keeps it in
+  `root_password` in the server root (`.beads/dolt/` by default, mode `0600`)
+  and sets it on the server's root account. An existing workspace keeps its
+  passwordless root, so older bd keeps working on it; bd prints a one-time
+  notice for it. Opt it in with `bd dolt secure-root` once every bd that uses
+  it, and the bd Gas City runs it with (Gas City 1.5.2 or later), is 1.4.1
+  or later. After that every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and
+  earlier) fails there with `Error 1045 (28000): Access denied for user
+  'root'`; bd 1.3.x and earlier, which cannot use a 1.4.x proxy, first fail
+  while one runs (bd 1.3.x with `timeout waiting for proxy`). A workspace
+  an rc.2 binary opened is already secured and stays secured. The way back
+  is **Going back to an older bd** in the [1.4.1-rc.3] **Security**
+  section. Server mode, shared-server mode and a proxied workspace whose
+  root is the shared server's data directory keep a passwordless root in
+  this release.
+- **A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
+  `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`, nor the new
+  `BEADS_DOLT_SECURE_FILE_PRIV`** (`keep` there makes a proxied server keep
+  its config's own `secure_file_priv`). bd ignores them there with a
+  warning; set them in your shell. A relative `BEADS_SHARED_SERVER_DIR` is
+  ignored too.
+- **Settings in `.beads/http_target.json` can no longer weaken the http
+  backend's transport security.** Its `allow_plaintext` is ignored, and
+  `bd connect --allow-plaintext` covers connect's own handshake only: later
+  commands send a credential to a non-loopback `http://` server only when
+  `BEADS_HTTP_ALLOW_INSECURE` is set in the shell environment (`1` for every
+  server, or `host[:port]` for one; `0` and `false` grant nothing). A
+  workspace connected with `--allow-plaintext` needs that variable, or
+  `https://`, to keep working. `0.0.0.0` and `[::]` are no longer loopback:
+  connect to `127.0.0.1` or `[::1]`. A sidecar `ca_file` inside the
+  workspace or its git checkout (or under `/proc` or `/dev`) is refused by
+  every command that dials, which names the fixes: `bd connect <url>
+  --ca-file <file>`, `BEADS_HTTP_CA_FILE`, or `bd connect --clear`.
+
+### Changed
+
+- **A bead assigned only by name closes for anyone (names are labels).**
+  1.4.0 refused a close by any actor but the assignee without `--force`. A
+  live claim still guards the bead: one that is `in_progress` or `hooked`
+  refuses an unforced close by anyone but its holder, as before. The rule is
+  the same on every route, and `--force` and the template and pin refusals
+  are unchanged.
+
+### `bd connect` workspaces
+
+Most of these need a `bd serve` that advertises the behavior token they
+use, as a 1.4.1 one does; against an older server the client refuses before
+it writes anything (or, for the session, omits it with a notice), as before.
+Details are in [1.4.1-rc.1] and [1.4.1-rc.2].
+
+- `bd unclaim`, `bd duplicate` and `bd supersede` work there; the server
+  decides who holds an issue.
+- `bd close --claim-next` closes and claims in one transaction, in
+  `priority` order. bd-enterprise servers without their claim-order fix,
+  among them the hosted Beads Cloud until its next upgrade, claim in
+  another order (see [1.4.1-rc.1]).
+- `bd update -s closed` records `closed_by_session`, and on every backend
+  `bd close` and `bd update -s closed` read `CLAUDE_CODE_SESSION_ID` when
+  `CLAUDE_SESSION_ID` is unset, so closes made under Claude Code record the
+  session.
+- `bd mol burn` of a wisp molecule, `bd mol squash`, `bd mol distill` and
+  the `--dry-run` previews of `bd mol pour` and `bd mol wisp` work; a remote
+  burn or squash rewrites references to the deleted wisps as
+  `[deleted:<id>]`, and a remote squash is not atomic.
+- `bd blocked --flags --raw` works against a server that applies the
+  external-dependency policy, and holder checks for `bd close`, `bd assign`
+  and `bd update --assignee` are left to a server that enforces them.
+- The agent instructions `bd setup` writes describe the server, not a local
+  Dolt database.
+- `bd connect` records the server's issue prefix in `.beads/config.yaml`
+  (upgrade every bd that shares a connected workspace together) and adds the
+  `*.gate.lock*` pattern, so the workspace gate lock stays out of
+  `git status`.
+
+### Fixed
+
+- **A migration step left uncommitted by an interrupted pass no longer
+  wedges the store**: the next migration pass finishes and commits it. A
+  migration that stops on schema-encoding drift ends in a typed refusal that
+  links the recovery runbook instead of a raw engine error.
+- **`bd prune` and `issues:sweep` keep a closed bead that a live bead still
+  depends on** through a `parent-child`, `tracks` or `blocks` edge. Against
+  a `bd serve` without `issues.sweep.liveDependents` (1.3.4 and earlier),
+  `bd prune` is now refused.
+- **`bd version --json` reports the newest migrations the binary carries**,
+  as `latest_schema_migration` and `latest_ignored_schema_migration`.
+- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again**
+  ([#8779](https://github.com/gastownhall/beads/issues/8779)). 1.4.0's needed
+  an x86-64-v3 (AVX2) CPU.
+- **Release binaries are built with Go 1.27.5** and `golang.org/x/net`
+  v0.64.0, which carry the Go standard-library and `x/net` fixes listed in
+  [1.4.1-rc.1].
+- Links and commands bd prints point at `gastownhall/beads`.
+
+### Gas City
+
+- **Upgrade gc to 1.5.2 or later before bd moves to 1.4.x**, and follow its
+  upgrade guide.
+- Gas City's gates cannot be given `BEADS_HTTP_ALLOW_INSECURE`, and the gc
+  supervisor passes it to bd only when it is listed in `GC_SUPERVISOR_ENV`:
+  connect a city's workspaces over `https://`, or to `127.0.0.1`, instead.
+- Run `bd dolt secure-root` on a city's proxied-server workspace only once
+  the gc that runs it is 1.5.2 or later and runs bd 1.4.1.
+- gc main and its `release/v1.6.0` branch compare bd's help tree exactly,
+  so they need a bd inventory generated from 1.4.1. gc v1.5.2 and v1.5.3 do
+  not compare it.
+
+### Known issues
+
+1.4.1 fixes none of the [1.4.0] **Known issues**; they and their
+workarounds still apply. Two of the [1.4.0-rc.1] **Upgrade notes** for the
+http backend no longer hold against a 1.4.1 `bd serve`: there
+`bd close --claim-next` works and `bd update -s closed` records
+`closed_by_session`.
+
+### Validation before promotion
+
+rc.3's release binaries passed upgrade drills from 1.3.4, 1.4.0,
+1.4.1-rc.1 and 1.4.1-rc.2 on embedded, server, shared-server and
+proxied-server workspaces (and from 1.3.3 on embedded): existing proxied
+workspaces stayed passwordless with their privileges file unchanged,
+`bd dolt secure-root`, its re-run and the way back worked, new workspaces
+were secured and an rc.2-secured workspace stayed secured. gascity's RC
+Gate with bd 1.4.1-rc.3 on gc v1.5.3, `main` and `release/v1.6.0`
+([run 50615798555](https://github.com/gastownhall/gascity/actions/runs/50615798555),
+[run 50615800942](https://github.com/gastownhall/gascity/actions/runs/50615800942),
+[run 50615803298](https://github.com/gastownhall/gascity/actions/runs/50615803298))
+had no new failures against the rc.2 round's runs and controls: its red
+rows are the documented help-tree inventory change, the test branches' own
+version pins, and rows that were red before. The proxied-native lane of
+gc main's nightly passed on rc.3
+([run 50615805770](https://github.com/gastownhall/gascity/actions/runs/50615805770);
+that run's summary is red only because the test branch disabled the other
+nightly jobs).
+
+## [1.4.1-rc.3] - 2026-12-20
+
+Third release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31), so
+upgrading from 1.4.0, 1.4.1-rc.1 or 1.4.1-rc.2 is a binary swap. It changes
+one thing from rc.2: bd now sets the root password of a proxied-server
+workspace's Dolt server only on a server it creates (a new workspace). An
+existing passwordless one keeps working with older bd, gets a one-time
+notice, and opts in with `bd dolt secure-root` once every bd that uses it,
+and Gas City if it runs it (1.5.2 or later), is 1.4.1 or later; see
+**Security** below. A workspace rc.2 already secured stays secured. An rc.2
+binary still secures an existing workspace when it opens one, so rc.2
+testers should move to rc.3. The [1.4.1-rc.2] notes otherwise still apply.
+
+**Gas City:** the new `bd dolt secure-root` command changes bd's help tree,
+so Gas City main and its `release/v1.6.0` branch need a bd inventory
+generated from rc.3 or later; gc v1.5.2 and v1.5.3 do not compare it.
+
+**Corrections to earlier notes** (these amend the [1.4.1-rc.2] section):
+
+- "Every older bd ... fails with `Error 1045 (28000)` ... once rc.2 has
+  opened it" still holds for every workspace an rc.2 binary opened, which
+  stays secured. From rc.3 on, bd sets the password only on a new workspace
+  or one opted in with `bd dolt secure-root`, and leaves an existing
+  workspace's passwordless root as it is.
+- bd 1.3.x and earlier cannot use a 1.4.x proxy, so on a secured workspace
+  they do not get Error 1045 while one runs: bd 1.3.x fails with
+  `timeout waiting for proxy`, and Error 1045 shows only once the server is
+  stopped.
+- After **Going back to an older bd**, opening the workspace with rc.3 or
+  later no longer sets a new password: the root stays passwordless until
+  `bd dolt secure-root` runs.
+
+### Security
+
+- **bd sets the proxied-server root password only on new workspaces;
+  existing ones opt in with `bd dolt secure-root`.** In rc.2 the first start
+  or open of any proxied-server workspace with a server root of its own gave
+  its Dolt root account a password, which locked every older bd out of it.
+  Now:
+  - **New workspaces get the password**, as in rc.2: `bd init
+    --proxied-server`, and the first start on a server root no server has run
+    on yet (no privileges file where its config puts it, and no database in
+    its data directory).
+  - **Existing workspaces keep their passwordless root** across every start,
+    open and adoption, including one migrated into proxied-server mode with
+    `bd migrate from-server-to-proxied-server`. bd creates no `root_password`
+    and does not edit the privileges file, so every older bd (1.4.1-rc.1,
+    1.4.0, 1.3.x and earlier) keeps working on it. The first command that
+    shows notices (not with `--json` or `--quiet`) prints a one-time notice
+    for the workspace that the root account has no password and how to set
+    one, and each server start records a Note in the server log. A
+    privileges file bd cannot read leaves the root as it is. `bd doctor` is
+    not supported in proxied-server mode.
+  - **`bd dolt secure-root`** sets it on an existing workspace: it stops the
+    workspace's server if it runs, creates the password in `root_password`,
+    sets it on every passwordless root account in the privileges file with the
+    server stopped, and prints the way back. On a workspace it secured,
+    running it again changes nothing and leaves the server running, except
+    that a moved or copied root has its `root_password` re-bound, and a
+    `root_password` or privileges file bd cannot use is refused (it stops a
+    running server first in those cases); `--json` reports what it did. It
+    refuses embedded, server and shared-server mode, a proxied workspace with
+    an external Dolt server, and one whose root is the shared server's data
+    directory. Run it only once
+    every bd that uses the workspace, and Gas City if it runs it (1.5.2 or
+    later), is 1.4.1 or later.
+  - **A workspace that has the password keeps it**: one rc.2 secured, a new
+    one, or one secured with the command, including a restored, copied or
+    moved root. bd never takes the password off by itself. A root whose
+    `root_password` was lost while its account still has the password is
+    refused at start, with the way to recover, as in rc.2.
+  - **Only a new or opted-in workspace locks out older bd.** On one, every
+    older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with
+    `Error 1045 (28000): Access denied for user 'root'`; bd 1.3.x first fails
+    with `timeout waiting for proxy` while a 1.4.x proxy runs, since it cannot
+    use any 1.4.x proxy, and with Error 1045 once the server is stopped.
+  - **Going back to an older bd** is as in rc.2: with this bd, stop the
+    server (`bd dolt stop`), move aside the privileges file the server's
+    config names (`<server root>/.doltcfg/privileges.db` by default; it also
+    holds every other SQL account and grant on that server) and delete
+    `<server root>/root_password`. This bd then leaves the root passwordless
+    too, instead of setting a new password, until `bd dolt secure-root` runs
+    again. `bd migrate from-proxied-server-to-server` and
+    `bd migrate from-proxied-server-to-shared-server` still take the password
+    off and remove `root_password` before they switch.
+  - The private `secure_file_priv` directory and the `.beads/.env`
+    restrictions from rc.2 are unchanged and apply to every workspace.
+  - **Gas City:** the new `bd dolt secure-root` command changes bd's help
+    tree; Gas City main and `release/v1.6.0` need an inventory generated from
+    this release or later.
+
+## [1.4.1-rc.2] - 2026-12-19
+
+Second release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31), so
+upgrading from 1.4.0 or 1.4.1-rc.1 is a binary swap with one exception: the
+root password bd now sets on the Dolt server of a proxied-server workspace is
+one-way for older bd. Every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier)
+fails with `Error 1045 (28000): Access denied for user 'root'` on a
+proxied-server workspace with a server root of its own once rc.2 has opened
+it, so upgrade Gas City to 1.5.2 or later before bd 1.4.x, and upgrade every
+bd that uses the workspace first. To go back, follow
+**Going back to an older bd** under **Security**. Coming from 1.3.x, the
+[1.4.0] upgrade notes still apply. rc.2 also moves the `secure_file_priv`
+directory of every Dolt server bd manages to a private directory that bd
+creates and checks at every start, `~/.beads/secure-file-priv/<id>/files`, in
+place of rc.1's `dolt-server-files` beside the config; a proxied server gets
+it through a private launch copy of its config, which itself is not edited.
+A running server keeps its old setting until it restarts, and bd warns only
+about one with no `secure_file_priv` at all, not one that runs with rc.1's
+`dolt-server-files`: after upgrading, stop each Dolt server an older bd
+started once (`bd dolt stop`; in server and shared-server mode, then
+`bd dolt start`).
+A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
+`BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`. Settings in
+`.beads/http_target.json` can no longer weaken the http backend's transport
+security: its `allow_plaintext` is ignored, so a credential goes to a
+non-loopback `http://` server only when `BEADS_HTTP_ALLOW_INSECURE` is set in
+the shell environment; `0.0.0.0` and `[::]` are no longer loopback; and a
+sidecar `ca_file` inside the workspace or its git checkout is refused. On a
+`bd connect` workspace, `bd unclaim`, `bd duplicate` and `bd supersede` work,
+the agent instructions `bd setup` writes describe the server rather than a
+local Dolt database, `bd connect` records the server's issue prefix in
+`.beads/config.yaml` (upgrade every bd that shares a connected workspace
+together) and keeps the workspace gate lock out of `git status`. The
+`linux_amd64` release binary runs on baseline x86-64 CPUs again, which fixes
+the rc.1 known issue ([#8779](https://github.com/gastownhall/beads/issues/8779)).
+
+**Gas City:** Gas City's gates cannot be given `BEADS_HTTP_ALLOW_INSECURE`,
+and the gc supervisor passes it to bd only when it is listed in
+`GC_SUPERVISOR_ENV`; connect a city's workspaces over `https://`, or to
+`127.0.0.1`, instead. Gas City main and its `release/v1.6.0` branch compare
+bd's help tree exactly, so they need a bd inventory generated from rc.2 or
+later; gc v1.5.2 and v1.5.3 do not compare it.
+
+### Security
+
+- **Settings in `.beads/http_target.json` can no longer weaken the http
+  backend's transport security.** The sidecar lives in the workspace, and a
+  repository can ship one. Behavior changes:
+  - `"allow_plaintext"` in the sidecar is ignored, and `bd connect` no longer
+    writes it. `bd connect --allow-plaintext` covers connect's own handshake
+    only; later commands send a credential to a non-loopback `http://` server
+    only when `BEADS_HTTP_ALLOW_INSECURE` is set in the shell environment.
+    It now also takes a server scope (`host[:port]`) besides `1`. A workspace
+    connected with `--allow-plaintext` before this change needs that variable
+    set (or `https://`) to keep working.
+    `BEADS_HTTP_ALLOW_INSECURE=0` or `false` grants nothing. A refusal for a
+    sidecar that still says `allow_plaintext` says it is no longer honored.
+  - `0.0.0.0` and `[::]` are no longer treated as loopback by the plaintext
+    credential guard, the plaintext warning or `bd connect`'s refusal, whose
+    message points at `127.0.0.1` or `[::1]` instead. Loopback is
+    `localhost`, `127.0.0.0/8` and `::1` (IPv4-mapped forms included; an
+    address with a trailing dot is a name, not loopback), and the http
+    backend never routes a loopback request through `HTTP_PROXY`.
+  - bd trusts a `ca_file` in the sidecar only when it is written in clean
+    form and the file the dial opens lies outside the workspace and every git
+    checkout enclosing it (submodule superprojects and a linked worktree's
+    main checkout included) and not under `/proc` or `/dev`, besides the
+    existing ownership and permission checks. The workspace still loads; the
+    command that dials refuses and names the fixes: `bd connect <url>
+    --ca-file <file>`, `BEADS_HTTP_CA_FILE` (which now takes over from a
+    refused sidecar `ca_file`), or `bd connect --clear`. `bd connect
+    --ca-file` applies the same check.
+  - Embedders: `Target.AllowInsecureCredential` set in code still grants
+    plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
+    `OpenWith` reads its target from the sidecar and so cannot carry it.
+
+- **Proxied servers bd manages are confined to a private directory, without
+  an edit to their config.** bd launches the proxied server from a private
+  copy of its config (`proxy-child.launch-config.yaml` in the proxied root)
+  and sets `secure_file_priv` in that copy to
+  `~/.beads/secure-file-priv/<id>/files`, where `<id>` is derived from the
+  proxied root's path, whatever the config sets; the config file itself is
+  not changed, and a newly generated config sets none. To keep a config's own
+  value, set `BEADS_DOLT_SECURE_FILE_PRIV=keep` in your shell environment (a
+  `.beads/.env` cannot set it); bd still refuses a config inside the
+  workspace or a git work tree, and a value that is relative, or that
+  resolves to `/`, into your home directory (other than `~/.beads`) or a
+  directory that holds it, or inside the workspace or a git work tree, and
+  warns about one other users can write. bd creates the directory that holds `files`
+  readable and writable by you alone, checks it and every directory above
+  `~/.beads` at every start, and refuses to start the server, saying what to
+  fix, when one of them is a symlink bd cannot trust, not yours, or writable
+  by other users (a directory group-writable only through your own private
+  group counts as yours; bd removes group write from `~/.beads`, its own
+  directories and a workspace's `.beads` when you own them, with a note).
+  With no usable home directory (`HOME` unset or relative, or a read-only home), bd keeps these directories under `bd-<uid>` in `$XDG_RUNTIME_DIR` (when it is a private directory of yours), else in an absolute `$TMPDIR`, else in `/tmp`; it must be a 0700 directory of your own. When bd moves between the two places, files you put in the old `secure_file_priv` directory stay there. A workspace picks this up at its next
+  proxied server start (`bd dolt stop` stops a running one). bd refuses to
+  open a workspace whose config it cannot set the value in (placeholders that
+  expand to a second spelling, a `system_variables` that is a YAML alias or an
+  anchored flow mapping). See
+  [Server config file](docs/architecture/dolt.md).
+
+- **Server-mode and shared servers are confined to a private directory too.**
+  Their generated config now names `~/.beads/secure-file-priv/<id>/files`
+  in place of `dolt-server-files` beside it, with the same checks at every
+  start. When bd connects to a server it manages that reports no
+  `secure_file_priv` (one an older bd started, including a long-lived proxied
+  server), it warns once per command with the restart to run, and
+  `bd doctor --server` reports it (server and shared modes).
+
+- **A managed server whose `dolt version` bd cannot read is launched from its
+  generated config.** It used to be launched with command-line flags, without
+  the config's settings; now only the config's `archive_level` is left out.
+
+- **The Dolt server bd manages for a proxied-server workspace has a root
+  password.** Its root account used to accept an empty password from any local
+  user who could reach its loopback port. The first time bd starts or opens a
+  proxied-server workspace with a server root of its own, it creates a random
+  password, keeps it in `root_password` in the server root (`.beads/dolt/` by
+  default, mode `0600`), and sets it on the root account, offline before the
+  server starts when an older bd left the account without one (bd edits the
+  privileges file itself; no login is involved). A `root_password` that bd did
+  not create in that directory (one a clone or a checkout put there) is never
+  used: it is moved aside as `root_password.unbound-<time>` and a new password
+  is created, unless the server already has that password (a restored backup;
+  bd then says it kept it). The file is bound to its directory by a MAC under
+  a per-user key bd keeps in its private directory
+  (`~/.beads/private/root-binding.key`, or under `<temp dir>/bd-<uid>` when
+  the home directory is unusable or is a git work tree); moving the directory,
+  or using bd with another home directory, makes bd re-check the password
+  against the server and say so, once. bd edits the account table when the
+  server is stopped; a Dolt server that is not bd's, run on the same data, can
+  undo that edit. bd presents it only to its own server (literal `127.0.0.1`,
+  and never with an auth method that sends the password itself). Embedders
+  that open a workspace through the `beads` package get this with no change.
+  - **A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
+    `BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`.** bd ignores
+    them there with a warning; set them in your shell. A relative
+    `BEADS_SHARED_SERVER_DIR` is ignored as well.
+  - **Upgrade every bd that uses the workspace first.** Every older bd
+    (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) does not know the password and
+    fails on a workspace this bd has opened with
+    `Error 1045 (28000): Access denied for user 'root'`. This includes an
+    open this bd then refuses because the store's schema is behind, so it
+    happens on the first command, and an older bd process still using a
+    server this bd adopted starts failing at once. Upgrade Gas City to
+    1.5.2 or later before bd 1.4.x.
+  - **Going back to an older bd.** Stop Gas City first if it runs the
+    workspace (`gc stop`). With this bd still installed, stop the server
+    (`bd dolt stop`), then move aside the privileges file the server's
+    config names (`<server root>/.doltcfg/privileges.db` by default) and
+    delete `<server root>/root_password`. The older bd then starts the server
+    with a passwordless root again, and your data is untouched. Moving the
+    privileges file aside also removes every other SQL account and grant on
+    that server; recreate any you added. Opening the workspace with this bd
+    again sets a new password.
+  - **What it does not cover.** Server mode, shared-server mode, and a
+    proxied-server workspace whose root is the shared server's data directory
+    keep a passwordless root in this release (the proxied open says so for the
+    last); if a bd that did not see the data as shared (an agent with another
+    `HOME`) set a password there, the next shared-server start takes it back
+    off. bd records the shared data in a `.bd_shared_root` file there; if you
+    move the shared server's directory, delete that file in it, and the next
+    shared-server start records it again. The password protects a proxied
+    workspace only while no passwordless Dolt server runs as the same OS user:
+    such a server (server or shared-server mode, a server an older bd started
+    and that has not restarted, a Gas City managed Dolt server, or a `dolt
+    sql-server` you run yourself) can reach every database that user owns
+    through `file://` procedures, and one that runs without bd's
+    `secure_file_priv` directory (an older bd's server, Gas City's managed
+    Dolt server, one you run yourself) can read `root_password` itself with
+    `LOAD_FILE`. On Windows `root_password` inherits its directory's access
+    control list, so anyone who can read that directory can read it. Do not
+    present the password with the `dolt` or `mysql` command-line clients: they
+    fetch the server's RSA key and can send the password to whoever holds the
+    port.
+  - `bd migrate from-proxied-server-to-server` and
+    `bd migrate from-proxied-server-to-shared-server` take the password off
+    the root account and remove `root_password` before they switch; a
+    server-mode open refused for root where `root_password` is still present
+    says so. `.beads/.gitignore` and `bd doctor` cover the file and the temp
+    files it is written through, and every start removes a temp file older
+    than ten minutes left by a crash.
+  - When a start secures a root that had no password, bd lists any other
+    SQL accounts on that server (an account with no password is marked) the
+    next time it shows advisories (not with `--json` or `--quiet`). Check
+    them with `bd sql "SELECT user, host FROM mysql.user"` and drop any you
+    did not create.
+
+### Fixed
+
+- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
+  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
+  it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
+  level is lower than required` on older CPUs, or in VMs whose CPU type hides
+  v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
+  Ubuntu 26.04, whose amd64v3 toolchain marks the binary as needing x86-64-v3
+  and compiles the cgo C code (SQLite, zstd) for it. The job is now pinned to
+  `ubuntu-24.04`, the image 1.3.4 was built on, and a new goreleaser post hook,
+  `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
+  built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
+  has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
+  release binaries are unchanged.
+
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace.** All three failed there with "not supported by the http
+  backend". `bd unclaim` now releases through the server's `issues.release`,
+  so the server decides who holds the issue: a non-holder is refused with the
+  same "is held by ...; coordinate with the holder" sentence as a local
+  workspace (`--force` still releases), `--if-assignee` refuses a mismatch
+  with the local "assignee mismatch" wording (an issue nobody holds is
+  refused as "not assigned"), and `--reason` records its comment through the
+  server's `issues.addComment`. `bd duplicate` and `bd supersede` send the
+  edge and the close as one `issues:batchApply`, so a refused close (a
+  template source) leaves neither the edge nor the close behind. The close
+  is forced, as the local route's close is unguarded: a claimed, blocked or
+  pinned source closes, whoever runs the command. Against a server that does
+  not advertise `issues.release` or `issues.batchApply` the command refuses
+  before sending any write, naming the missing token; against one without
+  `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
+  the reason was not recorded.
+  ([#8796](https://github.com/gastownhall/beads/issues/8796), backport of
+  [#8797](https://github.com/gastownhall/beads/pull/8797))
+
+- **Agent instructions on a `bd connect` workspace describe the server, not a
+  local Dolt database.** The managed Beads section that `bd setup claude`
+  (and the other `bd setup` targets, including a project Codex section)
+  writes said "issues live in a local Dolt DB" and taught `bd dolt push`,
+  neither of which holds on a workspace connected to a Beads server. In a
+  workspace whose `metadata.json` selects the http backend, the section now
+  says issues live on the connected server and `bd` reads and writes them over
+  HTTP(S), and leaves out `bd dolt push`. A Dolt workspace's section is
+  unchanged byte for byte, so `bd setup --check` does not report it stale.
+  `bd prime`'s `bd unclaim` line now reads "Release your own claim (agent
+  crashed); don't release another agent's work unless asked". `bd prime`
+  lists neither `bd history` nor `bd close --claim-next`, so it needed no
+  http-specific filtering (gastownhall/gascity#10101).
+
+- **`bd connect` records the project's issue prefix in `.beads/config.yaml`.**
+  Connect reads the project's `issue_prefix` from the server and writes it as
+  `issue-prefix` when the workspace has none, so a tool that reads a
+  workspace's prefix from that file (Gas City's `gc rig add --adopt`) finds the
+  server's. A local `issue-prefix` that disagrees refuses the connect, naming
+  both, before anything is written; it is never overwritten, and `--force`
+  does not override the refusal (a trailing `-` on either side is ignored, so
+  `bd` and `bd-` match). When the read
+  fails or the project has no prefix, connect prints a note and still
+  succeeds. `--json` reports it as `issue_prefix`. A config.yaml on a
+  connected workspace no longer changes other commands: `bd create --id` does
+  not send its `issue-prefix` to the server (which refused every unforced
+  explicit id), `bd config validate` does not ask for `federation.remote`, and
+  `bd repo add|list|remove|sync` refuse a connected workspace by name
+  (gastownhall/gascity#10101, item bd3). Upgrade every bd that shares a
+  connected workspace together: an older bd reading the `config.yaml` this
+  writes still sends its `issue-prefix` with `bd create --id` (and so refuses
+  every unforced explicit id) and still runs `bd repo` there.
+
+- **`bd connect` ignores the workspace gate file in the project root.** Every
+  command on a workspace takes the gate at `<project>/.beads.gate.lock`,
+  beside `.beads` rather than inside it, so a rename of `.beads` cannot split
+  the lock, and `.beads/.gitignore` cannot reach it. `bd init` already adds
+  `*.gate.lock*` to the project `.gitignore`; `bd connect` did not, so on a
+  connected workspace the lock showed up in `git status` and was easy to
+  commit (#6493). `bd connect` now adds the same project-root patterns as
+  `bd init`, inside a git work tree only (a `bd init --stealth` workspace gets
+  them in `.git/info/exclude`, never the tracked `.gitignore`), and a failure
+  to write them is a warning, not a failed connect. The lock keeps its path,
+  so bd versions that share a workspace still fence each other. An existing
+  connected workspace gets the pattern from the next `bd connect` to the same
+  server, or by adding `*.gate.lock*` to the project `.gitignore` by hand.
+
+## [1.4.1-rc.1] - 2026-12-18
+
+First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31) and
+changes no on-disk format, so upgrading from 1.4.0 or a 1.4.0 release
+candidate is a binary swap; coming from 1.3.x, the [1.4.0] upgrade notes
+apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
+SQL file access of the Dolt servers bd generates a config for (see
+**Security**). Over `bd connect` /
+`bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
+against a policy serve and the session of `bd update --status closed`,
+behind new behavior tokens that an older serve does not advertise (a new
+client then refuses or omits as before), and `bd mol burn` of a wisp
+molecule. It also fixes `bd prune` and `issues:sweep` deleting a closed bead
+that a live bead depends on, `bd mol squash`/`distill` on remote backends,
+holder checks on a `bd connect` workspace, and an interrupted migration step
+that wedged the store; it turns a migration stopped by schema-encoding drift
+into a typed refusal, points links at `gastownhall/beads`, and reports the
+binary's newest migrations in `bd version --json`.
+
+**Behavior change:** a bead assigned only by name (no live claim) now closes
+for anyone, matching Beads Cloud (names are labels); 1.4.0 refused a close by
+a different actor. A live claim still guards the bead (see **Changed**).
+Gas City main compares bd's help tree exactly, so split cities on gc main
+need a gc that knows bd 1.4.1 before they use it; gc v1.5.2 is unaffected.
+
+### Security
+
+- **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
+  v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
+  an `https://` proxy's HTTP/2 connection could be pooled under the target's
+  authority, so later HTTPS requests to that target went to the proxy
+  (GO-2026-7049, CVE-2026-97053); excessive CPU in IDNA hostname processing
+  (GO-2026-7051, CVE-2026-97044); excessive CPU in `httputil.ReverseProxy`
+  and the HTTP/2 server when many trailers are forwarded or declared
+  (GO-2026-7052, CVE-2026-97047); excessive allocations in media type parsing
+  in `net/http`, `net/http/httputil` and `mime/multipart` (GO-2026-7037,
+  CVE-2026-97048); small multipart field names pinning large
+  `Content-Disposition` headers in memory (GO-2026-7039, CVE-2026-97049);
+  and, in 1.27.5 only, excessive memory from unused JSON decoding errors in
+  `encoding/json` (GO-2026-7038, CVE-2026-97050). govulncheck's symbol scan
+  reports all six as reachable from `bd` built with 1.27.4. That is
+  call-graph reachability, not a demonstrated exploit: bd's HTTP clients
+  (`bd connect`, `bd github`) do run the patched client code, and its JSON
+  decoding includes `bd serve` request bodies (GO-2026-7038), but `bd serve`
+  listens without TLS, speaks only HTTP/1.1 and parses no form or multipart
+  bodies, so the scan's traces from it into the HTTP/2 server and form
+  parsing are not paths a request can take. GO-2026-7051 and GO-2026-7052
+  also cover `golang.org/x/net` before v0.64.0, whose `idna` package bd calls
+  directly to match per-host CA and credential patterns, so `golang.org/x/net`
+  moves from v0.62.0 to v0.64.0. `x/crypto` rises with it to v0.60.0, which
+  also clears GO-2026-5932 (`x/crypto/openpgp`, a package bd does not
+  import), as do `x/sys`, `x/term`, `x/text`, `x/mod`, `x/sync`, `x/tools`
+  and `x/telemetry`. `go.mod` keeps `go 1.27.3`, the minimum for programs
+  that import beads, and moves to `toolchain go1.27.5`, so building from a
+  checkout selects Go 1.27.5 (fetched automatically unless
+  `GOTOOLCHAIN=local`). Builds through `go install ...@version`, Nix and
+  Homebrew use the installing Go: use Go 1.27.5 or newer there. The
+  `golang.org/x/net` floor is a module requirement, so it reaches those
+  builds, and programs that import beads, whatever Go they use. (#8773)
+
+- **The Dolt server bd launches no longer lets SQL read and write any file.**
+  bd left Dolt's `secure_file_priv` at its default, the empty string, so
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reached every
+  path the server process could. That server runs as you, and its
+  passwordless `root` holds the FILE privilege, so any local process able to
+  open the loopback port could read and write your files through SQL, even
+  one sandboxed away from the file system. The config bd generates now sets
+  `secure_file_priv` to `dolt-server-files` beside it
+  (`.beads/dolt-server-files`, or `~/.beads/shared-server/dolt-server-files`
+  for the shared server). bd does not create that directory, and while it
+  does not exist the server refuses those statements; bd itself never uses
+  them. To use them, create the directory and keep the files in it. A running
+  server keeps the old setting until it restarts (`bd dolt stop`, then
+  `bd dolt start`). Servers you configure and run yourself are unchanged; for
+  the proxied server's config, see the next entry. See
+  [Server config file](docs/architecture/dolt.md).
+
+- **The proxied server's generated config confines SQL file access too, and
+  the docs say what the setting does not cover.** A config that
+  `bd init --proxied-server` generates now sets `secure_file_priv` to
+  `dolt-server-files` beside the proxied root (`.beads/dolt-server-files` by
+  default), as the server-mode config does. bd never
+  rewrites that file, so an existing proxied config is unchanged;
+  [Server config file](docs/architecture/dolt.md) has the two lines to add.
+  The same section now names three limits of the setting: Dolt's `file://`
+  procedures (`dolt_backup`, `dolt_push`, `dolt_clone`) are outside it,
+  whoever can write `.beads/` can point the directory elsewhere with a
+  symlink, and a server bd has to start with command-line flags is not
+  confined. The `Info:` line bd prints at such a start said the `dolt` was
+  too old, which it never is by then; it now says bd could not confirm the
+  version and that `secure_file_priv` is not set.
+
+### Added
+
+- **`bd blocked --flags --raw` works against a `bd serve` that applies the
+  external-dependency policy.** Every real `bd serve` advertises
+  `policy.external_dependencies`, so `--raw` over HTTP was refused
+  everywhere: the served `is_blocked` was the policy's flag and the v0 wire
+  had no way to ask for the stored column. `GET /v0/beads/dependencies/blocking`
+  gains the optional `is_blocked_column` query parameter (with
+  `is_blocked=true` only; alone it is a `400 invalid_value`), behind the new
+  behavior token `dependencies.blocking.isBlockedColumn`: each `is_blocked`
+  is then the stored column, while `blocked_by` stays policy-decorated. The
+  client sends it only to a server that advertises the token; against a
+  policy server without it, `--raw` is still refused before the read, and the
+  refusal now names the missing token. Additive: `wire_revision` stays 2,
+  and an older client or server behaves exactly as before.
+
+- **`bd version --json` reports the newest schema migration the binary
+  carries.** Two new integer fields, `latest_schema_migration` and
+  `latest_ignored_schema_migration`, give the highest migration number the
+  binary embeds in each series: the values a database's `schema_migrations`
+  and `ignored_schema_migrations` cursors reach once this binary has migrated
+  it. `bd version` opens no database, so an upgrade script can ask a candidate
+  binary for its numbers and compare them with a database's cursors before any
+  command of that binary runs against the database; until now the numbers
+  could only be read from the source tree. They are not the existing
+  `schema_version` field, which is the version of the JSON output contract and
+  is unchanged. The text form of `bd version` is unchanged. Binaries released
+  before this change do not print the two fields, so a script should treat a
+  missing field as unknown, not as 0.
+
+### Changed
+
+- **A bead assigned only by name closes for anyone (names are labels).**
+  `bd close` refused every actor but the assignee, without `--force`, whatever
+  the bead's status, so a bead created with `bd create -a agent-x` (or given
+  an assignee by `bd assign` while open) and never claimed could be closed
+  only by an actor named `agent-x`. Behind a gateway that stamps the caller's
+  verified subject as the actor (Beads Cloud), no actor ever equals a plain
+  name, so nobody could close such a bead. The assignee check now guards a
+  live claim only: a bead that is `in_progress` or `hooked` still refuses an
+  unforced close by anyone but its holder, as before, and a bead in any other
+  status closes for anyone. It is the same rule on every route (a local
+  workspace, a proxied server, and `bd serve` with its batch close and
+  `applyBatch` close items), and `--force` and the template and pin refusals
+  are unchanged. (OPS-1413)
+
+- **`bd prune` no longer deletes a closed bead that a live bead still depends
+  on.** A prune deleted the closed parent of an open child, because the
+  reference protection scans text and a child names its parent by a
+  `parent-child` edge and a dotted id, not by citing it. The child stayed open
+  with no parent, and the epic's history was gone. `bd prune` now asks for the
+  protection `bd purge` already has
+  (`issueops.SweepRequest.ProtectLiveDependents`): a closed bead is kept while
+  a bead in any status that is not done depends on it through a
+  `parent-child`, `tracks` or `blocks` edge, so a closed blocker of an open
+  bead is kept too, until that bead closes. The held-back count is reported
+  as `live_dependent_skipped` in `--json` when it is not zero, and on its own
+  line in text output. The edges are read before the text scan, so a closed
+  bead that a live bead both depends on and cites is now counted there and no
+  longer in `referenced_skipped` or `referenced_ids_sample`. No flag turns the
+  protection off: `--ignore-references` covers citations in text only, so it
+  no longer deletes a cited bead that a live bead also depends on; `bd delete`
+  removes such a bead on purpose. On a `bd connect` workspace the server must
+  advertise `issues.sweep.liveDependents`, as `bd purge` already requires. No
+  `bd serve` up to 1.3.4 does, so against one `bd prune` is refused before
+  the request is sent, where it used to run without the protection.
+
+### Fixed
+
+- **`bd close` and `bd update -s closed` record the session under Claude
+  Code.** Both verbs fill `closed_by_session` from `--session` or, without
+  it, from the `CLAUDE_SESSION_ID` environment variable. Claude Code exports
+  `CLAUDE_CODE_SESSION_ID` to the commands it runs and does not export
+  `CLAUDE_SESSION_ID`, so the column stayed empty on every close an agent
+  made unless a hook copied one variable to the other. bd now reads
+  `CLAUDE_CODE_SESSION_ID` when `CLAUDE_SESSION_ID` is unset or empty, so
+  every close made from a Claude Code session now records that session's ID:
+  it appears as `closed_by_session` in `--json` output and exports and as the
+  "Closed by session" line of `bd show --long`. `--session` and
+  `CLAUDE_SESSION_ID` keep their precedence, so a setup that sets either one
+  sees no change. On an http workspace, where `bd update -s
+  closed` cannot carry the session, the one-line notice on stderr now also
+  appears under Claude Code, and it names the variable the session came
+  from. (#5450)
+
+- **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
+  `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
+  not supported by the http backend`, because the wisps were deleted inside a
+  client-side transaction. On a remote backend they now go through the
+  deletion role in one forced request, which the server applies
+  all-or-nothing. The served dependents listing also carries each child
+  without its ephemeral flag, so a burn that got past the transaction would
+  have deleted the molecule's root and left its steps; the molecule loader
+  now reads each member in full on a remote backend (below). Embedded and
+  SQL-server workspaces burn as before.
+
+  One behaviour differs from an embedded burn: the server's delete rewrites
+  references to the deleted wisps in the surviving beads linked to them by a
+  dependency edge, so a description reading `waits on W.1 (see W)` becomes
+  `waits on [deleted:W.1] (see [deleted:W])`. The rewrite is recorded under
+  the caller's actor, in a Dolt commit `bd: delete N issue(s)`. An embedded
+  burn deletes row by row and rewrites nothing. Over HTTP a burn is capped at
+  1000 wisps, and a server that does not advertise `issues.delete` refuses it
+  before anything is sent.
+
+- **`bd mol burn A B ...` reports a failed burn.** When the wisp batch of a
+  multi-id burn failed (on every backend), the command printed `Burned N
+  molecule(s)`, reported `failed_count: 0` and exited 0. It now counts each
+  molecule it failed to burn in `failed_count`, lists why under `errors` in
+  `--json`, prints only the molecules it did burn, and exits 1. A molecule id
+  that does not resolve is still counted without changing the exit code, as
+  before.
+
+- **`bd update -s closed` records the session on an http workspace.**
+  Against a `bd serve` backend the update closed the issue but dropped
+  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
+  patch had no member for it; an embedded or Dolt-server workspace recorded
+  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
+  `patch`, advertised by the new behavior capability
+  `issues.update.closedBySession`, and bd sends it only to a server that
+  advertises that capability. Against an older server (including bd 1.4.0
+  serves) the update still closes and still prints the notice; it never
+  sends the member such a server would refuse. `bd close` already recorded
+  the session over http and is unchanged.
+
+- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
+  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
+  wire` before closing anything, because `issues:batchClose` had no member for
+  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
+  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
+  the claimed row as `claimed_next`, behind the new
+  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
+  transaction, in `priority` order, as local `bd close --claim-next` does. A
+  `claim_next` filter the store refuses (a `metadata_field` or
+  `has_metadata_key` key the query layer cannot spell, or a `label_regex` the
+  database cannot compile) is a `400` on `claim_next.<member>`, and nothing is
+  closed or claimed; `POST /v0/beads/issues:claimNext` now answers a bad
+  metadata key with the same `400` rather than a `500`. The token and members
+  are the ones the hosted Beads Cloud and bd-enterprise servers publish, but
+  the token does not fix the claim order: bd-enterprise builds without their
+  claim-order fix, the hosted Beads Cloud among them until its next upgrade,
+  claim in `hybrid` order, so against them the client can claim a different
+  issue than local bd would (an hour-old P3 ahead of a week-old P0) and cannot
+  tell. Against a server that does not advertise the token the client still
+  refuses before closing anything. Where the server serves `issues:batchClose`
+  and applies the external-dependency policy (`policy.external_dependencies`),
+  the refusal names the capability to upgrade to; where it does not apply that
+  policy, the external-dependency refusal comes first.
+
+- **`bd mol squash`, `bd mol distill` and the `--dry-run` previews of `bd mol
+  pour` and `bd mol wisp` see a molecule's real steps on a workspace
+  connected to a remote `bd serve`.** The served dependents listing carries
+  each child as a shallow row (id, status, type, priority, title, close
+  reason), and the molecule loader took the rows as they came. `bd mol squash
+  <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
+  0 with every wisp left in place; `bd mol distill` wrote a formula whose
+  steps had no description or labels, and a `--var` found only in step text
+  was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
+  stored proto missed variables used only in step text. On a remote backend
+  the loader now reads every member below the root in full (one read per
+  member). A real `bd mol pour`, `bd mol bond` and `bd cook --persist`
+  are still refused over HTTP, because they need a client-side transaction.
+
+  `bd mol squash` also no longer needs a client-side transaction there. It
+  previews the wisp deletion (a dry-run delete, so the 1000-id cap, a server
+  without `issues.delete` or any other refusal is found before anything is
+  written), creates and closes the digest, deletes the wisps in one forced
+  request, then closes the wisp root and moves it off the wisp plane. These
+  are separate requests, so a remote squash is not atomic. It is retry-safe
+  where the outcome is known: a failure closing the digest, a wisp delete that
+  bd serve refused (a coded 4xx or `busy`) or, under `--keep-children`, a root
+  close it refused deletes the digest again, so a re-run makes exactly one.
+  When the digest create or the wisp delete fails with an unknown outcome (a
+  transport error, a timeout, a gateway answer with no problem code,
+  `internal`, `db_unavailable`), nothing is undone, because the request may
+  still land. After the create, the error says to wait a minute, list the
+  root's children (`bd children <root>`) and delete any open `Digest:` task
+  before squashing again. After the wisp delete, the squash keeps the digest,
+  reads every wisp back and goes on only when none is left, and otherwise says
+  how to check and finish. Any other failure closing or promoting the root is
+  not undone either: the error says what has already happened and how to
+  finish by hand (`bd close <root> --force`, then `bd promote <root>`). A
+  server with deletion turned off refuses before anything is written, and bd
+  points at `--keep-children`. As with a remote burn, the server's delete
+  rewrites references to the deleted wisps in the surviving beads linked to
+  them (the root's description, durable dependents) to `[deleted:<id>]`; an
+  embedded squash keeps the text. A server that does not advertise
+  `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
+  bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
+  cleanup. Embedded and SQL-server workspaces are unchanged.
+
+- **A claim's holder can close and hand off their own bead on a `bd connect`
+  workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
+  the caller's verified subject, so a claim's assignee is that subject
+  (`sp_...`), while bd's own actor is `BEADS_ACTOR`, git's user, `$USER` or
+  `unknown`. `bd close`, `bd update --assignee` and `bd assign` compared the
+  two before asking the server and refused the holder, e.g. `cannot close X:
+  assignee is "sp_...", actor is "unknown"`. On a remote backend `bd update
+  --assignee` and `bd assign` now leave the reassign fence to the server and
+  print its refusal naming the holder. `bd close` leaves the assignee check to
+  a server that enforces it inside the close (one advertising
+  `issues.close.autoCloseMolecule`); against an older `bd serve` (1.3.x and
+  earlier) the local check stays. A served close refusal names the holder and
+  no longer names the local actor, which is not the actor the server
+  compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
+
+- **`POST /v0/beads/issues:sweep` protects live dependents when the body
+  omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
+  protection on every run, and a raw request that left the member out got
+  none: it deleted the closed parent of an open bead, which neither command
+  deletes. The member now defaults to `true` on every tier, as
+  `protect_referenced` does, and `protect_live_dependents: false` buys the
+  unprotected sweep. The Go client sends the member, a `false` included, to
+  every server that advertises `issues.sweep.liveDependents`, so a caller of
+  the Sweeper role that asks for no protection still gets none. A server
+  that advertises the token but predates this release, as 1.4.0-rc.1
+  through 1.4.0 do, still reads an absent member as `false`. No
+  capability tells the two defaults apart, only `bd_version`, so a raw
+  caller that depends on either answer sends the member. The `bd prune` of
+  those releases does not ask for the protection (see Changed)
+  and leaves the member out, so on a `bd connect` workspace whose `bd serve`
+  has this change it now gets the protected sweep, as the current `bd prune`
+  does, and reports the held-back count as `live_dependent_skipped` in
+  `--json`. `bd purge` already sent `true`.
+
+- **Links and commands bd prints point at `gastownhall/beads`, not the
+  pre-move `steveyegge/beads`.** `bd doctor`'s Claude plugin install hint,
+  its upgrade command and latest-release lookup, its git-hooks fix text, the
+  `.beads/README.md` that `bd init` writes (whose install hint now uses
+  `curl -fsSL`, so an HTTP error page is not piped into `bash`), the
+  `bd setup aider` README and the nocgo reinstall hint named the old
+  repository, and worked only through GitHub's transfer redirect. A CI check
+  now refuses new references to the old repository outside the Go module
+  path. (#8426)
+
+- A schema migration that stops on a stored value the engine cannot read
+  (`invalid hash length`, `malformed out-of-band adaptive value`, consistent
+  with schema-encoding drift, dolthub/dolt#11131) now ends in a typed refusal
+  instead of a raw engine error (GH#5699). The refusal names the migration and
+  its cursor source, quotes the symptom without the engine stack, says that
+  partial changes may remain, warns that a later run's "pre-existing dirty
+  tables" advice to run `bd dolt commit` would commit them, and links the new
+  [Schema-Encoding Drift](https://beads.gascity.com/recovery/schema-encoding-drift)
+  runbook; `--json` adds a `schema_encoding_drift` object beside `error` and
+  `hint` on stderr, and the command exits 1. The migration still stops on its
+  first error and is never skipped. Raw engine panics are not intercepted.
+
+- **A schema migration step left uncommitted by an interrupted pass no longer
+  wedges the store.** Each numbered migration commits as it applies, but a
+  process killed after a step's SQL and cursor row and before that step's
+  commit (a crash, a kill, or an open's timeout expiring mid-step) left the
+  step in the working set. The next open refused it as "pending schema
+  migrations alter pre-existing dirty tables", and only `bd dolt commit`
+  followed by `bd migrate` cleared it; when no later migration touched the
+  step's tables, the next pass instead committed the step's cursor row
+  without its schema change. The next migration pass now recognizes a working
+  set that holds exactly one of bd's own steps (its cursor row is the only
+  one missing from HEAD, it is the next version after HEAD's, its content
+  hash matches the migration file, and every dirty table is one that
+  migration touches), commits that step the way the interrupted pass would
+  have, and carries on. A step that writes `dolt_ignore` (0062 registers the
+  `events` pattern there) is committed with that table as well, so a kill
+  after the finished step no longer leaves a HEAD that claims 0062 without
+  its pattern. An
+  uncommitted write that landed in one of the step's tables after the kill
+  cannot be told apart from the step's own change, so it is committed with
+  the step. Any other dirty working set is
+  handled as before: it is refused when a pending migration touches one of
+  its dirty tables, and otherwise the pass still runs and splits the step
+  (a stranded 0073 beside an uncommitted `config` row still has its cursor
+  row committed by 0074 without its schema change). A stranded step that is
+  the latest migration, on a store with nothing else to migrate, starts no
+  pass and is still left for a later commit to carry.
+
+## [1.4.0] - 2026-12-10
+
+First stable release of 1.4.0, the first minor release since 1.3. It ships the
+same code as [1.4.0-rc.4]; the only change since that candidate is the version
+stamp. The full notes are in the [1.4.0-rc.4], [1.4.0-rc.3], [1.4.0-rc.2] and
+[1.4.0-rc.1] sections below, which together cover everything since [1.3.4] and
+credit the contributors: rc.1 describes the release, rc.2, rc.3 and rc.4 add
+fixes and amend its notes, and the [1.4.0-rc.4] **Corrections to earlier
+notes** correct what rc.1 and rc.3 said about reads before the migration, the
+recorded bd version after it and moving from a candidate to its release.
+Coming from 1.3.x or older, 1.4.0 is a **one-way upgrade** (see **Before you
+install**). There is **no migration since 1.4.0-rc.1**, and the embedded Dolt
+engine is unchanged since then, so upgrading from any 1.4.0 release candidate
+is a binary swap. What ran against rc.4's code before the tag is under
+**Validation before promotion**, at the end of this section.
+
+### Release channels
+
+The candidates were GitHub prereleases only. With 1.4.0, npm (`@beads/bd`),
+PyPI (`beads-mcp`, the MCP server), the `install.sh` and `install.ps1` scripts
+and `go install github.com/steveyegge/beads/cmd/bd@latest` move to 1.4.0, and
+Homebrew's `beads` formula follows once homebrew-core updates it. A routine
+upgrade therefore takes a machine on 1.3.x or older to 1.4.0. bd then refuses
+that machine's existing stores until you consent to the migration, unless
+consent is already standing there: where `BD_ALLOW_MIGRATE=1` or
+`BD_ALLOW_REMOTE_MIGRATE=1` is set, the first 1.4.0 command can migrate a
+store, one-way, without asking (see **Before you install**). To stay on 1.3.4
+for now, run `brew pin beads` before your next `brew upgrade` (installing or
+upgrading `dolt` or `icu4c@79` can upgrade `beads` too), or
+`npm install -g @beads/bd@1.3.4`; the install scripts always install the
+latest release. A server-mode `bd doctor` of 1.3.x or older, or of
+1.4.0-rc.3 or rc.4, can now report 1.4.0 as an update when it runs in a
+terminal and GitHub's release API answers: read these notes before you run
+the upgrade command it prints.
+
+**If you run Gas City, upgrade gc to 1.5.2 before bd moves to 1.4.0**, then
+follow the upgrade guide in the
+[Gas City 1.5.2 release notes](https://github.com/gastownhall/gascity/releases/tag/v1.5.2).
+gc 1.5.2 supports bd 1.3.x and 1.4.x and refuses a bd outside that range.
+With bd 1.4.0 installed it refuses to start a city whose stores still need
+the migration, prints the command for each store (the city and every rig),
+and never runs the migration itself. gc v1.5.1 and earlier do not support bd
+1.4.0: v1.5.1 pins bd 1.3.2, links the beads 1.3.2 Go module and has no upper
+bound on the bd version it runs. With bd 1.4.0 on `PATH`, such a gc cannot
+use an existing city or rig, because bd refuses their stores until they are
+migrated and gc v1.5.1 never consents to the migration; and a migrated store,
+like the store of a city or rig created with bd 1.4.0, is at schema v74,
+which gc's linked 1.3.2 library cannot open. Until you run gc 1.5.2, do not
+migrate a city's or rig's stores, do not create a city or rig with bd 1.4.0
+on `PATH`, and do not set `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE`
+where gc runs. Builds of gc's `main` and `edge` do not support bd 1.4.0 yet:
+use the 1.5.2 release. Builds of gc's `main` from between
+[gastownhall/gascity#7265](https://github.com/gastownhall/gascity/pull/7265)
+(2026-10-07) and
+[gastownhall/gascity#9273](https://github.com/gastownhall/gascity/pull/9273)
+(2026-11-18), such as a `brew install --HEAD gascity`, a source build or an
+`edge` pre-release from those weeks, run `bd migrate schema` on a city's
+Dolt-server stores at every `gc start` and `gc reload`, so with bd 1.4.0 on
+`PATH` they can migrate them, one-way, without asking: replace such a build
+before bd 1.4.0 reaches that machine. Pulls that gc makes itself
+(`gc dolt pull`) still write the remote URL, with any credentials in it, into
+merge commits ([#8434](https://github.com/gastownhall/beads/issues/8434)).
+
+Under Homebrew, the `gascity` formula (1.5.2 in homebrew-core and in the
+`gastownhall/gascity` tap) depends on `beads` with no version, so Homebrew
+does not keep gc and bd in step. `brew upgrade`, `brew upgrade gascity`,
+`brew upgrade beads`, or installing or upgrading `dolt` or `icu4c@79`, can
+move bd to 1.4.0 and gc to 1.5.2 together: stop your cities and back up
+every store before any of them, then continue with Gas City's upgrade guide
+at `gc start`. To stay on bd 1.3.x for now, move to gascity 1.5.2 and run
+`brew pin beads` before your next `brew upgrade`. A pinned `beads` that
+homebrew-core has moved past stops `brew install gascity` and
+`brew upgrade gascity` until you run `brew unpin beads`, and on a machine
+without `beads`, `brew install gascity` installs the current `beads` with
+it.
+
+If bd 1.4.0 reaches a machine whose gc does not support it anyway, stop the
+city (`gc stop`) before one of its agents runs the `bd migrate schema`, or
+sets the consent variable, that bd's refusals name, and migrate nothing: a
+command that bd refuses writes nothing to the store. Then upgrade gc to
+1.5.2 and follow its upgrade guide, or go back to bd 1.3.4: run `bd dolt stop`
+with 1.4.0 in each proxied-server city or rig it opened (see the
+[1.4.0-rc.1] **Upgrade notes**), then make bd 1.3.4 the `bd` that gc runs
+again (`npm install -g @beads/bd@1.3.4`, or the v1.3.4 release archive
+checked against its `checksums.txt`).
+
+**Packagers:** build 1.4.0 with Go 1.27.4 or newer. `go.mod` keeps
+`go 1.27.3` and adds `toolchain go1.27.4`, and `go install ...@version`, Nix
+and Homebrew build with the installing Go. Outside embedded mode bd needs Dolt
+2.6.0 or newer at runtime. See the [1.4.0-rc.2] **Upgrade notes** and the
+[1.4.0-rc.1] **Packagers and maintainers** notes. If you package a tool that
+runs bd and its package depends on `beads` without a version, as AUR's
+`gascity-bin` does, move it to a release that supports bd 1.4.0 (for Gas
+City, 1.5.2) before beads 1.4.0 reaches your users, or hold that dependency
+below 1.4.0 (for pacman, `beads<1.4`) until then.
+
+### Upgrade notes
+
+#### Before you install
+
+Coming from 1.3.x or older; the [1.4.0-rc.1] **Upgrade notes** have the
+detail, as the [1.4.0-rc.4] **Corrections to earlier notes** amend them.
+- **Back up first, with the bd you have now, and keep the backup outside
+  `.beads/`.** Once 1.4.0 is installed, an unmigrated store refuses
+  `bd export` and `bd backup`, and in general `bd dolt push` and
+  `bd dolt pull` too, until you consent. On a store with a Dolt remote,
+  `bd dolt push` so the remote has all your work (a proxied-server workspace
+  refuses it, in 1.3.x too: push from a workspace with direct access to the
+  database); that is not a rollback point, because the migrating clone pushes
+  the migrated schema there. Then take a backup that the bd you have now can
+  restore: `bd backup sync` to a destination outside `.beads/` that you set
+  once with `bd backup init <path>`, or a copy of `.beads/` taken while
+  nothing writes to it. Back up a shared or external Dolt server's databases
+  on the server (`dolt backup`), once per database: there `bd backup init`
+  registers one destination on the database for every client, and the server
+  resolves its path on its own host. bd's automatic backup in `.beads/backup`
+  (on by default in an embedded workspace whose git repository has a remote,
+  and where `bd backup restore` looks by default) is not a rollback point:
+  from `bd migrate schema` on, a 1.4.0 command can replace it with the
+  migrated database. A JSONL export (`bd export --all`; without `--all` it
+  leaves out wisps) keeps no events and no Dolt history
+  ([#3884](https://github.com/gastownhall/beads/issues/3884)), but take one on
+  every clone of a remote-backed store as well: a clone that already has
+  1.4.0 re-imports it when it adopts the migrated remote. The migration is
+  one-way. Never use bd 1.3.x or older on a migrated database, and do not
+  count on it refusing one: in a proxied-server workspace bd 1.3.4 still
+  reads and writes a migrated store. To go back, put the backup in place of
+  the migrated database before you reinstall the old bd: put the `.beads/`
+  copy back while nothing uses it; in embedded mode or on bd's own server, run
+  `bd backup restore --force <path>` with 1.4.0 on a `bd backup sync`
+  destination; restore a shared or external server's databases on the server.
+- **Unset standing consent first.** `BD_ALLOW_MIGRATE=1`, and
+  `BD_ALLOW_REMOTE_MIGRATE=1`, which 1.4.0 honors as an alias, consent for
+  every command that sees them. Where either is set, the first 1.4.0 command
+  can migrate the store without asking, and a run whose stderr is not a
+  terminal may print nothing about it. `BD_ALLOW_REMOTE_MIGRATE=1` also gets
+  past the shared-server and remote-migrate gates, and the 1.3.x upgrading
+  guide suggested keeping it in an unattended `bd serve`'s environment. Unset
+  both wherever bd runs until every bd that uses the store is ready for 1.4.0.
+  Keep agents from consenting for you too: outside `--json`, bd's refusals
+  print a migrate command and often a consent variable, and an agent that
+  runs either can migrate the store, one-way.
+- **Then upgrade Dolt, and restart the servers:** every `dolt sql-server` bd
+  talks to, and the `dolt` CLI on `PATH`, must be 2.6.0 or newer, and outside
+  embedded mode bd refuses older ones, with no override. bd does not restart
+  a running server for you
+  ([#6064](https://github.com/gastownhall/beads/issues/6064)), so restart each
+  one on the new Dolt before you migrate (`bd dolt stop && bd dolt start` for
+  bd's own server; a proxied-server workspace refuses `bd dolt start`, so
+  there run `bd dolt stop`, and the next bd command starts the proxy on the
+  new Dolt). Back each server up before you upgrade it, and treat that
+  upgrade as one-way too. Embedded mode links the 2.6.0 engine.
+- **Upgrade every bd that shares a store or a proxied workspace together**
+  (`which -a bd` finds stray binaries). Stop long-running `bd serve` processes
+  before you migrate and start them with 1.4.0 afterwards: a 1.4.0 `bd serve`
+  refuses to start on an unmigrated store, and a 1.3.x one keeps serving the
+  migrated store until it restarts.
+- **Installing migrates nothing, but bd refuses an unmigrated store, reads
+  included, until you consent** with `bd migrate schema`, with `--force` on
+  `bd migrate` or `bd migrate schema`, or with `BD_ALLOW_MIGRATE=1` (on a
+  shared or external Dolt server or in a proxied-server workspace, scripts
+  need `BD_ALLOW_REMOTE_MIGRATE=1`). The store then moves to schema v74, from
+  v66 (v53 from 1.2.2 or 1.1.x). On a shared or external Dolt server, and in
+  a proxied-server workspace, upgrade every client, then migrate once per
+  database, in one sitting: until the migration an upgraded client can
+  neither read nor write issues, because every issue read needs `arrival_seq`
+  (migration 0073).
+- **A store with a Dolt remote and several clones is migrated by one clone
+  only.** With the bd you have now, pull, commit and push on every clone. Then
+  one clone installs 1.4.0 and runs `bd migrate schema` (if the remote-migrate
+  gate stops it, follow the options it prints) and `bd dolt push`, and every
+  other clone runs `bd dolt pull` with its old bd before it installs 1.4.0.
+  Do not use `--force` or `BD_ALLOW_REMOTE_MIGRATE=1` to get another clone
+  past that gate: clones migrated separately can stop merging
+  ([#4259](https://github.com/gastownhall/beads/issues/4259)).
+  [Remote-backed databases and multiple clones](docs/getting-started/upgrading.md#remote-backed-databases-and-multiple-clones)
+  has the full procedure, including how a clone that already has 1.4.0 adopts
+  the migrated database. A proxied-server workspace refuses `bd dolt push`
+  and `bd dolt pull`, in 1.3.x too: there the remote-migrate refusal names
+  `bd migrate schema --force` for the one clone that migrates, with the
+  proxy's library clients stopped, and sends the push to a workspace with
+  direct access to the database. No bd command adopts the migrated database
+  in a proxied-server workspace (see **Known issues**).
+
+#### Coming from 1.3.x
+
+- **Read the [1.4.0-rc.1] Upgrade notes**, then those of [1.4.0-rc.2],
+  [1.4.0-rc.3] and [1.4.0-rc.4]: `bd github` stops when a repository lookup
+  fails, a least-privilege server user needs EXECUTE on `dolt_fetch` and
+  `dolt_merge` for pulls, `bd backup restore` refuses a Dolt server on another
+  host, building from a checkout selects Go 1.27.4, telemetry's `bd.args`
+  holds only the command path and flag names, and a Go program's
+  `beads.OpenBestAvailable` reaches a proxied-server workspace through its bd
+  proxy (a `.beads/embeddeddolt` that an earlier `OpenBestAvailable` created
+  there is left on disk, unread: what was written to it is not in the
+  workspace's database; see the [1.4.0-rc.4] **Fixed** entry). Then read the
+  [1.4.0-rc.4] **Corrections to earlier notes**. From a release older than
+  1.3.4, the upgrade notes of the later 1.3.x releases apply too (from 1.3.2
+  or earlier, [1.3.3-rc.1]).
+- **Check the scripts, agents and CI jobs that drive bd** against **Security
+  changes you may notice** and **Changed behavior for scripts and agents**
+  under [1.4.0-rc.1]. In particular, bd withholds `BEADS_DOLT_PASSWORD` and AI
+  and tracker tokens from an endpoint named only in shared configuration
+  (`.beads/config.yaml`, `config.local.yaml`, `.env` or `metadata.json`, or the
+  Dolt `config` table) until you confirm it once in your shell environment
+  (for a Dolt server, `BEADS_DOLT_SERVER_HOST`) or `~/.config/bd/config.yaml`;
+  a Dolt server on a loopback address and the vendors' default endpoints are
+  exempt.
+- **After migrating, the recorded bd version can still say 1.3.x**
+  ([#7283](https://github.com/gastownhall/beads/issues/7283)). The schema is
+  migrated; only the version marker is stale. It happens in every mode unless
+  `bd migrate schema` is the first bd command after installing that opens the
+  workspace, and even then in embedded mode, in shared-server mode and on an
+  external Dolt server whose data is not in `.beads/dolt`. In embedded and
+  server mode, the run of `bd migrate schema` that migrates prints
+  `Schema already at v74`.
+  - Server mode: `bd doctor` warns `Database: version 1.3.4 (CLI: 1.4.0)`
+    (its advice to update bd does not help), and `bd doctor --check-health`
+    exits 1. Run `bd migrate` with no subcommand once per database.
+  - Embedded mode: nothing reports it; `bd migrate` with no subcommand
+    records the new version.
+  - Proxied-server mode: `bd migrate` and `bd doctor` are refused, and nothing
+    acts on the marker; the next bd upgrade records it if the first command
+    after it opens the workspace without being refused. To record it now,
+    write the version you upgraded from (for example `1.3.4`) into
+    `.beads/.local_version` and run a bd command that opens the workspace,
+    such as `bd ready`.
+- **Then follow the [1.4.0-rc.1] After upgrading notes:**
+  `bd recompute-blocked` and `bd hooks install` once per workspace, the agent
+  setup you used before (and `chmod 600` on the settings files that earlier
+  `bd setup` runs left at 0644), `bd cook --persist --force` for persisted
+  protos with gate steps, and the secret rotation those notes and the
+  [1.4.0-rc.2] **Security** notes name.
+
+#### Coming from 1.2.x or older
+
+Start with the [1.3.0] **Upgrade notes** and **Breaking changes for v1.2.2
+users** (1.2.2 re-shipped 1.1.2's code, so the [1.2.1] changes reach you too),
+then follow the 1.3.x path above. Two things in the [1.3.0] notes do not hold
+for 1.4.0: it does not migrate a store on its first command (one consented run
+takes a 1.2.2 or 1.1.x store from schema v53 to v74), and going back means
+restoring the backup you took first, not the schema-cursor rollback those
+notes describe. A store past migration 0062 cannot merge pre-0062 history from
+a clone it has not pulled
+([#6727](https://github.com/gastownhall/beads/issues/6727)): before migrating,
+have every clone push and the migrating clone pull with the old binary, and
+migrate every peer before merging pre-0062 history.
+
+#### Coming from a 1.4.0 release candidate
+
+- **From rc.1, rc.2 or rc.3:** read the sections of the candidates after
+  yours, through [1.4.0-rc.4]. rc.1 and rc.2 never report 1.4.0 as newer
+  ([#6595](https://github.com/gastownhall/beads/issues/6595)), so install it
+  by hand there.
+- **From rc.4:** only the version stamp changes.
+- **rc.3's and rc.4's server-mode `bd doctor`** can report 1.4.0 when it runs
+  in a terminal and GitHub answers; nothing reports it with `--json`, under an
+  agent, a script or CI, offline, or in an embedded or proxied-server
+  workspace.
+- **After the swap, from any candidate**, as the [1.4.0-rc.3] **Upgrade
+  notes** describe and the [1.4.0-rc.4] **Corrections to earlier notes**
+  correct: only the first bd command after the swap notices the upgrade, even
+  if bd refuses that command (`bd ready` prints a one-time notice, as does
+  `bd list --flat` outside proxied-server mode, but the default `bd list`
+  does not; `bd upgrade status` and `bd upgrade review` report it only if run
+  first). If that first command opens the workspace, it records 1.4.0 over
+  the candidate in the version marker in proxied-server mode and on a Dolt
+  server whose data is in `.beads/dolt`. In shared-server mode and on any
+  other external server nothing records it: `bd doctor` shows
+  `Database: version 1.4.0-rc.N (CLI: 1.4.0)`, and `bd doctor --check-health`
+  reports a version mismatch, until you run `bd migrate` (no subcommand) once
+  per database. Embedded workspaces keep the version they recorded.
+  Server-mode `bd doctor` reports hooks a candidate installed as outdated, so
+  run `bd hooks install` once, in any mode.
+
+### Notes added since the candidates
+
+Two 1.4.0 behavior changes, both already in rc.1, that its notes did not
+describe:
+- **A clone that loses its `wisp_id_tombstones` table gets it back empty,
+  with a warning** ([#7931](https://github.com/gastownhall/beads/pull/7931)).
+  The table is clone-local and holds the wisps-plane ids that `--retain-ids`
+  sweeps retired on the clone. If it is missing while the clone's
+  ignored-migration cursor is above 29, bd reads the cursor as 29 and, at the
+  next open that applies migrations (in embedded mode, almost any command),
+  replays ignored migrations 0030 and 0031. 0030 re-creates the table empty,
+  after a warning on stderr that is printed even when stderr is not a
+  terminal and starts
+  `WARNING: wisp_id_tombstones was missing and is being re-created EMPTY.`
+  0031 repeats the one-time
+  [#7039](https://github.com/gastownhall/beads/issues/7039) events check,
+  which adds only pre-upgrade events that the `events` table is missing. The
+  ids the lost table held can be created again, so treat the clone as a new
+  scope for wisps-plane idempotency keys. A fresh clone creates the table
+  empty, with no warning.
+- **In proxied-server mode, `bd mol burn` deletes only the molecule**
+  ([#8078](https://github.com/gastownhall/beads/pull/8078)). Burning a
+  persistent molecule there runs the delete cascade, which in 1.3.x followed
+  every dependency type, so it also deleted every issue that depended on the
+  molecule's root or steps, and their dependents. With the parent-child-only
+  cascade that [1.4.0-rc.1] describes for `bd delete --cascade` and
+  `bd admin cleanup --cascade`
+  ([#6301](https://github.com/gastownhall/beads/issues/6301)), it deletes the
+  root and its steps; the other issues survive and lose their edges to them,
+  as with `bd mol burn` in embedded and server mode. If you stay on 1.3.x in a
+  proxied-server workspace, its `bd mol burn` of a persistent molecule still
+  deletes those dependents, and its `--dry-run` lists only the molecule: check
+  what depends on the molecule's root and steps before you burn it there.
+
+### Known issues
+
+The [1.4.0-rc.1] **Known issues** still apply, as [1.4.0-rc.2] narrowed two
+of them and the [1.4.0-rc.4] **Corrections to earlier notes** correct the
+[#7283](https://github.com/gastownhall/beads/issues/7283) entry; no candidate
+fixed any other. The [1.4.0-rc.2] and [1.4.0-rc.4] **Known issues** apply
+too, except that rc.4 fixed rc.2's Go-library entry for `OpenBestAvailable`.
+Their workarounds are in those sections.
+
+Narrowed in rc.2:
+- **Credentials in merge commits** remain only for the cached clone of
+  `bd create --repo <remote-url>` and for other tools' pulls, such as
+  `gc dolt pull` ([#8434](https://github.com/gastownhall/beads/issues/8434)),
+  and the other redaction gaps of
+  [#8089](https://github.com/gastownhall/beads/pull/8089) are unchanged: keep
+  credentials out of remote URLs.
+- **`bd backup restore --force` can still drop the database of a Dolt server
+  in a container** reached at localhost: bd checks the backup on its own
+  filesystem, not the container's. Mount the backup at the same path in the
+  container and on the host before you pass `--force`.
+
+Most likely to matter:
+- **The stale version marker after migrating, in every mode, and the server
+  restarts** above
+  ([#7283](https://github.com/gastownhall/beads/issues/7283),
+  [#6064](https://github.com/gastownhall/beads/issues/6064)).
+- **Stores that crossed migration 0059 under 1.3.x can still hide ready work**
+  ([#7037](https://github.com/gastownhall/beads/issues/7037)) until
+  `bd recompute-blocked` runs once per workspace.
+- **`bd update --description ""` clears the field and exits 0**
+  ([#8149](https://github.com/gastownhall/beads/issues/8149)), as do
+  `--design ""` and `--acceptance ""`: guard command substitutions.
+- **`bd mol wisp gc` can delete wisps you still need**
+  ([#5152](https://github.com/gastownhall/beads/issues/5152),
+  [#8202](https://github.com/gastownhall/beads/issues/8202)): run it with
+  `--dry-run` first.
+- **A `blocks` edge onto a local issue with another prefix does not block
+  `bd ready`** ([#8299](https://github.com/gastownhall/beads/issues/8299)).
+- **Go programs that open a proxied-server workspace with `beads.Open`,
+  `OpenFromConfig` or `OpenGated` still go around its proxy**
+  ([#8412](https://github.com/gastownhall/beads/pull/8412)). `Open` can create
+  an empty `beads` database on the proxy's Dolt server, and with no proxy
+  running `OpenFromConfig` and `OpenGated` start a standalone
+  `dolt sql-server` that makes every bd command that opens the workspace fail
+  until you run `kill $(cat .beads/dolt-server.pid)` from the workspace root
+  (`BEADS_DOLT_AUTO_START=0` makes them fail instead). Use
+  `OpenBestAvailable`, which goes through the proxy since rc.4
+  ([#8323](https://github.com/gastownhall/beads/issues/8323), fixed). A
+  program that forces server mode (`BEADS_DOLT_SERVER_MODE=1` or
+  `BEADS_DOLT_SHARED_SERVER`) and names a port in `BEADS_DOLT_SERVER_PORT`
+  still dials that port as a plain MySQL client, `OpenBestAvailable`
+  included, so the port must be a plain Dolt server's: a 1.4 proxy's data
+  port accepts only bd, and no dialer for it is exported in 1.4.0.
+
+Found during the candidates:
+- **bd's own messages overstate the lockout of older bd.** The migration
+  refusal ("older bd releases cannot read it") and `bd migrate schema --help`
+  ("bd releases built for an older schema refuse the migrated database") are
+  not true in a proxied-server workspace, where bd 1.3.4 still reads and
+  writes a migrated store (Gas City's 1.5.2 bridge gate observed it). Never
+  use an older bd on a migrated store.
+- **With the console trace exporter on, spans still carry paths and typed
+  input** ([#8509](https://github.com/gastownhall/beads/issues/8509)). With
+  telemetry on and `OTEL_TRACES_EXPORTER=console` (or the legacy
+  `BD_OTEL_STDOUT=true`), the spans bd writes to stderr carry `hook.path` (a
+  hook's absolute path), `bd.prov.ref` (the ref you looked up) and a failed
+  span's error message; otherwise bd records no spans. `SECURITY.md` still
+  says the codebase contains no telemetry, and describes neither this export
+  nor bd's anonymous usage metrics (`bd metrics`).
+- **`bd github` has no supported way past a linked repository that GitHub
+  refuses whatever the token**
+  ([#8436](https://github.com/gastownhall/beads/issues/8436)), such as one
+  behind an IP allow list: every sync, push and pull stops. Do not clear those
+  beads' links to get past it: the next sync or push creates each unlinked
+  bead as a new issue in the configured repository, which can publish the
+  other repository's content. Do not point them at the configured repository
+  either.
+- **bd's upgrade reporting misses the upgrade from 1.3.x.** Until the
+  migration, bd refuses the commands that would report it, and the first
+  command after installing that opens the workspace uses up bd's one-time
+  upgrade signal, whether bd refuses it or it is the `bd migrate schema` that
+  migrates. So `bd ready` prints no upgrade notice, `bd upgrade status`
+  reports `upgraded: false` and `bd upgrade review` prints
+  `No previous version recorded`; at most, a server workspace whose data is
+  in `.beads/dolt` prints a
+  `bd upgraded to …: N schema migration(s) pending` notice on that first
+  command. Read these notes, or run `bd info --whats-new` after
+  `bd migrate schema`.
+- **A proxied-server workspace's proxy data port closes other clients
+  without a word.** Only bd's own code (the bd CLI and
+  `beads.OpenBestAvailable`) can use it. A plain MySQL client, or a gc
+  release that reads a proxied rig directly, is closed after 5 seconds with
+  nothing sent (`ERROR 2013 (HY000): Lost connection to server at
+  'handshake: reading initial communication packet'`), and `proxy.log`
+  records it only if the proxy was started with `BD_DEBUG=1`. Run SQL with
+  `bd sql`.
+- **On a proxied-server workspace, no bd command adopts a remote that another
+  clone has already migrated**, and the adopt and fork stops name
+  `bd bootstrap`, which creates a separate local database there. Check with
+  the other clones before you migrate one; the [1.4.0-rc.4] **Known issues**
+  give a manual fast-forward for a managed-local workspace.
+
+The others, by area:
+- **Data:** `bd doctor --fix` adopting another project's database
+  ([#5576](https://github.com/gastownhall/beads/issues/5576)), concurrent
+  creates overwriting each other
+  ([#7289](https://github.com/gastownhall/beads/issues/7289)), edits to an id
+  in both issues and wisps
+  ([#5991](https://github.com/gastownhall/beads/issues/5991)), `bd import`
+  dropping edges to issues not yet loaded
+  ([#6113](https://github.com/gastownhall/beads/issues/6113)), concurrent
+  label writers ([#5657](https://github.com/gastownhall/beads/issues/5657)),
+  Dolt commits inside the SQL transaction
+  ([#5752](https://github.com/gastownhall/beads/issues/5752)), lossy JSONL
+  recovery ([#3884](https://github.com/gastownhall/beads/issues/3884)),
+  embedded mode silently not committing
+  ([#5433](https://github.com/gastownhall/beads/issues/5433)) and a sibling
+  embedded database ([#4381](https://github.com/gastownhall/beads/issues/4381)).
+- **Security:** a hostile checkout
+  ([#7888](https://github.com/gastownhall/beads/issues/7888)), untrusted
+  federation peers and `federation.exclude_types`
+  ([#7890](https://github.com/gastownhall/beads/issues/7890),
+  [#7873](https://github.com/gastownhall/beads/issues/7873)) and the
+  remotesapi listener on every interface
+  ([#6176](https://github.com/gastownhall/beads/issues/6176)).
+- **Operations:** server-mode `bd init` on a database a legacy SDK left dirty
+  ([#6089](https://github.com/gastownhall/beads/issues/6089)), a declined
+  conflict on a git-protocol pull
+  ([#7839](https://github.com/gastownhall/beads/issues/7839); the fix rc.1
+  named, [#7849](https://github.com/gastownhall/beads/pull/7849), was closed,
+  and [#8427](https://github.com/gastownhall/beads/pull/8427) replaces it), a
+  stalled `git+ssh` transfer
+  ([#7989](https://github.com/gastownhall/beads/issues/7989)), a missing
+  `issue_prefix` row ([#3494](https://github.com/gastownhall/beads/issues/3494))
+  and, for stores upgrading from 1.2.x or older, merging pre-0062 history
+  ([#6727](https://github.com/gastownhall/beads/issues/6727); see **Coming
+  from 1.2.x or older**).
+
+### Validation before promotion
+
+gascity's RC Gate ran against 1.4.0-rc.4 on `test/beads-1.4.0-rc.4`
+([gastownhall/gascity#9351](https://github.com/gastownhall/gascity/pull/9351)),
+a do-not-merge branch of gc's `main` that carries gc's adaptations to intended
+1.4.0 changes
+([run 44836557216](https://github.com/gastownhall/gascity/actions/runs/44836557216)).
+101 of the gate's 111 jobs passed, every acceptance lane among them, including
+gc's upgrade of a bd 1.3.1 store with `bd migrate schema` and its
+proxied-server tests. The 7 jobs that failed also failed, on the same tests,
+in a control run with bd 1.3.4 on the gc `main` commit that branch starts from
+([run 44290221643](https://github.com/gastownhall/gascity/actions/runs/44290221643)),
+among them gc's tutorial 01
+([gastownhall/gascity#9262](https://github.com/gastownhall/gascity/issues/9262)).
+In one of them, gc's macOS coverage job, a gc test of its git handling that
+runs no bd also timed out; it passed in the same run's other macOS test job.
+The gate's run against rc.3, on
+[gastownhall/gascity#9259](https://github.com/gastownhall/gascity/pull/9259)
+([run 44297788978](https://github.com/gastownhall/gascity/actions/runs/44297788978)),
+had the same result, job for job.
+
+gc's adaptations, first made for rc.3 on #9259, accept documented 1.4.0
+changes, such as the one-way migration, `bd ready` no longer trusting a stale
+`is_blocked` flag and a proxy data port that accepts only bd, and some of them
+change gc's own code, not only its tests. They are still not on gc's `main`,
+so gc `main` and `edge` builds do not support bd 1.4.0 yet.
+
+The released Gas City that supports bd 1.4.0 is 1.5.2, a bridge release that
+still links the beads 1.3.2 library and runs bd 1.4.0 through the bd CLI. Its
+bridge gate
+([run 48490747575](https://github.com/gastownhall/gascity/actions/runs/48490747575),
+on the commit that v1.5.2 tags, apart from its CHANGELOG) ran gc 1.5.2 with
+bd 1.4.0-rc.4 and Dolt 2.6.0 on fresh proxied, direct and split-storage
+cities and an adopted embedded workspace, and drilled the upgrade of a
+proxied city and rig from gc 1.5.1, bd 1.3.4 and Dolt 2.2.0: gc's refusal and
+per-store guidance, the backup, `bd migrate schema` on every store, reads,
+writes and mail afterwards, gc's refusal of the migrated stores under bd
+1.3.4, and the way back to bd 1.3.4 by restoring the backup. Every required
+check passed; its one advisory cell, an upgrade of a city on gc's legacy
+managed Dolt server, failed while setting up the old city and did not reach
+bd 1.4.0.
+
+On rc.4's code, the Nightly workflow
+([run 44837548869](https://github.com/gastownhall/beads/actions/runs/44837548869))
+and the rc.4 release workflow
+([run 44820771190](https://github.com/gastownhall/beads/actions/runs/44820771190),
+which passed on a re-run after its first attempt failed while installing
+build tools) passed. A goreleaser snapshot build passed, and with a binary
+stamped 1.4.0-rc.4 so did the npm package tests, the upgrade smoke test from
+v1.3.4, v1.3.3 and v1.2.2 (7 of 7 scenarios each; they cover only embedded
+and contributor workspaces, and their `bd doctor` check is vacuous:
+[#8424](https://github.com/gastownhall/beads/issues/8424)) and an upgrade of
+two projects on a v1.3.4 shared server (73 checks, none failed).
+
+## [1.4.0-rc.4] - 2026-11-20
+
+Fourth release candidate for 1.4.0. It adds no schema migration, so upgrading
+from 1.4.0-rc.1, rc.2 or rc.3 is a binary swap. Coming from 1.3.x, the
+consented migration and the [1.4.0-rc.3], [1.4.0-rc.2] and [1.4.0-rc.1]
+**Upgrade notes** still apply, with the corrections under **Known issues**.
+rc.4 makes three changes. For Go programs that link beads,
+`beads.OpenBestAvailable` opens a proxied-server workspace through the
+workspace's bd proxy, as bd does. That fixes the `OpenBestAvailable` half of
+the [1.4.0-rc.2] known issue; `Open`, `OpenFromConfig` and `OpenGated` still
+go around the proxy (see **Known issues**). bd itself opens proxied-server
+workspaces as in rc.3, but on one whose database has a Dolt remote, the
+default remote-migrate refusal now names only commands that work there, or
+where to run the rest (see **Fixed** and **Known issues**). And the refusals
+a 1.3.x upgrade meets before `bd migrate schema`, and the pending-migration
+notice some server workspaces print, no longer promise that reads keep
+working: coming from 1.3.x they do not.
+
+### Upgrade notes
+
+- **Go programs: `OpenBestAvailable` reaches a proxied-server workspace
+  through its bd proxy**
+  ([#8563](https://github.com/gastownhall/beads/pull/8563), backport of
+  [#8558](https://github.com/gastownhall/beads/pull/8558)). This applies to
+  `beads.OpenBestAvailable` and `OpenBestAvailableWith`, in cgo and
+  `CGO_ENABLED=0` builds alike, on a workspace whose `metadata.json` sets
+  `dolt_mode` to `proxied-server`:
+  - A running proxy is adopted. With none, the library starts one from the
+    `bd` on `PATH`, never from the host executable, so put the bd build you
+    want first on `PATH`. With no `bd` there, the open fails with the new
+    `beads.ErrProxyUnavailable` (match it with `errors.Is`). A `bd` older
+    than 1.4 there can fail to start the proxy: the open then retries for
+    about 15 s and fails with an untyped "timeout waiting for proxy to become
+    ready" error, and `.beads/dolt/server.log` shows the proxy child's
+    "unknown flag" error.
+  - A proxy that a bd older than 1.4 started is left running, because every
+    older bd on the workspace shares it. The open fails with
+    `beads.ErrProxyUnavailable`, and its message says a proxy started by an
+    older bd is running. Upgrade the `bd` on `PATH` and run a bd command in
+    the workspace, which replaces the old proxy as the [1.4.0-rc.1] notes
+    describe, or wait for its idle exit, then retry. A workspace that an
+    older bd still uses is usually still at its 1.3.x schema: bd then refuses
+    it with a schema version mismatch, and the library with
+    `beads.RemoteMigrateGateError`, until `bd migrate schema` migrates it,
+    which is one-way (see the [1.4.0-rc.1] **Upgrade notes**). If the
+    database has a Dolt remote, which `bd init --proxied-server` adds by
+    default when the repository has a git `origin`, `bd migrate schema`
+    refuses too. If that refusal is not an adopt, fork or pull-first stop,
+    run `bd migrate schema --force` instead, on one clone of that remote
+    only; otherwise follow the stop (see **Known issues**). bd itself still
+    stops such a proxy and starts its own.
+  - No open creates an embedded store. An open refused with
+    `ErrProxyUnavailable` also starts or stops no proxy; it may still create
+    the server root directory and write the proxied sql-server config. An
+    open refused later, for example by a schema gate, can leave a proxy it
+    started running until the proxy's idle exit.
+  - A managed-local workspace (no external upstream) needs `dolt` on `PATH`,
+    or named by `BEADS_DOLT_BIN`, even to adopt a running proxy. Without it
+    the open fails with the dolt lookup error, not `ErrProxyUnavailable`.
+  - On a team-server workspace (`dolt_team_server` in `metadata.json`) the
+    open checks the workspace's project identity against the shared
+    database, as bd does. On any other proxied-server workspace neither bd
+    nor the library checks it. The open refuses a managed-local root that
+    holds no Dolt database rather than creating one. It turns on the events
+    journal under the same workspace settings as bd, but versioned history
+    only when the store's own setting is on
+    (`bd config set versioned-history.enabled true`):
+    `BD_VERSIONED_HISTORY_ENABLED` and `config.yaml`, which turn it on for
+    bd, do not reach the library. `Close` releases the handle's connections
+    and leaves the shared proxy running.
+  - **Named-port exemption:** an environment that forces server mode
+    (`BEADS_DOLT_SERVER_MODE=1` or `BEADS_DOLT_SHARED_SERVER`) and names a
+    port in `BEADS_DOLT_SERVER_PORT` keeps the direct Dolt server arm and
+    dials that port as a plain MySQL client, as before. The port must be a
+    plain Dolt server's: the data port of a proxy that bd 1.4 started
+    accepts only bd, and naming it fails after about 15 s with "invalid
+    connection". Forced server mode without a named port now goes through
+    the proxy. The legacy `BEADS_DOLT_PORT` does not count as a named port.
+  - `Open`, `OpenFromConfig` and `OpenGated` are unchanged and do not go
+    through the proxy, so use `OpenBestAvailable` on a proxied-server
+    workspace. **Known issues** says what the other three do there.
+  - Schema refusals can be matched with `errors.As` against the newly
+    exported `beads.SchemaSkewError`, `beads.RemoteMigrateGateError` and
+    `beads.MigrateConsentError`. Once every client of the database is
+    upgraded, run `bd migrate schema` in the workspace (if the database has
+    a Dolt remote and that refuses without an adopt, fork or pull-first
+    stop, `bd migrate schema --force`, on one clone of that remote only);
+    the open then succeeds. A program that must migrate on open
+    needs consent for both gates: `BD_ALLOW_REMOTE_MIGRATE=1` in its
+    environment gives both.
+    `beads.AllowSharedSchemaMigration(true)` clears only the shared-database
+    gate, and only for a database with no Dolt remote, so the open then
+    fails with `MigrateConsentError` unless `BD_ALLOW_MIGRATE=1` is set too.
+    Each of these migrates the database for every client, one way (see the
+    [1.4.0-rc.1] **Upgrade notes**).
+
+  The store this arm returns is not a `DoltStore`, and it diverges in ways an
+  embedder can see:
+  - It serves most of the issue, label, dependency, comment, config,
+    local-metadata, ready-work, blocked, statistics and claim methods, the
+    role accessors and `RunInTransaction`, whose callback runs at most once
+    and is never replayed. The other 38 `Storage` methods, listed in
+    `internal/storage/uowstore/unsupported_gen.go`, return a typed
+    `beads.ErrUnsupported` with backend `"proxied-server"`, as do six
+    transaction methods. They include the event and provenance methods,
+    `GetDependencies`, `GetDependents`, `GetDependencyTree`,
+    `CountDependencies`, `CountDependents`, `GetIssuesByLabel`,
+    `RenameLabel`, `GetIssueByExternalRef`, `SearchIssueSummaries`,
+    `UpdateIssueType`, the `*Checked` update and close variants,
+    `GetIssueCommentsPage`, `GetReadyWorkWithCountsAndTotal`, `ListWisps`,
+    `MergeMetadata`, merge slots and slot state, and every `Iter*` stream.
+  - `AsEventQuerier` and `AsDependentQuerier` report `false`.
+  - Its Dolt commits carry no `--author`; they are attributed to the proxy's
+    SQL user.
+  - `UnderlyingDB()` and `DB()` return the proxy's connection pool, and
+    statements on it bypass hooks and the events journal.
+  - A flat `CreateIssue` or `CreateIssues` that definitely fails empties the
+    IDs it filled in again. `DoltStore` in 1.4.0 keeps them.
+
+  `engdocs/EMBEDDING_OVER_PROXIED_SERVER.md` §8 lists the rest.
+
+### Fixed
+
+- **`OpenBestAvailable` no longer opens a second, empty database in a
+  proxied-server workspace**
+  ([#8563](https://github.com/gastownhall/beads/pull/8563), backport of
+  [#8558](https://github.com/gastownhall/beads/pull/8558); fixes
+  [#8323](https://github.com/gastownhall/beads/issues/8323)). Up to rc.3,
+  `OpenBestAvailable` had no proxied-server arm. A cgo build fell through to
+  embedded Dolt, returned no error, and created and migrated a new database at
+  `.beads/embeddeddolt` beside the one the proxy serves, so reads saw no
+  issues and writes landed where bd never reads them. A `CGO_ENABLED=0` build
+  returned the embedded-requires-CGO error. Both builds now open the
+  workspace through its proxy (see **Upgrade notes**). A
+  `.beads/embeddeddolt` that an earlier open created stays on disk and is no
+  longer opened: anything written to it is not in the workspace's database.
+
+  This corrects two earlier notes. The [1.4.0-rc.2] **Known issues** entry "A
+  Go program that links beads cannot open a proxied-server workspace"
+  ([#8412](https://github.com/gastownhall/beads/pull/8412), #8323) no longer
+  applies to `OpenBestAvailable` and `OpenBestAvailableWith`; it still
+  applies to `Open`, `OpenFromConfig` and `OpenGated` (see **Known
+  issues**). `engdocs/EMBEDDING_OVER_PROXIED_SERVER.md` §8 now describes the
+  proxied path, and its §3 now says the data port accepts only bd. The
+  [1.4.0-rc.1] note that only bd can use a proxied workspace's proxy data
+  port is still true for other clients, but `OpenBestAvailable` now uses
+  that port too, through bd's own code.
+
+- **A proxied-server workspace whose database has a Dolt remote gets a
+  remote-migrate refusal it can act on**
+  ([#8568](https://github.com/gastownhall/beads/pull/8568), bd-5hl9dg). `bd init
+  --proxied-server` adds a remote from the git `origin` by default, so a
+  1.3.x proxied workspace upgraded to 1.4 meets this refusal in the default
+  case. It offered `bd migrate --force`, `BD_ALLOW_REMOTE_MIGRATE=1 bd
+  migrate`, `bd dolt push` and `bd dolt pull`, which the proxied front door
+  refuses, and `bd bootstrap`, which creates a separate local database there.
+  It now names `bd migrate schema --force`, run on one clone of that remote
+  only with the proxy's library clients stopped, and sends the push and any
+  adopt to a workspace with direct access to the database. The
+  schema-mismatch error a read reports on such a workspace names the same
+  forced verb instead of the bare `bd migrate schema`, which refuses there
+  (an adopt, fork or pull-first stop keeps the bare verb, which shows that
+  stop).
+  The warning a forced migration prints there no longer says "then `bd dolt
+  push`", and names `bd migrate schema --force` as the consent instead of
+  `bd migrate --force`. The `--json` refusal says the same: its
+  `remote_migrate_gate.options` there hand out only `bd migrate schema
+  --force` (option `migrate`) and an `adopt-on-server-host` option with no
+  command, instead of `bd migrate --force`, `bd dolt push` and `bd
+  bootstrap`. What is refused, and the consent it takes, are unchanged;
+  server and embedded mode print, and emit as JSON, what they did before.
+
+- **Refusals before a schema migration no longer promise that reads keep
+  working** ([#8571](https://github.com/gastownhall/beads/pull/8571)). Coming
+  from bd 1.3.x, every issue read needs `arrival_seq` (migration 0073), so until
+  the schema is migrated an upgraded client on a shared or external Dolt server,
+  or in a proxied-server workspace, can neither read nor write issues;
+  `bd export` and `bd backup` are refused too. The shared-server refusal and its
+  `--json` hint said read commands keep working meanwhile, and so did the
+  `bd upgraded to …: N schema migration(s) pending` notice that a server
+  workspace whose data is in `.beads/dolt` prints on the first command after the
+  upgrade. The refusal and the hint now say writes are refused and so are reads
+  that need a column the pending migrations add; the notice says reads may be
+  refused too; and the `BD_IGNORE_SCHEMA_SKEW=1` hint no longer says it lets you
+  read anyway. The upgrading guide says to back up with the old bd, then upgrade
+  every client and migrate in one sitting. Reported from a Gas City upgrade
+  drill.
+
+### Known issues
+
+- **`Open`, `OpenFromConfig` and `OpenGated` still go around a
+  proxied-server workspace's proxy**
+  ([#8323](https://github.com/gastownhall/beads/issues/8323),
+  [#8412](https://github.com/gastownhall/beads/pull/8412)). Of the open
+  functions, only `OpenBestAvailable` and `OpenBestAvailableWith` changed in
+  rc.4. On a
+  proxied-server workspace:
+  - `Open` does not read the database name from `metadata.json`. Given the
+    workspace's `.beads/dolt` while its proxy runs, it returns no error and
+    creates an empty `beads` database on the proxy's Dolt server: reads find
+    no issues and creates fail.
+  - While a proxy runs, `OpenFromConfig` and `OpenGated` connect to its Dolt
+    server directly. The proxy does not count those connections, so it
+    exits about 30 s after its last bd client (a bd command or an
+    `OpenBestAvailable` handle) goes away, and the handle then fails with
+    "connection refused".
+  - With no proxy running, `OpenFromConfig` and `OpenGated` start a
+    standalone `dolt sql-server` on the workspace's data and leave it
+    running after the program exits. Until it stops, every bd command that
+    opens the workspace, and `OpenBestAvailable`, fails after about 15 s
+    with "timeout waiting for proxy to become ready". `bd dolt stop` does
+    not stop it: run `kill $(cat .beads/dolt-server.pid)` from the workspace
+    root.
+
+  Workaround: use `OpenBestAvailable`. A program that cannot switch yet can
+  set `BEADS_DOLT_AUTO_START=0`, so these opens fail instead of starting a
+  server (the error's `bd dolt start` hint does not apply: bd refuses it in
+  proxied-server mode). No dialer for the proxy's data port is exported yet
+  ([#8412](https://github.com/gastownhall/beads/pull/8412)).
+
+- **On a proxied-server workspace, no bd command adopts a remote that
+  another clone has already migrated.** The default remote-migrate refusal
+  (see **Fixed**) sends the adopt to a workspace with direct access to the
+  database, but no bd command adopts there either. The adopt and fork stops,
+  and their `--json` options, still name `bd bootstrap`, which in
+  proxied-server mode creates a separate local database under
+  `.beads/embeddeddolt` and leaves the served database as it was; the adopt
+  stop also says to push first with `bd dolt push`, which is refused there.
+  bd shows those stops only when this clone's cached copy of the remote
+  already has the newer schema, and `bd dolt pull`, which refreshes that
+  copy, is refused in proxied-server mode, so the default refusal can appear
+  even after another clone has migrated and pushed: check with the other
+  clones before you migrate this one. If another clone has migrated and
+  pushed and this clone has nothing unpushed, a managed-local workspace can
+  adopt with a fast-forward: run `bd dolt stop` (pause anything that runs bd
+  in this workspace first: the next bd command restarts the proxy), then
+  `dolt pull origin main` in the database's directory under the root that
+  `bd dolt status` prints (by default `.beads/dolt/<database>`). On the fork
+  stop a pull cannot merge: do not pull or migrate that clone.
+
+- **bd's upgrade reporting misses the upgrade from 1.3.x.** The first bd
+  command after installing that opens the workspace uses up bd's one-time
+  upgrade signal even when bd refuses it, and until the schema is migrated
+  bd refuses every command that opens the store. So `bd ready` prints no
+  upgrade notice, `bd upgrade status` reports `upgraded: false`, and
+  `bd upgrade review` prints `No previous version recorded`; at most, a
+  server workspace whose data is in `.beads/dolt` prints a
+  `bd upgraded to …: N schema migration(s) pending` notice on that first
+  command. Read these notes, or run `bd info --whats-new` after
+  `bd migrate schema` (bd refuses it before).
+- **A proxy data port closes other clients without a word.** Since 1.4.0-rc.1
+  only bd can use a proxied-server workspace's proxy data port. A plain MySQL
+  client, or a gc release that reads a proxied rig directly, is closed after 5
+  seconds with nothing sent (`ERROR 2013 (HY000): Lost connection to server at
+  'handshake: reading initial communication packet'`), and `proxy.log` records
+  it only if the proxy was started with `BD_DEBUG=1`. Run SQL with `bd sql`.
+
+**Corrections to earlier notes** (found in a 1.3.4 → rc.4 upgrade drill):
+
+- **Reads before the migration** ([1.4.0-rc.1] **Upgrade notes** and
+  **Changed**, consent entry). "(in embedded mode, reads included)" and "(in
+  embedded mode that includes reads)" should read: reads included: in
+  embedded mode the consent refusal stops them, and elsewhere every 1.2.x or
+  1.3.x store is refused with the schema-behind error. "Server-mode read
+  commands open without running migrations, so they keep reading at the
+  current schema" holds only while that schema has every column this bd
+  reads; a 1.2.x or 1.3.x store lacks `arrival_seq` (migration 0073), so
+  reads refuse until the migration. Upgrade every client and run
+  `bd migrate schema` in one sitting; this also amends the rc.1 **Shared and
+  gateway servers** note.
+- **The stale version marker after migrating**
+  ([#7283](https://github.com/gastownhall/beads/issues/7283); [1.4.0-rc.1]
+  **Upgrade notes** and **Known issues**). Proxied-server mode is not exempt:
+  the run of `bd migrate schema` that migrates can leave the recorded bd
+  version at the release you upgraded from in every mode. Any bd command run
+  first after the upgrade, even a refused one, uses up the one-time upgrade
+  signal, and in embedded and server mode the migrating run prints `Schema
+  already at v74`. The schema is migrated.
+  - Server mode: `bd doctor` and `bd doctor --check-health` report a version
+    mismatch (always in shared-server mode and on an external server whose
+    data is not in `.beads/dolt`; otherwise when another bd command ran
+    first). Run `bd migrate` (no subcommand), or `bd doctor --fix --yes`,
+    once per database.
+  - Embedded mode: it always stays stale, even when `bd migrate schema` runs
+    first, and nothing reports it; `bd migrate` (no subcommand) records the
+    new version.
+  - Proxied-server mode: it is recorded only when `bd migrate schema` is the
+    first bd command after the upgrade that opens the workspace (`bd version`,
+    `bd prime` and the refused `bd doctor` do not count). `bd migrate` and
+    `bd doctor` are refused there and nothing acts on the marker; the next
+    bd upgrade records it if the first command after that upgrade opens the
+    workspace without being refused. To record it now, write the version you
+    upgraded from (for example `1.3.4`) into `.beads/.local_version` and run
+    a bd command that opens the workspace, such as `bd ready`.
+- **Moving from a candidate to its release** ([1.4.0-rc.3] intro,
+  **Upgrade notes** and **Fixed**). The first bd command after the move
+  sees it even if bd refuses that command, and `bd ready` prints the
+  one-time notice, as does `bd list --flat` outside proxied-server mode; the
+  default `bd list` does not. If that first command opens the workspace, it
+  records the release over the candidate in the version marker in
+  proxied-server mode and on a Dolt server whose data is in `.beads/dolt`
+  (bd's own server, or an external one run over it). In shared-server mode
+  and on any other external server nothing records it: `bd doctor` shows
+  `Database: version 1.4.0-rc.N (CLI: 1.4.0)` and
+  `bd doctor --check-health` reports a version mismatch until you run
+  `bd migrate` (no subcommand) once per database. Embedded workspaces keep
+  the version they recorded, as on any upgrade.
+
+The [1.4.0-rc.2] and [1.4.0-rc.1] **Known issues** still apply, as corrected
+above. The [1.4.0-rc.2] entry on Go programs and proxied-server workspaces is
+fixed for `OpenBestAvailable` only, and the first entry above replaces it.
+
+## [1.4.0-rc.3] - 2026-11-18
+
+Third release candidate for 1.4.0. It adds no schema migration, so upgrading
+from 1.4.0-rc.1 or rc.2 is a binary swap. Coming from 1.3.x, the consented
+migration and the [1.4.0-rc.2] and [1.4.0-rc.1] **Upgrade notes** still
+apply, as amended below. rc.3 makes three changes:
+- telemetry stops exporting issue content, which rc.1 and rc.2 still did
+  despite the rc.1 notes;
+- bd ranks a release candidate below its release;
+- in server and proxied-server workspaces, moving from a candidate to 1.4.0
+  updates the workspace's version marker.
+
+### Upgrade notes
+
+- **Trace queries and dashboards that read `bd.args` must change**
+  ([#8510](https://github.com/gastownhall/beads/pull/8510), backport of
+  [#8508](https://github.com/gastownhall/beads/pull/8508)). The command span's
+  `bd.args` now holds the command path and the long names of the flags that
+  were set, sorted, and never an argument or a flag value:
+  `bd create "title" -d "text" -q` records `create --description --quiet`.
+  The storage spans no longer carry `bd.query`, `bd.label`, `bd.label.old`,
+  `bd.label.new` or `db.commit_msg`, and the `hook.stdout` and `hook.stderr`
+  events carry only `bytes`. `bd.command`, the span names and the metrics are
+  unchanged.
+- **Release candidate testers: from rc.3 on, bd knows 1.4.0 is newer**
+  ([#8512](https://github.com/gastownhall/beads/pull/8512), backport of
+  [#6596](https://github.com/gastownhall/beads/pull/6596) by rjgeng, and
+  [#8513](https://github.com/gastownhall/beads/pull/8513), backport of
+  [#8511](https://github.com/gastownhall/beads/pull/8511)). This replaces the
+  `bd doctor` bullet under the [1.4.0-rc.1] **Release candidate testers**.
+  The changes:
+  - In server mode, rc.3's `bd doctor` reports when 1.4.0 is out, if you run
+    it in a terminal. With `--json`, or when its output is not a terminal (an
+    agent, a script, CI), it skips the update check.
+  - rc.1 and rc.2 never will, and embedded and proxied-server workspaces have
+    no `bd doctor` version check. Reinstall 1.4.0 by hand there, and wherever
+    `bd doctor` runs only under an agent or a script.
+  - Moving from a candidate to its release now counts as an upgrade, as
+    moving to a newer release does. The first bd command after the move sees
+    it: `bd ready` and `bd list` print the one-time notice, and
+    `bd upgrade status` or `bd upgrade review` report it only if run first.
+    Moving back does not count.
+  - In server and proxied-server workspaces, the move also records the
+    release over the candidate in the version marker, from any candidate,
+    rc.1 and rc.2 included. Embedded workspaces keep the version they
+    recorded, as on any upgrade.
+  - Server-mode `bd doctor` reports git hooks installed by a candidate as
+    outdated under its release. After moving to 1.4.0, run
+    `bd hooks install` in any mode: it rewrites only the beads section, and
+    the `--force` that `bd doctor` suggests is a no-op.
+  - The Claude plugin check (server mode, `CLAUDECODE=1`, `bd doctor` in a
+    terminal) warns when the plugin is a candidate and the beads-mcp release
+    is on PyPI.
+
+### Security
+
+- **Telemetry spans no longer carry issue content**
+  ([#8510](https://github.com/gastownhall/beads/pull/8510), backport of
+  [#8508](https://github.com/gastownhall/beads/pull/8508); reported by wespd
+  in [#8505](https://github.com/gastownhall/beads/issues/8505)). This corrects
+  the [1.4.0-rc.1] **Security** entry "Telemetry no longer exports the raw
+  command line", which said the `bd.args` span attribute is scrubbed. The
+  scrub removed only passwords.
+  - With telemetry on and the console trace exporter selected
+    (`BD_OTEL_ENABLED=true` with `OTEL_TRACES_EXPORTER=console`, or the
+    legacy `BD_OTEL_STDOUT=true` on its own, which turns telemetry on too),
+    rc.1 and rc.2 still exported issue titles, descriptions, notes, labels,
+    comments, close reasons and search text in `bd.args`.
+  - The storage spans also carried search text, label names and commit
+    messages, and the hook events carried a hook's output, which often echoes
+    the issue.
+  - bd has no OTLP trace exporter, so this content went to stderr only, and
+    the rc.1 and rc.2 OTLP metrics did not carry it. Logs that kept bd's
+    stderr, such as CI logs or agent transcripts, can hold it.
+
+  Now no span or event carries issue content (see **Upgrade notes**). A failed
+  span still records its error message, which can quote the input that failed
+  ([#8509](https://github.com/gastownhall/beads/issues/8509)).
+
+### Fixed
+
+- **bd ranks a release candidate below its release**
+  ([#8512](https://github.com/gastownhall/beads/pull/8512), backport of
+  [#6596](https://github.com/gastownhall/beads/pull/6596) by rjgeng). The
+  version comparison read `1.4.0-rc.3` as `1.4.0.3`, so a candidate sorted
+  above its own release
+  ([#6595](https://github.com/gastownhall/beads/issues/6595)). Versions now
+  order by semver 2.0:
+  - a pre-release sorts below its release;
+  - its identifiers compare one by one, numbers numerically (`rc.2` <
+    `rc.10`) and below words, and words in ASCII order (`beta` < `rc`);
+  - build metadata (`+...`) is ignored.
+- **Moving from a release candidate to its release updates the version
+  marker of a server or proxied-server workspace**
+  ([#8513](https://github.com/gastownhall/beads/pull/8513), backport of
+  [#8511](https://github.com/gastownhall/beads/pull/8511)). The marker
+  comparison read the dotted candidate as newer, too, so with the fix above
+  alone, 1.4.0 would still have refused to record itself over a workspace a
+  1.4.0-rc.N had prepared.
+  - A server workspace would have kept the candidate's marker, and
+    `bd doctor` would have shown `Database: version 1.4.0-rc.N (CLI: 1.4.0)`
+    until a bare `bd migrate`.
+  - A proxied-server workspace would have kept it silently.
+
+  The marker comparison now ignores everything from the first `-` or `+`, so a
+  release records itself over its own candidates without raising the
+  high-water mark, and a candidate of an earlier release is still refused.
+  Moving back from 1.4.0 to a candidate is not an upgrade, so the marker keeps
+  1.4.0 and the candidate's server-mode `bd doctor` shows
+  `Database: version 1.4.0 (CLI: 1.4.0-rc.N)`.
+
+### Known issues
+
+The [1.4.0-rc.2] and [1.4.0-rc.1] **Known issues** still apply.
+
+## [1.4.0-rc.2] - 2026-11-13
+
+Second release candidate for 1.4.0. It adds no schema migration, so upgrading
+from 1.4.0-rc.1 is a binary swap; coming from 1.3.x, the consented migration
+and the [1.4.0-rc.1] **Upgrade notes** still apply, as amended below. It adds
+four fixes on top of rc.1, among them a 1.4.0 regression that lost GitHub
+label edits and the token leak through server-mode pull merge commits, and
+rebuilds the binaries with Go 1.27.4. The changes below also correct rc.1's
+**Known issues**.
+
+### Upgrade notes
+
+- **`bd github` stops when a repository lookup fails**
+  ([#8437](https://github.com/gastownhall/beads/pull/8437), backport of
+  [#8399](https://github.com/gastownhall/beads/pull/8399)). `bd github sync`,
+  `push` and `pull`, `--dry-run` included, now stop before syncing, leaving
+  `github.last_sync` and the beads as they were, when the lookup of the
+  configured repository, or of any other repository on the same host that a
+  bead's issue URL names (closed beads included), fails with anything but a
+  404: a 5xx after retries, a dropped connection, a rate limit or a refused
+  token. This replaces the best-effort lookup the [1.3.3-rc.1] notes
+  describe. After a temporary failure, run the command again. If GitHub
+  refuses the token for another repository the beads link to (a 403, for
+  example SAML SSO), every run stops until the token can read it; an IP allow
+  list refuses it from this machine whatever the token. If that repository is
+  a former name of the configured one, relinking its beads to their issues'
+  current URLs also ends the lookup: list them with
+  `bd list --all --external-contains /<owner>/<repo>/issues/` and run
+  `bd update <id> --external-ref <current-url>`. Do not point another
+  repository's beads at the configured repository, and do not clear their
+  links to get past the error: the next sync (or a push naming them) creates
+  each unlinked bead as a new issue in the configured repository.
+- **Server-mode pulls need different SQL privileges**
+  ([#8438](https://github.com/gastownhall/beads/pull/8438), backport of
+  [#8407](https://github.com/gastownhall/beads/pull/8407)). A pull now fetches
+  and then merges the tracking ref, so a least-privilege server user needs
+  EXECUTE on `dolt_fetch` and `dolt_merge` (plus `dolt_checkout` when the
+  store is off the default branch) instead of `dolt_pull`. When bd runs the
+  transfer through the local `dolt` (git-protocol, credential and cloud-auth
+  remotes on bd's own server), the merge now runs as bd's SQL user rather
+  than Dolt's local superuser, and its merge commit carries the SQL session's
+  identity.
+- **`bd backup restore` refuses a Dolt server on another host**
+  ([#8430](https://github.com/gastownhall/beads/pull/8430), backport of
+  [#8413](https://github.com/gastownhall/beads/pull/8413)). In plain server
+  mode against a server at any host other than `localhost`, `127.0.0.1`,
+  `0.0.0.0`, `::1` or `::` (a hostname, even this machine's own, and other
+  `127.x` addresses count as another host), bd cannot check the directory the
+  server reads, so it refuses the restore, with or without `--force`, shared
+  mounts included. Run `bd backup restore` on the server's machine, in a
+  workspace that reaches the server at `127.0.0.1` or `localhost` and names
+  the same `dolt_database` as this one: the restore, and a `--force` drop,
+  target the database that workspace names.
+- **Building from a checkout selects Go 1.27.4**
+  ([#8441](https://github.com/gastownhall/beads/pull/8441), backport of
+  [#8431](https://github.com/gastownhall/beads/pull/8431)). `go.mod` keeps
+  `go 1.27.3` for programs that import beads and adds `toolchain go1.27.4`,
+  which Go fetches automatically unless `GOTOOLCHAIN=local` (offline builders
+  need it installed). `go install ...@version`, Nix and Homebrew build with
+  the installing Go: use Go 1.27.4 or newer there.
+
+### Security
+
+- **Server-mode pulls no longer write the remote URL into merge commits**
+  ([#8438](https://github.com/gastownhall/beads/pull/8438), backport of
+  [#8407](https://github.com/gastownhall/beads/pull/8407)). A merging
+  `bd dolt pull` or `bd sync` in server mode ran `DOLT_PULL`, whose merge
+  message `Merge branch '<branch>' of <url> into <branch>` carried a token
+  stored in the remote URL, and the next `bd dolt push` published it. Every
+  server-mode pull route (default remote, Hosted Dolt `--user`, the
+  git-protocol, credential and cloud-auth CLI routes, and the Go API's
+  `PullFrom` for federation peers) now fetches and merges the tracking ref
+  itself, as embedded mode and `bd federation sync` already do, so the
+  message reads `Merge branch 'origin/main' into main`. Merge commits made by
+  older versions stay in history that is already pushed: find them with
+  `bd sql "SELECT commit_hash, message FROM dolt_log WHERE message LIKE '%@%'"`
+  and rotate any token that was in a remote URL. See
+  [Sync failures](docs/recovery/sync-failures.md#credentials-in-a-remote-url-and-merge-commits).
+- **Release binaries are built with Go 1.27.4**
+  ([#8441](https://github.com/gastownhall/beads/pull/8441), backport of
+  [#8431](https://github.com/gastownhall/beads/pull/8431)). Go 1.27.0-1.27.3
+  can crash an HTTP/1 server that bounds request bodies with
+  `http.MaxBytesReader` when a handler reads past the limit while response
+  headers are written concurrently (GO-2026-6859, CVE-2026-97054). `bd serve`
+  bounds its JSON bodies that way but reads them fully before writing any
+  header, so no bd handler is known to hit the race; govulncheck still
+  reports it reachable through `net/http`. 1.27.4 also fixes eleven
+  build-time advisories in the go command, cgo, the compiler and the linker
+  (GO-2026-6848 through GO-2026-6858).
+
+### Fixed
+
+- **`bd github sync` keeps local label edits again**
+  ([#8429](https://github.com/gastownhall/beads/pull/8429), backport of
+  [#8409](https://github.com/gastownhall/beads/pull/8409)). In rc.1 a label
+  added or removed locally since the last sync was dropped on both sides:
+  `sync` pulls before it pushes, the pull applied GitHub's labels and recorded
+  their hash, and the push then saw nothing to send. This was a 1.4.0
+  regression from [#8004](https://github.com/gastownhall/beads/pull/8004),
+  also for issues with no plain labels on GitHub. A pull now keeps a local
+  label edit while GitHub's labels are unchanged since the last sync, and the
+  next push sends it.
+- **`bd github` no longer skips beads after a failed repository lookup**
+  ([#8437](https://github.com/gastownhall/beads/pull/8437), backport of
+  [#8399](https://github.com/gastownhall/beads/pull/8399)). Since 1.3.3 a
+  lookup of a renamed or transferred repository's other name that failed with
+  a transient error was dropped silently: that run skipped the beads linked
+  under the other name while `github.last_sync` moved past their edits, and a
+  later pull could overwrite those edits. The lookup now fails the command
+  instead (see **Upgrade notes**).
+- **`bd backup restore --force` no longer drops a database a remote server
+  restores from its own filesystem**
+  ([#8430](https://github.com/gastownhall/beads/pull/8430), backport of
+  [#8413](https://github.com/gastownhall/beads/pull/8413)). rc.1 checked the
+  restore source on bd's machine only, so a backup that only bd's machine held
+  passed the check and the server dropped the database before finding nothing
+  to restore. A server on another host is now refused (see **Upgrade notes**).
+  At `localhost`, `127.0.0.1`, `0.0.0.0`, `::1` or `::` bd still checks its
+  own filesystem, and every refusal now says which side was checked.
+
+### Changed
+
+- **`bd dolt pull` in embedded mode with no remote exits 0**
+  ([#8438](https://github.com/gastownhall/beads/pull/8438)). It prints
+  `No remote is configured — skipping.` and the setup guidance, as server mode
+  already did; it used to exit 1. A pull from a configured remote that fails
+  still exits 1.
+
+### Known issues
+
+The [1.4.0-rc.1] **Known issues** still apply, with these changes:
+
+- **The credential leak through merge commits is narrowed.** Server-mode
+  pulls are fixed (see **Security**), but `bd create --repo <remote-url>`
+  still refreshes its cached clone with Dolt's own `dolt pull`, whose merge
+  commit names the URL, and publishes it on its next push
+  ([#8434](https://github.com/gastownhall/beads/issues/8434)). Pulls that
+  other tools make on a bd database still use Dolt's own pull (Gas City's
+  `gc dolt pull`, per #8434), and the next `bd dolt push` publishes their
+  merge commits too. The `--repo` cache, which `bd repo sync` also refreshes
+  for a remote `repos.additional` entry, leaks into the target repository's
+  history: run the `dolt_log` check there. The redaction gaps of
+  [#8089](https://github.com/gastownhall/beads/pull/8089) listed in rc.1 are
+  unchanged. Workaround: keep credentials out of remote URLs.
+- **`bd backup restore --force` against a server in a container** reached at
+  localhost still checks bd's own filesystem, so the rc.1 workaround stands
+  for it: mount the backup at the same path in the container and on the host.
+- **A Go program that links beads cannot open a proxied-server workspace.**
+  Since rc.1 the proxy's data port accepts only bd (the BDPROXY1 handshake),
+  no dialer is exported yet
+  ([#8412](https://github.com/gastownhall/beads/pull/8412)), and
+  `OpenBestAvailable` on such a workspace returns no error and opens a new,
+  empty embedded store in `.beads/embeddeddolt/` instead, so reads see no
+  issues and writes land where bd never reads them
+  ([#8323](https://github.com/gastownhall/beads/issues/8323)).
+  `engdocs/EMBEDDING_OVER_PROXIED_SERVER.md` still describes the old
+  plain-MySQL connection. Workaround: use the bd CLI, or the EXPERIMENTAL
+  `bd serve` with `bd connect` or `backend/http`. Server mode is unaffected.
+- **A `blocks` edge onto a local issue with another prefix does not block
+  `bd ready`** ([#8299](https://github.com/gastownhall/beads/issues/8299)):
+  bd stores it as an external dependency and ignores it.
+
+## [1.4.0-rc.1] - 2026-11-12
+
+First release candidate for 1.4.0, the first minor release since 1.3. It is a
+hardening-branch release: `release/1.4.0` was cut from `main` on 2026-11-11
+(9d4ebf42f0), and since then it has taken only release-critical fixes, each
+merged on `main` first and cherry-picked onto the branch. Coming from 1.3.x it
+is a one-way upgrade: every Dolt server bd uses must run 2.6.0 or newer
+(embedded mode now links the 2.6.0 engine), and an existing database migrates
+from schema v66 to v74 only with your explicit consent. The headline changes
+are hardening against shared configuration (first-use endpoint pinning, a
+locked-down `.beads/.env`, telemetry that no longer exports command lines or
+request labels), an EXPERIMENTAL HTTP backend over `bd serve` (`bd connect`,
+`backend/http`), opt-in versioned bead history, id retirement and type
+retention for retention sweeps, and some 200 fixes, among them all four 1.3.3
+known issues ([#7886](https://github.com/gastownhall/beads/issues/7886), the
+stale-copy push and pull, `bd dolt remote reset-data` through a sql-server,
+and the [#7039](https://github.com/gastownhall/beads/issues/7039) events
+restore). The fixes picked since the cut stop `bd backup restore --force` from
+dropping the live database when bd and the Dolt server share a filesystem
+([#7098](https://github.com/gastownhall/beads/issues/7098),
+[#5972](https://github.com/gastownhall/beads/issues/5972); see **Known
+issues** for a server with its own filesystem). They also stop `bd flatten`
+and `bd doctor --fix` from destroying data, close two credential leaks
+(tracker secrets stored through `bd serve`'s settings and remote URLs printed
+by failed transfers), and finish upgrades that stranded older stores. Entries
+for changes that already shipped in 1.3.1 through 1.3.4 are in those sections,
+not here.
+
+### Upgrade notes
+
+Coming from 1.3.x, read this section before installing: 1.4.0 is a one-way
+upgrade, and many commands change what they accept or print. Each item is
+described in full by its entry further down. Coming from a 1.3.x release older
+than 1.3.4, the upgrade notes of the releases after yours apply too (from
+1.3.2 or earlier, the [1.3.3-rc.1] **Upgrade notes**): those changes are in
+1.4.0, and their entries are not repeated here. Coming from 1.2.x or older,
+start with the [1.3.0] **Upgrade notes**.
+
+#### Before you install
+
+- **Upgrade Dolt first.** Every `dolt sql-server` bd talks to, and the `dolt`
+  CLI on `PATH`, must be 2.6.0 or newer. Outside embedded mode bd refuses an
+  older server or binary, with no override (`bd doctor` is exempt, so you can
+  still diagnose a workspace). Back the server up first and treat its upgrade
+  as one-way. Dolt 2.6.0 merges criss-cross histories (for example federation
+  peers that pull from each other) against a virtual base, so some merges
+  conflict differently. Embedded mode links the 2.6.0 engine.
+- **Back up with the bd you have now**: `bd dolt push` for a remote-backed
+  store, then a JSONL export or a `bd backup sync` to a configured
+  destination. The schema upgrade below is one-way, and older bd refuses a
+  migrated database.
+- **Upgrade every bd that shares a store or a proxied workspace together, and
+  restart long-running `bd serve` processes** (`which -a bd` finds stray
+  binaries):
+  - Migration 0074 locks older bd out of a migrated Dolt database, but not a
+    process that was already running: restart every writer before anything
+    runs a `--retain-ids` sweep.
+  - A database this release creates in embedded mode, or whose schema a Dolt
+    2.3.3 or newer server created, cannot be opened by bd 1.3.x or older, and
+    `BD_IGNORE_SCHEMA_SKEW` does not get past that.
+  - The first 1.4.0 bd to open a proxied workspace replaces the proxy, and an
+    older bd then times out waiting for it: run `bd dolt stop` before going
+    back to an older bd.
+  - Proxied-server workspaces and `bd serve` now refuse a database whose
+    schema is ahead of the binary, as embedded and server mode already did
+    ([#8388](https://github.com/gastownhall/beads/pull/8388),
+    [#8121](https://github.com/gastownhall/beads/pull/8121)). Override with
+    `BD_IGNORE_SCHEMA_SKEW=1` or `--ignore-schema-skew`. A `bd serve` that is
+    already running when the database is migrated keeps serving until it
+    restarts.
+  - An older bd ignores `types.retained` and id tombstones, and its renames do
+    not move bead gates: upgrade every bd that runs `bd prune`, `bd purge`,
+    `bd gc`, `bd admin cleanup` or `bd doctor --fix`, renames beads or checks
+    gates on a workspace. `bd admin cleanup --cascade` is refused while
+    `types.retained` names a type.
+- **Go programs that import `github.com/steveyegge/beads` need Go 1.27.3 or
+  newer.**
+
+#### The schema migration
+
+- **Migrations now need consent.** 1.4.0 adds main-series migrations 0067–0074
+  and ignored 0027–0031, so every store from 1.2.x or 1.3.x has migrations
+  pending, and a command that would apply them refuses with guidance and
+  writes nothing (in embedded mode, reads included). Consent with
+  `bd migrate schema`, with `--force` on `bd migrate` or `bd migrate schema`,
+  or with `BD_ALLOW_MIGRATE=1` for scripts and CI. A database that `bd init`,
+  `bd init --remote` or `bd bootstrap` creates still migrates without asking.
+  Except in proxied-server mode, the run of `bd migrate schema` that migrates
+  prints `Schema already at v74` and can leave the recorded bd version at the
+  release you upgraded from. In server mode `bd doctor` and
+  `bd doctor --check-health` then report a version mismatch (always on a
+  shared or external server; on bd's own server when another bd command ran
+  first). The schema is migrated: run `bd migrate` (no subcommand) once per
+  database to record the new version
+  ([#7283](https://github.com/gastownhall/beads/issues/7283)).
+- **Shared and gateway servers:** upgrade every client first, then run
+  `bd migrate schema` once per database (through a gateway server, ask its
+  administrator). Until then, read-only commands on server-mode and proxied
+  workspaces, and routed or foreign reads, refuse the database with the
+  schema-behind error, because every issue read now selects `arrival_seq`
+  (migration 0073).
+- **Migrations 0067–0072 add the versioned-history schema to every store**,
+  although recording (`bd versions`, `versioned-history.enabled`) is off by
+  default. Recording is single-writer: turn it on for every writer of a store
+  or for none.
+- **The migration restores missing events**
+  ([#7039](https://github.com/gastownhall/beads/issues/7039)). A clone that
+  adopted migration 0062 by `bd dolt pull` or `bd bootstrap`, or was cloned
+  after it, restores its pre-upgrade events from its own Dolt history when
+  1.4.0 migrates it (clone-local, no Dolt commit). Every clone pays the check
+  once: in embedded mode, 15,000 events over 3,000 issues take about 8
+  seconds to restore on an adopting clone, mostly writing, and about 1.6
+  seconds to check on the clone that ran 0062 itself. A shared server holds
+  its migration lock while it runs. Let it finish before running
+  `bd compact` or `bd flatten`.
+- **Stores that could not upgrade before now can:** clones stuck at v52 whose
+  `wisps` table lacks `started_at` or `no_history`
+  ([#6080](https://github.com/gastownhall/beads/issues/6080)), stores whose
+  wisp tables are tracked in Dolt history and hold uncommitted rows
+  ([#5816](https://github.com/gastownhall/beads/issues/5816)), migration 0059
+  on large wisp graphs
+  ([#6520](https://github.com/gastownhall/beads/issues/6520)), and drifted
+  stores that the Dolt 2.6 engine reports as
+  `malformed out-of-band adaptive value`
+  ([#8372](https://github.com/gastownhall/beads/issues/8372)). If a pending
+  wisp migration would change committable data that has uncommitted changes,
+  bd still refuses: run `bd dolt commit`, then retry.
+
+#### After upgrading
+
+- **Run `bd recompute-blocked` once per workspace.** It clears the
+  `is_blocked` flags that migration 0059 over-set on stores that crossed it
+  under bd 1.3.x ([#7037](https://github.com/gastownhall/beads/issues/7037);
+  upgrading does not repair them), and the stale bits that hid the open
+  children of a closed or pinned parent or of an epic that blocks on its own
+  children. It is idempotent and reports `rows_corrected`; `bd doctor --fix`
+  also clears them.
+- **Run `bd hooks install` once** to refresh installed hook sections. Until
+  then `BEADS_HOOK_TIMEOUT` does not stop a hung hook on the Perl backend
+  (stock macOS), and installed hooks do not accept a uutils coreutils
+  `timeout` as their deadline helper.
+- **Re-run agent setup you used before:** `bd setup claude --global` and
+  `bd setup gemini` now put their section in `~/.claude/CLAUDE.md` and
+  `~/.gemini/GEMINI.md`, and `bd setup mux --global` rewords its section in
+  `~/.mux/AGENTS.md` (`--check --global` reports the old one as stale). Delete
+  what an earlier run left elsewhere (a section in `~/CLAUDE.md` or
+  `~/GEMINI.md`, project scaffolding in `~/.mux`) by hand. Also re-run
+  `bd setup claude` in a project that turns off a beads plugin your user
+  settings enable, and `bd setup claude --global` if you ran it from a project
+  whose own settings enable the plugin. Earlier `bd setup` runs reset the
+  files they rewrote, settings files that can hold API keys included, to 0644:
+  `chmod 600` them again.
+- **Re-cook persisted protos with gate steps** with
+  `bd cook --persist --force`: molecules poured and protos persisted before
+  1.4.0 keep the deadlocking gate wiring.
+- **Rotate secrets that may have been replicated or exposed.** A tracker
+  secret written through `bd serve`'s settings surface
+  (`PUT /v0/beads/config/{key}`, or the dashboard behind it) became a row of
+  the database's `config` table, which `bd dolt push` sends to every remote
+  ([#7559](https://github.com/gastownhall/beads/issues/7559)), and so did a
+  `notion.token` set with an older bd
+  ([#6676](https://github.com/gastownhall/beads/issues/6676)). Remove the row
+  with `bd config unset <key>` and rotate the secret: removing the row does
+  not take it out of Dolt history, or off the remotes that already have it.
+  If a remote URL carried a token and a transfer ever failed, or telemetry
+  (`BD_OTEL_ENABLED=true`) was on while you passed credentials as flags (such
+  as `--password=...`), treat those credentials as exposed and rotate them:
+  an older bd printed the URL to terminals, agent transcripts, the
+  `dolt auto-push failed` warning and trace spans
+  ([#8089](https://github.com/gastownhall/beads/pull/8089)), and attached the
+  raw command line to every exported metric and span, so they can sit in
+  transcripts, logs and trace and metrics backends. See also the pull-merge
+  known issue below.
+- **Server mode:** if only a leftover `.beads/dolt` copy records the remote,
+  run `bd dolt remote add origin <url>` once. For a server bd cannot own
+  (another machine, the IPv6 loopback, another loopback address such as
+  `127.0.0.2`, a credential gateway, a TLS endpoint, a unix socket, or a port
+  named by `BEADS_DOLT_SERVER_PORT` or `BEADS_DOLT_PORT`), or one that does
+  not serve `.beads/dolt`, push, pull and fetch run inside that server, so
+  `DOLT_REMOTE_PASSWORD` and cloud credentials must be in its environment.
+  bd's own server, and one you run over `.beads/dolt` on a `127.0.0.1` port
+  neither variable names, keep the dolt CLI route. If you set
+  `dolt.remotesapi-port` or `BEADS_DOLT_REMOTESAPI_PORT`, restart the managed
+  server (`bd dolt stop && bd dolt start`): it now opens that listener, on all
+  interfaces.
+
+#### Security changes you may notice
+
+- **`.beads/.env` is read literally and admits fewer keys.** A value with a
+  `$VAR` or `${VAR}` reference is ignored with a warning. Every
+  `BEADS_*`/`BD_*` key ending in `_COMMAND`, `_BIN` or `_BINARY` is refused
+  there, as are `BEADS_HTTP_TOKEN`, `BEADS_HTTP_ALLOW_INSECURE`,
+  `BEADS_SERVE_TOKEN_FILE`, `BEADS_MEM_PROFILE`, `BEADS_MEM_STATS` and
+  `BEADS_PROXIED_SERVER_LOG`: set them in your shell, user config or the
+  credentials file. With `GT_ROOT` taken from `.beads/.env`,
+  `$GT_ROOT/.beads/formulas` is read-only to `bd formula convert` and
+  `bd mol distill`; export `GT_ROOT` in your shell to convert formulas there.
+- **An endpoint named only in shared configuration must be confirmed once**
+  ([#7886](https://github.com/gastownhall/beads/issues/7886),
+  [#7560](https://github.com/gastownhall/beads/issues/7560)). bd withholds AI
+  and tracker tokens and `BEADS_DOLT_PASSWORD` from an endpoint named only in
+  `.beads/config.yaml`, `.beads/config.local.yaml`, `.beads/.env`,
+  `.beads/metadata.json` or the Dolt `config` table until you confirm it
+  through a shell environment variable or `~/.config/bd/config.yaml` (pins are
+  kept in `~/.config/beads/trusted-endpoints.json`). A Dolt host or socket
+  that is not a plain host name, IP literal or socket path is refused.
+- **`bd serve`'s settings surface returns `400` for every key `config.yaml`
+  owns** ([#7559](https://github.com/gastownhall/beads/issues/7559)): the
+  tracker secrets (`github.token`, `linear.api_key`, the Linear OAuth client
+  pair, `jira.api_token`, `gitlab.token`, `ado.pat`, `notion.token`), every
+  key under `routing.`, `sync.`, `git.`, `dolt.`, `backup.`, `export.`, `ai.`,
+  `federation.`, `repos.`, `directory.`, `external_projects.`, `validation.`,
+  `lint.`, `hierarchy.`, `metrics.`, `list.`, `audit.` and `storage-class.`,
+  and startup keys such as `actor`, `json`, `no-push` and `import.auto`. The
+  HTTP client refuses one before sending. A dashboard or script that PUT
+  these keys now gets `400`; set them with `bd config set`, which writes
+  `config.yaml`. `bd config set notion.token` now writes `config.yaml` too,
+  and is refused on a git-tracked one (use `NOTION_TOKEN`).
+- **bd refuses git operations in a repository git will not open for you**
+  (another user's, reached through `.beads/redirect`, `-C` or `BEADS_DIR`);
+  add it to `safe.directory` if you trust it. Only bd can use a proxied
+  workspace's proxy data port (run ad-hoc SQL with `bd sql`), and a
+  group-writable `BEADS_HTTP_CA_FILE` is refused when another account shares
+  its group ([#7884](https://github.com/gastownhall/beads/issues/7884)).
+- **Fewer writes outside the workspace:** `bd doctor --fix` refuses a Dolt
+  data directory or database outside `.beads` unless `BEADS_DOLT_DATA_DIR`
+  selects it; `bd hooks install` and `bd hooks uninstall` refuse a symlinked
+  hooks directory (point `core.hooksPath` at a real one); `bd setup` refuses a
+  `.beads/recipes.toml` path that is absolute, climbs out through `..` or
+  leaves through a symlink.
+- **Telemetry (`BD_OTEL_ENABLED=true`) carries less, and dashboards break.**
+  The OTel resource keeps only `host.name`, `process.pid`,
+  `process.executable.name` and the Go runtime attributes.
+  `bd.storage.operations`, `bd.storage.operation.duration` and
+  `bd.storage.errors` are labelled by `db_operation` only: rewrite queries on
+  `bd_actor`, `bd_issue_id`, `bd_query`, `db_commit_msg`, `bd_dep_*`,
+  `bd_config_*`, `slot_*` and the other request labels. The console exporters
+  (`OTEL_*_EXPORTER=console`, `BD_OTEL_STDOUT=true`) write to stderr.
+
+#### Changed behavior for scripts and agents
+
+- **New refusals that guard data:** `bd backup restore` refuses a local source
+  that holds no Dolt backup (no regular `manifest` file at its top level), or
+  whose absolute path holds `%` (or, outside Windows, `#`, `?` or `\`), before
+  it touches the database; in plain server mode bd checks the source on its
+  own machine, so the Dolt server must read the same directory at that path
+  (see **Known issues**)
+  ([#7098](https://github.com/gastownhall/beads/issues/7098),
+  [#5972](https://github.com/gastownhall/beads/issues/5972)).
+  `bd update --notes` over different existing notes exits 1 (HTTP
+  `409 notes_overwrite_refused`): pass `--force` (`force_notes_overwrite`), or
+  use `--append-notes` or `bd note`. `bd update --notes ""` exits 1: clear
+  notes with `--clear-notes` (an API `patch.notes: ""` still clears).
+  `--description ""`, `--design ""` and `--acceptance ""` still clear their
+  field ([#8149](https://github.com/gastownhall/beads/issues/8149), see Known
+  issues).
+- **Workspace discovery and `bd init`:** outside a project, bd no longer uses
+  `~/.beads` ([#4402](https://github.com/gastownhall/beads/issues/4402)); name
+  it per command (`BEADS_DIR=~/.beads bd ...`, or an alias) rather than
+  exporting `BEADS_DIR`. `bd -C <dir>` or `BEADS_DIR` naming a project outside
+  any git repository, run from inside one, treats that project as external, so
+  git-backed operations fail with `not a git repository`. `bd init` run
+  exactly in your home directory refuses with exit 15 when the home directory
+  is not a git repository and you name no `BEADS_DIR`
+  ([#4635](https://github.com/gastownhall/beads/issues/4635)); `--force` and
+  `--reinit-local` do not override it. `bd init` (plain, `--force` or
+  `--reinit-local`) refuses to recreate a missing server-mode database for an
+  existing project unless you pass `--recreate-missing`.
+- **IDs:** a bare hash that two prefixes share (or an issue and a wisp) is
+  refused as `ambiguous issue ID`, so pass the full id (under `--if-revision`
+  it exits 13). A bare `null` or `undefined` id is refused. `bd comment` and
+  `bd comments add` need the full id. Every abbreviated-id resolution prints a
+  note on stderr; silence it with `--quiet` or `BD_NO_PARTIAL_ID_NOTICE=1`.
+- **Listing and search:** repeated `bd list --status`, `--state` and `--id`
+  flags now union; a repeated `--type` or `--assignee`, `--status all`
+  combined with another status, and `--watch --format` are refused. `bd list`
+  and `bd count` with an infra `--type` and `--include-ephemeral` also return
+  that type's durable rows. `bd search --type` expands aliases and validates
+  like `bd list` (an unknown type exits 1). `bd version <arg>` errors and
+  suggests `bd versions <arg>`.
+- **Failures that used to exit 0:** `bd export` when a label, dependency,
+  comment or count read fails (the output file is left untouched; auto-export
+  keeps the previous JSONL and warns); `bd import` when a dependency check's
+  own query fails; `bd gate check` when any gate could not be checked or
+  closed, and `bd gate discover` when an `await_id` write fails;
+  `bd show --as-of` that reads no issue; `bd config drift` in a repository
+  whose hooks beads does not own; `--metadata` that is not a JSON object
+  (including `bd update --metadata null`); `bd setup factory`, `opencode` and
+  `mux` when the beads section's END marker is missing or misplaced.
+- **Deletes, pushes and creates:** `bd delete --cascade` and
+  `bd admin cleanup --cascade` delete only parent-child descendants; other
+  dependents lose their edges
+  ([#6301](https://github.com/gastownhall/beads/issues/6301)).
+  `bd dolt push <name>` and `bd dolt pull <name>` use the named remote; a name
+  that differs from `--remote`, an empty name or a second positional argument
+  is an error. In a `bd create --file` `### Dependencies` section,
+  `depends-on:` and `blocked-by:` now block, `blocks:<id>` now means `<id>`
+  depends on the new issue, and an unknown type refuses the whole file
+  ([#7508](https://github.com/gastownhall/beads/issues/7508)).
+  `bd create --graph` refuses a plan over 1000 items: split it into several
+  calls.
+- **Formulas, molecules and gates:** `bd mol pour` and `bd mol wisp` fail on a
+  `--var` that no poured proto declares or references. A formula fails
+  validation when a `waits_for` gate step has no `needs[0]` spawner, when a
+  kept step's `needs`, `depends_on` or `waits_for` names a step its condition
+  leaves out, or when a loop body names its own loop.
+  `bd mol bond --ref --type conditional` is refused. `bd close --continue`
+  assigns the next step to you and skips one another agent holds; a failed
+  molecule-root auto-close now fails the last step's close, and concurrent
+  step closes under one auto-closing root serialize. `bd mol show` lists only
+  parent-child members. `bd gate create` refuses a negative `--timeout`,
+  `bd gate add-waiter` refuses a template gate, and `bd gate check` refuses a
+  negative `--limit`. `bd update --claim` and direct `bd close` refuse an
+  issue with an unsatisfied external capability dependency.
+- **Read-only mode:** strict `--readonly` refuses
+  `bd backup init`/`sync`/`remove`/`restore` and `bd import` (including
+  `--dry-run`), and `bd show` no longer updates `.beads/last-touched` under
+  it. `bd sql --readonly` refuses reads that call a `dolt_` function outside
+  the read-only list and `UNION`, `INTERSECT` or `EXCEPT` statements ending in
+  `INTO`.
+- **Config:** `bd config set` updates an existing flat dotted key in place
+  instead of nesting it (reversing 1.3.1), and `bd doctor` warns when both
+  spellings exist. `bd config unset` refuses flow-style, block-scalar and
+  nested-mapping keys, and also clears a non-yaml-only key from `config.yaml`.
+  `bd config set` of an undotted key fails, instead of truncating the file, on
+  a `config.yaml` with a line of 64 KiB or more. On Windows, config writes
+  fail (leaving `config.yaml` intact) when another process holds the file open
+  for more than about 2s.
+- **Output shapes:** `bd dep tree --json` (and
+  `GET /v0/beads/dependencies/tree`) adds a `(shown above)` row with
+  `"deduped": true` for each later path to an issue, counted against
+  `--max-rows`. `bd ready --explain --json` adds `pinned_dependencies` and
+  `open_dependencies`. `bd label add --json` and `bd label remove --json`
+  report `unchanged` for a no-op. `bd close --json` with a single refused id
+  now ends with the same JSON failure report on stderr as a batch close
+  ([#7614](https://github.com/gastownhall/beads/pull/7614)).
+  `bd search --json` rows gain `comments_omitted`. `bd doctor --fix` reports
+  a SQL fix it could not run as `⚠ Skipped` (in a new `skipped` total), its
+  dependency and blocked-state checks warn when their server cannot be read
+  (which fails `--check=validate`), and `bd dolt status --json` reports
+  `socket` for a socket server. `bd preflight` prints JSON under
+  `json: true`, and `bd preflight --fix --json` no longer returns a
+  `Version sync` result. `bd heartbeat`'s refusal text changed; its JSON and
+  exit codes did not.
+- **Commits, hooks and claims:** `bd link` commits as
+  `bd: dep add <from> <to>`. Gate create and add-waiter follow
+  `dolt.auto-commit` and use new commit messages. Local `bd promote` fires
+  `on_update` twice and makes two Dolt commits. `bd reclaim` accepts at most
+  1000 `--id` values, fires `on_update` per reverted row, makes its own commit
+  and adds `revision` to its `--json` entries. In server mode,
+  `bd config set`/`unset`/`set-many` and `bd remember`/`forget` commit under
+  `dolt.auto-commit=on`. A hand-doled claim's first heartbeat remints the
+  issue's revision once, so a write guarded by an earlier revision is refused
+  once.
+- **Waiting:** commands wait up to 30s behind `bd init`, `bd backup restore`,
+  `bd migrate` or `bd bootstrap` instead of failing at once
+  (`BEADS_GATE_WAIT_TIMEOUT=0` keeps fail-fast). `bd init` waits up to 60s for
+  the workspace gate (`BEADS_INIT_GATE_TIMEOUT`).
+- **Agent setup:** `bd setup claude` and `bd setup gemini` refuse to write
+  when an existing `settings.json` cannot be read (fix its ownership and
+  rerun). `bd setup claude --remove` fails instead of warning when it cannot
+  remove the section, stops on a settings file it cannot read, and, run from
+  `~/.claude`, also removes the global hook.
+- **Trackers:** the first `bd github` push or sync re-checks each linked issue
+  once and closes GitHub issues an earlier build left open. A GitHub pull
+  replaces local plain labels with GitHub's, so push local label edits before
+  pulling. After a GitLab project rename or transfer, the next pull can import
+  new beads for issues whose beads were created locally and pushed, and GitLab
+  push and sync link a dependency only when both issues are in the configured
+  project. On self-hosted GitLab, spell `gitlab.url`'s host as GitLab's
+  `web_url` does (no explicit `:443`).
+
+#### Server, proxied and remote setups
+
+- **Ports and hosts:** the legacy `BEADS_DOLT_PORT` no longer overrides a
+  configured port for a remote server (use `BEADS_DOLT_SERVER_PORT`, or change
+  the pinned port). An ambient `BEADS_DOLT_SERVER_PORT` or `BEADS_DOLT_PORT`
+  marks a non-proxied workspace externally managed, so bd does not auto-start
+  a server for it. Only `127.0.0.1`, in any spelling (`localhost`, `0.0.0.0`,
+  `[127.0.0.1]`, `::ffff:127.0.0.1`), is bd's own server host. `::`, `[::]`,
+  `0:0:0:0:0:0:0:1`, `[127.0.0.1]` and `::ffff:127.0.0.1` no longer select
+  server mode by themselves; the IPv6 loopback, `127.0.0.2` and other hosts
+  need a pinned port. bd no longer auto-starts, starts or stops a server at
+  `[::1]` (stop one an earlier bd started with
+  `BEADS_DOLT_SERVER_HOST=127.0.0.1 bd dolt stop`).
+- **Push, pull and reset-data:** for a server bd cannot own (another machine,
+  the IPv6 loopback, another loopback address such as `127.0.0.2`, a
+  credential gateway, a TLS endpoint, a unix socket, or a port named by
+  `BEADS_DOLT_SERVER_PORT` or `BEADS_DOLT_PORT`), or one that does not serve
+  `.beads/dolt`, push, pull and fetch run inside that server, with the
+  credentials in its environment; bd's own server, and one you run over
+  `.beads/dolt` on a `127.0.0.1` port neither variable names, keep the dolt
+  CLI route. The 1.3.3 workaround of moving the stale copy is no longer
+  needed. Through a Dolt server, `bd dolt remote reset-data` restarts bd's own
+  server, which commits pending changes in every database it serves and
+  interrupts a shared server; for a server bd does not run it exits non-zero
+  after the reset with `server_restart_required`: restart that server before
+  the next push or pull, and do not rerun reset-data. `bd dolt remote add`
+  refuses a disk-only remote recorded with `aws-*` or `oss-*` parameters
+  (restart the server instead).
+- **`bd init --server` and `bd bootstrap`:** clones go into the Dolt server
+  that later commands use, so a server bd does not run needs git and the
+  remote's credentials. A nested `bd init --server` no longer joins the
+  enclosing workspace's server, a fresh rig no longer takes `dolt.*` settings
+  from an enclosing workspace's `config.yaml`, `bd init --server --external`
+  no longer starts a server of its own, and the no-port cases (auto-start off,
+  a host bd does not run, a credential gateway, `::1`) refuse with advice to
+  pin the port. In a server-mode workspace `bd bootstrap` writes to the
+  server, and its restore action refuses: run the `bd backup restore --force`
+  it names once the database exists there. With `dolt.auto-start: false`,
+  `bd dolt start` over a missing, empty or non-Dolt data directory needs
+  `--force`.
+- **Routed writes and `bd migrate-personal`:** routed and auto-routed writes,
+  `bd create --repo` and `bd migrate-personal` refuse a historical SQLite or
+  legacy Dolt target, a clone that holds only `issues.jsonl`, a metadata-less
+  or unbootstrapped target, and a planning repo with uncommitted changes. Run
+  `bd init` (`bd init --from-jsonl`, `bd init --database <name>` or
+  `bd dolt commit`) in the target, then rerun. With overlapping routes such as
+  `hq-` and `hq-cv-`, `hq-cv-*` IDs now take the `hq-cv-` route.
+- **Pools, backups and federation:**
+  `BEADS_DOLT_POOL_READ_TIMEOUT`/`dolt.pool-read-timeout` (and the write
+  twins) and `BEADS_DOLT_MAX_CONNS`/`dolt.max-conns` now apply to every
+  server-mode command, `bd import` included: size the timeout for your largest
+  import or leave it unset. Auto-backup pauses, deleting nothing, once the
+  destination reaches `backup.size-cap-mb` (default 2048; 0 disables the cap),
+  and under `bd -C <dir>` the target's git remote decides whether it runs.
+  Server-mode `bd federation sync` without `--peer` also syncs remotes that
+  have no stored credentials.
+- **Proxied-server mode:** an unreachable external upstream fails in about a
+  second with MySQL error 2003 instead of retrying for 30–40s, so a caller
+  that relied on riding out an upstream restart must retry. `proxy.log` keeps
+  per-connection lines only with `BD_DEBUG` set, and `proxy.log` and the
+  default `server.log` rotate past 50 MB (`BEADS_DOLT_LOG_MAX_BYTES`, 0
+  disables); delete a generated `config.yaml` to regenerate it with
+  `log_level: warning`. The proxied `bd admin compact` refusal text changed.
+- **Least-privilege clients:** a fenced or hosted wire client that is denied
+  `INSERT` on `dolt_ignore` fails its first write-mode open after the upgrade,
+  until one privileged bd opens the store.
+
+#### HTTP backend (EXPERIMENTAL), `bd serve` and the Go library
+
+- **EXPERIMENTAL:** the http backend (`bd connect`, `"backend": "http"` in
+  `metadata.json`) and the public `backend/http` package (`bdhttp`) may still
+  change; embedders must pin an exact beads version. `BEADS_HTTP_TOKEN` and
+  `BEADS_HTTP_TOKEN_COMMAND` accept only `host[:port]=<value>`. Over http,
+  `bd close --claim-next` is refused (close, then run `bd ready --claim`),
+  `routing.*`, `contributor.auto_route` and `contributor.planning_repo` come
+  from local config or the environment, `bd update -s closed` does not record
+  `closed_by_session` (use `bd close`), and an export carries no `wisp_plane`
+  markers.
+- **Upgrade `bd serve` together with its clients:** a new client refuses,
+  before dialing, a capability-gated call that an older server does not
+  advertise (`--cascade`, gate create and add-waiter, `bd close --continue`,
+  and a claim combined with a patch, guard, force or `allow_template`).
+- **`bd serve` behavior:** HTTP and library closes of a pinned issue or of
+  another actor's bead need `force` (or a reclaim first), templates never
+  close (pour them instead), and `bd close --if-revision` applies the same
+  guards. An update naming a template returns `409 template_read_only` unless
+  `allow_template` is set. A create without `priority` stores P2, not P0. A
+  dotted child's explicit edge to its own ancestor returns
+  `400 invalid_argument`, and a `bd batch` dep add line that makes one rolls
+  the batch back. Of several concurrent guarded deletes of one issue, one wins
+  and the others get `404`. `issues:batchApply` accepts up to 1000 items: set
+  the orchestrator's stop grace to at least `--large-apply-ceiling` plus 5s
+  (5m05s by default); a ceiling raised past about 5m15s can outlast the
+  client's 6-minute budget.
+- **Go API:** `storage.Storage` implementers must add
+  `GetReadyWorkWithCountsAndTotal` and `SearchIssueSummaries`. Out-of-tree
+  storage backends must honor `DefaultPriority` (store
+  `issueops.DefaultCreatePriority`). `issueops.Reader.List` returns
+  `ErrValidation` for `PinnedFlag` with `NoPinnedFlag` and for `ParentID` with
+  `NoParent`. Gate fields are bounds-checked (`*issueops.GateFieldError`). An
+  empty `Issue.CreatedBy` stores the request's actor. A server-mode open from
+  a `dolt.Config` that sets only `Path` (such as `beads.Open`) runs the
+  project-identity check. The library opens refuse a historical SQLite
+  workspace (`beads.LegacyWorkspaceError`), and `beads.Open` also refuses
+  removed or unknown backends.
+
+#### Packagers and maintainers
+
+- Building the `bd-android-arm64` target needs a Linux x86_64 host with
+  Android NDK r30 (cgo); see `RELEASING.md`.
+- Release-tag pushes require Go and reject a push of tags for different
+  release versions. `bd preflight --fix` no longer syncs versions: use
+  `scripts/update-versions.sh`.
+
+#### Release candidate testers
+
+- 1.4.0-rc.1 is published as a GitHub prerelease only; Homebrew, npm and PyPI
+  stay on 1.3.4 until 1.4.0 ships.
+- `bd doctor` ranks 1.4.0-rc.N above 1.4.0
+  ([#6595](https://github.com/gastownhall/beads/issues/6595)), so it will not
+  tell you when 1.4.0 ships: reinstall 1.4.0 through your usual channel then.
+
+### Security
 
 - **The `bd serve` settings surface no longer stores config.yaml-only keys.**
   `PUT /v0/beads/config/{key}` (and the dashboard behind it) wrote any key,
@@ -40,8 +5561,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`BD_OTEL_ENABLED=true`), the OTel resource attached to every exported
   metric and span carried `process.command_args`, the unscrubbed `os.Args`,
   so a `--password=...` flag, search text or an issue title reached the
-  metrics receiver (for the command span's own `bd.args`, see the entry on
-  span content below). The resource also carried `process.executable.path` and `process.owner` (the OS
+  metrics receiver even though the `bd.args` span attribute is scrubbed. The
+  resource also carried `process.executable.path` and `process.owner` (the OS
   user name). bd now builds the resource from explicit detectors and keeps
   only `host.name`, `process.pid`, `process.executable.name` and the Go
   runtime attributes.
@@ -53,27 +5574,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`bd.query`), commit messages (`db.commit_msg`), issue ids and config keys
   reached the OTLP metrics receiver. The storage metrics are now labelled by
   `db.operation` only (see Fixed below for the dashboard impact).
-
-- **Telemetry spans no longer carry issue content.** With telemetry on
-  (`BD_OTEL_ENABLED=true`) and the console trace exporter selected
-  (`OTEL_TRACES_EXPORTER=console`, or the legacy `BD_OTEL_STDOUT=true`), the
-  command span's `bd.args` attribute was the command line with only passwords
-  redacted (a `--password` value, the password in a connection string), so
-  issue titles, descriptions, notes, labels, comments, close reasons and
-  search text were exported verbatim. `bd.args` now holds the command path and
-  the long names of the flags that were set, sorted, and never an argument or
-  a flag value: `bd create "title" -d "text" -q` records
-  `create --description --quiet`. It is built from the command bd parsed, not
-  from the raw arguments, so a value that looks like a flag cannot pass for
-  one. The storage spans no longer record search text (`bd.query`), label
-  names (`bd.label`, `bd.label.old`, `bd.label.new`) or commit messages
-  (`db.commit_msg`, which can quote a `bd batch -m` message or a propagated
-  label), and the `hook.stdout` / `hook.stderr` events carry only the number
-  of bytes a hook wrote, not its output. A failed span still records its error
-  message, which can quote the input that failed. **Breaking for dashboards
-  and trace queries:** anything that reads `bd.args` values, for example to
-  extract an issue id or a title, or reads the removed attributes must change;
-  `bd.command` is unchanged. (#8505)
 
 - **A committed `.beads/.env` can no longer copy your environment into bd's
   settings, set a command or bearer token by a name the deny list missed, or
@@ -145,6 +5645,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent. Dolt remote credentials
   (`DOLT_REMOTE_USER`/`DOLT_REMOTE_PASSWORD` for `sync.remote` and federation
   peers) are not covered by these pins.
+
 - **Failed Dolt pushes, pulls and fetches no longer print a remote's
   credentials (#8089, from #7644 by @hexsprite).** When `sync.remote` or a
   federation peer is a URL such as
@@ -156,144 +5657,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its account but loses any password, and the host, path and rejection
   detail are kept.
 
-- **Server-mode `bd dolt pull` no longer writes the remote URL, token
-  included, into its merge commits (bd-e2q8zs).** When local and remote
-  histories had diverged, a server-mode pull ran Dolt's own pull, whose merge
-  commit reads `Merge branch 'main' of <stored remote URL> into main`, so a
-  URL such as `git+https://x-access-token:<token>@github.com/org/repo` landed
-  in history and the next `bd dolt push` published it. Every server-mode pull
-  route (default remote, Hosted Dolt `--user`, git-protocol and credential CLI
-  routes, federation peers) now fetches and merges the tracking ref itself, as
-  embedded mode always has, so the message reads
-  `Merge branch 'origin/main' into main`. Merge commits made by older versions
-  stay in history that is already pushed: rotate any token that was in a
-  remote URL. See
-  [Sync failures](docs/recovery/sync-failures.md#credentials-in-a-remote-url-and-merge-commits).
+- **`notion.token` is kept out of the Dolt database**
+  ([#6676](https://github.com/gastownhall/beads/issues/6676)). It was missing
+  from the yaml-only key list that holds the other tracker secrets, so
+  `bd config set notion.token` — the command `bd notion status` recommends —
+  wrote it to the database, whose contents `bd dolt push` sends to the remote.
+  It is now written to `config.yaml` like `github.token`, `gitlab.token` and
+  the other tracker secrets, and refused on a git-tracked `config.yaml` with a
+  pointer to `NOTION_TOKEN`. A token an older bd already stored in the database
+  is still read, after `config.yaml` and before `NOTION_TOKEN`, so existing
+  setups keep authenticating. `bd config unset notion.token` removes both
+  copies — the `config.yaml` entry and any row an older bd left in the database
+  — and reports which of them it actually removed; that cleanup covers every
+  yaml-only secret key, not just this one. The database half is best effort and
+  says so: it is skipped only where reaching the row would mean creating a
+  database (the command never creates one), so it still runs for a server-mode
+  or proxied workspace whose database is simply not on local disk, and it is
+  attempted even when the `config.yaml` edit fails, so a workspace whose only
+  copy is the stored row still has a remover. `bd notion status` now reports the
+  auth source as `database_legacy` rather than `config_token` while the stored
+  row is the one authenticating, so an affected workspace can identify itself.
+  A token that was already pushed should still be rotated: deleting the row
+  locally does not unpublish it from remotes that already have a copy.
 
-- **The Dolt server bd launches no longer lets SQL read and write any file.**
-  bd left Dolt's `secure_file_priv` at its default, the empty string, so
-  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reached every
-  path the server process could. That server runs as you, and its
-  passwordless `root` holds the FILE privilege, so any local process able to
-  open the loopback port could read and write your files through SQL, even
-  one sandboxed away from the file system. The config bd generates now sets
-  `secure_file_priv` to `dolt-server-files` beside it
-  (`.beads/dolt-server-files`, or `~/.beads/shared-server/dolt-server-files`
-  for the shared server). bd does not create that directory, and while it
-  does not exist the server refuses those statements; bd itself never uses
-  them. To use them, create the directory and keep the files in it. A running
-  server keeps the old setting until it restarts (`bd dolt stop`, then
-  `bd dolt start`). Servers you configure and run yourself, and the proxied
-  server's config, which bd writes once and you may edit, are unchanged. See
-  [Server config file](docs/architecture/dolt.md).
+- A `.beads/redirect` that leads into another user's git repository no
+  longer makes bd run git there as you. bd pins `GIT_DIR` for its own git
+  commands, and git skips its `safe.directory` ownership check for an
+  explicit `GIT_DIR`, so `bd dolt remote add` could run that repository's
+  `core.fsmonitor` or filters with your account. bd now refuses a repository
+  git itself will not open, also when `bd -C` or `BEADS_DIR` names one
+  (GH#5700): its git-backed operations skip or fail instead of running there,
+  and `bd context` still shows the workspace. Add the repository to
+  `safe.directory` if you trust it.
+
+- **On a host shared with other accounts, the proxied-server proxy and
+  bd-managed Dolt startup no longer trust whoever answers on loopback**
+  (#7884). The proxy's data port opens every connection with a `BDPROXY1`
+  exchange keyed by the owner-only `proxy.secret`, which rotates on every
+  proxy start: the client proves the secret before the proxy dials its
+  backend, and the proxy proves it back before bd sends any SQL, so a process
+  that takes over a dead proxy's port (as another user can, under a long-lived
+  `bd serve`) receives no session. Only bd can use that port now (`bd sql`
+  runs ad-hoc queries through it). The control probe sends a MAC of a fresh
+  nonce instead of the secret. The proxy child validates and launches Dolt
+  from an owner-only snapshot of its config, so the config cannot change
+  between the check and Dolt reading it. bd-managed Dolt startup no longer
+  takes a listener another account put on its port for its own server: on
+  Linux and macOS it checks which process holds the listener wherever the host
+  can show that (on macOS a listener `lsof` cannot see counts as another
+  user's), and on other platforms, Windows included, the server logs at `info`
+  and startup waits for Dolt's own ready line. A group-writable HTTP CA file
+  (`BEADS_HTTP_CA_FILE`, `bd connect --ca-file`) is accepted only when
+  `/etc/passwd` and `/etc/group` show no other account in its group.
+  **Upgrading:** the first bd of this version to open a proxied workspace
+  stops a proxy an older bd started (verified through its pidfile) and starts
+  its own; an older bd cannot use that proxy and fails with a timeout waiting
+  for it, so upgrade every bd that shares the workspace, or run `bd dolt stop`
+  before going back to an older one.
+
+- **Security reports go to GitHub private vulnerability reporting**
+  ([#8374](https://github.com/gastownhall/beads/pull/8374), fixes
+  [#7848](https://github.com/gastownhall/beads/issues/7848)). The address
+  `SECURITY.md` named no longer resolved, so reports bounced. Open the
+  repository's **Security** tab and choose **Report a vulnerability**
+  ([direct link](https://github.com/gastownhall/beads/security/advisories/new));
+  only the maintainers see the report. Please do not report a security problem
+  in a public issue, pull request or discussion.
+
+- **Dependency update for a published advisory**
+  ([#8349](https://github.com/gastownhall/beads/pull/8349)).
+  `github.com/klauspost/compress` 1.20.2, up from 1.18.7 (GO-2026-6865,
+  GHSA-fpmh-frq8-7rj8): the zstd decoder could panic on a crafted two-block
+  frame, and `govulncheck` reports it reachable from bd.
 
 ### Added
 
-- **`bd blocked --flags --raw` works against a `bd serve` that applies the
-  external-dependency policy.** Every real `bd serve` advertises
-  `policy.external_dependencies`, so `--raw` over HTTP was refused
-  everywhere: the served `is_blocked` was the policy's flag and the v0 wire
-  had no way to ask for the stored column. `GET /v0/beads/dependencies/blocking`
-  gains the optional `is_blocked_column` query parameter (with
-  `is_blocked=true` only; alone it is a `400 invalid_value`), behind the new
-  behavior token `dependencies.blocking.isBlockedColumn`: each `is_blocked`
-  is then the stored column, while `blocked_by` stays policy-decorated. The
-  client sends it only to a server that advertises the token; against a
-  policy server without it, `--raw` is still refused before the read, and the
-  refusal now names the missing token. Additive: `wire_revision` stays 2,
-  and an older client or server behaves exactly as before.
-
-- **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
-  changes nothing.** Until now `bd reclaim` had no preview, so the only way
-  to see what it would revert was to run it. `--dry-run` applies the same
-  grace window, scope filters and replica guard to the same snapshot, prints
-  `Would reclaim N stale-lease issue(s):` with the usual per-row lines, and
-  writes no lease, issue, event, version row or version commit and fires no
-  `on_update` hook. It is a read, so `--readonly` allows it. `--json` output
-  gains `dry_run` in every case, and a previewed row carries an empty
-  `revision` because none was minted. The role carries it as
-  `ReclaimRequest.DryRun` and `ReclaimResult.DryRun`, and `bd serve` as
-  `dry_run` on `POST /v0/beads/issues:reclaim` (additive; a server without it
-  answers `unknown_parameter` and sweeps nothing).
-
-- **`--ttl <duration>` on `bd update --claim`, `bd ready --claim` and
-  `bd heartbeat`: a worker chooses its lease length.** A claim's lease
-  expires the default lease length after the claim or the last heartbeat,
-  and a worker that shells out to bd had no flag to change that for its own
-  claims: it had to heartbeat within the default or lose its claim to
-  `bd reclaim`. `--ttl` takes a Go duration (`30m`, `2h`) and sets the
-  lease the command arms or refreshes to expire that long from now. The
-  length is per call: a heartbeat without `--ttl` resets the expiry to now
-  plus the default length, so a worker that claimed with `--ttl 2h` passes
-  `--ttl 2h` on every heartbeat. A zero or negative duration, and `--ttl`
-  without `--claim` on `bd update` or `bd ready`, are usage errors. A
-  re-claim of an issue the actor already holds leaves the lease as it was
-  and says so on stderr; so does a claim of a wisp (an ephemeral or
-  no-history issue, which has no lease) through either command. The flag is
-  honored on the embedded, Dolt server and proxied-server routes, and
-  refused on the remote `bd serve` backend, whose claim and heartbeat
-  requests carry no lease length (divergence ledger rows `F-update-ttl`,
-  `F-ready-ttl` and `F-heartbeat-ttl`). Without the flag nothing changes.
-
-- **`bd version --json` reports the newest schema migration the binary
-  carries.** Two new integer fields, `latest_schema_migration` and
-  `latest_ignored_schema_migration`, give the highest migration number the
-  binary embeds in each series: the values a database's `schema_migrations`
-  and `ignored_schema_migrations` cursors reach once this binary has migrated
-  it. `bd version` opens no database, so an upgrade script can ask a candidate
-  binary for its numbers and compare them with a database's cursors before any
-  command of that binary runs against the database; until now the numbers
-  could only be read from the source tree. They are not the existing
-  `schema_version` field, which is the version of the JSON output contract and
-  is unchanged. The text form of `bd version` is unchanged. Binaries released
-  before this change do not print the two fields, so a script should treat a
-  missing field as unknown, not as 0.
-
-- **`hooks.manage` and `gitignore.manage`: per-repository opt-outs from bd's
-  hook and .gitignore management.** A repository that runs its own hook manager
-  or keeps its own `.beads/.gitignore` had no durable way to stop bd writing
-  them: `no-hooks` only turns off the issue-lifecycle hook runner,
-  `bd init --skip-hooks` lasts one invocation, and `doctor.suppress.*` only
-  hides a `bd doctor` warning. Set either key to `false` in the tracked
-  `.beads/config.yaml` (`bd config set hooks.manage false`). With
-  `hooks.manage: false`, `bd hooks install` and `bd migrate hooks --apply`
-  refuse with a message naming where the key is set and exit non-zero, while
-  `bd init`, `bd config apply` and `bd doctor --fix` skip the hooks;
-  `bd config drift`, `bd doctor` (`--check-health` too) and `bd info` stop
-  reporting them. With `gitignore.manage: false`, `bd init`, `bd bootstrap`,
-  `bd connect` and `bd doctor --fix` leave `.beads/.gitignore` and the project
-  `.gitignore` untouched; `bd init` then commits only its own files under
-  `.beads`, never the database, and `bd doctor` still warns, with no fix,
-  while `.beads/.gitignore` lacks a pattern bd requires. A user-level `false`
-  applies to every repository. Both keys default to `true` (bd-cxm9r).
-
-- **`bd list --include-all-types`: one flag for every hidden kind of row.**
-  `ListRequest.IncludeAllTypes` — the union that lifts every default type or
-  plane suppression (templates, gates, infra types, the ephemeral wisp plane,
-  and any suppression added later) — is now reachable from `bd list`, which
-  previously exposed only the four narrow `--include-*` flags. It says nothing
-  about status: the default done/frozen and pinned exclusions still apply, as
-  does the default page limit. `--all` is unchanged and its help now says what
-  it actually does — lift the default status and pinned exclusions and the
-  default limit — while pointing at the new flag for the type/plane axis;
-  passing both lifts both sets of default exclusions, which is not the same as
-  an unfiltered listing (explicit filters, `--exclude-type` and an explicit
-  `--limit` still apply). `--wisp-type` accepts the new flag as a plane
-  selector. The current `bd serve` HTTP transport refuses the flag with its
-  existing typed error, as it already does for every other caller of that
-  field (GH#5694, first fixed by @kyoto-bonsai in #8191).
-
-- **`bd dolt drop-database <name>` drops one named database from the
-  workspace's Dolt server.** Deleting a workspace's `.beads` directory never
-  removes its database from a shared server, and no command dropped a
-  project's database by name. It asks before dropping (`[y/N]`; pass `--yes`
-  in scripts and agents), and refuses the server's system databases,
-  `beads_global`, the workspace's own database, the one `--database`
-  selects, the connection's current database and test databases (`bd dolt
-  clean-databases` owns those). It never purges: the database stays
-  recoverable with `CALL DOLT_UNDROP('<name>')` until the server's dropped
-  databases are purged.
-  ([#6099](https://github.com/gastownhall/beads/issues/6099))
 - **`arrival_seq`, a commit-ordered create sequence on wisp-plane rows.**
   While a workspace journals, every `ephemeral` or `no_history` bead it creates
   is stamped with the `seq` of its own `create` journal record, in the same
@@ -322,22 +5760,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unknown column; through a gateway server the refusal asks the server
   administrator to upgrade the database. A database behind the binary that
   still has every column the reads select keeps serving them as before.
-- **`bd rename-prefix <new> --mint-only` changes the prefix for new issues
-  only.** It sets `issue_prefix` and adds the old prefix to
-  `allowed_prefixes`, so existing IDs, text references, explicit `--id`
-  values and children of existing issues (`bd create --parent taxdb-u6ch`)
-  keep working while new roots mint under the new prefix. No issue is
-  enumerated or rewritten. `--dry-run` reports the change without writing it,
-  `--json` writes one object (`old_prefix`, `new_prefix`, `mint_only`,
-  `dry_run`, `allowed_prefixes_added`), `--repair` is refused alongside it,
-  and a `config.yaml` `issue-prefix` that would still win for `bd create` is
-  named on stderr. A dependency between an old-prefix and a new-prefix issue
-  does not block: storage keeps an edge between two prefixes as a reference
-  to another repository, which `bd ready` ignores, and the command says so on
-  stderr. A later `bd rename-prefix <new> --repair` consolidates the prefixes
-  and re-points those dependencies; while every issue still carries the old
-  prefix, it (like `bd rename-prefix <new>`) renames them all instead of
-  refusing `<new>` as the current prefix. (#6591)
 
 - **Retention sweeps can retire the ids they delete** (BDP
   `idempotency-expired`). `issueops.SweepRequest.RetainIDs` — `bd prune
@@ -367,6 +5789,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   create-coordination cell of every id it retires (4096 shards shared by
   unrelated ids) until it commits, so keep `limit` small, around 100, and loop
   on `remaining`. The new `IDRetention` conformance contract runs on every leg.
+
 - **`types.retained`: the retention commands keep key-bearing types.** A
   workspace setting (`issueops.SettingKeyTypesRetained`; a comma-separated
   list or JSON array of issue types, unknown names allowed) honored by the
@@ -402,6 +5825,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd doctor` pollution deletes, `bd migrate-personal`, and the deletes that
   name what they delete (`bd delete`, `bd mol burn`/`squash`,
   `bd cook --force`, `bd repo remove`, `bd sql`).
+
 - `bd versions <id>` lists the versions recorded for a bead, and
   `versioned-history.enabled` turns recording on. While it is on, every
   accepted change to a bead created while it is on, or that enters the issues
@@ -459,6 +5883,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `removed_restriction` column to `issue_versions`. `bd version` now refuses
   an argument and suggests `bd versions <arg>`, instead of printing bd's
   build for a mistyped `bd version bd-123`.
+
 - `bd blocked --flags` prints the blocked flag for each id read from stdin
   (one per line; blank lines and repeats ignored), with `--json` as
   `[{"id","is_blocked"}]` in the order the ids were given, omitting an id that
@@ -470,6 +5895,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   behind `dependencies.blocking.isBlocked`, refused before the dial against a
   server that does not advertise it. The listing's filter flags are refused
   with `--flags`.
+
 - `bd blocked --flags --raw` answers the stored `is_blocked` column itself,
   without the external-dependency policy: a row blocked only by an
   unsatisfied `external:` ref reads `false` (the policy-aware `--flags`
@@ -480,6 +5906,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server advertising it answers only the policy-aware flag, so `--raw`
   against it is refused before the dial rather than answered with the
   decorated flag. `--raw` without `--flags` is refused.
+
 - `bd blocked` works over a connected HTTP workspace. The blocked listing is
   a role, `issueops.BlockedLister` (`ListBlocked(BlockedRequest{ParentID,
   Labels, LabelsAny, ExcludeLabels}) -> BlockedResult{Items}`), on every
@@ -509,6 +5936,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows in the same order (priority, then newest first, then id, which now
   also breaks a tie the order used to leave to chance), and `[]`, never
   `null`, when nothing is blocked.
+
 - `bd list`'s remaining filters work over a connected HTTP workspace.
   `GET /v0/beads/issues` accepts `updated_after`/`updated_before`,
   `closed_after`/`closed_before`, `defer_after`/`defer_before`,
@@ -532,6 +5960,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses one over HTTP rather than drop it, and `--flat` or `--json` skips
   the walk and applies them to the parent's direct children (not its whole
   subtree).
+
 - `issueops.ListRequest.ExcludeStatus`: statuses to leave out of a listing,
   appended to the default exclusions (never re-admitting what they hide),
   comma-separated or repeated, each validated against the workspace's
@@ -556,12 +5985,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library role's, the same ones a local create or update now enforces (see
   Changed), answered as `400 invalid_argument` with `param` naming the
   member.
+
 - `issueops.IssuePatch.Waiters`: a whole-value replacement of a gate's waiter
   list (nil or empty clears it, stored as `[]`), on `Lifecycle.Update` and on
   `BatchApplier` update items, on every backend. `issueops.GateFieldError`
   (`Field`, `Detail`; wraps `ErrValidation`) names the gate member a create or
   update refused, as one of the new `issueops.GateFieldAwaitType`,
   `GateFieldAwaitID`, `GateFieldTimeout` and `GateFieldWaiters` constants.
+
 - The HTTP client sends the gate members on create, update and
   `issues:batchApply` (create and update items) to a server that advertises
   `issues.create.gates` / `issues.update.gates`. Against an older server a
@@ -569,6 +6000,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capability error naming the missing token (never sent without the
   member); a batchApply plan is checked whole, so no partial plan is sent.
   A request naming no gate member is unaffected by either token.
+
 - `bd heartbeat` works over a connected HTTP workspace.
   The lease refresh is a role, `issueops.Heartbeater`
   (`Heartbeat(HeartbeatRequest{Actor, IssueID}) -> HeartbeatResult{IssueID,
@@ -618,6 +6050,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses before dialing, now with a typed capability error naming the
   token. An unsatisfied `external:` blocker sets the flag on every route,
   just as it keeps the issue out of `bd ready`.
+
 - `bd promote` works over a connected HTTP workspace (S21b). Its one library
   entry, `issueops.Promote(ctx, PromoteRoles{Reader, Lifecycle, Commenter},
   PromoteRequest)`, reads the row, refuses one that is not a wisp
@@ -652,6 +6085,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots) matches `ErrValidation` on every route: `bd serve` answers it
   `400 invalid_argument`, and the local refusal gains a `validation failed: `
   prefix.
+
 - `bd serve` advertises the new `issues.update.claim` behavior token for what
   `PATCH /v0/beads/issues/{id}` already served untokened: `claim` (upstream
   #6890), resolved on both planes, so a wisp is claimable there (additive; no
@@ -666,6 +6100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a new client where it used to serve them; upgrade bd serve. A template
   claimed alone without the token is still refused, on the client's own
   pre-read: `{id}:claim` has no template guard (bd-jkp9v3).
+
 - `issueops.LeaseReclaimer`, the stale-lease sweep behind `bd reclaim`, is a
   role on every leg (dolt, embedded dolt, the unit-of-work provider and the
   HTTP client), and `bd serve` publishes it as `POST /v0/beads/issues:reclaim`
@@ -681,6 +6116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dolt.auto-commit` the way `bd prune` does, as
   `bd: reclaim N expired lease(s)` on both routes. Over a connected HTTP
   workspace `bd reclaim` now works instead of refusing.
+
 - **`bd show --comments-tail N`** renders only the last N comments in text
   output (including under `--watch`)
   ([#6618](https://github.com/gastownhall/beads/pull/6618)), preceded by one
@@ -689,37 +6125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description and metadata are unchanged, and omitting the flag (or passing
   `0`) is byte-identical to today's output. JSON output is untouched;
   `--include-comments` still streams every comment there.
-- **`bd show --head`** prints a short view of a long issue
-  ([#7187](https://github.com/gastownhall/beads/issues/7187)): the last 1 KB
-  of the notes in place of the description, design, notes and acceptance
-  criteria, and the last 3 comments (`--comments-tail N` changes the count).
-  The notes are cut from the end, on a line start where one is near and
-  never inside a character, because notes are appended to and the newest
-  state is last. One line after the comments names what was withheld and its
-  size, or says that nothing was. The header, labels, metadata and both
-  dependency lists print as before, and a comment is never cut, so the view
-  is short but has no fixed size. `--head` is refused with `--short`,
-  `--long`, `--refs`, `--children`, `--thread`, `--as-of`, `--watch` and
-  `--include-comments`. Nothing is stored or moved, and `bd show` without
-  the flag prints what it printed before.
-- **`bd show --head --json`** returns the same short view as JSON
-  ([#7187](https://github.com/gastownhall/beads/issues/7187)): one object
-  per issue with the keys of `bd show --json`, where `description`, `design`
-  and `acceptance_criteria` are absent, `notes` is the last 1 KB of the
-  field, and `comments` holds the last 3 comment bodies (`--comments-tail N`
-  changes the count, and `0` keeps them all; `--include-comments` is refused
-  with `--head`, because it asks for every body). Each dependency row is
-  reduced as by `--brief-deps`, because a full row carries that issue's own
-  description and notes. A `withheld` object counts what was left out
-  (`description_bytes`, `design_bytes`, `notes_bytes`,
-  `acceptance_criteria_bytes`, `comments`). It is always present, and all
-  zero for an issue the view shows whole, so a reader can tell the short
-  view from a full record. `comment_count` is still the count of all
-  comments. The view is cut from the answer that
-  `bd show --json --include-comments --brief-deps` reads, so the read
-  contract and the HTTP API are unchanged: the output is short, and the read
-  still fetches every comment. `bd show --json` without `--head` returns
-  what it returned before.
+
 - `GET /v0/beads/issues` accepts `no_assignee`, `title` and a repeatable `id`
   (one id per value, at most 200), each behind its own new capability token
   (`issues.list.noAssignee`, `issues.list.title`, `issues.list.ids`; additive,
@@ -730,6 +6136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusing. Against a server that does not advertise a flag's token the
   client refuses before dialing, and the refusal names the token (every
   capability refusal over HTTP now names its token).
+
 - `GET /v0/beads/issues` accepts `q`, `bd search`'s free text, behind the
   new `issues.list.search` capability token (additive; no wire_revision
   bump). `issueops.ListRequest` gains `Query`, with `SearchIssues`' meaning
@@ -744,27 +6151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now exits 1 where it used to answer an empty result, and `bd search
   --json` rows carry `comments_omitted` (additive) as `bd list --json` rows
   do.
-- `bd create --graph` now plans its batch through `issueops.BatchApplier`
-  instead of the old `buildDomainGraphPlan` path, so a graph create gets the
-  same atomic multi-row semantics as `bd batch apply`. A `waits-for` edge's
-  `metadata.spawner_id` is stamped only when that edge names a spawner
-  (never defaulted onto an edge that names none), and `thread_id` now survives
-  translation into the batch request alongside every other
-  `GraphApplyEdge`/`GraphApplyNodeDep` field — pinned by a reflection-based
-  field-coverage test (`TestBuildGraphApplyBatchRequestFieldsSurvive`) that
-  fails closed if a future field is added to either struct without an
-  explicit decision about where it goes. The hierarchy/cycle rejection
-  scenarios this path's local gates cover (blocking through existing or
-  planned hierarchy, transitive external-parent paths, reverse parent-to-child
-  edges, cycles hidden in an inline dep, combined scheduling cycles, the end
-  gate alone with the per-edge cycle probe skipped) are exercised against a
-  real Dolt store, not just skipped placeholders. A graph plan whose translated
-  BatchApplier items (nodes, edges and deferred assignments combined) exceed
-  `issueops.MaxApplyBatchItems` (1000) is now refused outright with
-  `GraphApplyTooLargeError` rather than silently chunked across several
-  transactions — `bd create --graph` promises one atomic request, so a plan
-  over the cap must be split by the caller into multiple `bd create --graph`
-  calls instead.
+
 - `--if-revision` (gastownhall/beads#4682) is extended to `bd reopen`, the
   one lifecycle verb #7203 did not add it to, reusing the same
   `issueops.ReopenRequest.ExpectedVersion` field the library already
@@ -783,6 +6170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `float64` intermediate. The proxied-server route (`*_proxied_server.go`'s
   uow-backed preflight/apply path), previously untested for `--if-revision`
   on any verb, now has coverage for all five.
+
 - `backends.Backend` gains an optional `OpenWith(ctx, beadsDir, OpenOptions)`
   and a `Remote bool` field for a registered extension backend (for example
   an HTTP client registrant). `OpenOptions{Credential, HTTPClient,
@@ -798,6 +6186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recognizes a registered remote backend (`backends.IsRemote`) before any
   Dolt-mode check, so a remote-backend workspace is never misclassified as
   having a local Dolt root to gate.
+
 - `bd serve`'s `GET /v0/beads/context` now reports `wire_revision` (the
   non-additive wire-shape counter for this build) and
   `min_client_wire_revision` (the oldest revision this build still answers
@@ -815,6 +6204,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inference notes in `internal/httpapi/spec/openapi.v0.yaml` for the cutoff
   and known-exception builds. See `internal/httpapi/wire_revision.go` and
   that same property for the full revision history.
+
 - `GET /v0/beads/issues`'s `sort` parameter now advertises the
   `issues.list.sort` capability token, the same way an operation itself
   does, and a CI rule
@@ -826,6 +6216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   predates the rule and are pinned never to grow
   (`TestPretokenBaselinesNeverGrow`); a brand-new operation is permanently
   exempt — its own review decides its capability story.
+
 - A CI golden digest (`internal/httpapi/wireshape`) pins the JSON name,
   type, format, enum, required-ness, and nullability of every EXISTING
   response AND request-body member across the whole HTTP spec — including
@@ -846,6 +6237,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   will not send, and value constraints (`maxLength`, `pattern` and the
   like) are outside the digest: such changes need their own review against
   `wire_revision`.
+
 - `cmd/bd` registers the http client backend built on top of the v0 `bd
   serve` wire (`internal/httpclient`), so a workspace whose
   `.beads/metadata.json` selects `"backend": "http"` opens over HTTP through
@@ -882,6 +6274,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd close --claim-next` refuses over http before anything closes, since
   the wire's batch close cannot carry the claim; its error says to close
   without it and then run `bd ready --claim`.
+
 - `bd serve` advertises the conditional behavior token
   `policy.external_dependencies` exactly when the roles or provider it
   serves were composed through the external-dependency policy
@@ -891,8 +6284,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server as one atomic call and takes the ready count from the server,
   instead of judging external dependencies a second time against the CLIENT
   machine's project config.
+
 - `bd ping` works on an http workspace (a new `storage.Pinger`, which the
   http store answers with its authenticated context read).
+
 - The public `backend/http` package (`bdhttp`) is the out-of-tree door onto
   this backend for an embedder that links beads as a library rather than
   running `cmd/bd`: `Register(Options)` adds `"http"` to the registry and
@@ -902,6 +6297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-tenant embedder serving many workspaces needs, where a
   process-global credential cannot stand in for one tenant's own.
   EXPERIMENTAL, pin an exact beads version.
+
 - Unlimited ready and query reads over the HTTP backend (`bd ready --limit
   0`, `bd query --limit 0`, and every library read asking for no limit)
   return every row against any server, bounded on the client by the new
@@ -918,6 +6314,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   malformed `BEADS_MAX_ROWS`, which is ignored with a warning, a malformed
   cap value fails every unlimited ready or query read rather than falling
   back to the default.
+
 - Two molecule capability tokens on `bd serve`. `issues.close.autoCloseMolecule`
   announces that `POST /v0/beads/issues/{id}:close` and `POST
   /v0/beads/issues:batchClose` accept `auto_close_molecule` and answer
@@ -934,6 +6331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not advertise a token the HTTP client refuses a library close that
   sets `AutoCloseMolecule`, or an advance, before dialing, with a typed
   capability error; it never runs a client-side copy of either rule.
+
 - `bd close --json` reports the molecule auto-close. The entry of a close
   that completed a molecule carries the root it closed as
   `auto_closed_molecule`, or why the root stayed open as
@@ -943,144 +6341,184 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   array (under `closed` with `--suggest-next`, `--continue` or
   `--claim-next`).
 
+- `bd create --parent` works on the HTTP backend: the create role mints the
+  `<parent>.<n>` child id (and inherits the parent's labels) inside the
+  create on every route, instead of the CLI reserving it through a raw
+  `GetNextChildID` the HTTP backend does not serve. `bd mol current` (with
+  or without an id) and `bd mol progress` no longer answer empty or refuse
+  over http, and `bd ready --mol` step rows carry their assignee and
+  timestamps.
+
+- **`bd serve`'s blocked-close refusal names the blockers.** A `409
+  not_closable` for a live blocker — on `issues/{id}:close`, `issues:batchClose`
+  per-item outcomes, `PATCH issues/{id}` into a done status, and
+  `issues:batchApply` — said only "issue is blocked", so an HTTP client could
+  not tell the user what held the close, while `bd close` on the direct and
+  proxied routes prints `cannot close blocked issue: X is blocked by [Y]`. The
+  refusal now carries a `blockers` extension member (`[{id, kind, type}]`,
+  `kind` `local` or `external`, `type` the blocking edge type when known) and a
+  `detail` that opens with the direct route's sentence. The code, the status
+  and the `open_children` discriminator are unchanged. The list travels typed
+  end to end: close refusals are now an `issueops.BlockedError` (still matching
+  `ErrCloseBlocked`, with a byte-identical message), so the server never parses
+  prose to build the member and a client can rebuild the same typed error.
+
+- **`POST /v0/beads/issues:batchApply` accepts up to 1000 items, up from 100.**
+  `issueops.MaxApplyBatchItems` moves from 100 to 1000; the request body cap
+  rises from 4 MiB to 16 MiB (`maxApplyBatchBodyBytes`); and the whole plan
+  still applies in exactly ONE transaction — the cap raise never chunks a
+  request. A request over 100 items now runs under a separate, EXTENDED
+  whole-run budget instead of the ordinary 60s request deadline: a new
+  `bd serve --large-apply-ceiling` flag sets it (5 minutes by default), applied
+  flat regardless of item count, never scaled down. A request at or under 100
+  items is completely unaffected and keeps exactly the 60s deadline it has
+  always had. A request over 100 items also serializes against every other
+  such request through a dedicated one-wide semaphore, so at most one
+  oversized write transaction is in flight at a time; the wait for that
+  semaphore is itself bounded, so a burst of oversized requests is shed with
+  `503` rather than queuing indefinitely and starving ordinary traffic. An
+  ordinary (<=100-item) request is never made to wait on it. Graceful shutdown
+  waits out an in-flight large apply up to its own deadline, but refuses any
+  large apply still queued for the semaphore once shutdown begins, rather than
+  extending the drain further. `bd serve`'s orchestrator stop grace must be at
+  least `--large-apply-ceiling` plus 5 seconds, or an external `SIGKILL` can
+  still cut off an in-flight large apply the drain would otherwise have waited
+  out; see `engdocs/SERVE_RUNBOOK.md`. A new `issues.batchApplyLarge`
+  capability token on `GET /v0/beads/context` lets a client learn whether a
+  given server accepts the raised envelope before sending a plan over the old
+  100-item bound. Measured wall-clock for the whole-transaction apply
+  (embedded Dolt, build+commit only) backs the 5-minute default: a 356-item
+  plan (the design doc's primary measured shape) commits in ~12.6s (23.8x
+  headroom under the ceiling), and a 1000-item plan (the new cap) commits in
+  ~57.5s (5.2x headroom).
+
+- **A long-running schema migration now says so instead of going quiet**
+  ([#5997](https://github.com/gastownhall/beads/pull/5997)). Migrations are
+  allowed to take a long time by design — migration 0047's full-table
+  `is_blocked` recompute is a real example — but until now a slow one and a
+  wedged one looked identical from outside: `bd` simply stopped printing. A
+  watchdog now emits a WARN naming the migration's version, name, and elapsed
+  time once the migration's own SQL has been running past the interval, and
+  repeats every interval while it keeps running, so an operator reading logs
+  can tell "still working" from "stopped emitting anything". Coverage is the
+  migration body specifically — the per-step Dolt commit that follows it on
+  the production embedded path is outside the watchdog, so a stall there is
+  still quiet. Set `BEADS_MIGRATION_WATCHDOG_INTERVAL` to change the
+  5-minute default; it accepts durations like `10m` and bare seconds like `90`,
+  and falls back to the default when unset or unparsable. This is observability
+  only and never a circuit breaker: the migration receives the caller's exact
+  context, its error is passed through unchanged, and nothing is aborted or
+  rolled back. The warning is deliberately not terminal-gated, so it survives
+  `bd serve`, systemd, CI, and piped invocations.
+
+- **`bd` says when it resolved a partial ID instead of matching one exactly.**
+  ([#6302](https://github.com/gastownhall/beads/pull/6302)) ID resolution tries an exact match first and only then falls back to
+  leading-prefix abbreviation (`a3f8` -> `a3f8e9`). Ambiguity was already a hard
+  error naming every candidate, but a *sole* abbreviation match was returned
+  silently, so a caller could act on an issue it had not named without any
+  signal. bd now writes a one-line note to stderr identifying both the input and
+  what it resolved to. The case that motivates it: a hierarchical child is a
+  valid leading-prefix match for its own parent's ID, so after a parent is
+  renamed or deleted the vacated ID quietly resolves to the child. Note this
+  covers **every** leading-prefix abbreviation, not only that shape, so the
+  ordinary documented `a3f8` -> `bd-a3f8e9` path now emits a line too, once per
+  resolved argument. That breadth is deliberate: a `.`-boundary rule would fix
+  parent/child but leave `bd-x.1` -> `bd-x.11` just as silent. stdout and
+  `--json` are unchanged; silence it with `--quiet` or
+  `BD_NO_PARTIAL_ID_NOTICE=1`.
+
+- **`bd count` accepts `--has-metadata-key`**
+  ([#6160](https://github.com/gastownhall/beads/issues/6160)), closing the last
+  metadata-filter gap against `bd list`, `bd ready` and `bd search`. A caller
+  counting rows that merely carry a key no longer has to list them and measure
+  the page.
+
+- **`bd count` supports repeatable `--metadata-field key=value` filters**
+  ([#6023](https://github.com/gastownhall/beads/issues/6023)), so callers can
+  count the same metadata-scoped set `bd list` returns without fetching every
+  row.
+
+- **`bd label rename <old> <new>` fixes a label everywhere it appears, in one
+  command instead of a per-issue add-then-remove loop**
+  ([#6009](https://github.com/gastownhall/beads/pull/6009)). An issue that
+  already carries the new label doesn't error — the rename drops its stale
+  old label and counts the issue as a merge instead, reported honestly:
+  `Renamed label 'Backend' to 'backend': 6 issues (2 already had 'backend')`.
+  A label nothing carries is a clean no-op (`No issues found with label
+  'Backend'`, exit 0). The sweep covers both planes, durable issues and
+  wisps, and the direct and proxied-server routes end at the same
+  `issueops.RenameLabelInTx` primitive — the proxied route journals through
+  `domain.LabelUseCase.RenameLabel` rather than a per-issue add+remove
+  fan-out, so merge semantics, the zero-carrier no-op, and the single
+  `label_renamed` event per touched row are identical on both.
+
+  `--dry-run` previews the blast radius (a count and the first 10 issues,
+  all of them under `--json`) without writing anything, through a read-only
+  path kept apart from the write path so a preview can never reach a
+  transaction. Its `merged` count is a plain snapshot intersection of two
+  independent reads, though, not the write path's measured one: the real
+  rename derives `merged` from what its `INSERT IGNORE` actually affected,
+  specifically so a concurrent label add between two reads can't skew the
+  count, and the preview has no insert to measure against. Treat the
+  dry-run number as an estimate — the flag's own help text says so now too.
+  A rename that fails partway through reports an UPPER BOUND - up to how many
+  issues may have been renamed, and up to how many of those were merges -
+  rather than only the error. It cannot be a landed count: both routes assign
+  those numbers inside the transaction, so a rollback or an exhausted retry
+  returns them still describing an attempt that landed nothing. Only a Dolt
+  publication failure after the SQL side already committed is a genuine
+  partial, and the count alone cannot tell the two apart.
+
+- **`bd label remove --prefix` removes every label matching a prefix in one
+  call**, instead of requiring an exact label name per removal. `bd list`/`bd
+  ready` already supported `--label-pattern`/`--label-regex` for *finding*
+  issues by label shape; `label remove` had no equivalent for *stripping* a
+  whole label family (e.g. every `pool:refused:*` reason label) — callers had
+  to fetch the labels themselves and issue one `label remove` per exact name.
+  `--prefix` resolves the matching labels per issue and removes that issue's
+  whole matching set in a single edit; `bd label remove <id> --prefix
+  pool:refused:` replaces that fetch-then-loop. Routed through the same `issueops.Lifecycle`/
+  `issueops.Reader` roles as a plain `label remove`, so it works identically
+  on the embedded and proxied-server (`bd serve`) storage modes.
+
+- **`PATCH /v0/beads/issues/{id}` accepts `claim: true`**, the wire spelling of
+  `bd update <id> --claim`. It passes through to the same lifecycle role the
+  direct route uses (`issueops.UpdateRequest.Claim`), so the claim and the
+  patch land in one transaction with the direct route's semantics: a
+  same-actor re-claim is idempotent (`changed: false`), a foreign holder is
+  409 `already_claimed` and an unclaimable status 409 `not_claimable` — both
+  naming `claim` and carrying `{id}:claim`'s `assignee` / `issue_status`
+  members — and a refused claim writes none of the patch. With `claim: true`
+  the `patch` may be empty. `claim` beside `expected_assignee`,
+  `expected_status` or `force_assignee_transfer` is a 400. A server that
+  predates the member refuses it as `unknown_parameter` before any database
+  work, so an HTTP client can forward `bd update --claim` instead of refusing
+  it, and can never mistake an older server for one that dropped the claim.
+
 ### Changed
 
-- **`bd prune` no longer deletes a closed bead that a live bead still depends
-  on.** A prune deleted the closed parent of an open child, because the
-  reference protection scans text and a child names its parent by a
-  `parent-child` edge and a dotted id, not by citing it. The child stayed open
-  with no parent, and the epic's history was gone. `bd prune` now asks for the
-  protection `bd purge` already has
-  (`issueops.SweepRequest.ProtectLiveDependents`): a closed bead is kept while
-  a bead in any status that is not done depends on it through a
-  `parent-child`, `tracks` or `blocks` edge, so a closed blocker of an open
-  bead is kept too, until that bead closes. The held-back count is reported
-  as `live_dependent_skipped` in `--json` when it is not zero, and on its own
-  line in text output. The edges are read before the text scan, so a closed
-  bead that a live bead both depends on and cites is now counted there and no
-  longer in `referenced_skipped` or `referenced_ids_sample`. No flag turns the
-  protection off: `--ignore-references` covers citations in text only, so it
-  no longer deletes a cited bead that a live bead also depends on; `bd delete`
-  removes such a bead on purpose. On a `bd connect` workspace the server must
-  advertise `issues.sweep.liveDependents`, as `bd purge` already requires. No
-  `bd serve` up to 1.3.4 does, so against one `bd prune` is refused before
-  the request is sent, where it used to run without the protection.
+- `bd create --graph` now plans its batch through `issueops.BatchApplier`
+  instead of the old `buildDomainGraphPlan` path, so a graph create gets the
+  same atomic multi-row semantics as `bd batch apply`. A `waits-for` edge's
+  `metadata.spawner_id` is stamped only when that edge names a spawner
+  (never defaulted onto an edge that names none), and `thread_id` now survives
+  translation into the batch request alongside every other
+  `GraphApplyEdge`/`GraphApplyNodeDep` field — pinned by a reflection-based
+  field-coverage test (`TestBuildGraphApplyBatchRequestFieldsSurvive`) that
+  fails closed if a future field is added to either struct without an
+  explicit decision about where it goes. The hierarchy/cycle rejection
+  scenarios this path's local gates cover (blocking through existing or
+  planned hierarchy, transitive external-parent paths, reverse parent-to-child
+  edges, cycles hidden in an inline dep, combined scheduling cycles, the end
+  gate alone with the per-edge cycle probe skipped) are exercised against a
+  real Dolt store, not just skipped placeholders. A graph plan whose translated
+  BatchApplier items (nodes, edges and deferred assignments combined) exceed
+  `issueops.MaxApplyBatchItems` (1000) is now refused outright with
+  `GraphApplyTooLargeError` rather than silently chunked across several
+  transactions — `bd create --graph` promises one atomic request, so a plan
+  over the cap must be split by the caller into multiple `bd create --graph`
+  calls instead.
 
-- **On macOS, bd no longer reads `~/Library/Application
-  Support/bd/config.yaml` or `~/Library/Application Support/beads/PRIME.md`.**
-  Probing those paths on every launch could raise a macOS 26 privacy prompt
-  ("would like to access data from other apps"). bd now resolves its macOS
-  user config directory as it does on Linux: `$XDG_CONFIG_HOME` when set,
-  otherwise `~/.config`. That directory holds both files, `bd/config.yaml` and
-  `beads/PRIME.md`, so the defaults are `~/.config/bd/config.yaml` and
-  `~/.config/beads/PRIME.md`, and a set `XDG_CONFIG_HOME` is now honored on
-  macOS for both. Apart from `bd doctor`, bd reads the old config only when
-  the new one has no `metrics.disabled` (normally once, after upgrading). It
-  then carries your metrics settings (`metrics.disabled`, `metrics.endpoint`,
-  `metrics.notice_shown`) into the new config, keeping any value the new
-  config already sets, and in the same write the per-machine settings
-  `bd config set` writes there: `node_id` unless the new config sets it or
-  `bd config unset` removed it, and `mail.delegate` and
-  `dolt.remotesapi-port` only when bd creates the new config (bd read those
-  two from `~/.config/bd/config.yaml` alone whenever it existed). If the old
-  file exists but cannot be read or parsed, nothing is carried, metrics are
-  left off and bd says so (`bd metrics on` re-enables them). If the new config
-  cannot be written (for example, a read-only `~/.config`), bd does not touch
-  the old folder and metrics stay off on macOS until the user config sets
-  `metrics.disabled` or `BD_DISABLE_METRICS` is set (`BD_DISABLE_METRICS` set
-  to `0`, `false` or empty turns metrics on). Metrics on macOS also stay off,
-  silently, when the user config has a commented-out `metrics` block,
-  unparseable YAML, a top level that is not a mapping (for example a file
-  holding only `---`), a `metrics` key that is not a section, a dangling
-  symlink or a non-bool `metrics.disabled`; `bd metrics on` or
-  `bd metrics off` settles it (first fix unparseable YAML, a non-mapping top
-  level or a non-section `metrics` key, and create the target folder of a
-  dangling symlink). On macOS bd leaves a `.lock` file named after the user
-  config (`config.yaml.lock`), or after its target when the config is a
-  symlink to an existing file. Other settings left in the old file stop
-  applying. So do the per-machine settings when bd never reads the old file:
-  `BD_DISABLE_METRICS` or `DO_NOT_TRACK` turns metrics off, the new config
-  already has `metrics.disabled`, or one of the cases above keeps bd out of
-  the old folder. Without `node_id`, the guard that keeps `bd reclaim` from
-  reverting leases another replica granted is off. Run `bd doctor` to list the
-  settings that differ and the commands to move them. On every platform, a
-  dangling `config.yaml` symlink no longer crashes bd at startup, and shell
-  completion no longer writes the user config. Paths and output are unchanged
-  on Linux and Windows.
-  ([#8113](https://github.com/gastownhall/beads/issues/8113))
-- **`bd dolt pull` on an embedded rig with no remote exits 0 (bd-e2q8zs).**
-  It prints `No remote is configured — skipping.` and the setup guidance,
-  as server mode already did; in embedded mode it used to exit 1. A pull
-  from a configured remote that fails still exits 1.
-- **`bd migrate schema` is refused on proxied-server workspaces unless you
-  pass `--force`.** On those workspaces opening the store applies the
-  migration, which changed the schema underneath every library client
-  connected to the proxy's backend without warning; the proxy does not track
-  those clients. The bare command now exits 1 with the typed refusal
-  `proxy.migrate.unsupported` (`mutates: false`, reason `design`) before
-  anything is opened, and `BD_ALLOW_REMOTE_MIGRATE=1` does not get past it.
-  Stop the clients, run `bd migrate schema --force`, then restart them; the
-  forced command prints a generic reminder to stderr and leaves stdout to its
-  report. If the database has a Dolt remote, that `--force` also confirms you
-  are its single designated migrator, so the remote-migrate gate's adopt and
-  pull-first stops do not run. The refusal says so and tells you to run a
-  read command such as `bd list` first and to follow any of those stops it
-  prints instead of forcing; the reminder repeats the caveat. That read
-  prints the stop even when it cannot run on the database's current schema,
-  as on a 1.3.4 database, and then fails with it. On a team-server
-  workspace, where the forced command only verifies the schema, the refusal
-  and the reminder say that instead. CI jobs that ran the bare command as a
-  proxied check must stop doing so. The forced `--json` report still has no
-  `applied` count; treat its absence as unknown, not zero. Guidance that
-  prescribed the bare command for proxied workspaces now names the forced
-  form: the shared-no-remote gate block, its JSON `expected` field and
-  options, the `--global` consent hint, and a read command's warning on the
-  blunt remote-backed stop, which also names adopting instead, stopping the
-  library clients and pushing from the server host. The shared data-behind
-  stop, which already named the forced form, now also says to stop the
-  library clients first. Direct workspaces are unchanged.
-  ([#6656](https://github.com/gastownhall/beads/issues/6656))
-- **`bd init` asks before adopting the Dolt history of a remote it derived
-  from `git origin`, and refuses when it cannot ask.** On a fork-less clone,
-  `origin` is the upstream project, so a plain `bd init` imported that
-  project's whole issue history and identity, wired it as Dolt remote
-  `origin` and wrote it as `sync.remote`, without asking. Interactively,
-  `bd init` now names the URL and asks once (`[y/N]`, default no), and a
-  decline stops init. A run that cannot ask (no TTY, `CI`,
-  `--non-interactive`, `--json`) now exits 1 instead of adopting.
-  **Migration:** a script that relied on the automatic adoption passes
-  `bd init --yes` (`-y`); one that wants a fresh database passes
-  `--no-adopt` or sets `BD_NO_REMOTE_ADOPT=1`, which derives no remote from
-  `git origin` at all (no probe, clone or wiring) and wins over `--yes`. A
-  remote named with `--remote` or `sync.remote` still bootstraps without
-  asking, including a `sync.remote` committed to the cloned repository's
-  `.beads/config.yaml`, and so does `bd bootstrap`.
-  ([#6099](https://github.com/gastownhall/beads/issues/6099))
-- **`bd rules compact` previews by default and applies only with `--force`.**
-  It used to apply merges by default, writing the composite and deleting the
-  source rules. Scripts using `--auto` or `--group` to apply merges must add
-  `--force`. Applying now copies each source to `<name>.md.backup` before
-  deleting it; undo a merge by deleting the composite and renaming each
-  backup back. The preview lists, by source, every line the composite drops
-  (it keeps only `**Do:**` and `**Don't:**` lines), and a rule with no such
-  lines is skipped by `--auto` and refused by `--group`.
-  ([#5719](https://github.com/gastownhall/beads/issues/5719))
-
-- **An update-shaped event's `old_value` is the pre-image of the fields the
-  update changed, not the whole issue.** `claimed`, `unclaimed`, `status_changed`,
-  `closed`, `reopened` and `updated` rows in `events` (and `wisp_events`) used to record
-  `json.Marshal(oldIssue)` in `old_value` beside a `new_value` holding only the
-  update map: 5-6 KB per row on a workspace with sizeable descriptions, so the
-  events table outgrew every comment and every issue body together. `old_value`
-  now carries the old issue projected onto the keys the update touched, in the
-  Issue's own JSON encoding with sorted keys (a claim records
-  `{"assignee":null,"status":"open"}`; a field the old row did not carry is
-  `null`), so `bd history` shows a symmetric per-field diff and the row costs
-  tens of bytes. Nothing in bd parsed `old_value` back into an issue; the events
-  journal (`bd_events_journal.issue_json`) remains the replayable full
-  snapshot. Existing rows are untouched. The `historyoffequiv` and
-  `createbatchequiv` goldens are re-recorded for the new `old_value` (only the
-  `events`/`wisp_events` digests move).
 - **`bd` requires Dolt 2.6.0 or newer outside embedded mode, and refuses
   anything older.** `doltversion.RecommendedMin` (2.5.0, a warning) is now
   `doltversion.RequiredMin` (2.6.0, an error). `bd dolt start` and
@@ -1136,6 +6574,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     anything that reads `@@sql_mode` sees it. Dolt has done so since 2.3.3,
     not 2.6.0, so this is new only for a server moving from a release before
     2.3.3, such as 2.1.8.
+
 - **Embedded mode now runs the Dolt 2.6.0 engine, and the module needs Go
   1.27.3.** `bd` links `dolthub/dolt/go` at the v2.6.0 release (with
   `go-mysql-server` to match). Dolt's own `go.mod` declares `go 1.27.3`, so
@@ -1148,17 +6587,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base like git's ORT strategy (dolthub/dolt#12125). Some merges that 2.5.x
   completed silently now conflict, and some spurious conflicts no longer
   occur. Pull/push through a single remote is unaffected.
+
 - Over an HTTP workspace, `bd ready --json` without `BD_JSON_ENVELOPE` no
   longer sends `GET /v0/beads/ready:count` after a page the limit cut short:
   the total only went into the stderr hint. It lists one row past the limit
   instead, and the hint says more issues matched without saying how many
   (the wording the proxied-server route already uses). A local store, and the
   envelope's `pagination.total`, keep the total.
+
 - `bd` initializes its packages with `GOMAXPROCS` capped at 4 and hands it
   back before `main` runs anything, so the garbage collections package
   initialization triggers do not stop the world across every CPU of a large
   host. On a 192-CPU machine this takes about 17 ms off every bd process. An
   explicit `GOMAXPROCS` is restored as set.
+
 - Over an HTTP workspace, `bd ready` no longer fetches `GET /v0/beads/context`
   before its listing in every process only to learn whether the server
   enforces the external-dependency policy. The answer is kept for 5 minutes
@@ -1166,6 +6608,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`BEADS_HTTP_POLICY_CACHE_TTL`, a duration, a number of seconds, or `off`),
   and a handshake the process already holds still wins. Claims and closes
   always ask the server.
+
 - `bd serve` normalizes every RFC 3339 time bound on the issue listing and
   count (`created_*`, `updated_*`, `closed_*`, and the new `defer_*` and
   `due_*`) to UTC before it reaches storage. A bound carrying an offset
@@ -1173,17 +6616,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend whose timestamp column has no zone could read the offset bound's
   wall clock and compare it hours off. `bd`'s own client always sent `Z`, so
   its answers are unchanged.
+
 - `bd serve` answers a `label_regex` the database cannot compile with
   `400 invalid_argument` (`invalid_value` on `label_regex`) on
   `GET /v0/beads/issues`, `GET /v0/beads/ready`, `GET /v0/beads/ready:count`
   and `POST /v0/beads/issues:claimNext`, instead of `500 internal`. The pattern is
   still compiled by the database in its own dialect; only the attribution
   of its refusal changed.
+
 - `issueops.Reader.List` refuses `PinnedFlag` together with `NoPinnedFlag`
   with `ErrValidation` (`--pinned and --no-pinned are mutually exclusive`) on
   every backend; it used to let `PinnedFlag` win silently. `bd list` already
   refused the pair at flag parse, so its behavior is unchanged; over HTTP the
   pair is a `400 invalid_argument` on `no_pinned`.
+
 - `issueops.Reader.List` refuses `ParentID` together with `NoParent` with
   `ErrValidation` (`--parent and --no-parent are mutually exclusive`) on
   every backend, as `CountRequest` already did; it used to answer with only
@@ -1198,10 +6644,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route. `bd gate add-waiter` on a template gate is refused by the update
   role's template guard, where the direct, proxied and embedded routes all
   used to write the waiter.
+
 - **`bd gate create` refuses a negative `--timeout` on every route**
   (`timeout cannot be negative`); the direct, proxied and embedded routes
   used to store it. A `--type` longer than 32 characters fails with the same
   typed validation error instead of a raw Dolt column error.
+
 - **`bd gate create` and `bd gate add-waiter` follow `dolt.auto-commit`
   like every other role write.** Under `dolt.auto-commit=off` `bd gate
   create` no longer makes its own Dolt commit on the direct and embedded
@@ -1212,6 +6660,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On the proxied route `bd gate create` no longer journals a
   `dependency_added` event on the blocked issue, matching the direct route
   and `bd create --deps`.
+
 - **Gate members are bounds-checked in the library, on every local backend.**
   `issueops.Lifecycle.Create`, `Lifecycle.Update` and `BatchApplier` (create
   and update items) now refuse, with a typed `*issueops.GateFieldError`
@@ -1222,6 +6671,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `await_id` and `waiters`, so it checks those two. The over-width values
   previously failed with a raw Dolt driver error. There is no `await_type` vocabulary, no gate-type-only rule
   and no waiter deduplication.
+
 - **Over an http workspace, a bd command answers its repeated reads of a row
   or setting from one response.** `bd show <id> --json` makes one request
   instead of three, text `bd show` three instead of six, and `bd update`,
@@ -1237,6 +6687,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transport, so a write makes one handshake. `bd list` reads its vocabulary
   with one `listSettings`, and the hook decorator skips its post-write re-reads
   when no hook for the event is installed.
+
 - **Embedded mode now runs the Dolt 2.5.1 engine, and a database `bd init`
   creates in embedded mode can no longer be opened by Dolt older than 2.3.3.
   This change is one-way.** `bd` links `dolthub/driver` v2.4.1 with
@@ -1282,6 +6733,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report a stricter default `sql_mode` than 2.2.0, adding `NO_ZERO_IN_DATE`,
   `NO_ZERO_DATE` and `ERROR_FOR_DIVISION_BY_ZERO`, in embedded mode and on
   those servers.
+
 - **`created_by` defaults to the actor in the library, for every create
   shape and every backend.** `PreparePublicCreateRequest`, which
   `Lifecycle.Create`, `BatchCreator` items and batch-apply create items all
@@ -1293,6 +6745,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CreateIssue` seam is unchanged: import keeps the creator its rows carry,
   and `bd swarm`, `bd todo`, `bd gate` and the create form still stamp
   `currentActor()` there.
+
 - **On an http workspace, `bd update -s closed` does not record
   `closed_by_session`.** The update wire cannot carry it, so the CLI drops
   it rather than refusing the close; the status change, its close-policy
@@ -1302,10 +6755,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is never silent. `bd close` (and `bd close --session`) still records
   the session over http: its wire operation carries it. Local backends are
   unchanged.
+
 - **On an http workspace, `bd reopen` sends no Provenance label.** The
   CLI's label is the fixed `bd: reopen <id>`, which the wire cannot carry;
   the server records its own reopen entry for the same issue and actor, so
   the reopen no longer refuses. Local backends still record the label.
+
 - **Routing settings are local-only on a remote backend.** For an http
   workspace, `routing.mode`, `routing.contributor`, `routing.default`,
   `routing.maintainer`, `contributor.auto_route` and
@@ -1316,6 +6771,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migrate-personal` and the missing-id lookup fallback all read the same
   local-only answer, and none pays a settings round trip for it. Local
   backends still fall back to the database values.
+
 - **The molecule auto-close runs inside the step's close, and an error in
   it fails the close.** `bd close` of a molecule's last step closes the
   root in the same transaction (opt-in `AutoCloseMolecule`, so an
@@ -1334,39 +6790,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried, and a close still conflicting when its retry budget runs out
   fails with the serialization error. A batch close reports each root once,
   on the first item under it that closed.
+
 - **`bd close --continue` claims the next step for real.** The advance is
   the `MoleculeStepper` role on every route: the assignee is set and a step
   another agent holds is skipped, never taken (the direct and http routes
   used to flip the status only).
-- **`bd update <id> --claim` refuses an issue with a live local blocker.** A
-  claim by id used to take an issue the dependency graph still blocked, so an
-  agent could start work it could not finish. The claim now applies the
-  blocker check `bd close` applies: a `blocks`, `waits-for` or
-  `conditional-blocks` dependency on an issue that is neither closed nor
-  pinned refuses it with `cannot claim blocked issue: <id> is blocked by
-  [<blockers>] (use --force to override)` and exit 1, and nothing is written
-  (no assignee, status, lease, event or history entry); the other ids of a
-  multi-id `bd update` are still claimed. `--force` claims it anyway. An
-  unresolved external dependency still refuses the claim, with or without
-  `--force`. Not refused: a block inherited only from a parent, an
-  `is_blocked` flag with no live blocker behind it, and a repeat claim by the
-  agent that already holds the issue. `bd ready --claim`, `bd close
-  --continue` and `POST /v0/beads/issues/{id}:claim` claim as before. Over
-  `bd serve`, `PATCH /v0/beads/issues/{id}` with `claim: true` answers the
-  refusal with `409 not_claimable` and a `blockers` member and accepts
-  `force_claim_blocked: true` as the override; the behavior token
-  `issues.update.forceClaimBlocked` advertises both. Against a `bd serve`
-  that does not advertise it (one older than this change, which never
-  refuses a blocked claim), `bd update --claim --force` fails before it
-  sends anything, also when `--force` was meant for `--notes`: claim without
-  `--force`, then overwrite the notes with a separate `bd update --force
-  --notes`. Library callers match the refusal with `ErrClaimBlocked`
-  (`beads`, `issueops`) and override it with
-  `issueops.UpdateRequest.ForceClaimBlocked`. (#7049, #8360, from @sjarmak)
+
 - **`bd mol current`, `bd mol progress`, `bd ready --mol` and `bd mol show`
   read through the library's molecule entries on every route**, so
   membership is the parent-child edge everywhere (`bd mol show` no longer
   adds children found only by an id pattern).
+
 - **Against a server without the molecule tokens, `bd close` says what it
   did not do.** If the server does not advertise
   `issues.close.autoCloseMolecule` (an older `bd serve`, or one whose
@@ -1378,6 +6812,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `issues.advanceMolecule`, or the handshake that would say so fails, `bd
   close --continue` refuses before closing anything, so the step is never
   left closed with the next step unclaimed.
+
 - Every `bd` invocation used to start two git subprocesses before doing any
   work: `git rev-parse` to locate the repository and `git config user.name`
   to resolve the actor. On Linux the repository is now located in-process
@@ -1403,14 +6838,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an open child, every issue in the shape, that child included, stays
   blocked and none is ever ready. The same path through scheduling edges
   alone is still refused.
+
 - `bd preflight --fix --json` no longer returns a `Version sync` fix result:
   version updates must keep all release surfaces aligned via `scripts/update-versions.sh`.
+
 - Release-tag pushes require Go and reject batches containing different release versions.
+
 - On version drift the release-tag pre-push hook points at the checker's
   remedies instead of prescribing `scripts/update-versions.sh <version>`, and
   `scripts/check-versions.sh` and `bd preflight` list the three that work: with
   `cmd/bd/version.go` already at the release version, that re-run rewrites only
   the `.githooks` markers and `uv.lock` and leaves any other drifted file as it was.
+
 - **BREAKING (fail-closed): bd no longer migrates an existing database without
   explicit consent** (Beads 1.2 release remediation). The 1.2.0/1.2.1 releases
   applied migrations 54–65 at store open on ANY command — including pure reads
@@ -1420,9 +6859,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mode that includes reads) now refuses with guidance instead, and the refused
   open performs ZERO writes (dolt_ignore seeding and clone-local migrations
   included). Server-mode read commands open without running migrations, so
-  they keep reading at the current schema while it has every column this bd
-  reads; coming from 1.3.x it does not (`arrival_seq`, migration 0073), and
-  they refuse with the schema-behind error until the migration. `bd dolt commit` and `bd vc commit`
+  they keep reading at the current schema. `bd dolt commit` and `bd vc commit`
   warn and commit at the current schema without migrating, so the dirty-table
   recovery (commit, then `bd migrate schema`) still works on a database that
   is both behind and dirty. Consent is any of: `bd migrate schema`, the verb
@@ -1447,12 +6884,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `human_decision_required: true`, and `options`: `migrate` runs
   `bd migrate schema`, or `bd migrate schema --global` under `--global`;
   `keep` has no command).
+
 - **Shipped migrations are frozen by CI** (same remediation): the content hash
   of every released up-migration (main 0001–0066, ignored 0001–0026, through
   the 1.3.x releases) is pinned by `TestShippedMigrationsAreFrozen`. Any
   amendment to a released migration must land as a new migration (0070+, or
   ignored 0028+, as of this change) so installed schemas and freshly-migrated
   ones cannot fork.
+
 - **BREAKING: the close guards now hold for every close operation, not only
   `bd close`.** The template read-only guard, the pin guard and the assignee
   authority fence (be-035) used to be a pre-read in `cmd/bd`, so a close
@@ -1481,6 +6920,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pinned issues or beads another actor holds must send `force` (`Force` on the
   request), or reclaim the bead first; the close operations never close a
   template, forced or not (pour it instead).
+
 - **BREAKING (out-of-tree storage backends): a create without a priority now
   arrives as priority 0 with `DefaultPriority` set.** `bd create` without
   `--priority`, a `bd create --graph` node without `priority` and a
@@ -1499,6 +6939,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `RunLifecycleCreateAppliesTheDefaultPriority`,
   `RunBatchCreatorAppliesTheDefaultPriority` and
   `RunBatchApplyAppliesTheDefaultPriority`.
+
 - **BREAKING: commands run outside a project no longer use the user's global
   `~/.beads` workspace** (#4402). Upward discovery used to walk past the
   repository boundary all the way to the home directory, and a `~/.beads`
@@ -1535,6 +6976,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (one naming a directory under the home directory that does not exist yet
   gets that directory, not `~/.beads`), and a project's own `.beads/redirect`
   pointing at it keeps working.
+
 - **For a Dolt server on another machine, the legacy `BEADS_DOLT_PORT` no
   longer overrides a configured port.** It replaced the port that
   `config.yaml` `dolt.port`, the data directory's `listener.port` or
@@ -1620,451 +7062,312 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already-initialized refusals, and the `bd list` example in the latter, are
   no longer colored.
 
+- **`bd init` refuses to initialize directly in your home directory**
+  ([#4635](https://github.com/gastownhall/beads/issues/4635)). `bd init` sets
+  up the directory it runs in as a project: it runs `git init` there unless it
+  finds a repository, and installs agent files — `CLAUDE.md`, `AGENTS.md`,
+  `.gitignore`, `.claude/`, `.codex/`, `.cursor/`, `.agents/`. In your home
+  directory most of those are your agents' user-wide settings, so bd's hooks
+  ended up running in every project, and init did this silently under
+  `--non-interactive`, which engages automatically whenever stdin is not a TTY
+  (so: whenever an agent runs it). A project is virtually never the home
+  directory itself, so this now refuses with exit code `15`
+  (`ExitHomeDirRefused`; `13` and `14` already mean a lost conditional-write
+  race and a migration freeze), documented at
+  `docs/recovery/init-safety.md#init-home-refused`.
+
+  Deliberately narrow: it fires only when the working directory is *exactly*
+  your home directory, your home is not itself a git repository (tracked
+  dotfiles are unaffected, but a home that only sits inside an enclosing
+  repository, or a `GIT_DIR` inherited from the environment, does not count),
+  and you did not name a `BEADS_DIR` yourself. A subdirectory of home is an
+  ordinary project and is never refused. If you do name a `BEADS_DIR` from
+  an untracked home, init sets up only that workspace: no `git init`, no
+  agent files or `.gitignore` in your home directory, and nothing in a
+  repository your home sits inside (no hooks, `beads.role`, Dolt remote taken
+  from its origin, or bootstrap commit) unless a flag such as `--stealth` or
+  `--setup-exclude` asks for it. `--force` and
+  `--reinit-local` do not override the refusal — they bypass the local
+  data-safety guard, which is a different question from "is this the right
+  directory". The guard runs first in init's `RunE`, ahead of every path with
+  an effect, including the proxied dispatch and the store-opening
+  `--reinit-local` pre-checks.
+
+- **The managed shared Dolt server now opens its configured remotesapi
+  listener** ([#6020](https://github.com/gastownhall/beads/pull/6020)).
+  `dolt.remotesapi-port` (machine-global user config) and
+  `BEADS_DOLT_REMOTESAPI_PORT` now reach the launched `dolt sql-server`
+  (as `--remotesapi-port` in flag mode, `remotesapi.port` in generated-YAML
+  mode), and `doltserver.Restart` applies a listener change under one
+  lifecycle lock. Zero (the shared-mode default) still means no listener.
+
+  This changes the meaning of a pre-existing knob: `BEADS_DOLT_REMOTESAPI_PORT`
+  previously only informed federation doctor checks; a managed server launched
+  with it set now actually opens that listener. A server still running from
+  before the setting appeared refuses `bd dolt start` with a
+  `bd dolt stop && bd dolt start` remedy, while auto-start keeps serving SQL
+  and prints a warning until the server is restarted.
+
+  Security caveat: Dolt binds the remotesapi listener on all interfaces,
+  unlike the managed 127.0.0.1 SQL listener, so it is reachable from the
+  network. Dolt checks each request against the server's SQL users (clone
+  and fetch need `CLONE_ADMIN`, push needs `SUPER`), but anyone who can
+  reach the port can try. Only enable it where a firewall, private
+  interface, or tunnel bounds who can reach the port.
+
+- **`bd mol pour` and `bd mol wisp` now reject a `--var` name the proto cannot
+  consume, instead of dropping it silently.** An unusable name was accepted and
+  ignored, which turned a typo in an optional var into a conditional step that
+  quietly never appeared, or a defaulted var that quietly kept its default -
+  with a successful exit and no output to suggest otherwise. A name is accepted
+  if any proto being poured declares it, references it as a `{{handlebar}}` in
+  any field the pour substitutes - the prose fields, `assignee`, `labels`, a
+  gate's `await_id`, and every string value in its metadata - references it
+  from a step `condition` or from a step that `condition` removed, or uses it
+  as a `{name}` placeholder that a standalone `type = "expansion"` formula
+  substitutes as it builds its steps from `[[template]]`. The last
+  three matter because the condition filter and the `[[template]]` expansion
+  both run before the cook, and nothing in the cooked subgraph records
+  the names they consume or drop; collecting them ahead of the filter
+  also keeps a name's validity a property of the formula rather than of
+  another var's value. Anything left over cannot affect the pour, so it
+  is reported: `unknown variables: has_spke (available: has_spike, story)`. A
+  var belonging to an `--attach` proto still passes, as do a proto's
+  documentation handlebars. The refusal applies only where the declared-var set
+  is fully known, which means a proto cooked from a formula: a proto loaded from
+  the database (`bd cook --persist` output, and every `--attach` proto) no
+  longer has its `[vars]` declarations, so a declared-but-unreferenced name is
+  indistinguishable from a typo and nothing is refused for that pour rather than
+  risk breaking one that works. Out of scope for now: `bd mol bond --var` and
+  `bd mol seed --var` go through `formula.ValidateProvidedVars`, which only
+  iterates declared vars, so they still drop an unknown name silently. Also
+  fixed alongside: the missing-var hint printed `--var =<value>` when there was
+  no missing var to name.
+
+- **A formula with a `waits_for` gate and no spawner to wait for is now
+  rejected, and an invalid formula is no longer reported as not found.** A gate
+  step infers its spawner from `needs[0]`, so with nothing to infer from,
+  cooking stamped the `gate:<value>` label and emitted no dependency edge at
+  all - a gate bead that never blocks and never resolves. `bd create` already
+  refused `--waits-for-gate` without `--waits-for`; the formula path was the
+  outlier. `Formula.Validate` now enforces the same rule. Separately, a
+  validation failure is distinguishable from "this name is not a formula":
+  callers that fall back to a proto/issue lookup previously swallowed the real
+  error and reported `not found as issue or formula`, so an invalid formula
+  looked like a typo. `bd mol bond --dry-run` also resolves through
+  `parser.Resolve` now, so it resolves and validates the same way the real
+  bond does rather than previewing a bond that then errors on those checks.
+  Later cook transforms (inline expansions, expansions, aspects and
+  condition filtering) are still only exercised by the real bond.
+
+- **`bd prime` describes the memory split instead of prohibiting `MEMORY.md`**
+  ([#6111](https://github.com/gastownhall/beads/pull/6111), refs
+  [#5169](https://github.com/gastownhall/beads/issues/5169)). The guidance
+  line used to read `Do NOT use MEMORY.md files — they fragment across
+  accounts`. That warning predates harnesses that ship a first-party,
+  machine-local memory whose index file is also named `MEMORY.md`, so in a
+  workspace running both, prime told the agent every session not to use a file
+  the harness was actively maintaining. The line now says what each store is
+  for: durable **project** facts go in `bd remember`, because per-tool memory
+  files fragment across accounts; per-operator preferences stay in the
+  harness's own memory. Output text only, no behaviour change. The same
+  sentence is updated in its sibling renderings — the MCP/minimal context, the
+  generated AGENTS.md sections for the minimal and Codex harness templates,
+  and the README snippet — so `bd init` and copy-paste do not re-introduce the
+  prohibition.
+
+- **BREAKING: unforced `bd update --notes` over existing notes is now refused,
+  not warned** ([#5946](https://github.com/gastownhall/beads/pull/5946)).
+  Replacing existing non-empty notes with different non-empty content — the
+  blind clobber that destroys another agent's handoff notes — previously
+  printed a warning *after* succeeding; it now writes nothing and exits 1. The
+  same fence turns `PATCH /v0/beads/issues/{id}` and `batch:apply` from 200
+  into 409 `notes_overwrite_refused` when `patch.notes` would do the same, on
+  both backends and both batch legs. Migration: pass `--force` (CLI) or
+  `force_notes_overwrite` (API) to overwrite deliberately — the CLI then
+  prints the old warning as an audit trail — or preserve history with
+  `--append-notes` / `bd note`.
+
+  Two edges are deliberate. **An explicit clear is never fenced behind
+  `--force`**: `--notes ""` (or an API patch to the empty string) does not
+  trip this refusal, because every sibling text field clears the same way,
+  the pattern the fence exists to stop is an agent writing its own content
+  over someone else's, and the refusal's advice — force, or append — is
+  meaningless for a clear. (The CLI gives the clear its own verb,
+  `--clear-notes` — see the `bd update --notes ""` entry below — but
+  never gates it behind
+  `--force`.) And
+  **`--force` is no longer mutually exclusive with `--if-assignee`**, since a
+  guarded notes overwrite has to be able to say both. This widens what
+  `--force` reaches under the guard: its assignee half stays suppressed (a
+  transfer under `--if-assignee` authorizes only through the matching CAS,
+  never the force bypass), but its close-policy half — closing despite open
+  children or a live blocker — now applies there too, a combination the CLI
+  previously rejected outright. `bd edit` is unaffected: it pre-fills the
+  editor with the current notes, a sighted edit rather than a blind clobber.
+
+- **`bd mol bond --ref` no longer deadlocks the molecule it bonds into, and no
+  longer accepts `--type conditional`.** A `--ref` arm is nested inside its
+  target and its hierarchical ID records that, so an ordering edge onto the
+  target was unsatisfiable in both directions: the arm waited for the molecule
+  to close, and the molecule could not close while it held an open arm. `bd
+  ready` went empty with nothing to point at. For a sequential bond (the
+  default) that edge is now dropped, so the arm carries **no ordering** and is
+  ready as soon as it is spawned - containment is a nested arm's only
+  satisfiable relationship to its container. A conditional edge has no such
+  degradation: it means "run only if the target fails", so dropping it would
+  run the arm unconditionally, turning a deadlock into a silent false dispatch.
+  `--ref` with `--type conditional` is therefore refused outright (including
+  under `--dry-run` and on the proxied route); omit `--ref` to bond a
+  conditional arm as a sibling, which is satisfiable and keeps its edge.
+
+- **`bd status` now discloses the counted rows a default `bd list` will not
+  show.** `Total Issues` counts the database; `bd list` shows a filtered view of
+  it, and the two disagreed silently — an operator reconciling a total against
+  a listing found rows they could not account for. A new line names the
+  breakdown and the flags that reveal each part: `Not shown by bd list: 2 gates
+  (--include-gates --all), 1 template (--include-templates --all)`, omitted
+  entirely when there is nothing to disclose. The counts describe the database,
+  every status included, which is why the remedy names `--all` beside the type
+  flag: the default listing hides closed rows independently of what a row is,
+  so a closed gate is counted here and the type flag alone would not show it.
+  `gate_issues` and `template_issues` join the `--json` payload and the OpenAPI
+  `Statistics` schema, additively; they are broken out of `TotalIssues` rather
+  than removed from it, so the buckets still do not sum to the total in either
+  direction. `bd status --assigned` gets the same breakdown, which it needs for
+  the same reason against `bd list --assignee`. Not yet covered: durable rows
+  carrying a configured infra type (GH#6439), which need the workspace's
+  `types.infra` set that the portable count has no seam to read.
+
+- **`bd label remove` and `bd label add` no longer claim a no-op edit**
+  ([#5988](https://github.com/gastownhall/beads/issues/5988)). Removing a
+  label the issue never had printed `✓ Removed label 'x' from <id>`, and
+  adding one it already had printed `✓ Added label`, so a real edit could not
+  be told from a no-op. Such a label is now reported as
+  `• Label 'x' was not on <id>` / `• <id> already has label 'x'`, with JSON
+  status `unchanged` instead of `removed`/`added`; a multi-label edit reports
+  each label by what actually happened to it. The exit code is still 0, so
+  idempotent callers are unaffected.
+
+- **The proxied `bd admin compact` refusal names the command it means**
+  ([#6293](https://github.com/gastownhall/beads/pull/6293)). The message is now
+  "only 'bd admin compact --dolt' is supported in proxied-server mode"; it read
+  "only 'compact --dolt'", which names the root `bd compact` — a different
+  command, with no `--dolt` flag and its own proxied route. Scripts matching
+  the old text need updating.
+
+- **`bd preflight` honors the `json` config default**
+  ([#6293](https://github.com/gastownhall/beads/pull/6293)). `json: true` in the
+  config file selects JSON output for `bd preflight`, as it already did
+  elsewhere; previously only the explicit flag was honored.
+
+- **BREAKING: `bd update --notes ""` is now refused; clear with
+  `--clear-notes`** ([#6021](https://github.com/gastownhall/beads/issues/6021)).
+  An empty `--notes` previously wiped the whole notes field at exit 0 behind
+  the same `✓ Updated` receipt as a successful write — and the empty string
+  is exactly what a dead command substitution (`--notes "$(cat
+  missing.txt)"`) collapses to, the accident behind every recorded loss in
+  the report. At the flag layer the accident and the deliberate clear are the
+  same bytes, so the empty value is refused unconditionally (exit 1, naming
+  the alternative) and the deliberate clear gets its own verb: `bd update
+  <id> --clear-notes`, mutually exclusive with `--notes` and
+  `--append-notes`. A verb rather than an `--allow-empty-notes` opt-in
+  because what needs authorizing is an intent, not an input path — the
+  description guard's `--allow-empty-description` unblocks stdin/file
+  plumbing, which notes does not have — and because an opt-in passed
+  habitually would silently disarm the guard, while a habitual
+  `--clear-notes` fails loudly on the next real update. `--force` does not
+  bypass the refusal (the overwrite fence answers a different question),
+  `--append-notes ""` remains a safe no-op, and the HTTP API is unchanged:
+  `patch.notes: ""` still clears — a JSON payload is a deliberate
+  construction, not a shell substitution.
+
+- **`bd config set` updates an existing flat dotted key in place again, and
+  bd's readers agree on both spellings**
+  ([#6574](https://github.com/gastownhall/beads/pull/6574), fixes
+  [#6594](https://github.com/gastownhall/beads/issues/6594), bd-zj95). 1.3.1
+  ([#6578](https://github.com/gastownhall/beads/pull/6578)) moved a flat
+  `dolt.host:`-style key under its section, so a tool that reads the flat
+  spelling lost it, and a flat key that tool wrote back hid a later
+  `bd config set` from Viper-backed reads. bd now rewrites an existing flat
+  key on its own line, the comment on it included, and nests only new keys.
+  The direct reader `GetStringFromDir` reads both spellings in Viper's order,
+  and `bd doctor` warns when a key has both. (The nested write,
+  `bd config unset` of the nested form and the two `bd config set` refusals
+  shipped in 1.3.1; see [1.3.1-rc.1].)
+
+  `bd config unset` now refuses a key inside a flow-style mapping
+  (`sync: {remote: "..."}`), which bd matches by line and so cannot edit, and
+  a key whose value is a block scalar (`remote: |`, in either spelling).
+  Before, it reported success while the value stayed set, or commented the
+  key out and left the body behind as a value of its own. Unsetting a key that
+  is not set remains a successful no-op in every shape.
+
+- **`bd ready --json` answers a capped page and its total in one pass, and
+  `storage.Storage` gains a required `GetReadyWorkWithCountsAndTotal` method**
+  ([#6731](https://github.com/gastownhall/beads/pull/6731)). A full capped page
+  used to trigger a second counting pass in its own transaction, re-running the
+  expired-defer sweep and every wisp/deferred probe; the total now comes from
+  `COUNT(*) OVER ()` on the page's own query inside the same read transaction.
+  Two behaviors improve with it: the `--json` total honors external-dependency
+  exclusions (the old second pass counted externally blocked issues, so text and
+  `--json` could report different numbers), and the page and its total now come
+  from one snapshot instead of two, so "Showing N of M" can no longer be
+  internally inconsistent under concurrent writes. One contract change: a total
+  that fails now fails the command, where it previously could not — the total is
+  taken from the page's own query, so the page would have failed anyway.
+
+  **Out-of-tree storage backends must implement the new method to compile.**
+  Every in-tree implementer is updated, but `internal/storage/backends` is an
+  extension seam whose registrants are supplied by a downstream distribution and
+  return `storage.DoltStorage` directly. A registrant must implement
+  `GetReadyWorkWithCountsAndTotal(ctx, types.WorkFilter) ([]*types.IssueWithCounts, int, error)`:
+  the page identical to `GetReadyWorkWithCounts`, and the total identical to the
+  number `CountReadyWork` answers for the same filter (which ignores `Limit`),
+  resolved in the page's own read transaction. There is
+  deliberately no optional-interface fallback — a store that cannot size the
+  ready set should fail to compile rather than silently fall back to an
+  unbounded query.
+
+- **`storage.Storage` gains a required `SearchIssueSummaries` method**
+  ([#3458](https://github.com/gastownhall/beads/pull/3458)). It is a
+  narrow-projection variant of `SearchIssues` for list-shaped rendering: it
+  returns `[]*types.IssueSummary` (exported as `backend.IssueSummary`), which
+  carries the list columns, labels, and the four wisp-plane markers but none of
+  the TEXT/JSON columns. Nothing in `bd` calls it yet, so no command's output
+  changes. Consumers that only *call* the interface are unaffected; any external
+  type that *implements* it (a custom store, mock, or proxy, or an
+  `internal/storage/backends` registrant) must add the method to compile:
+  `SearchIssueSummaries(ctx context.Context, query string, filter types.IssueFilter) ([]*types.IssueSummary, error)`.
+  It honors `SortBy`/`SortDesc` and `SkipLabels` exactly as `SearchIssues`
+  does, `IncludeDependencies` is a silent no-op (a summary has nowhere to put
+  dependency records), and wisps are merged in unless `SkipWisps` is set, with
+  their markers set so a wisp row stays distinguishable from a durable issue.
+
+- **`bd config unset` no longer reports success while the key stays set, and
+  now names where the unset actually landed.** A key present in
+  `config.yaml` but not claimed by `IsYamlOnlyKey` was deleted from the
+  database only, so it stayed effective; it is now cleared from both, and the
+  reported location - `Unset <key> (in database, config.yaml)` - is derived
+  from what the writes actually changed rather than from a pre-check of viper's
+  merged value, which counted defaults and environment variables as present in
+  the file. A yaml-only key that was not in the file prints `<key> was not set
+  in config.yaml` instead of claiming a write. A workspace with no project
+  `config.yaml` at all is an answer rather than a failure, so a database-backed
+  unset there no longer deletes the row and then exits non-zero. Unsetting a
+  key whose value is the indented block beneath it (a mapping or a list), which
+  used to comment out the key line and orphan the block into a `config.yaml`
+  that no longer parsed, is now refused alongside the flow-style and
+  block-scalar shapes above. An unset also keeps the file's trailing newline,
+  and an unset that changes nothing now leaves the file byte-identical - on a
+  CRLF `config.yaml` it previously reported a write for a key that was never
+  there and rewrote every line ending to LF. The stderr side-effect hint is
+  gated on the write too, so a no-op no longer announces a removal it did not
+  make, and the `--json` payload for a yaml-only key carries a `changed` boolean
+  so the machine branch can tell an absent key from an unpopulated field.
+
 ### Fixed
 
-- **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
-  `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
-  not supported by the http backend`, because the wisps were deleted inside a
-  client-side transaction. On a remote backend they now go through the
-  deletion role in one forced request, which the server applies
-  all-or-nothing. The served dependents listing also carries each child
-  without its ephemeral flag, so a burn that got past the transaction would
-  have deleted the molecule's root and left its steps; the molecule loader
-  now reads each member in full on a remote backend (below). Embedded and
-  SQL-server workspaces burn as before.
-
-  One behaviour differs from an embedded burn: the server's delete rewrites
-  references to the deleted wisps in the surviving beads linked to them by a
-  dependency edge, so a description reading `waits on W.1 (see W)` becomes
-  `waits on [deleted:W.1] (see [deleted:W])`. The rewrite is recorded under
-  the caller's actor, in a Dolt commit `bd: delete N issue(s)`. An embedded
-  burn deletes row by row and rewrites nothing. Over HTTP a burn is capped at
-  1000 wisps, and a server that does not advertise `issues.delete` refuses it
-  before anything is sent.
-
-- **`bd mol burn A B ...` reports a failed burn.** When the wisp batch of a
-  multi-id burn failed (on every backend), the command printed `Burned N
-  molecule(s)`, reported `failed_count: 0` and exited 0. It now counts each
-  molecule it failed to burn in `failed_count`, lists why under `errors` in
-  `--json`, prints only the molecules it did burn, and exits 1. A molecule id
-  that does not resolve is still counted without changing the exit code, as
-  before.
-
-- **`bd mol squash`, `bd mol distill` and the `--dry-run` previews of `bd mol
-  pour` and `bd mol wisp` see a molecule's real steps on a workspace
-  connected to a remote `bd serve`.** The served dependents listing carries
-  each child as a shallow row (id, status, type, priority, title, close
-  reason), and the molecule loader took the rows as they came. `bd mol squash
-  <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
-  0 with every wisp left in place; `bd mol distill` wrote a formula whose
-  steps had no description or labels, and a `--var` found only in step text
-  was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
-  stored proto missed variables used only in step text. On a remote backend
-  the loader now reads every member below the root in full (one read per
-  member). A real `bd mol pour`, `bd mol bond` and `bd cook --persist`
-  are still refused over HTTP, because they need a client-side transaction.
-
-  `bd mol squash` also no longer needs a client-side transaction there. It
-  previews the wisp deletion (a dry-run delete, so the 1000-id cap, a server
-  without `issues.delete` or any other refusal is found before anything is
-  written), creates and closes the digest, deletes the wisps in one forced
-  request, then closes the wisp root and moves it off the wisp plane. These
-  are separate requests, so a remote squash is not atomic. It is retry-safe
-  where the outcome is known: a failure closing the digest, a wisp delete that
-  bd serve refused (a coded 4xx or `busy`) or, under `--keep-children`, a root
-  close it refused deletes the digest again, so a re-run makes exactly one.
-  When the digest create or the wisp delete fails with an unknown outcome (a
-  transport error, a timeout, a gateway answer with no problem code,
-  `internal`, `db_unavailable`), nothing is undone, because the request may
-  still land. After the create, the error says to wait a minute, list the
-  root's children (`bd children <root>`) and delete any open `Digest:` task
-  before squashing again. After the wisp delete, the squash keeps the digest,
-  reads every wisp back and goes on only when none is left, and otherwise says
-  how to check and finish. Any other failure closing or promoting the root is
-  not undone either: the error says what has already happened and how to
-  finish by hand (`bd close <root> --force`, then `bd promote <root>`). A
-  server with deletion turned off refuses before anything is written, and bd
-  points at `--keep-children`. As with a remote burn, the server's delete
-  rewrites references to the deleted wisps in the surviving beads linked to
-  them (the root's description, durable dependents) to `[deleted:<id>]`; an
-  embedded squash keeps the text. A server that does not advertise
-  `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
-  bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
-  cleanup. Embedded and SQL-server workspaces are unchanged.
-
-- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
-  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
-  wire` before closing anything, because `issues:batchClose` had no member for
-  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
-  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
-  the claimed row as `claimed_next`, behind the new
-  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
-  transaction, in `priority` order, as local `bd close --claim-next` does. A
-  `claim_next` filter the store refuses (a `metadata_field` or
-  `has_metadata_key` key the query layer cannot spell, or a `label_regex` the
-  database cannot compile) is a `400` on `claim_next.<member>`, and nothing is
-  closed or claimed; `POST /v0/beads/issues:claimNext` now answers a bad
-  metadata key with the same `400` rather than a `500`. The token and members
-  are the ones the hosted Beads Cloud and bd-enterprise servers publish, but
-  the token does not fix the claim order: bd-enterprise builds without their
-  claim-order fix, the hosted Beads Cloud among them until its next upgrade,
-  claim in `hybrid` order, so against them the client can claim a different
-  issue than local bd would (an hour-old P3 ahead of a week-old P0) and cannot
-  tell. Against a server that does not advertise the token the client still
-  refuses before closing anything. Where the server serves `issues:batchClose`
-  and applies the external-dependency policy (`policy.external_dependencies`),
-  the refusal names the capability to upgrade to; where it does not apply that
-  policy, the external-dependency refusal comes first.
-
-- **A clone no longer clears `is_blocked` on issues that are blocked by a
-  wisp it does not have.** Dependencies replicate and wisps do not, so a clone
-  holds the edge without the wisp. The recompute read the missing wisp as a
-  closed blocker, cleared the flag, and committed that to the versioned
-  `issues` table, where it replicated back and the two databases traded the
-  same rows on every sync. `bd recompute-blocked`, `bd doctor --fix` and the
-  recompute that follows a pull now leave such a row's flag as they find it,
-  whoever set it. So they do for the children of a blocked epic that depends
-  on such a wisp and has no blocker outside its own children otherwise,
-  because the clone cannot tell whether that wisp lies inside the epic. A
-  blocker the clone can see still marks the row, and a closed row is still
-  cleared. A flag a local blocker set therefore stays set after that blocker
-  closes, until a pull brings the other database's value or the dependency on
-  the missing wisp is removed. `bd doctor` reports how many rows it left alone
-  on its Blocked State line, and `bd recompute-blocked` reports the same
-  count: a line of text when it is not zero, and a `rows_abstained` member
-  beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
-  backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
-  so the member is present in every answer.
-- **`bd dep list` with many ids no longer costs a search and an issue read
-  per id** outside proxied-server mode. The multi-id listing resolved its
-  arguments one at a time before it read their edges: against a Dolt server,
-  5000 ids took about 20 seconds where a proxied-server workspace on the same
-  database took under one. It now settles every argument that names a stored
-  issue exactly as typed in the one read that brings its edges back, and
-  resolves only the rest one at a time (a partial id, an id routed to another
-  database, an id that names nothing). The output and the warnings are
-  unchanged. A workspace connected to a `bd serve` backend gains the same way:
-  the batch sends one `listDependencies` request where it also sent a
-  `getIssue` per id.
-
-- **`bd close` and `bd update -s closed` record the session under Claude
-  Code.** Both verbs fill `closed_by_session` from `--session` or, without
-  it, from the `CLAUDE_SESSION_ID` environment variable. Claude Code exports
-  `CLAUDE_CODE_SESSION_ID` to the commands it runs and does not export
-  `CLAUDE_SESSION_ID`, so the column stayed empty on every close an agent
-  made unless a hook copied one variable to the other. bd now reads
-  `CLAUDE_CODE_SESSION_ID` when `CLAUDE_SESSION_ID` is unset or empty, so
-  every close made from a Claude Code session now records that session's ID:
-  it appears as `closed_by_session` in `--json` output and exports and as the
-  "Closed by session" line of `bd show --long`. `--session` and
-  `CLAUDE_SESSION_ID` keep their precedence, so a setup that sets either one
-  sees no change. On an http workspace, where `bd update -s
-  closed` cannot carry the session, the one-line notice on stderr now also
-  appears under Claude Code, and it names the variable the session came
-  from. (#5450)
-
-- **`bd update -s closed` records the session on an http workspace.**
-  Against a `bd serve` backend the update closed the issue but dropped
-  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
-  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
-  patch had no member for it; an embedded or Dolt-server workspace recorded
-  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
-  `patch`, advertised by the new behavior capability
-  `issues.update.closedBySession`, and bd sends it only to a server that
-  advertises that capability. Against an older server (including bd 1.4.0
-  serves) the update still closes and still prints the notice; it never
-  sends the member such a server would refuse. `bd close` already recorded
-  the session over http and is unchanged.
-
-- **`bd show` no longer prints `Lease: expires expired` for a lapsed lease.**
-  An in_progress issue keeps its lease row after the lease runs out, until
-  `bd reclaim` sweeps it, and the lease line then printed the verb twice and
-  no time. It now reads `Lease: expired 3 hours ago`; a live lease still reads
-  `Lease: expires in 3 mins`.
-
-- **A schema migration step left uncommitted by an interrupted pass no longer
-  wedges the store.** Each numbered migration commits as it applies, but a
-  process killed after a step's SQL and cursor row and before that step's
-  commit (a crash, a kill, or an open's timeout expiring mid-step) left the
-  step in the working set. The next open refused it as "pending schema
-  migrations alter pre-existing dirty tables", and only `bd dolt commit`
-  followed by `bd migrate` cleared it; when no later migration touched the
-  step's tables, the next pass instead committed the step's cursor row
-  without its schema change. The next migration pass now recognizes a working
-  set that holds exactly one of bd's own steps (its cursor row is the only
-  one missing from HEAD, it is the next version after HEAD's, its content
-  hash matches the migration file, and every dirty table is one that
-  migration touches), commits that step the way the interrupted pass would
-  have, and carries on. An uncommitted write that landed in one of the
-  step's tables after the kill cannot be told apart from the step's own
-  change, so it is committed with the step. Any other dirty working set is
-  handled as before: it is refused when a pending migration touches one of
-  its dirty tables, and otherwise the pass still runs and splits the step
-  (a stranded 0073 beside an uncommitted `config` row still has its cursor
-  row committed by 0074 without its schema change). A stranded step that is
-  the latest migration, on a store with nothing else to migrate, starts no
-  pass and is still left for a later commit to carry.
-
-- **`bd init` refuses a `BEADS_DIR` that names the project root of an
-  initialized workspace** ([#7034](https://github.com/gastownhall/beads/issues/7034),
-  first fixed for `bd init` by @rjgeng in #7047).
-  Since an explicit `BEADS_DIR` became authoritative (#6938), `bd init` with
-  `BEADS_DIR` set to the project root, instead of to its `.beads`, exited 0
-  and wrote `metadata.json`, `config.yaml`, `README.md` and a second database
-  into the project root, beside the real workspace. Init now refuses with
-  exit 1 before it creates anything, `--force` included, and names the
-  `.beads` directory that was meant. A project root whose `.beads` holds only
-  a redirect to a workspace is refused the same way, and so is a project root
-  that holds files of its own which discovery reads as workspace files (a
-  `config.yaml`, a `metadata.json` that is not beads metadata, a `*.db`
-  file). A `metadata.json` or `config.json` of the project's own is not
-  taken for beads metadata because it has a `database` or `backend` setting
-  (`{"database": "postgres://localhost/app"}`). In the same situation
-  the "no beads database found" error of every other command now adds a note
-  that `BEADS_DIR` is set to a directory with no workspace and names the
-  `.beads` directory inside it. A `BEADS_DIR` that names a new or empty
-  directory is initialized as before. `bd import` with `BEADS_DIR` at such a
-  project root gets the same "no beads database found" refusal and note,
-  the project roots with files of their own included, and in server mode
-  as well: it used to create an empty `embeddeddolt` store in the project
-  root, fail with "issue_prefix config is missing", and leave the store
-  behind, after which the other commands run with the same `BEADS_DIR`
-  were no longer refused. In server mode (`BEADS_DOLT_SERVER_MODE=1`, for
-  example, or `dolt.mode: server` in the user's config), and in any mode
-  once the project root held such a store, it took a `config.json` of the
-  project's own for the workspace's metadata instead, moved it into a
-  `metadata.json` and removed it. A store directory in the project root
-  (`embeddeddolt`, or `dolt`) does not turn the refusal off. With `--json`
-  the refusal is on stderr, as for the other commands. `bd bootstrap` with
-  `BEADS_DIR` at such a project root gets the same refusal and note, with
-  exit 1, `--dry-run` included. A project root that held nothing but its
-  `.beads`, with no `refs/dolt/data` on `origin`, was refused before, with
-  "No active beads workspace found" and no word about `BEADS_DIR`. In the
-  other shapes bootstrap took the project root as its target and read the
-  metadata of the workspace in the directory above it. Where that directory held one, bootstrap cloned a database into
-  the project root when `origin` carried `refs/dolt/data`, and created a
-  fresh one there, named for the workspace above, when the project root held
-  a file of its own that discovery reads as a workspace file; `--dry-run`
-  printed that plan and exited 0. Where the directory above held none,
-  bootstrap failed with "not a beads workspace: .beads directory not found"
-  for that directory. A `config.json` of the project's own beside such a
-  file was taken for legacy beads metadata, replaced by a `metadata.json`
-  and removed, by `--dry-run` too. With `--json`, `bd bootstrap` prints its
-  no-workspace payload with a `suggestion` that names the `.beads` directory
-  meant.
-
-- **`bd gc` and `bd doctor --fix` no longer skip a delete that collides with
-  a concurrent write.** On a Dolt sql-server, deleting an issue while another
-  client commits a write to that same issue loses Dolt's commit-time merge:
-  the server rolls the delete back with a serialization failure (Error 1213).
-  The store's `DeleteIssue` and `DeleteIssues` were the last issue writes
-  that ran as a single attempt, so the error reached the caller. `bd gc`'s
-  decay phase and the `bd doctor --fix` stale-closed and patrol-pollution
-  cleanups print it as a warning, leave the issue in place and exit 0. Both
-  entry points now replay the rolled-back delete, as create, update, close,
-  claim and sweep already do.
-
-- **Refusals before a schema migration no longer promise that reads keep
-  working** ([#8571](https://github.com/gastownhall/beads/pull/8571)). Coming
-  from bd 1.3.x, every issue read needs `arrival_seq` (migration 0073), so
-  until the schema is migrated an upgraded client on a shared or external
-  Dolt server, or in a proxied-server workspace, can neither read nor write
-  issues; `bd export` and `bd backup` are refused too.
-  The shared-server refusal and its `--json` hint said read commands keep
-  working meanwhile, and the one-time upgrade notice said reads keep working.
-  The refusal and the hint now say writes are refused and so are reads that
-  need a column the pending migrations add; the notice says reads may be
-  refused too; and the `BD_IGNORE_SCHEMA_SKEW=1` hint no longer says it lets
-  you read anyway. The upgrading guide says to back up with the old bd, then
-  upgrade every client and migrate in one sitting. Reported from a Gas City
-  upgrade drill.
-
-- **A proxied-server workspace whose database has a Dolt remote gets a
-  remote-migrate refusal it can act on** (bd-5hl9dg). `bd init
-  --proxied-server` adds a remote from the git `origin` by default, so a
-  1.3.x proxied workspace upgraded to 1.4 meets this refusal in the default
-  case. It offered `bd migrate --force`, `BD_ALLOW_REMOTE_MIGRATE=1 bd
-  migrate`, `bd dolt push` and `bd dolt pull`, which the proxied front door
-  refuses, and `bd bootstrap`, which creates a separate local database there.
-  It now names `bd migrate schema --force`, run on one clone of that remote
-  only with the proxy's library clients stopped, and sends the push and any
-  adopt to a workspace with direct access to the database. The
-  schema-mismatch error a read reports on such a workspace names the same
-  forced verb instead of the bare `bd migrate schema`, which refuses there.
-  The warning a forced migration prints there no longer says "then `bd dolt
-  push`", and names `bd migrate schema --force` as the consent instead of
-  `bd migrate --force`. The `--json` refusal says the same: its
-  `remote_migrate_gate.options` there hand out only `bd migrate schema
-  --force` (option `migrate`) and an `adopt-on-server-host` option with no
-  command, instead of `bd migrate --force`, `bd dolt push` and `bd
-  bootstrap`. What is refused, and the consent it takes, are unchanged;
-  server and embedded mode print, and emit as JSON, what they did before.
-
-- **GitLab push no longer creates the issue again when GitLab's web address is
-  not `gitlab.url`.** GitLab writes its own `external_url` into the `web_url`
-  of every issue, whatever address the API was reached at, and that URL
-  becomes the bead's `external_ref`. For an instance reached at another
-  address (an internal name, an IP, a proxy) the tracker did not recognize its
-  own ref, unless the host happened to contain `gitlab`, and each
-  `bd gitlab sync` that pushed created one more copy of the issue and moved
-  the link to it. The new `gitlab.web_url` (`GITLAB_WEB_URL`) names the address
-  GitLab shows in issue links; refs under it are recognized beside those under
-  `gitlab.url`, a task created as a GitLab work item is linked under it, and it
-  is never contacted. Until it is set, a create whose returned link would not
-  be recognized warns and names the key, because the copies already made are
-  not removed and the next push would add another.
-  A default port spelled in `gitlab.url` (`https://host:443`) no longer keeps
-  refs from matching: hosts are compared without it.
-
-- **bd no longer deletes a `config.json` that sets nothing beads reads**
-  (GH#7034). Loading a workspace's metadata migrates a pre-`metadata.json`
-  `config.json`: it writes `metadata.json` and removes the old file. It did
-  that for any `config.json` it could parse, in whatever directory was taken
-  for the workspace. With `BEADS_DIR` set to a project root that holds a
-  `config.yaml` of its own (the root instead of its `.beads`), `bd prime`,
-  `bd config show`, `bd dolt show`, `bd dolt status`, `bd dolt set` and
-  `bd dolt test` deleted the project's own `config.json` and left a
-  `metadata.json` holding `{"database": ""}` in its place. A `config.json`
-  in which no beads field has a value is now left untouched, and both
-  metadata loaders treat the directory as having no metadata; one that beads
-  wrote is migrated as before. A `config.json` that uses one of beads' own
-  keys, such as `database`, is still taken for beads metadata.
-
-- **A close, a batch close, a dependency removal or an update to a non-active
-  status that races another unblocking write keeps its own Dolt commit**
-  ([#7035](https://github.com/gastownhall/beads/issues/7035)).
-  On a server-mode store the post-commit blocked-state recheck published
-  before the operation's own Dolt commit. The recheck stages the whole
-  `issues` table, so the operation's row went into the commit named
-  `bd: recheck blocked after ...` and the operation's commit, whose message
-  carries its provenance, had nothing left to stage and never reached
-  `dolt log`. The operation's commit is now minted first and the recheck's
-  follows it, the order the dependency-removal and wisp paths already keep.
-  No row was lost before; only the history line was.
-
-- **`bd vc merge --strategy ours|theirs` concludes a merge whose only
-  problem is a foreign-key violation** (#4992 follow-up). A merge with no row
-  conflict can still stop on a foreign-key cascade violation, for example
-  when one side deleted an issue the other side labeled. The command left
-  that merge open with the violation in the working set; in server mode it
-  then failed with "merge succeeded but is_blocked recompute failed". It now
-  deletes the rows that reference the deleted issue and commits the merge,
-  or aborts it when bd cannot repair the violation, the way `bd dolt pull`
-  settles such a merge. It also refuses to start while another merge is
-  open, such as one an older bd left that way, instead of aborting that
-  merge or concluding it as this one; `bd conflicts list` shows what the
-  open merge needs. In server mode the merge also stops leaving its
-  conflict-tolerance session settings on a pooled connection, where a later
-  transaction on that connection could keep merge conflicts or constraint
-  violations in the working set instead of rolling back.
-
-- **The Go SDK opens a proxied-server workspace through its bd proxy**
-  (#8323). `beads.OpenBestAvailable` and `OpenBestAvailableWith` had no
-  proxied-server arm: a cgo build fell through to embedded Dolt and silently
-  created and migrated a second, empty database at `.beads/embeddeddolt`
-  beside the one the proxy serves, and a `CGO_ENABLED=0` build returned the
-  embedded-requires-CGO error. Both builds now open the workspace through the
-  bd proxy, as `bd` does, with the same identity check, fresh-store refusal,
-  events journal and versioned history. A running proxy is adopted; with
-  none, one is started from `bd` on `PATH`. With no `bd` there, or with a
-  running proxy that a bd older than 1.4 started (which the library leaves
-  running rather than stopping it under the older bd processes that share
-  it), the open fails with the new `beads.ErrProxyUnavailable`, having
-  created no embedded store and started or stopped no proxy. A managed-local
-  workspace also needs `dolt` on `PATH`, even to adopt a running proxy.
-  `Close` leaves the shared proxy running. The store serves the common issue,
-  label, dependency, comment, config, ready-work and claim methods and
-  `RunInTransaction` (whose callback runs once); the rest return a typed
-  `beads.ErrUnsupported`. Its Dolt commits carry no `--author`, unlike
-  `DoltStore`'s. An environment that forces server mode
-  (`BEADS_DOLT_SERVER_MODE` or `BEADS_DOLT_SHARED_SERVER`) and names the port
-  in `BEADS_DOLT_SERVER_PORT` still opens a proxied workspace on the direct
-  server arm, at that port; forced server mode without a named port now goes
-  through the proxy. Schema refusals are matchable with the newly exported
-  `beads.SchemaSkewError`, `beads.RemoteMigrateGateError` and
-  `beads.MigrateConsentError`. `Open`, `OpenFromConfig` and `OpenGated` are
-  unchanged. See `engdocs/EMBEDDING_OVER_PROXIED_SERVER.md` §8.
-- **`bd doctor` ranks a release candidate below its release** (#6595). The
-  version comparison split `1.3.1-rc.1` into `1.3.1.1`, so a candidate
-  sorted above its own release and `bd doctor` never told an rc user that
-  the release had shipped. Versions now order by semver 2.0: a pre-release
-  sorts below its release, and its identifiers compare one by one: numbers
-  numerically (`rc.2` < `rc.10`) and below words (`1.0.0-1` <
-  `1.0.0-alpha`), words in ASCII order (`beta` < `rc`); build metadata
-  (`+...`) is ignored. Moving from a candidate to its release now
-  counts as an upgrade, so the one-time post-upgrade notice and
-  `bd upgrade review` cover it, and moving back does not. `bd doctor` reports
-  hooks installed by a candidate as outdated under its release (fix:
-  `bd hooks install --force`), and the Claude plugin check warns when the
-  plugin is a candidate and the release is out. (#6596, by rjgeng)
-- **`bd mol bond` on a proxied-server launcher follows prefix routes.** The
-  proxied route resolved both operands in the served database only, so
-  bonding a formula to a molecule that a `routes.jsonl` rig holds failed with
-  `'<id>' not found as issue or formula`. It now plans the bond the way the
-  direct route does: each operand is looked up in the served database, then
-  through its prefix route (opened read-only), then as a formula. A bond whose
-  operands share a routed rig spawns and attaches in that rig's own
-  transaction and leaves the served database untouched; a bond between the
-  served database and a rig, or between two rigs, is refused before anything
-  is written. A route that fails to open or refuses (for example a rig that is
-  itself a proxied-server workspace) keeps its own error unless a formula has
-  the operand's name, and a dry run previews without a writable open. A bond
-  that stays in the served database still commits once.
-- **A worktree database without metadata no longer hides the shared
-  workspace** (#6552). In a linked Git worktree or a jj secondary workspace, a
-  `.beads` database with no `metadata.json` or `config.json`, usually left
-  behind by a command that fell back to embedded mode there, outranked the
-  main repository's workspace for good, so `bd` read and wrote the wrong
-  store. Discovery (`bd` in the worktree, `bd -C`, and the `FindBeadsDir` and
-  `FindDatabasePath` library calls) now uses the shared `.beads` instead when
-  its metadata is readable, and warns once per process on stderr, naming both
-  directories and the databases found in the skipped one. A worktree database
-  with its own metadata, a `.beads/redirect`, `BEADS_DIR` and `BEADS_DB` keep
-  their precedence. Discovery never opens, changes or deletes the skipped
-  database: back it up before removing it; `docs/reference/worktrees.md`
-  shows how to inspect a copy.
-- **`bd -C <linked worktree>` selects the repository's shared `.beads`, not
-  a `.beads` in a folder above the worktree** (#7782, reported by
-  @Perttulands; first fixed by @rjgeng in #7792). When a linked Git worktree
-  had no usable `.beads` at its root, path-based discovery (`bd -C <path>`
-  and `bd doctor --check=export <path>`) walked on past the worktree and took
-  the first `.beads` in a parent folder, which could belong to an unrelated
-  project, so `bd -C <worktree>` selected a different store than `bd` run
-  inside the worktree. It now selects the repository's shared `.beads`, or
-  the target of that directory's `redirect` file, as `bd` in the worktree
-  already did. A valid `redirect` at the worktree's root is now followed
-  even when its target holds no database; the old walk skipped it when the
-  shared `.beads` held one. The `.beads` at the worktree's root still wins
-  when it holds a database with its metadata, and when it holds only project
-  files and the shared `.beads` (or its redirect target) holds no database.
-  A folder above the worktree is still used when the shared `.beads` does
-  not exist or, after its redirect is followed, holds no project files.
-- **`bd update --assignee -`, `bd assign <id> -`, `bd batch`'s
-  `update <id> assignee=-` and their whitespace-only forms now unassign the
-  issue** (#8203, reported and first fixed by @atbrace). They stored the
-  literal `-` or spaces, which every emptiness check (claim,
-  `bd ready --unassigned`, the reassign fence) reads as assigned, so an issue
-  meant to go back to the pool stayed held. A `-`, alone or with spaces
-  around it, and whitespace-only text now clear the assignee exactly as
-  `--assignee ''` does; any other value is stored verbatim, and
-  `--if-assignee` still matches literally. `bd create` keeps storing the
-  value as given. Issues that already hold a `-` or blank assignee keep it;
-  clear one with `bd update <id> --if-assignee '<stored value>' --assignee ''`.
-- **Counter mode no longer hands out an ID that an existing issue or wisp
-  already holds** (#8456; first fixed by @quad341 in #6754, stacked into
-  #6831, and #6845). An explicit `--id`, an import or a wisp does not move
-  the `issue_id_mode=counter` counter, so it could fall behind a row that
-  already used its next number. The next `bd create` without an ID was then
-  refused with "issue already exists" on every retry, while `bd q`,
-  `bd todo add`, `bd batch` creates, `bd create --form` without dependencies
-  and tracker sync silently replaced that issue's content and exited 0. If
-  you use counter mode with explicit or imported IDs, `bd history <id>` shows
-  whether such an issue was overwritten. The counter now skips every number
-  a live issue, a wisp or a retired ID holds and returns the next free one,
-  however far it lags: past 1,000 held numbers in a row, as a large import
-  ahead of the counter leaves, it skips the rest of the run in one read
-  instead of failing every create. Its counter tests for the server and
-  embedded stores are ported from #6754.
 - **`bd doctor` no longer flags cross-repository dependencies as orphans,
   and `bd doctor --fix` no longer deletes them** (#4647). `bd dep add` stores
   a bare target under another repository's prefix (`bd dep add bd-abc
@@ -2076,94 +7379,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Consistency also skips `external:` parents; the checks count these edges as
   "not verifiable here". A missing target under a held prefix is still an
   orphan, and under `--deep` an edge whose source is missing is still broken.
-- **`bd rename-prefix --repair` keeps each issue's suffix instead of minting
-  a new hash ID.** `taxdb-u6ch` becomes `kb-u6ch`, `cre-db-c2a.3` becomes
-  `kb-c2a.3`, and issues already on the target prefix (including custom IDs
-  like `kb-adr-0001`) are left alone. Source IDs are split by the database's
-  `issue_prefix`, its `allowed_prefixes` and the prefixes found on the rows,
-  so declaring `cre-db` in `allowed_prefixes` maps `cre-db-wxyz` to
-  `kb-wxyz`. When a family's root is taken by a live issue, by an earlier
-  family, or by a retired ID, the whole family (root and dotted children)
-  moves to one fresh `kb-<8 hex>` root and the move is reported. Text
-  references inside the renamed issues follow the renames (text in issues
-  already on the target prefix is left as it is), and so do dependencies,
-  including edges across the old prefixes. Such an edge is re-pointed by
-  removing and re-adding it in a transaction of its own, so it records the
-  repair's actor and time; that includes an edge between two prefixes that a
-  database from before the dependency-target split, or `bd rename`, already
-  keeps as a local one. Parent-child edges are re-pointed first, so every
-  other edge is checked against the re-pointed hierarchy. An edge storage
-  refuses to re-add (the re-add is checked like a new edge, and an edge
-  stored across prefixes never went through the hierarchy check) is left as
-  it was and reported. So is a blocking edge without which storage would
-  accept a parent-child edge it refused for a cycle, such as an epic's close
-  gate on a child already on the target prefix: re-pointed, it would start
-  to block while the child stays detached. The run still sets
-  `issue_prefix`; any other failure stops the run and names the edges
-  refused before it. `--dry-run` reports the same renames and collisions the
-  real run makes. `--repair --json` now
-  writes one object (`target_prefix`, `prefixes_found`, `issues_repaired`,
-  `issues_unchanged`, `dry_run`, `renames`, `collisions`, and
-  `unrepointed_edges`, which only a real run fills) with no progress text.
-  (#6591)
 
-- **A derived `is_blocked` journal record now names the user whose change
-  caused it.** When a mutation flips a bead's readiness — the subject of
-  `bd dep remove` itself, the dependents a close, reopen or status change
-  unblocks or blocks, the descendants of a re-parented or blocked parent —
-  the events journal records that flip as a separate `update`, and that
-  record carried no `actor`. A consumer that holds every record of a user's
-  change to that user read it as system/unknown. Every journaled change a
-  request causes, including derived `is_blocked` updates, now carries that
-  request's actor, the same value the request's own record carries, on every
-  engine and on the post-commit recheck. A derived record still names no one
-  when no request is behind it (a pull's or merge's recompute,
-  `bd recompute-blocked`, `bd doctor --fix`, the Decay-phase deletes of
-  `bd gc` outside proxied-server mode, `bd repo remove`), when the request
-  itself named no actor (for example a served delete or sweep sent without
-  one), when a delete goes through a storage delete call that takes no actor
-  (a local `bd mol burn` or `bd mol squash`, or `bd cook`'s proto delete,
-  whose own `delete` and `dep_remove` records name no one either), or when it
-  comes from a post-commit recheck covering writes by different actors. No
-  wire shape changes: `actor` was already an optional member of every record,
-  so `wire_revision` is unchanged. An out-of-tree backend that runs
-  `conformance.RunRoleContracts` with a journal fixture must now supply
-  `JournalMutations.As`, because the new derived-actor case seeds as one
-  identity and mutates as another (`AddParentChild` and `SetStatus` stay
-  optional), and must stamp the request's actor on its derived `is_blocked`
-  updates.
-- **Moving from a release candidate to its release updates the workspace's
-  version marker** (#6595). Both version comparisons bd runs at startup read
-  the dotted candidates the release tags use as one more release component
-  (`1.4.0-rc.3` as `1.4.0.3`), above their own release: upgrade detection
-  did not count the move to the release as an upgrade (fixed with #6596), and
-  the marker comparison would then have refused to record the release over
-  its candidate. A server workspace moved from 1.4.0-rc.N to 1.4.0 kept the
-  candidate's marker, and `bd doctor` showed `Database: version 1.4.0-rc.N
-  (CLI: 1.4.0)` until a bare `bd migrate`; a proxied-server workspace kept it
-  silently (`bd info --schema`). The marker comparison now ignores
-  everything from the first `-` or `+`, as it already did for an undotted
-  `-rc1`, so a release and its candidates record over each other in either
-  direction, and a candidate of an earlier release is still refused.
-- **Generated child ids no longer re-mint a suffix a removed or renamed
-  child used** (part of
-  [#4750](https://github.com/gastownhall/beads/issues/4750); the issue stays
-  open for the JSONL leg). An explicit create of `P.N`, a rename into or
-  out of `P.N`, and every removal of `P.N`
-  (`bd delete`, plain `bd purge`/`bd prune`, wisp deletes, source-repo
-  deletes) raise the surviving parent's counter to at least `N`, in the
-  parent's own plane, so the next generated child continues past it. The
-  counter never decreases, no tombstone is written, an explicit
-  `bd create --id P.N` still succeeds, and a parent deleted with its
-  children keeps no counter. Limits: deleting and recreating the parent
-  drops its counter, raw SQL deletes bypass the reservation, a rebuild from
-  `issues.jsonl` loses the counter (the export format carries no counter
-  state), and suffix history already lost before the upgrade is not
-  recovered. On clones synced with `bd dolt pull`, a delete or rename that
-  raises a parent's missing or lagging counter can now conflict with a
-  child another clone created under the same parent: the pull fails on a
-  conflict in that parent's `child_counters` row, as parallel child creates
-  already do ([#4796](https://github.com/gastownhall/beads/issues/4796)).
 - **The aux row id re-key again skips tables with dolthub/dolt#11131
   encoding drift instead of aborting the migration on every open** (#8372).
   The Dolt 2.6 engine reports the drift as `malformed out-of-band adaptive
@@ -2171,46 +7387,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.3.4 upgraded past with a warning failed to open. The re-key now treats
   that text as drift too: it warns, records the table, and retries it on later
   passes, as for the older engine's `invalid hash length` (#4380).
-- **`bd kv set` and `bd kv clear` now commit their write** (#7523). Both
-  wrote their `config` row without a Dolt commit, in embedded and direct
-  SQL-server mode alike, so the row sat in the working set until a later
-  command such as `bd dolt commit` staged config, and `bd dolt push` did not
-  publish it. With auto-commit on, each now adds one commit. On a SQL server
-  that commit takes only `kv.*` config rows, as `bd remember` and `bd forget`
-  do: when another write left an internal config key (such as `issue_prefix`)
-  uncommitted, the commit is refused, and the command still succeeds, since
-  its write has landed, with a stderr warning naming the key. Under
-  `dolt.auto-commit` `batch` or `off` the write waits for `bd dolt commit`,
-  as other writes do. (builds on PR #7717 by harry-miller-trimble)
 
-- **Overlapping whole-set label edits on one issue now serialize instead of
-  merging, and `bd set-state` leaves one value per dimension** (#5657). Two
-  label edits on the same issue that overlapped both committed: two `bd update
-  --set-labels` calls ended with the union of both sets, and two `bd
-  set-state` calls on one dimension could leave both values, which a later `bd
-  set-state` never removed. An edit that decides which labels to drop from the
-  set it read (`--set-labels`, `bd set-state`, and a `labels` replacement over
-  the HTTP API or the Go SDK) now also rewrites a clone-local coordination
-  record for that issue, so the second of two such edits conflicts at commit
-  and is replayed against the labels the first one committed. `bd set-state`
-  now removes every label of the dimension (each label starting with
-  `<dimension>:`) in the same update that adds the new value, so it also
-  repairs a dimension that already holds two values. Adds and removes of named
-  labels (`--add-label`, `--remove-label`, `bd label add`, `remove` and
-  `propagate`, `bd cook --persist`) never touch the record, so they cannot
-  fail on it. They stay literal: two writers that each move `state:a` to a
-  different value with `--remove-label`/`--add-label` can still leave both,
-  the same result as running them one after the other; use `bd set-state` for
-  a dimension that must hold one value. The HTTP API carries the dimension
-  removal as `remove_label_prefixes` on `PATCH /v0/beads/issues/{id}` and
-  `labels.remove_prefixes` on an `issues:batchApply` update item, behind the
-  new `issues.update.labelPrefixes` capability, and the Go SDK's
-  `issueops.LabelPatch` gains `RemovePrefixes`. Against a `bd serve` without
-  the capability, bd refuses a prefix removal before sending it, and `bd
-  set-state` removes the exact labels it read, as before. `bd label rename`,
-  the create/import label upsert and `bd promote` do not take part in the
-  coordination yet, and a bd older than this release never writes the record,
-  so its label edits can still merge with a newer bd's during an upgrade.
 - **Upgrading a clone whose local `wisps` table lacks `started_at` or
   `no_history` no longer stops at schema v52** (#6080, reported by @dmcp718;
   fix from #8099 by @kyoto-bonsai). Migrations 0023 and 0027 add those
@@ -2221,6 +7398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rig wisps. bd now adds the missing columns right before 0053 runs, so
   stores stuck at v52 finish the upgrade on their next run. The migration
   files and their recorded content hashes are unchanged.
+
 - **Proxied-server workspaces and `bd serve` refuse a database whose schema is
   ahead of the binary**, as embedded and server mode already did. An older
   `bd` that a newer `bd` had migrated past now stops with a schema-skew error
@@ -2228,12 +7406,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BD_IGNORE_SCHEMA_SKEW=1` or `--ignore-schema-skew`. A `bd serve` that is
   already running when the database is migrated keeps serving until it is
   restarted (#8121, reported and first fixed by @csauer02-personal-user).
+
 - `npm install @beads/bd` no longer intermittently fails with
   `tar: ... No such file or directory` after a successful download. Following
   the GitHub release redirect, the postinstall script scheduled a delete of
   the archive path and then downloaded to that same path, so the delete could
-  remove the finished archive before extraction (#7780, reported by
-  @ganniterix; first fixed by @rjgeng in #7791).
+  remove the finished archive before extraction (#7791).
+
 - **Migration 0059 (and its wisp twin, ignored migration 0015) no longer runs
   for hours on clones with many wisp dependencies** (#6520). Their
   `is_blocked` recompute probed the wisp dependency graph with correlated
@@ -2252,57 +7431,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses a source whose absolute path holds `%`, or outside Windows `#`, `?`
   or `\`: Dolt reads such a path as a different directory, so a `--force`
   restore from a real backup there dropped the database the same way. Move or
-  rename such a backup before restoring it. bd checks the source on its own
-  machine, and in plain server mode the Dolt server reads the path on its own
-  filesystem: against a server at a host other than a loopback address, which
-  bd cannot check, the restore is refused with a pointer to run it on the
-  server's machine. A server at a loopback address is taken to share bd's
-  filesystem, which a server in a container does not unless the backup is
-  mounted at the same path in both; there a `--force` restore from a backup
-  that only bd's machine holds can still drop the database.
-- `bd backup restore` explains a post-restore commit that Dolt refuses with
-  `table has unknown fields` (GH#7569). The restore step has already run by
-  then, but bd printed only the engine error. It now says the workspace's
-  database may already hold the backup contents, that whether the commit was
-  recorded and whether the data can be read is unknown, and that the backup
-  may be in a newer storage format than the restoring engine reads. It names
-  the engine to upgrade (the Dolt engine built into `bd` in embedded mode;
-  the Dolt server in server mode, which for a server bd starts is the `dolt`
-  on `PATH`, picked up after `bd dolt stop` and `bd dolt start`) and says to
-  verify the recovery in a separate, freshly initialized workspace, as the
-  native-backup route of the database-corruption runbook now describes.
-  `bd bootstrap` prints the same guidance when its restore fails this way.
-  The version pair reported there, an embedded Dolt 2.2.3 reading a backup
-  written by Dolt 2.4.2, no longer applies: embedded mode now runs the Dolt
-  2.6.0 engine.
-- A schema migration that stops on a stored value the engine cannot read
-  (`invalid hash length`, `malformed out-of-band adaptive value`, consistent
-  with schema-encoding drift, dolthub/dolt#11131) now ends in a typed refusal
-  instead of a raw engine error (GH#5699). The refusal names the migration and
-  its cursor source, quotes the symptom without the engine stack, says that
-  partial changes may remain, warns that a later run's "pre-existing dirty
-  tables" advice to run `bd dolt commit` would commit them, and links the new
-  [Schema-Encoding Drift](https://beads.gascity.com/recovery/schema-encoding-drift)
-  runbook; `--json` adds a `schema_encoding_drift` object beside `error` and
-  `hint` on stderr, and the command exits 1. The migration still stops on its
-  first error and is never skipped. Raw engine panics are not intercepted.
-- `bd dolt clean-databases` connects to the server the workspace's store
-  uses when a unix socket is configured. It dialed TCP at the configured
-  host and port only, so beside a live socket it cleaned the test databases
-  of whatever server listened at that port, and it refused a server only a
-  socket names for want of a port. It now dials the live socket first, else
-  TCP, as the store does. `bd dolt drop-database` uses the same connection.
-- The documented meaning of `dependency_count` and `dependent_count` is
-  corrected; the counts themselves are unchanged
-  ([#5688](https://github.com/gastownhall/beads/issues/5688)). On `bd list`,
-  `bd ready` and `bd export` rows, and on `/v0/beads/issues` and
-  `/v0/beads/ready`, they count `blocks` edges only, so an epic whose
-  dependents are all parent-child children reports `dependent_count: 0`;
-  `bd show` counts every edge type. Neither is a count of open dependents.
-  Automation that gates on a list row's `dependent_count` (for example
-  "never close an issue with open dependents") should switch to
-  `bd dep list <id> --direction=up --json` and filter by status; see the
-  JSON Output Schema Contract's consumer guidelines.
+  rename such a backup before restoring it. In plain server mode bd checks
+  the source on its own machine, so the Dolt server must read the same
+  directory at that path (see **Known issues**).
+
 - With several stores open in one process, the `bd.db.pool_open`,
   `pool_in_use`, `pool_idle` and `pool_max_open` gauges now report the pools
   of the stores open now, summed. Each store registered the gauges with its
@@ -2310,10 +7442,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instrument, so the gauges reported the first store's pool forever, even
   after it closed. With no store open (a short command closes its store
   before the final export) they report the pools as they were at close.
+
 - The console trace and metric exporters (`OTEL_TRACES_EXPORTER=console`,
   `OTEL_METRICS_EXPORTER=console`, legacy `BD_OTEL_STDOUT=true`) write to
   stderr, as documented. They wrote to stdout, where their JSON mixed into
   the command's own output and broke `--json` consumers.
+
 - `bd.storage.operation.duration`, `bd.ai.request.duration` and the
   `bd.ai.duration_ms` span attribute record fractional milliseconds. They
   were truncated to whole milliseconds, so a sub-millisecond storage call
@@ -2347,6 +7481,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration runs and with the same message as the main migrations, so
   `bd dolt commit` commits the working set and the next open migrates.
   Diagnosis by @marcodelpin.
+
 - **Concurrent guarded deletes through `bd serve` have one winner.** A
   `POST /v0/beads/issues:delete` carrying `expected_version`, which is what
   `bd delete --if-revision` sends from a `bd connect` workspace, never took the
@@ -2358,6 +7493,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports as exit 13 `precondition failed: issue no longer exists`, as the
   proxied-server and shared-server routes already did. A guarded delete that
   cannot find the fence is now refused instead of running without it (#7243).
+
 - `bd config set`, `bd config unset`, `bd repo add` and `bd repo remove` now
   replace an existing `config.yaml` in one step (temp file in the same
   directory, fsync, rename) instead of truncating and rewriting it in place.
@@ -2371,13 +7507,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symlinked `config.yaml` is written through to its target, the file keeps
   its own permissions, and a read-only `config.yaml` is still refused. The
   user-global `config.yaml` gets the same treatment.
-- In proxied-server mode, the proxy no longer shuts down as idle while it is
-  serving a steady stream of short `bd` commands (#7191). Its idle watcher
-  looked at the open-connection count once per tick, so a connection that
-  opened and closed between two ticks went unseen. Each authenticated
-  connection's start and end now restart the idle timeout, so the proxy exits
-  a full timeout after its last client finishes. Connections that never
-  authenticate still do not keep it up.
+
 - `bd config get` for a config.yaml, git-config or user-global key no longer
   opens the database just because one exists, so it answers from those files
   while the Dolt server is down instead of failing the open (GH#5108). In
@@ -2387,6 +7517,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused outright once the configured server was unreachable. Keys that
   live in the database (`storage.backend`, …) still open the store, and
   every other `config` verb keeps its routing.
+
 - The android_arm64 release, which npm `@beads/bd` installs on Termux, is
   now built with cgo, so embedded Dolt works there: `bd init` no longer fails
   with "embedded Dolt requires a CGO build" (#3538). The binary is
@@ -2394,20 +7525,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against Bionic with 16 KB-aligned segments; release builds check both.
   Building that release target (`goreleaser --id bd-android-arm64`) now needs
   a Linux x86_64 host; see RELEASING.md.
-
-- **`bd show` in embedded and server-mode workspaces no longer suggests a
-  cross-store ID never existed** (#5259). An ID whose prefix this
-  workspace's store does not issue (`issue_prefix` or `allowed_prefixes`),
-  and that no configured route searched for, may live in a store bd never
-  asked, yet its miss printed the same "may have never existed" hint as a
-  missing local ID. That hint now names the requested and configured
-  prefixes, says the miss does not mean the issue is absent elsewhere, and
-  points at running the command from a workspace attached to the store that
-  issues the prefix or adding a prefix route to the workspace's
-  `routes.jsonl`. The error line and exit status are unchanged.
-  Proxied-server and HTTP workspaces keep the existing hint: over HTTP,
-  choosing the new one would add settings reads to every miss. Builds on
-  #8144 by kyoto-bonsai.
 
 - With `export.git-add` on, the pre-commit export now lands in commits made
   with `git commit -- <paths>`, `-a`, `-i` or `-p`. It used to stage into
@@ -2418,30 +7535,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the export is not left staged at its old content. It also decides whether
   the commit touches `.beads` from that index, and in a linked worktree no
   longer re-stages an export you removed with `git rm` (#4080).
-- **A store create that fails and rolls back no longer leaves the IDs it
-  filled on the caller's structs** (#8457, first fixed by @quad341 in #6754
-  and #6831). `CreateIssue` and `CreateIssues` (server and embedded mode)
-  mint an empty `issue.ID` and fill empty comment IDs, and `CreateIssues`
-  backfills empty dependency sources, before later checks can fail, such as
-  an over-length label. On a failed create those fields stayed set, so an SDK
-  caller retrying the same struct took the explicit-ID upsert path and, in
-  counter mode, could overwrite the issue a peer had since created with the
-  rolled-back ID. When the transaction rolled back they are now empty again;
-  an error wrapping `storage.ErrCommitIndeterminate` keeps them. `bd create`
-  was not affected.
-
-- **bd again reads `GT_ROOT` from a rig's `.beads/.env`** (#8117; also
-  shipped in 1.3.4). `gc rig add` writes the city root there, and the
-  `.beads/.env` allowlist from #7879 (also in 1.3.3) dropped it, printing
-  `beads: ignoring GT_ROOT from .beads/.env` on every command in a rig. That
-  notice made released gc misreport failed bd commands there, and bd run in a
-  rig without `GT_ROOT` exported stopped reading `$GT_ROOT/.beads/formulas`
-  and `$GT_ROOT/.beads/molecules.jsonl`. `GT_ROOT` is now allowed: bd reads from it
-  (`$GT_ROOT/.beads/formulas` is the last formula search path, and
-  `$GT_ROOT/.beads/molecules.jsonl` is template data), so it names no command
-  and no credential target, and a `GT_ROOT` taken from `.beads/.env` is never
-  a formula write target (see Security). Shell environment still wins over
-  the file.
 
 - `bd query` now matches non-ASCII values. Its lexer read the query one
   byte at a time, so a quoted value such as `title="größe test"` reached the
@@ -2449,6 +7542,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed to lex (`title=größe`: `unexpected character '¶'`) or was mangled
   (`label=fête`). The lexer now decodes UTF-8 and keeps values exactly as
   typed (#7539).
+
 - `bd create --file` and other batch creates no longer fail with "issue
   already exists" on an id bd generated itself. The batch chose every id
   before it wrote any row, so two of its items could be handed the same short
@@ -2458,6 +7552,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   because an imported or promoted wisp's row in the durable table already
   held its id. On a proxied-server workspace the same id was instead written
   into both tables (#5106).
+
 - **`bd doctor --fix` no longer backs up or deletes a database outside the
   workspace.** Automatic integrity recovery and the repo fingerprint fix's
   "Reinitialize database" choice acted on whatever path `metadata.json`
@@ -2468,19 +7563,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   When `bd init` fails during recovery, the restore checks the location again
   and, if it changed meanwhile, leaves the backup in place and names it
   (#7889, #8070, from @Wenjix).
-- `bd mol wisp gc --closed --force` deletes closed wisps 200 per transaction
-  instead of all of them (up to 5000) in one, on the direct and the
-  proxied-server route alike. Before, a run cut short by a caller's timeout
-  rolled back to nothing, so on a large store every retry started over and
-  none finished. Now the batches it committed stay deleted. A run that stops
-  reports what they deleted, says how many selected wisps were not confirmed
-  deleted and that running the command again deletes the rest, and exits 1;
-  under `--json` that is one object with `remaining_count`, `error` and
-  `hint` beside the usual keys. The direct route no longer looks each
-  selected wisp up again before deleting it, and a forced run whose
-  5000-wisp scan comes back full says more closed wisps may remain
-  (`candidates_capped` in `--json`) (#4684, first fixed by kyoto-bonsai in
-  #8103).
+
 - **`bd hooks install` no longer writes hooks through a symlinked hooks
   directory.** When the selected hooks directory (`.git/hooks`, a
   `core.hooksPath` directory, `.beads-hooks/` or `.beads/hooks/`) was itself a
@@ -2512,123 +7595,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transitive dependent, so this bd refuses `--cascade` (a `--dry-run` preview
   included) against it with an unsupported-capability error and sends nothing;
   deletions without `--cascade` are unaffected. Upgrade the server first.
-- **`bd delete` no longer marks a live descendant's id as deleted in its
-  neighbors' text.** The rewrite of citations to `[deleted:<id>]` took `.` for
-  a word boundary, and a hierarchical child's id is its parent's id plus
-  `.<n>`, so deleting `fx-k0008.1` turned "step fx-k0008.1.2 failed" into
-  "step [deleted:fx-k0008.1].2 failed" while `fx-k0008.1.2` was still live; a
-  `--cascade` gave `[deleted:fx-k0008].1.2`, and deleting a descendant first
-  nested markers. A `.` followed by an id character is now part of the id,
-  while a sentence-ending `.` still ends a citation. A `.` that follows an id
-  character joins too, so `x.be-1` and either id in `bd-1.bd-2` are left
-  alone, as is a file name such as `be-1.md`; the old rule rewrote them all.
-  Two citations separated by one character ("be-1 be-1") are now both
-  rewritten; before, only the first was. Every route (direct, proxied server,
-  `bd serve`) rewrites by the same rule, and the unforced single-issue
-  `bd delete` preview applies it too, so it no longer lists a neighbor that
-  cites only a descendant; on a proxied-server workspace that preview still
-  lists every connected issue as one whose text may be rewritten. (#8451,
-  from #7377 by @A3Ackerman)
 
-- **On direct-server and embedded workspaces, a tracker pull after
-  `bd compact` or `bd flatten` no longer overwrites unpushed local edits.**
-  When history at the tracker's `last_sync` was gone, the pull treated every
-  linked issue as newly linked, fetched it again and applied the remote copy
-  past the conflict guard, so local edits made since the last sync were lost
-  (a dry run listed every linked issue as a candidate). An issue with no
-  history at `last_sync` is now re-fetched only when it was created at or
-  after that sync; older issues go through the normal conflict checks. The
-  pull prints one warning naming the older issues changed since that sync
-  whose links it could not verify. Such an issue that was linked to another
-  remote issue since then is not re-fetched, and a push writes its local
-  content to that remote issue, so after `bd compact` or `bd flatten` run
-  `bd <tracker> sync --dry-run` first, which changes nothing, and check the
-  issues the warning names before a real sync. Linked ephemeral and
-  `--no-history` beads never have history, so every pull fetched them again
-  and applied the remote copy over their local edits. Now one created
-  before `last_sync` also goes through the normal conflict checks, and no
-  warning names it; one linked to another remote issue since then is not
-  re-fetched either. Proxied-server workspaces do not read history during a
-  pull and are unchanged. (#7294)
-
-- `bd compact` no longer silently changes row data when commit dates are out
-  of history order across the cutoff. When a recent-dated commit came before
-  an old-dated one in history (a host clock that jumped back), the squashed
-  base already held the recent commit, and replaying it again could undo the
-  later old commit's edit while reporting "Compacted". Compact now refuses
-  such a history up front, names both commits and their dates, and changes
-  nothing; `--force` does not override the refusal. The squashed base now
-  also ends at the last old commit in history rather than the newest-dated
-  one, so an old window whose dates are shuffled no longer loses its final
-  edits. As a general net, compact now compares the replayed history's
-  committed data with main before swapping it in and aborts, leaving main
-  untouched, on any difference (#6645, reported by @bee-ghosttrack).
-- GitHub sync no longer matches a pulled issue to a bead linked to another
-  repository's issue with the same number. Pulling issue 1313 from a second
-  repository reported "0 created, 1 updated" and overwrote the bead linked to
-  the first repository's issue 1313; push, conflict detection and selective
-  pull likewise read another repository's link as the configured
-  repository's issue. Issue URLs now count only when they name the configured
-  host and repository, by its configured owner/repo or by another name GitHub
-  resolves to it (its current name, or a former name beads are still linked
-  under), so a renamed or transferred repository keeps syncing its beads
-  whether the config names its old name or its new one. `--dry-run` push
-  reports beads linked elsewhere as skipped, and `bd github pull <bead-id>`
-  says their link is not an issue the tracker can address (#7781, reported
-  and first fixed by @NahumLitvin in #7794).
-- GitHub sync no longer narrows its scope when GitHub does not answer a
-  lookup of the repository's names (follow-up to #8068). `bd github sync`,
-  `push` and `pull` read the configured repository, and each other name a
-  bead links under, to learn the names the repository goes by. When one of
-  those lookups failed with anything but a 404 (a 5xx, a dropped connection,
-  a rate limit, a refused token), the run went on without the answer, so
-  beads linked under the repository's other names could count as another
-  repository's: push and conflict detection skipped them without a warning
-  while `github.last_sync` moved past their local edits, and once the lookup
-  worked again a later run could pull a remote edit over an unpushed one, or
-  push a stale bead over a remote edit, with no conflict. v1.3.3, v1.3.4 and
-  v1.4.0-rc.1 work this way (the 1.3 releases carry #8068 through its
-  backport, #8083). Such a failure now stops the command with an error that
-  names the repository and says what to do, as does a failure to list the
-  local beads.
-- GitHub sync leaves an issue transferred out of the configured repository
-  alone. GitHub follows the transfer, so fetching the bead's issue returned it
-  under the other repository's URL: conflict detection compared the bead with
-  it, a push could write the bead over it, and a pull by bead ID imported it
-  as a new bead or wrote it over a bead linked to its new URL. Pull, push and
-  the conflict check now skip it, with a warning naming the configured
-  repository; push and the conflict check do so once sync has read the
-  repository's current name from GitHub. A push also says when it skips a
-  bead linked outside the configured repository, in one line for a bulk push
-  and once per bead for a push by ID, and a pull says when an issue came back
-  under a URL outside it. A ref still names the configured repository when
-  it spells the host with a `www.` prefix, without `https://`, with an
-  explicit default port or with a trailing dot, and the host of the
-  repository's own URL counts as its host too, so an API proxy in front of
-  `github.com` keeps syncing (#7948).
-- `bd github push` and `bd github sync` on a GitHub Enterprise host whose
-  name does not contain `github.com` no longer take a bead linked to an
-  issue on that host for an unlinked one: a push updates the linked issue
-  instead of creating a second issue and relinking the bead to it. An issue
-  URL now counts as GitHub's when it contains `github.com`, in any letter
-  case, or sits on the host of `github.url` (#7948).
-- `bd compact` no longer discards writes that reach `main` while it runs. It
-  finished by hard-resetting `main` onto the rebuilt history, which dropped
-  changes in `main`'s working set that no Dolt commit held yet (a batch under
-  batched or disabled auto-commit, or a write between its SQL commit and its
-  Dolt commit) and any commit that landed on `main` during the rebuild, after
-  their writers had been told they succeeded. It now moves `main` with a soft
-  reset: working-set changes stay pending, and a commit that landed during the
-  rebuild is kept in one follow-up commit
-  (`compact: commit changes that reached main during compaction`), without its
-  own hash, message or author; changes already staged when `bd compact` started
-  join that commit. The check that the replay reproduces `main`'s data (#6645)
-  compares it with `main` as `bd compact` read it, so a write that lands
-  meanwhile is kept, not refused as a divergent replay. If the follow-up
-  commit fails, `bd compact` stops before garbage collection with the changes
-  staged on `main`, for `bd dolt commit`. The merge-settle path is unchanged.
-  See
-  [Writes that reach `main` while `bd compact` runs](docs/architecture/dolt.md#maintenance--bd-prune-and-bd-purge).
 - `bd flatten` no longer discards writes that reach `main` while it runs, or
   drops the foreign keys of the clone-local (`dolt_ignored`) tables, `events`
   and the `wisp_*` tables (reported and first fixed by @ckumar1 in #6772). It
@@ -2648,6 +7615,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   how to delete it. A foreign key an older release already dropped stays
   dropped; in server mode, `bd doctor --fix` re-adds it. See
   [Writes that reach `main` while `bd flatten` runs](docs/architecture/dolt.md#maintenance--bd-prune-and-bd-purge).
+
 - A clone that adopts the 1.3.0 `events` flip (migration 0062) by
   `bd dolt pull` or `bd bootstrap`, or clones after it, no longer starts with
   an empty `events` audit table. Only the migrating clone kept its rows. The
@@ -2672,30 +7640,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [Upgrading](docs/getting-started/upgrading.md) gives a manual recipe for
   v1.3.4 and earlier, and how to retry a restore that skipped history
   (#7039).
-- Upgrading an older database no longer rewrites issue and wisp `updated_at`
-  values with the time of the upgrade. Schema migrations 0035, 0046, 0047 and
-  0053 and ignored migration 0007 update rows without assigning `updated_at`,
-  so its `ON UPDATE CURRENT_TIMESTAMP` stamped every row they touched (every
-  blocked issue on a 1.0.x upgrade, for example). Migration 0041 and ignored
-  migrations 0003 and 0011 stamped rows they only join: the engine applies
-  `ON UPDATE` to every table a multi-table UPDATE joins, so 0041's dependency
-  split stamped every issue and wisp a dependency points at. Their SQL is
-  frozen, so bd now records the affected rows' `updated_at` before each of
-  these steps and writes it back on the rows the step rewrote before the step
-  is recorded and committed; the pre-0047/0053 repair that splits legacy wisp
-  dependencies no longer joins the tables it would stamp (#5981). An edit
-  another process makes during the step to an issue the step does not rewrite
-  keeps its own time. Values already stamped by an earlier upgrade are not
-  repaired. The check lists each table's columns with `SHOW TABLES` and
-  `SHOW COLUMNS` rather than `INFORMATION_SCHEMA`, which Dolt answers by
-  scanning every database on the server, so on a shared server it adds little
-  to the time other bd commands wait on the migration lock.
+
 - `bd init` against a Dolt sql-server whose sessions start with
   automatic transaction commits on (`dolt_transaction_commit`) no longer
   fails on a fresh database with `migration 0040_ignored_tables_also_nonlocal_tables.up.sql:
   ... nothing to commit`. The migration pass now turns the setting off for
   its own session and restores it on return. The same error at migration
   0028, reported on bd 1.0.4, was fixed in v1.0.5 (#4470).
+
 - A long-lived proxied-server or external-server connection pool, such as
   the one an embedder's unit-of-work provider keeps, now survives its local
   proxy exiting on idle. Each new connection looks the proxy up again,
@@ -2705,17 +7657,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until the process restarted. A connection whose lookup fails reports
   `uow: rediscover proxy endpoint: <cause>` (#7295; builds on #7998 by
   @vishnujayvel).
-- `bd serve` on a proxied-server workspace now answers a request whose proxy
-  lookup fails, such as a cold start that overruns the proxy's 15s start
-  deadline, with 503 `db_unavailable` and `Retry-After` instead of 500
-  `internal`, so readiness probes and clients retry it as they retry any
-  other unreachable database. The failed connection's error keeps its text
-  and is marked `uow.ErrEndpointUnavailable` (#8135).
+
 - `bd dolt push <remote>` and `bd dolt pull <remote>` now push to and pull
   from the named remote. bd ignored the name, so `bd dolt push 1st` pushed to
   the default remote and reported "Push complete."; a name that differs from
   `--remote`, an empty name, or a second argument is now an error (#3720,
   reported by @bryanhirsch).
+
+- In embedded mode, `bd dolt push`, the push of `bd sync`, auto-push,
+  `bd dolt remote reset-data` and `bd federation sync` now commit pending
+  working-set changes before they push, as every pull already did (#5795,
+  part of #5433). A write left uncommitted (with `dolt.auto-commit` off, or
+  by a session that ended right after it) stayed out of the push while
+  `bd dolt push` printed "Push complete." and exited 0. The commit is made
+  even with `dolt.auto-commit` off, with the message
+  `bd: commit pending changes by beads`. Server mode does not commit before
+  a push.
+
 - `bd dolt remote add` now registers a matching remote that exists only in
   the served database's on-disk state (`.dolt/repo_state.json`) on the
   server, instead of reporting success while SQL `dolt_remotes` stayed
@@ -2729,6 +7687,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameters an add over SQL cannot set (the dolt CLI's `aws-*` and `oss-*`
   options) is refused instead, with the advice to restart the Dolt server,
   because the add would erase them.
+
 - `bd epic close-eligible`, molecule progress and last-activity reads, and
   `bd repo remove` now report a read that fails part-way through its result
   set instead of acting on the rows read before the failure. A dropped
@@ -2748,6 +7707,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   squashed commit resolves as it did before the compaction; an earlier one
   still resolves to the initial commit, as the history it named is gone
   (#7294).
+
 - `bd migrate-personal` no longer leaves an issue in both databases when
   someone else's bead in the project database depends on it. The move's
   delete from the project database refuses such an issue, but it ran only
@@ -2755,6 +7715,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exited 1 with the issue in both places. The move now runs that delete as
   a dry run before the prompt and refuses with nothing moved, naming the
   issue, its dependents and the remedy (`bd dep remove`).
+
 - On a server-mode (Dolt sql-server) workspace, an unforced dry-run delete
   (`DeleteIssues` with `dryRun`) now answers as the real delete does when
   the request names a durable issue together with its ephemeral or
@@ -2762,16 +7723,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before it checks the rest for dependents, and a dry run, which deletes
   nothing, counted those children as dependents left outside the request
   and refused. The embedded store was already right.
+
 - A server-mode open from a `dolt.Config` that sets only `Path` (no
   `BeadsDir`), such as the public `beads.Open`, now runs the project-identity
   check against the `.beads` directory above `Path`, and refuses a database
   whose `_project_id` differs from that workspace's `metadata.json` (#5559).
   It used to skip the check and connect to a foreign project's database.
+
 - The GLOBAL PROJECT IDENTITY MISMATCH refusal of a `beads_global` open now
   prints the `metadata.json` and database project IDs each on its own
   labeled line. It used to print the database's ID as the `metadata.json`
   one, `%!s(MISSING)` for the database, and the `metadata.json` ID unlabeled
   at the end.
+
 - `bd github sync --push-only` and `bd github push` now create a locally
   closed bead as a CLOSED GitHub issue (Fixes #5486). GitHub's create-issue
   endpoint cannot set state, so a closed bead pushed for the first time landed
@@ -2784,6 +7748,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each linked issue once (one GET per issue, the same one-time cost as a fresh
   clone or Dolt server restart) and closes any issue an earlier build left
   open.
+
 - A tracker push (`bd github push`, `bd github sync --push-only`) no longer
   skips an issue that was changed back to the content of its last push after a
   pull imported a remote edit of it, or found the issue already equal to the
@@ -2795,20 +7760,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GitHub call, so bd no longer re-sends normalized fields over remote content
   it cannot represent: it no longer adds `type::task` or `priority::medium`
   labels, and no longer replaces an unmapped `priority::urgent`.
+
 - A GitHub pull (`bd github pull`, `bd github sync`) now removes the plain
   labels of a local issue when the GitHub issue has none left. It used to keep
-  them, so a later push of the issue put them back on GitHub. A label added or
-  removed locally since the last push or pull of the issue survives a pull
-  that finds GitHub's labels unchanged since then, even when GitHub changed
-  the title, body or state, and the next push sends it. A pull used to undo
-  such an edit when the GitHub issue had plain labels. When GitHub's labels
-  changed too, the pull takes GitHub's labels.
+  them, so a later push of the issue put them back on GitHub. As for an issue
+  that still has plain labels on GitHub, a pull that fetches the issue now
+  replaces its local plain labels with GitHub's, so a label added locally
+  since the last push is dropped instead of pushed.
+
 - `bd dolt pull --strategy ours|theirs`, `bd vc merge --strategy`, and pulls
   whose conflicts bd auto-resolves or whose foreign-key violations it repairs
   now commit the tables that merged cleanly alongside them. Previously the
   merge commit kept the local copy of those tables, so a push reverted the
   other clone's change (for example its labels), and the merged copy was left
   uncommitted (#7811).
+
 - `bd dep tree` no longer drops a diamond's second edge (#5282). An issue
   reached by two paths is still expanded once, under the first path, but each
   later path now lists it as `(shown above)` with its edge type, so a direct
@@ -2816,10 +7782,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--json` and on `GET /v0/beads/dependencies/tree` those rows carry
   `"deduped": true`; drop them to get each issue once. They count toward
   `--max-rows` / `BEADS_MAX_ROWS`.
+
 - `bd list --watch` and `bd show --watch` now wait a full poll interval after
   each refresh, and `bd list --watch --parent` reads its tree in one
   transaction, so other bd commands on an embedded workspace no longer stall
   behind a large watched tree (#3415).
+
 - `bd ready` no longer hides an open issue whose `is_blocked` flag is stale
   while it has no open blocking dependency (#3268): the ready query now
   trusts the flag only for an issue that is the source of a `blocks`,
@@ -2831,6 +7799,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd blocked`, `bd list`, `bd doctor` and `bd recompute-blocked`. An empty
   `--offset` page (`--proxied-server`) says only that the offset is past the
   last ready issue.
+
+- In server mode, `bd ready` and `bd list --ready` now wake expired dated
+  defers, as embedded and proxied-server mode already did (#6424). Both open
+  the store read-only for the command, and the wake sweep added in 1.2.1
+  skipped every read-only open, so an issue deferred with `--until` stayed
+  hidden from them after its date. The wake is a write: the issue returns to
+  `open` with a `status_changed` event and a Dolt commit
+  `bd: wake N expired defer(s)`. Strict `--readonly` and a migration freeze
+  skip it: under a freeze the read still answers, and the issue stays
+  deferred until the first such read after the thaw (#8086).
+
 - The `### Dependencies` (or `### Deps`) section of a `bd create --file`
   batch now reads its entries the way `bd create --deps` does (#7508).
   `depends-on:<id>` and `blocked-by:<id>` now block: they used to be stored
@@ -2857,6 +7836,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wisp), and creating a wisp under a durable parent that a `waits-for` edge
   watches. An edge that changes no `is_blocked` still commits only the
   dependency, so it cannot sweep someone else's pending issue edit (#6647).
+
 - `bd -C <dir>` (or `BEADS_DIR`) naming a beads project outside any git
   repository, run from inside one, no longer adopts the caller's repository
   root, role or git remote. The project is now rooted at its own directory
@@ -2864,6 +7844,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository; git-backed operations against it fail with git's own "not a
   git repository" error instead of acting on the caller's repository
   (GH#5700).
+
 - `bd gitlab pull` no longer overwrites a bead linked to another GitLab
   project's issue with the same number, or puts that issue's dependency
   links on it. Issue IIDs are only unique within a project, but when the
@@ -2888,6 +7869,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link only when both of its issues are in that project, and report the
   rest in one warning instead of linking that project's unrelated issues
   with the same IIDs (#7795, reported by @NahumLitvin).
+
 - Incremental tracker syncs (`bd github sync`, `bd gitlab sync`, `bd linear
   sync`, `bd jira sync` and the other trackers) now fetch remote issues
   updated up to five minutes before the stored `last_sync`, so an issue
@@ -2898,17 +7880,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also when it only echoes what the previous sync pushed. A local issue
   linked after the cursor is still hydrated from the overlapped fetch instead
   of letting the next push overwrite the remote with a stub.
+
 - `bd linear sync` no longer updates a Linear issue again on every sync when
   `linear.state_map` maps its status to a workflow state by name (for example
   `linear.state_map.blocked` to a "Blocked" state of type started). The push
   compared the issue's state the way a pull reads it back, by state type, so
   such an issue never matched the state the push had just set.
+
 - `bd ado sync` no longer warns "Failed to resolve dependency" and counts
   a skipped issue for each link to a work item the pull did not import,
   such as one in another project. The dependency pass skips such a link
   quietly when its endpoint is an ID, but an endpoint named by URL reached
   the database's not-found error and was reported as a failure. A lookup
   that fails for another reason is still reported.
+
 - **`bd dolt push`, `bd dolt pull`, `bd sync` and auto-push no longer move
   a stale copy of the database for a server on `127.0.0.1` that does not
   serve it.** For a plain TCP Dolt server on `127.0.0.1` whose port is
@@ -2935,12 +7920,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when a freshly started server does not yet list a remote recorded on
   disk (GH#2118). The test reads no process list, so it holds where `ps`
   cannot run (GH#7214).
-- When the Dolt server lists no remote while a Dolt database in
-  `.beads/dolt/<database>` records one, `bd dolt push`, `bd dolt pull` and
-  `bd sync` no longer say that database "is not the server's data". The
-  server may serve it (a server you run over `.beads/dolt` on a unix
-  socket, `::1` or TLS); the error now says bd cannot confirm that it does.
-  The exit status and the `bd dolt remote add` remedy are unchanged.
+
 - **`bd dolt remote reset-data` no longer leaves a git-backed remote without
   its Dolt data when the workspace pushes through a Dolt sql-server.** It
   deleted the remote's Dolt data refs and then force-pushed through the
@@ -2997,6 +7977,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server, the `--json` output's `deleted_refs` lists only the replaced data
   ref. On every route, `--json` stdout is now the JSON report alone: the
   progress lines printed before it are left out.
+
 - **`bd dolt remote reset-data` works for a git remote added in scp form**
   (`bd dolt remote add origin git@github.com:org/repo.git`). Dolt stores
   that remote as `git+ssh://git@github.com/./org/repo.git`, and reset-data
@@ -3004,31 +7985,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's root, which GitHub refuses ("./org/repo is not a valid repository
   name"), so it failed before changing anything. It now gives git the scp
   form, as Dolt does.
-- **`bd dolt remote reset-data` no longer deletes a git checkout used as a
-  `file://` remote.** Dolt makes a file URL a git remote only when it ends
-  in `.git`, and stores that one as `git+file://`, so any other `file://`
-  remote is a Dolt file store, even in a git repository, where Dolt writes
-  its files among the repository's. Once Dolt had pushed into a checkout,
-  reset-data took the directory for a file store and cleared it, `.git` and
-  every working file included, then reported the reset. A bare repository
-  it took for a git-backed remote: it deleted the Dolt data refs it found
-  there (none, unless a `git+file://` remote of another clone used the same
-  directory), force-pushed, and reported a reset that left every old table
-  file in place. reset-data now refuses a `file://` remote whose directory
-  is a git repository, bare or a checkout, saying to replace the remote with
-  a fresh URL, as for a cloud remote.
-- **`bd doctor --fix` no longer imports the tracked `issues.jsonl` over a
-  server database.** Its Database repair took a missing `.beads/dolt`
-  directory for a missing database. A server-mode workspace has no such
-  directory in a fresh clone or on another machine. So whenever `bd doctor`
-  reported a Database problem it repairs there, such as a database last
-  stamped by another bd version, the repair opened the server's existing
-  database and imported `.beads/issues.jsonl` into it. That rewrote the
-  database's rows to the tracked copy and recreated issues deleted since.
-  The repair now imports only into a database its own open created or one
-  with no issues. A database already on the server with issues gets the
-  local directory and its metadata update, and nothing is imported. The
-  Schema Compatibility repair runs the same code and is fixed too.
 
 - **Pasted hints no longer run a store-read issue ID.** `bd find-duplicates`'
   `Compare:` line, `bd mol ready --gated`'s `bd assign` line, `bd show`'s
@@ -3052,11 +8008,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes, in `bd doctor`'s schema fix-gate line too: main quoted it in
   backticks, which broke the advice's single-backtick span apart, and
   pasting that span into sh or bash ran `bd doctor --fix`.
+
 - **`bd export` and auto-export no longer write JSONL with relations silently
   dropped** (GH#6870). When a label, dependency, comment or count read fails,
   `bd export` now exits non-zero and leaves the output file untouched, and
   auto-export keeps the previous JSONL with a warning and retries on the next
   write command. Previously both wrote records with those fields empty.
+
 - **`bd setup` keeps a `.beads/recipes.toml` recipe's files inside the
   directory it runs in.** For a recipe from the workspace's
   `.beads/recipes.toml` (a custom recipe, or one that overrides `windsurf`,
@@ -3070,6 +8028,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the path; `bd setup --add` refuses to save such a path.
   Built-in recipes, the dedicated installers and `bd setup -o <path>` are
   unchanged, and a recipe whose paths stay inside runs as before.
+
 - **`bd init --server --remote` clones through a Dolt server you run on a
   `dolt.port` your config.yaml names.** With the port named only by a
   user-level or the workspace's own `config.yaml` `dolt.port`, init cloned the
@@ -3080,6 +8039,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through it (or uses the database it already holds), as it already did for
   a socket or an externally managed port. With nothing answering, or bd's own
   server answering, init still clones into `.beads/dolt`.
+
 - **`bd bootstrap` no longer imports into an embedded store in a server-mode
   workspace.** When the workspace's server lacked its database, the
   jsonl-import and init actions opened `.beads/embeddeddolt`, imported or
@@ -3098,19 +8058,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `metadata.json` of their own, and shared-server mode named only by
   `dolt.shared-server` in a config.yaml are unchanged.
 
-- `bd doctor`'s "bd prime Command/Output" and "Prime Documentation" checks now
-  run the bd binary that is running doctor, in the workspace being diagnosed
-  (GH#8130). They ran whichever `bd` came first on PATH, in the caller's
-  working directory, so `bd doctor <path>` checked the wrong workspace, a
-  missing PATH `bd` was reported as a broken `bd prime`, and a different
-  installed bd version could open, and migrate, the database being diagnosed.
-  The child now runs as `bd -C <path> prime --no-memories`: it uses the
-  workspace bd resolves from `<path>`, a linked git worktree included, and
-  opens no database, so it cannot migrate one past `--readonly` or a migration
-  freeze. A failed check shows the end of the child's output and the exact
-  command to rerun. Whether `bd` is on PATH is still reported by
-  "CLI Availability".
-
 - `bd doctor` no longer treats a `.beads/.gitignore` stricter than 0600
   (e.g. 0400) as having loose permissions: only group/other access warns,
   and the fix no longer adds owner-write to such a file. When the 0600
@@ -3118,6 +8065,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user), `bd bootstrap` and `bd connect` print a warning and continue
   instead of failing — every required pattern is in place by then
   (#6225).
+
 - **A nested `bd init --server` no longer creates its database on the
   enclosing workspace's Dolt server.** In a directory nested in a workspace
   whose `.beads/config.yaml` names `dolt.port`, `bd init --server` with no
@@ -3140,6 +8088,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over TCP. Joining another workspace's server stays explicit with
   `--server-port`, `BEADS_DOLT_SERVER_PORT`, `BEADS_DOLT_PORT`, or a
   `dolt.port` in the new workspace's own config.
+
 - **`bd init --server` against a local Dolt server you run now clones the
   remote through that server.** With a live unix socket (`--server-socket`),
   or a port resolved in a way that declares the server externally managed
@@ -3164,39 +8113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   way to TCP at the configured port when a server answers there, as init's
   store does, and the clone follows the store to that server; with nothing
   answering on either, the CLI clone stays.
-- **The `bd create --repo` and `bd migrate-personal` refusal of a server-mode
-  target whose metadata names no `dolt_mode` now names the target's own
-  Dolt host.** It said to set only `"dolt_mode": "server"`. An open from
-  another workspace does not read the target's `config.yaml` `dolt.host` or
-  `dolt.port`, so following that remedy dialed another server, or
-  auto-started a bd server inside the target. The remedy now ranks the
-  target's ports as the store does, both for that open and for bd run
-  inside the target: its `.beads/dolt-server.port` (at a host bd runs its
-  server at), the `listener.port` of its Dolt data directory's
-  `config.yaml`, a `dolt.port` (the launching workspace's own for the open
-  from there, the target's own for bd inside it, and a user-level one where
-  either names none), then its `metadata.json` `dolt_server_port`. When the
-  host the target dials (its `metadata.json` `dolt_server_host`, else its
-  own `dolt.host`) is a host bd does not run its server at, the remedy also
-  names `dolt_server_host`, and `dolt_server_port` set to the port bd
-  inside the target dials. It names no port where a `listener.port` decides
-  both opens, and asks for the port its server listens on where nothing
-  names one. `dolt_server_port` is the deprecated metadata field, so routed
-  opens print its deprecation warning, and the `dolt.port` the launching
-  workspace reads still outranks it. Once `dolt_mode` is set nothing
-  refuses the rerun, so neither remedy offers a rerun that dials another
-  port than bd inside the target dials. There `bd create`'s remedy is the
-  edit and then the write inside the target, and `bd migrate-personal`,
-  which cannot run inside its planning repo, says it cannot aim the write
-  at the target's server from there; a remedy that names the launching
-  workspace's `dolt.port` says whether its own configuration or the
-  user-level `config.yaml` sets it. Otherwise, at a host bd does not run
-  its server at, `bd create`'s remedy offers that write beside the rerun
-  when bd inside the target has a port to dial. At bd's own host the
-  remedy keeps "set `dolt_mode`, then rerun" where the rerun dials the port
-  bd inside the target dials, except that `bd create`'s remedy is the write
-  inside the target for a target whose own `config.yaml` or
-  `config.local.yaml` names `dolt.port` and that has no `listener.port`.
+
 - **`BEADS_HOOK_TIMEOUT` now stops a hung `bd hooks run` on the Perl backend**
   ([#7753](https://github.com/gastownhall/beads/issues/7753)). On hosts without
   a GNU or uutils coreutils `timeout` (stock macOS), the generated hook shims
@@ -3213,6 +8130,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `timeout`, a chained hook that reads from the terminal is stopped until the
   deadline. Run `bd hooks install` once to refresh already-installed hook
   sections.
+
 - **`bd dolt status`, `bd dolt show`, `bd context` and `bd doctor --fix`
   now resolve the Dolt port, and some of them the unix socket, the way the
   store does.** With `dolt.auto-start` on and no server of bd's own
@@ -3288,25 +8206,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give up after 5 seconds on a server that accepts the connection but
   never sends the MySQL greeting, such as a stopped or paused
   `sql-server`, where they waited forever.
+
 - **`bd doctor --fix` now untracks a committed `.beads/dolt-server-config.yaml`
   or `.beads/dolt-server.activity`.** Both were already gitignored, but the
   tracked-runtime-files check did not list them, so a copy committed before
   the ignore rule stayed tracked (#6191).
-- **`.beads/.gitignore` now ignores the machine-local files bd writes
-  after init.** `dolt-backup.json` and `dolt-backup-state.json`
-  (`bd backup init`/`sync`), `dolt-config.log` (`bd dolt set`),
-  `.auto-import-issues.jsonl` (the JSONL auto-import stamp) and
-  `dolt-mode-migration.json` (the resume journal of the
-  `bd migrate from-<mode>-to-<mode>` switches) sat beside `backup/`, which
-  matches only that directory, so a `git add .` committed them; three of
-  them hold absolute local paths. New workspaces ignore all five. In an
-  existing server-mode workspace, `bd doctor` shows an "Outdated
-  .beads/.gitignore" warning until `bd doctor --fix` appends the five
-  names, and the same fix untracks copies already committed, leaving them
-  on disk. `bd doctor` is not yet supported in embedded (the `bd init`
-  default) or proxied-server workspaces, so there, add the five names to
-  `.beads/.gitignore` by hand and run `git rm --cached` on any copy already
-  committed (#8318, builds on PR #8364 by rjgeng).
 
 - `bd admin reset` now removes the `prepare-commit-msg` hook bd installs.
   Reset scanned only four of the five hooks bd manages, so a bd-installed
@@ -3314,76 +8218,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd admin reset --force`. A user-owned `prepare-commit-msg` is still left
   alone, or reported and kept when bd only injected a section into it
   (#5566).
-- The batched bulk readers no longer return an issue's rows twice when the
-  same id is requested twice. Since the 200-id batching (#6444), an id that
-  appeared in two batches had its comments, labels, dependency records,
-  blocking edges and issue rows read once per batch. Ids are now
-  de-duplicated before batching, matching the single `IN (...)` list the
-  readers used before.
-- **`bd doctor`'s Classic Artifacts cleanup no longer deletes a database it
-  can recognize, or anything in a `.beads` it cannot positively claim.** The cleanup
-  (`bd doctor --fix` and `bd doctor --check=artifacts --clean`) emptied every
-  `.beads` whose path looks like an orchestrator worktree (`crew/*`,
-  `polecats/*`, `refinery/rig`, `.git/beads-worktrees/*`, or a rig root
-  beside `mayor/rig/.beads`) of everything but its `redirect`, `.gitkeep`
-  and, beside a redirect, its `metadata.json` or `config.json`, whatever it
-  held: an embedded Dolt workspace initialized at such a path lost its
-  database, `metadata.json` and `config.yaml`, even when doctor ran inside
-  it; a server-mode workspace there with no `redirect` lost the
-  `metadata.json` and `config.yaml` that are its only local record of the
-  server database it opens; a Beads Classic or `--backend=sqlite`
-  workspace there lost its SQLite database whatever the file was named; a
-  Dolt backup or remote kept there in Dolt's own file format lost the whole
-  database; a workspace on another backend (`http`, `postgres`, or one this
-  build does not know) lost its
-  metadata; and a server-mode rig root that `mayor/rig/.beads` redirects to
-  lost the `metadata.json`, `config.yaml` and `routes.jsonl` every checkout
-  routes through. It also removed the WAL, SHM and backups of a nested
-  `.beads` whose metadata does not load or whose layout bd does not
-  recognize, reading either as Dolt. The check and the cleanup now share one
-  classification of each `.beads`, and the cleanup removes only what the
-  check reports as safe to delete: a `beads.db-wal` or `beads.db-shm` whose
-  `beads.db` is gone, in a `.beads` with positive Dolt evidence (metadata
-  that says `backend` `dolt` or sets any Dolt setting, even a lone
-  `dolt_server_host` or a `dolt_data_dir` that does not exist; an embedded
-  Dolt repository; or its Dolt store directory), and the leftover files of
-  a redirect-only `.beads` that holds no database and whose metadata names
-  no other backend and no existing `dolt_data_dir` and, unless a `redirect`
-  is beside it, does not configure Dolt. The cleanup never removes database
-  state:
-  a `*.db`, `*.db3`, `*.sqlite` or `*.sqlite3` file in any letter case,
-  including the `beads.backup-*.db` pre-migration backups it used to delete;
-  any file that starts with the SQLite header, whatever its name; the WAL
-  and SHM of a database still beside them, or a link in their place
-  wherever it points; a Dolt store, embedded Dolt or `backup` directory; a
-  Dolt chunk store in the layout a `file://` Dolt
-  backup or remote uses (a `manifest` starting `<n>:__DOLT__:`, `*.darc`,
-  `journal.idx` or NBS table files); a directory holding any of those; or a
-  symlink to any of those (the link is kept, and no removal follows a link).
-  Everything else is left as it is. A `beads.db`, its WAL or SHM, or a
-  `beads.backup-*.db` outside another backend's `.beads`, and a
-  redirect-only `.beads` that is not a stub but holds more than a clean
-  stub does (its `redirect`, `.gitkeep` and, beside a `redirect`, its
-  metadata), are reported for manual review. When nothing is safe to delete the check no longer offers
-  `bd doctor --fix`. A `.beads` at a
-  redirect-only path (`crew/*`, `polecats/*`, `refinery/rig`,
-  `.git/beads-worktrees/*`, or a rig root that `mayor/rig/.beads` does not
-  redirect to) that holds no database state, and whose metadata, if it has
-  any, loads, names no other backend and no existing `dolt_data_dir` and,
-  unless a `redirect` is beside it, does not configure Dolt (`backend`
-  `dolt` or any Dolt setting, such as `dolt_mode`, `dolt_database`,
-  `dolt_server_host` or `dolt_data_dir`), is still treated as a redirect
-  stub; the next entry says what the cleanup removes from one. A
-  `.beads` at such a path whose `metadata.json` does not load (for example
-  merge-conflict markers in a tracked file) was cleaned like any stub; it is
-  now left as it is, and reported for review when it holds more than its
-  `redirect`, `.gitkeep` and metadata. The cleanup also stops deleting files the check never listed:
-  `issues.jsonl.new` and an empty `interactions.jsonl` outside such a stub,
-  and anything in a `.beads` under `.git` outside `.git/beads-worktrees`.
-  The Legacy MQ Files repair removes only the `.beads/mq/*.json` files its
-  check counts, not the whole directory, and leaves a symlinked
-  `.beads/mq` alone: it no longer counts the files behind the link or
-  removes the link.
+
 - **`bd doctor`'s Classic Artifacts cleanup no longer deletes a worktree's
   tracked `.beads` files (other than bd's own runtime leftovers), or
   anything else bd did not leave in a redirect stub.** From a `.beads` it treats as a redirect stub, `bd doctor --fix`
@@ -3410,11 +8245,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so `--json` no longer marks a `.beads` that holds files to keep
   `safe_delete`, and a stub holding no runtime leftover no longer makes the
   check offer `bd doctor --fix`.
+
 - `bd doctor --check=artifacts --clean --json` prints only its JSON document
   on stdout. The cleanup's progress lines (each removal, each finding kept
   for review, and the summary) were printed on stdout ahead of the document,
   so stdout did not parse as JSON; they now go to stderr. Without `--json`,
   `--clean` and `bd doctor --fix` still print them on stdout.
+
 - bd now decides whether it runs the Dolt server at a configured host in one
   place, and treats the server as its own only at `127.0.0.1`, the one
   address its own server binds, in any spelling (empty, `localhost` in any
@@ -3486,6 +8323,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     bd then refuses an IPv6-loopback host until a port is pinned, and
     treats `[127.0.0.1]` and `::ffff:127.0.0.1` as its own server, which
     it may start.
+
 - `bd dolt push` and `bd dolt pull`, and the transfers of `bd sync`,
   auto-push, `bd dolt remote reset-data`, `bd federation sync` and
   `bd federation status`, no longer run the dolt CLI in a Dolt database
@@ -3531,6 +8369,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace set up with `bd init --server --remote <url>` is in this
   state: init still clones the remote into `.beads/dolt/<database>` and
   adds the remote only there.
+
 - `bd dolt push`, `bd sync` and dolt auto-push now explain Dolt's
   "Found dangling references to HashSet {…}" push refusal instead of
   stopping at its bare `unknown push error`. Dolt raises it when the remote
@@ -3545,6 +8384,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remote that failed, and links a new section of the sync failures
   playbook. bd's own pre-push check and Dolt's local `dangling ref:` error
   keep their output (GH#3358).
+
 - With only the legacy `BEADS_DOLT_PORT` naming a workspace's Dolt server,
   bd now presents the credentials-file password for that port
   (`[127.0.0.1:<port>]`). The store looked the password up for the port it
@@ -3770,6 +8610,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when going around the left-out step leaves the gate nothing to wait for. A
   loop iteration whose first step is left out is still not linked to the
   iteration before it.
+
 - A formula step declared `type = "gate"` with a `[steps.gate]` block no
   longer deadlocks its molecule (GH#3316). `bd mol pour` and `bd cook` used
   to create it as a `gate` bead hidden from `bd ready` and wire its companion
@@ -3791,6 +8632,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `needs`/`depends_on` names its own loop, which was dropped the same way, is
   now refused with an error that names the step. Molecules poured before the
   fix keep their dependencies.
+
 - `bd show <epic>` lists and counts an epic's children the same way
   whatever state the dolt-ignored `wisp_dependencies` table is in
   (bd-cif6y4). With the table missing from a Dolt server's working set
@@ -3818,6 +8660,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd init --proxied-server-log-path`) is not rotated. Purging the proxy's
   control files and a proxied→server migration remove the `.1` files with
   the primaries (#7527).
+
 - In proxied-server mode, a long-running proxy now keeps `proxy.log` and
   the default proxied `server.log` bounded while it runs, not only when it
   starts. Once a minute the proxy checks both files, and one over the same
@@ -3839,6 +8682,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config.yaml` keeps its `log_level`: delete it to have it regenerated, or
   set `log_level` yourself (for example back to `info` or `debug` while
   debugging); editing `log_level` does not pin the port.
+
 - **A routed `bd create` no longer hides what a repository without
   `metadata.json` already holds.** The first `bd create` routed into such a
   repository (by any routing rule, or by an absolute or `~/`-prefixed
@@ -3870,6 +8714,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   initializes the planning repo by the same rule, so it now also refuses a
   server-mode planning repo instead of moving issues into a new embedded
   database there.
+
 - **A pasted `bd duplicates`, `bd mol current`, `bd mol stale` or
   `bd close --continue` hint no longer runs part of an issue ID.** These
   hints put issue IDs read from the database, which holds a collaborator's
@@ -3906,6 +8751,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the root's ID, or a blocker's, is still printed as it is there and runs if
   the warning is pasted. Apart from that hint's backticks, an ID bd mints
   prints as before.
+
 - **`bd setup` names a committed `.beads/recipes.toml` recipe's values
   escaped.** `bd setup <recipe> --check` printed the recipe's name and each
   missing path raw around its `Run: bd setup <recipe>` line, so a carriage
@@ -3924,6 +8770,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plain word escaped, rather than between single quotes, which an
   apostrophe in it would end. A `$(...)` in a recipe's name, description or
   path is still printed as it is.
+
 - **A pasted `bd init` or `bd repo remove` remedy no longer runs part of a
   crafted value.** When `bd create --repo` (or `bd migrate-personal`)
   refuses a repository with no `metadata.json` whose own config names a
@@ -4046,6 +8893,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server, a server bd started (its pid file beside the port file), a server
   bd manages, and an external workspace whose port no setting names keep
   their advice.
+
 - **`bd doctor --perf` checks a remote Dolt server on its host, and the
   server diagnostics stop advising `bd dolt start` for one.**
   `bd doctor --perf` probed `127.0.0.1` instead of the configured host, so it
@@ -4056,6 +8904,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd dolt test` and `bd dolt clean-databases` say how to check the server
   there (`nc -zv <host> <port>`) instead of advising `bd dolt start`, which
   refuses a remote host.
+
 - `bd doctor`'s "Federation remotesapi" check no longer warns `Server not
   running (N peers configured)`, counting `origin`, for a live Dolt server
   bd did not start (launchd, systemd, a container) or bd's shared server,
@@ -4068,6 +8917,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at `127.0.0.1` over the socket. When the store cannot open there (wrong
   credentials, a missing database, a listener that is not Dolt), the check
   reports `Skipped (database unavailable)` with the error. (#7724)
+
 - **When bd's port file chose the port, the unreachable-server advice names
   that file.** A command that reaches the server records its port in
   `.beads/dolt-server.port`, which outranks `dolt_server_port`, and
@@ -4081,6 +8931,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bd manage the server only when nothing else, such as
   `BEADS_DOLT_SERVER_MODE=1` or a port variable naming another port, declares
   the server externally managed.
+
 - **`bd bootstrap` clones into the Dolt server that later commands connect
   to.** For a workspace in Dolt server mode it picked the port to clone
   through in its own order: the legacy `BEADS_DOLT_PORT` over `config.yaml`
@@ -4113,6 +8964,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through the port of the store it opens right after the clone; in
   shared-server mode the clone took `config.yaml` `dolt.port`, which that
   store does not read, and could land on a server init never opened.
+
 - **`bd migrate-personal` opens the planning repo the way that repo is
   configured.** It opened the planning store as a Dolt SQL server under the
   default database name, ignoring the planning repo's `metadata.json`. An
@@ -4165,6 +9017,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd repo remove`. Its errors no longer end in the usage block, and the
   redirect, several-databases and uncommitted-changes refusals are no
   longer prefixed `failed to open planning store`.
+
 - **`bd dolt start` no longer creates a phantom database when auto-start is
   off.** With `dolt.auto-start: false` the server is managed outside bd. A
   start over a data directory that is missing, empty, or holds no Dolt
@@ -4174,6 +9027,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written; `--force` overrides the refusal. A start over existing data, a
   server bd already tracks, and auto-start workspaces are unchanged.
   (bd-7pkvvd, [#7729](https://github.com/gastownhall/beads/pull/7729))
+
 - **An unresolved Dolt server port is reported as such.** When no socket and
   no port source resolved a port (for example a lost `.beads/dolt-server.port`
   in a workspace with `dolt.auto-start: false`), bd dialed `127.0.0.1:0` and
@@ -4184,6 +9038,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd dolt start` only when bd manages the server. A resolved port that does
   not answer keeps today's error. (bd-7pkvvd,
   [#7729](https://github.com/gastownhall/beads/pull/7729))
+
 - An HTTP workspace whose server cannot be reached now says which step
   failed. A connect that is refused names the address and says nothing is
   listening; one that times out (a filtered port, a down host) names the
@@ -4191,6 +9046,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not resolve is named as such. The error was the transport's
   `Get "https://…/v0/beads/context": dial tcp …: i/o timeout`, which named the
   request rather than the address.
+
 - **`bd link` works over a connected HTTP workspace.** It wrote through the
   store's raw `AddDependencyWithOptions`, which the HTTP client refuses, so
   every `bd link` failed there with `operation "AddDependencyWithOptions" not
@@ -4212,6 +9068,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`created>+30M`) stops at the parser, as `created>+30x` already did, so
   quote one to match it as a literal (`label="+30M"`). Units remain lowercase
   (`30min`, `6h`, `7d`, `2w`, `3m`, `1y`); help and docs already say so.
+
 - **Strict `--readonly` no longer creates workspace gate files.** A
   `bd --readonly` command took its shared workspace gates with
   create-if-missing, so on a workspace no bd command had gated yet it left
@@ -4221,6 +9078,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing gate file read-only and holds it shared as before, so a maintenance
   operation still sees it and a running one still makes it wait; when no gate
   file exists it holds nothing. Every other command still creates the files.
+
 - **Strict `--readonly` refuses `bd backup init`, `backup sync`,
   `backup remove`, `backup restore` and `bd import`.** None of them checked
   readonly mode. On a server-mode store they ran to completion under
@@ -4235,6 +9093,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd import --dry-run` is refused too, as `bd create --dry-run` already is
   and as a migration freeze already refuses it. `bd backup status` still runs
   under `--readonly`.
+
 - **`bd sql --readonly` refuses a read that calls a Dolt function that may
   write** ([#6230](https://github.com/gastownhall/beads/issues/6230)). A
   `SELECT`, `UNION`, `SHOW` or `EXPLAIN` was routed as a read whatever
@@ -4252,6 +9111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused the same way until bd lists it. Reads of Dolt system tables
   (`dolt_log`) and table functions (`dolt_log()`, `dolt_diff(...)`) are
   unchanged.
+
 - **`bd init --server --external` no longer starts a Dolt server of its own.**
   Init builds its store config by hand and turned auto-start on for every
   server init, so an `--external` init that named no port launched a
@@ -4262,6 +9122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint it dialed, says that bd did not start a server, and no longer
   advises `bd dolt start`. With no port named at all, it asks for one
   (`--server-port` or `BEADS_DOLT_SERVER_PORT`) instead of offering a default.
+
 - **A failed `bd init --server` can be retried.** A first attempt that could
   not reach its server left an empty `.beads/dolt` and nothing on disk that
   records the server choice, so the legacy-upgrade guard refused every retry
@@ -4270,48 +9131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no `.local_version` witness. A pre-1.0 witness, or a `.beads/dolt` that
   holds anything, is still refused, and commands other than `bd init` are
   decided as before.
-- **`bd doctor` no longer rewrites the metadata of nested workspaces.**
-  Its Classic Artifacts check walks every `.beads` directory under the
-  repository, those of nested repositories and worktrees included, which
-  command admission never checks. Both the scan (plain `bd doctor` and
-  `bd doctor --check=artifacts`) and the cleanup (`bd doctor --fix` and
-  `bd doctor --check=artifacts --clean`) read each one's metadata with the
-  loader that migrates a legacy `config.json` into `metadata.json`, so a
-  nested workspace whose metadata was still a `config.json` lost that file,
-  and any key bd does not know, to a new `metadata.json`. The check now reads
-  that metadata without migrating it. In a redirect-only location, the
-  workspace's own metadata beside its `redirect` file now stays as it is: a
-  legacy `config.json` there is no longer migrated, and neither it nor a
-  `metadata.json` there is reported as cruft any more. The scan had listed
-  that file as safe to delete, though the cleanup kept it, so `bd doctor`
-  warned about it again after every `--fix`. A `config.json` kept beside a
-  `redirect` is inert: across a redirect, bd takes the source workspace's
-  `dolt_database` only from its `metadata.json`, and bd stopped writing
-  `config.json` before `dolt_database` existed. Rename a hand-written one to
-  `metadata.json` for its `dolt_database` to take effect.
-- **`bd doctor` no longer deletes the SQLite files of a nested workspace on
-  another backend.** The Classic Artifacts check reports `beads.db`,
-  `beads.db-wal`, `beads.db-shm` and `beads.backup-*.db` only in a `.beads`
-  whose metadata selects Dolt, but its cleanup (`bd doctor --fix` and
-  `bd doctor --check=artifacts --clean`) removed the WAL, the SHM and every
-  backup in each `.beads` under the repository whatever its backend, once the
-  check had found something (with `--clean`, something safe to delete), such
-  as a leftover WAL in the repository's own `.beads`. A nested workspace
-  whose metadata names `sqlite`, `postgres`, `mysql` or another registered
-  backend such as `http` lost files the check never listed. In a `sqlite`
-  one, a `beads.db-wal` left by an unclean close holds committed
-  transactions not yet checkpointed into `beads.db`, which exporting the
-  workspace with a bd release that still includes the sqlite backend, as bd
-  advises, would have recovered. The check and the cleanup now share one
-  backend predicate, so in each `.beads` both reach the cleanup removes
-  SQLite files only where the check reports them. Neither treats a
-  workspace whose metadata names a backend this build does not recognize as
-  Dolt any more, so its SQLite files are neither reported nor removed. Nor
-  do they treat a nested Beads Classic SQLite workspace as Dolt: its
-  metadata predates the `backend` key, or it has none, which bd reads as
-  Dolt, so the check listed its WAL, SHM and backups as safe to delete and
-  the cleanup removed them. Both now pass over every historical SQLite
-  layout that bd refuses to open.
+
 - **`bd setup claude --remove` no longer leaves a blank-line hole.** Removing
   the beads section from `CLAUDE.md` (or, with the other setup recipes, from
   `AGENTS.md` or `GEMINI.md`) left the blank lines around it behind, three in
@@ -4320,6 +9140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those blank lines with the section, and setup appends a section after one
   blank line, so removing and re-adding it toggles between the same two files.
   A re-added section goes at the end of the file.
+
 - **`bd config set` no longer truncates a `config.yaml` that has a line of
   64 KiB or more.** Setting an undotted key (such as `actor` or `no-db`)
   rewrites the file line by line, and a line of 65,536 bytes or more ended
@@ -4329,6 +9150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file now fails with `bufio.Scanner: token too long`. `bd config set` leaves
   the file as it was. `set-many` stops at that key, but it has already written
   any `config.yaml` keys listed before it, such as a dotted `sync.remote`.
+
 - **`bd show --as-of` exits 1 when it reads no issue.** A ref the Dolt AS OF
   read does not take (an instant, a versioned-history address), a ref that
   does not exist, or an issue that did not exist at the ref was reported on
@@ -4337,6 +9159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error envelope on stdout under `--json`. A batch that reads at least one of
   its ids still exits 0. Both the direct and the proxied-server routes
   changed.
+
 - **`bd list --format dot` prints the same graph the same way every time.**
   Nodes are declared in id order and edges in source, target and type order.
   They used to follow the listing order, which breaks a priority tie by
@@ -4344,12 +9167,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depending on whether they were created in the same second, and the
   proxied-server route did not pin the order of one issue's edges. `--sort`
   and `--limit` still choose which issues are listed.
+
 - **`bd init --quiet` no longer prints "Removed SessionStart hook" or "Removed
   PreCompact hook"** when the project's `.claude/settings.json` (or the legacy
   `.claude/settings.local.json`) still carries the bare `bd prime` hooks an
   older bd registered. The hooks are still migrated to the SessionStart
   `bd prime --hook-json` hook; the removal lines now go to the installer's own
   output, which `--quiet` discards, instead of straight to stdout.
+
 - **A new `AGENTS.md` from `bd init` lists `bd dolt push` in its Quick
   Reference only when the workspace has a Dolt remote.** The managed Beads
   section already left out its push lines when no Dolt remote is configured or
@@ -4357,6 +9182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd dolt push  # Push beads data to remote`. It now follows the same rule.
   `bd init` still leaves an existing `AGENTS.md` alone outside the managed
   section, and writes an `--agents-template` as given.
+
 - **`bd setup claude` no longer rewrites a CLAUDE.md whose beads section is
   already current.** A rerun (and `bd init`, which runs it) wrote the same
   bytes back as a new file, resetting its mode to 0644 and its mtime, and
@@ -4370,6 +9196,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is an `@AGENTS.md` stub and it is AGENTS.md that cannot be updated, `claude`
   now names AGENTS.md in the warning and keeps the beads block left in the
   stub, which it used to delete although AGENTS.md was never updated.
+
 - **Time-bound filters and the keyset cursor compare the same instant on every
   engine, whatever zone they are given in.** The storage filter builder binds
   every time bound (`created_*`, `updated_*`, `closed_*`, `started_*`,
@@ -4381,6 +9208,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   driver sends a `time.Time` as its wall clock with no zone, so a library
   caller paging with a cursor in another zone was answered from the wrong
   position there (server Dolt was unaffected).
+
 - **`bd setup mux --global` words its section in `~/.mux/AGENTS.md` for
   repositories that use beads.** Mux loads that file in every workspace, but
   the global install wrote it the way it writes a project's `AGENTS.md`: a new
@@ -4403,6 +9231,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports a section an earlier run wrote as stale; re-run
   `bd setup mux --global` to reword it in place. Project scaffolding an earlier
   run put around it stays; delete it by hand if you don't want it.
+
 - **`bd setup mux --remove` keeps a symlinked `.mux`.** After removing its
   hooks it removed the `.mux` directory they were in, and when `.mux` was a
   symlink that deleted the link, whatever its target held. Run from your home
@@ -4414,6 +9243,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link, or on Windows a junction, stays. Run from `~/.mux`, setup and
   `--check` now also name the hooks an earlier bd installed in `~/.mux/.mux`,
   which Mux does not load, and how to remove them.
+
 - **`bd setup <recipe> --remove` keeps a symlinked integration directory.**
   After removing its files, `--remove` also removes the directories they were
   in if that leaves them empty, but where such a directory was a symlink it
@@ -4427,6 +9257,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does: only a real one that the files it just removed left empty. A link, or
   on Windows a junction, stays, and so does a directory it took nothing from,
   such as an empty `.agents/skills` you made.
+
 - **`bd setup claude --global` keeps its beads section in `~/.claude/CLAUDE.md`.**
   It wrote the section into the current directory's `CLAUDE.md`: run from your
   home directory it created `~/CLAUDE.md`, which by default stops Claude Code
@@ -4449,6 +9280,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-run `bd setup claude --global` to add the section to `~/.claude/CLAUDE.md`.
   A section an earlier `--global` run left in a directory's `CLAUDE.md` stays
   there; delete it by hand if you don't want it.
+
 - **`bd setup claude` names the user-level files its global install uses.**
   The `--global` flag help listed only `~/.claude/settings.json`; it now also
   names `~/.claude/CLAUDE.md`, which holds the beads section. Run from
@@ -4462,6 +9294,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Removing Claude Code integration..." before each without naming either
   file. That line now names the file it acts on, in `bd setup factory`,
   `opencode`, `mux` and `gemini` `--remove` too.
+
 - **`bd setup claude --remove` run from `~/.claude` removes a global
   install's hooks with its section.** There the directory's `CLAUDE.md` is
   the user-level one, so `--remove` took the global install's beads section
@@ -4474,6 +9307,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.claude/AGENTS.md` beside it: `--remove` there now treats it as the
   user-level file, as `--global` and `--check` do, not as a project stub
   whose beads section lives in `AGENTS.md`.
+
 - **`bd setup claude --remove` leaves a settings file with no bd hook as it
   is.** It rewrote any settings file that had hooks, `settings.local.json`
   included: keys re-sorted, `&&` written as `\u0026\u0026`, mode reset to
@@ -4483,6 +9317,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   found", "No hooks found" and parse-error lines now name the settings file,
   since a removal from `~/.claude` reads two, and a settings file it cannot
   read now stops the removal instead of being reported as not found.
+
 - **`bd setup gemini` keeps its beads section in `~/.gemini/GEMINI.md`.** Its
   default, global install (also what `--global` selects) put the hook in
   `~/.gemini/settings.json` but wrote the section, with project scaffolding,
@@ -4509,6 +9344,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd setup gemini` before, re-run it to add the section to
   `~/.gemini/GEMINI.md`. A section an earlier run left in a directory's
   `GEMINI.md` stays there; delete it by hand if you don't want it.
+
 - **`bd setup` keeps the permissions of a file it rewrites.** The claude,
   gemini, codex, cursor, mux, factory, opencode, aider and junie recipes,
   and the Claude, Codex and Cursor setup `bd init` runs, replaced each
@@ -4521,6 +9357,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file setup creates is still 0644, and `bd setup mux` still makes its
   hooks executable. A file an earlier run widened stays as it is; narrow it
   again with `chmod 600`.
+
 - **`bd setup claude` and `bd setup gemini` no longer replace a settings file
   they cannot read.** An install took any error reading
   `.claude/settings.json`, `~/.claude/settings.json`, `.gemini/settings.json`
@@ -4535,6 +9372,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   section from `GEMINI.md` and reported success with the hook still in
   place; like `bd setup claude --remove`, it now fails and keeps the
   section.
+
 - **`bd setup claude --global` installs its hook when the beads plugin is
   enabled only in the current project.** It skipped the hook whenever the
   current directory's `.claude/settings.json` or `.claude/settings.local.json`
@@ -4548,6 +9386,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a project that enables the plugin, a global install's hook and the plugin's
   both run `bd prime`. If you ran `bd setup claude --global` from such a
   project before, re-run it to add the hook your other projects are missing.
+
 - **`bd setup claude` reads the beads plugin's setting the way Claude Code
   does.** It skipped its hook whenever `~/.claude/settings.json`, the
   project's `.claude/settings.json` or `.claude/settings.local.json` enabled
@@ -4596,6 +9435,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than reporting a migration. bd assumes the managed settings files are
   in force: it cannot see server-managed settings or an MDM profile, under
   which Claude Code ignores those files by default.
+
 - **`bd doctor` and the `bd setup claude` tip read the beads plugin's setting
   the way `bd setup claude --check` does.** `bd doctor`'s Claude Integration
   check reported "Plugin installed" when `~/.claude/settings.json`, the
@@ -4618,12 +9458,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.claude/settings.local.json` from a subdirectory or linked worktree, where
   they missed a `bd prime` hook that `--check` finds; for `bd doctor <path>`
   that is the root of `<path>`'s repository.
+
 - **`bd blocked --label`, `--label-any` and `--exclude-label` apply to a row
   blocked only by an unsatisfied `external:` dependency.** The
   external-dependency policy lists such a row itself, after the label query
   has run, and it was listed whatever its labels; it is now narrowed by the
   label filters like every other row, on every route. On the proxied-server
   route such a row also printed with no labels; it now prints them.
+
 - **`bd gate add-waiter` survives contention the store gave up replaying.**
   It retried only a version miss, so a convoy adder failed when its guarded
   write ended in a serialization failure or deadlock the backend stopped
@@ -4641,6 +9483,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server fault (500) and an unreachable database are still returned at once,
   and once the retries run out the error says no write was confirmed and
   names the write contention, instead of saying the gate kept changing.
+
 - `bd list --title-contains X` works against an HTTP workspace. The client
   folds it onto the listing's existing `title` parameter (the store compiles
   both flags to the same case-insensitive substring predicate), so it needs
@@ -4650,6 +9493,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   need `issues.list.filters` (see Added), as does the `--closed-after` in
   gascity's polecat pre-flight lookup of recently closed beads. Either flag
   with `--parent` in the default tree view still refuses over HTTP.
+
 - **`bd gate create`, `bd gate add-waiter` and `bd gate discover` work over a
   connected HTTP workspace.** They wrote through the legacy `CreateIssue`,
   `AddDependency` and map-based `UpdateIssue`, which the HTTP store does not
@@ -4682,20 +9526,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mc-gate-check-timer-resolves`, `mc-gate-add-waiter` and
   `mc-update-await-id` (pending until the reference server advertises the
   gate tokens), pinned passing by `TestE2E_GatesOverHTTP`.
-- **`bd import` on a proxied-server workspace mints IDs again when a write
-  conflict makes it start over** (#8455). The whole import is one unit of
-  work, replayed after a deadlock, lock wait timeout or serialization
-  failure (MySQL 1213/1205, SQLSTATE 40001/40P01). The engine writes the IDs
-  it mints onto the imported records, so the replay read the rolled-back
-  attempt's IDs as IDs the input supplied and upserted under them. A record
-  with no ID could then be stale-rejected against an issue another writer
-  had created under that ID in the meantime, or, with `--allow-stale`,
-  written over it; even with no other writer, counter mode left the issue
-  counter behind the imported rows, so a later create could be handed one of
-  their IDs. Each replay now clears the IDs the input left empty (an issue's
-  ID, a dependency's source, a comment's ID) and assigns them again. IDs the
-  input supplied are kept, and `bd import` still reports the IDs that were
-  committed.
+
 - **`bd import` no longer reports a failed dependency check as a skipped
   dependency.** Import skips an edge the dependency checks refuse (a
   self-dependency, a cycle, or a blocker that is the issue's own ancestor or
@@ -4706,13 +9537,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Dolt, where the transaction survives a failed statement, the import
   committed without the edge and exited 0. Such an error now fails the
   import. Refused edges are still skipped as before.
-- `bd import` no longer fails with "Error 1062: duplicate primary key" when a
-  comment's id is already stored with different text, author or time; the
-  failure rolled back the chunk and a re-run did not converge. Comments merge
-  additively: the stored comment is kept (also under `--allow-stale`), and a
-  default re-import of such an otherwise unchanged issue writes nothing. A
-  comment id stored on a different issue now fails with an error naming the
-  comment and both issues (#7114).
 
 - **A bare hash that two prefixes share is reported as ambiguous instead of
   resolving to one of them.** With `hacker-news-abc123` and `ops-abc123` in
@@ -4832,6 +9656,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1,000 listed rows: +0.07 s at 1,000 rows and +0.46 s at 4,000 on embedded
   Dolt. A store with many wisps, whose edges the old read also scanned, is
   faster at every page size.
+
 - A heartbeat can no longer resurrect a lease after a release or close. A
   heartbeat re-arming a hand-doled claim (in_progress with no lease row) could
   race a release or close on Dolt and leave an orphaned lease row on an open
@@ -4857,6 +9682,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under this node. For a Postgres port: the
   refresh now reads the issue row, so under SERIALIZABLE expect more retried
   serialization failures between a holder's own edits and its heartbeat.
+
 - **`bd gate list` works over a connected HTTP workspace** (S20). The
   workspace-wide listing built a raw `SearchIssues` filter, which the HTTP
   backend refuses, so gc's `renudge-stale-human-gates` order failed on every
@@ -4866,6 +9692,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--all`: the same rows the raw filter selected, on both planes. `--limit 0`
   is unlimited, as before. The bead-scoped form (`bd gate list <id>`) is
   unchanged.
+
 - **`bd export` works over a connected HTTP workspace** (S21). It read
   through the raw `SearchIssues` method and the bulk label, dependency and
   comment reads, which the HTTP backend refuses, so gc's 15-minute JSONL
@@ -4883,6 +9710,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a remote export puts genuine no-history wisps on the durable issues
   plane instead of the wisps plane, and gc's JSONL archive keeps them.
   Nothing is dropped.
+
 - **A silent HTTP connection no longer costs a read the full 60s.** The HTTP
   backend client gives a read's first attempt 15s from when it is sent to get
   its response headers (`BEADS_HTTP_RESPONSE_HEADER_TIMEOUT`: a duration, a
@@ -4898,6 +9726,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the server's host, because it may or may not have been applied,
   while a dial or TLS timeout stays a plain connection error. The batch get,
   a read on POST, is now also retried on a 503 the way a GET is.
+
 - **A large batch apply over HTTP no longer fails at 60s while the server
   commits it.** `bd serve` runs an `issues:batchApply` of more than 100 items
   (a large `bd create --graph` plan, say) under its `--large-apply-ceiling`
@@ -4913,6 +9742,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays unbounded. A server whose `--large-apply-ceiling` is raised past about
   5m15s can still outlast the client: it does not advertise its ceiling, so
   the client cannot learn it.
+
 - **An update of a template is now refused for every caller, not only
   `bd update`.** The template guard used to be a pre-read in `cmd/bd`, so an
   update through `bd serve` (`PATCH /v0/beads/issues/{id}`), an `update` item
@@ -4944,6 +9774,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /v0/beads/issues/{id}:claim` (`issueops.Claimer`) still claims a
   template that a `PATCH` with `claim: true` refuses. Close's guards move to
   the role in their own change (#7425).
+
 - The dotted-id hierarchy refusal (a child such as `bd-abc.1` may not carry an
   explicit edge to its own ancestor, other than the parent-child edge to its
   immediate parent) moved from `cmd/bd` into the library as
@@ -4960,6 +9791,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored (a `bd create --parent` child) an HTTP caller now gets that 400 where
   it used to get 409 `dependency_cycle` (a blocking type) or
   `dependency_exists` (any other type).
+
 - An HTTP create (`issues:create`, `issues:batchCreate`, a `batch:apply`
   create item) that omits `priority` now stores the create default, P2, as the
   spec documents, instead of P0 (critical). The default lives in one place:
@@ -4982,6 +9814,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rollout) still stores P0, with no error on either side.
   Out-of-tree storage backends must now honor `DefaultPriority`; see the
   BREAKING (out-of-tree storage backends) entry under `### Changed`.
+
 - Blocked-state repair no longer lets a stale `is_blocked` bit on a parent
   with no reason row of its own hold itself up through a parent that blocks
   on its own child, in a malformed parent-child cycle (gastownhall/beads#7386).
@@ -4989,6 +9822,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recompute, now climbs through such a parent, whose bit is inherited,
   instead of treating it as a final unexplained ancestor; `bd doctor`'s
   Blocked State check counts the stale bit and `--fix` clears it.
+
 - A closed or pinned parent whose `is_blocked` bit a merge left stale no
   longer darkens its open children (gastownhall/beads#7626). The next write
   under such a parent used to mark its children blocked and hide them from
@@ -5008,6 +9842,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress or hooked, or no actor) is another matter: `--proxied-server` now
   falls back to the last-touched issue as the direct route always has, where
   it used to fail with `no current issue found`.
+
 - `bd list --type <infra type> --include-ephemeral` (and `GET
   /v0/beads/issues` with the same parameters) now include that type's durable
   rows — a promoted wisp, an issue retyped after it was created — beside its
@@ -5017,10 +9852,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--include-ephemeral` still reads only the wisps, and `bd search --type
   <infra type>`, now served by the same listing, still finds that type's
   wisps and durable rows alike.
+
 - `bd recompute-blocked` on a workspace connected to `bd serve` is a no-op
   that exits 0 instead of refusing: the server maintains `is_blocked` on
   every write and the column lives in its database. `--json` reports
   `{"rows_corrected": 0, "maintained_by": "server"}`.
+
 - **The http store's `GetIssue` answers a miss with `storage.ErrNotFound`,
   like the local stores.** It used to answer a missing (or empty) id with
   `(nil, nil)`, which every caller written against the backend contract
@@ -5028,6 +9865,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   id over http. The miss is now `not found: issue <id>`, wrapping
   `storage.ErrNotFound` exactly as `issueops.GetIssueInTx` does; the empty
   id never dials.
+
 - **`bd list`, `bd children`, `bd show --json` counts, the default `bd dep
   tree`, `bd ready --claim` and `bd close` work on an http workspace.** The
   external-dependency decorator rebuilt its views from storage seams the
@@ -5037,6 +9875,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   role through (see *Added*). A missing id is a plain not-found after one
   `getIssue`, instead of a partial-id search refusal, and `bd update
   <absent> --claim` answers a not-found gc classifies.
+
 - **`bd mol wisp gc --age 0s` can miss a just-created wisp.** Dolt's
   `DATETIME(0)` column rounds fractional seconds half-up on write rather
   than truncating, so a wisp created in the second half of a wall-clock
@@ -5045,6 +9884,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   negative duration and fails, even though `--age 0s`'s own contract is
   that every wisp qualifies. `ageThreshold <= 0` now bypasses the clock
   comparison entirely (#7236).
+
 - **`bd mol wisp gc` no longer deletes a fresh step because a wisp it
   depends on is abandoned.** The GC applied `--age` only to the wisps it
   selected directly, then deleted their dependents at any age as long as
@@ -5056,13 +9896,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ages out, a closed one is left for `--all`, `--closed` or `bd purge`,
   since without `--all` the GC reaches a closed wisp only as the dependent
   of an abandoned one (#5219).
-- `bd create --parent` works on the HTTP backend: the create role mints the
-  `<parent>.<n>` child id (and inherits the parent's labels) inside the
-  create on every route, instead of the CLI reserving it through a raw
-  `GetNextChildID` the HTTP backend does not serve. `bd mol current` (with
-  or without an id) and `bd mol progress` no longer answer empty or refuse
-  over http, and `bd ready --mol` step rows carry their assignee and
-  timestamps.
+
 - **Server-mode config writes are committed again.** On the direct SQL-server
   route, `bd remember`, `bd forget` and `bd config set|unset|set-many` wrote
   the `config` table but never created a Dolt commit: `maybeAutoCommit`
@@ -5086,17 +9920,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also commits its delete of a credential row an older bd stored in the
   database, so HEAD, which `bd dolt push` publishes, no longer keeps it
   ([#4078](https://github.com/gastownhall/beads/issues/4078)).
-
-- **PRs based on `hotfix/**` branches now run full CI, not just
-  cross-version historical smokes and triage labeling.** `pr.yml`,
-  `pr-risk.yml`, `conformance.yml`, `cross-version-smoke.yml` and
-  `regression.yml` all trigger `pull_request` on `main` and `release/**`,
-  but not on `hotfix/**` — a backport PR based on a hotfix line (the same
-  position `release/**` was added for) got no unit shards, no lint, no
-  risk gate, and no required CI Gate at all: 15 passing cross-version
-  smokes and triage jobs, nothing else. Added `hotfix/**` alongside
-  `release/**` in all five (#7148).
-
 
 - **Ordinary bd commands now wait out a maintenance operation instead of
   failing at once.** While `bd init`, `bd backup restore`, `bd migrate` or
@@ -5122,16 +9945,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rises from 30s to 60s, since back-to-back inits under load take 10-15s
   each.
 
-- **`bd rules compact` no longer overwrites an existing file.** A source named
-  like the composite was overwritten and then deleted with the other sources,
-  leaving nothing, and an unrelated rule with that name was silently replaced.
-  Compact now refuses a group whose output or backup path already exists
-  (a dangling symlink included), naming it, and leaves that group untouched
-  while other `--auto` groups apply. A failed backup deletes no source; a
-  failed delete is reported with exactly what was written, backed up and
-  deleted, and every backup is kept.
-  ([#5719](https://github.com/gastownhall/beads/issues/5719))
-
 - **Concurrent `bd init --shared-server` runs in different projects no
   longer refuse each other.** Every shared-server project gates the one shared
   dolt data dir, and `bd init` holds that gate exclusively for its ~8s run but
@@ -5156,6 +9969,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is still ridden out within one command. A backend that drops a connection
   after the greeting, a dial timeout, and every refusal from a managed (local
   sidecar) backend keep the full transient retry.
+
 - **`bd ready --explain` no longer reports a pinned dependency as a resolved
   blocker.** The ready query skips a pinned target exactly as it skips a closed
   one, so a `blocks` edge onto a pinned bead never fences its dependent — but
@@ -5240,14 +10054,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<dolt-data-dir>/<database>/.dolt`, the same probe the reinit-path guard
   uses.
 
-- **The missing-database guard probes this project's own database directory**
-  (`<dolt-data-dir>/<database>/.dolt`) rather than the Dolt data directory that
-  merely contains it. The data directory always exists on an initialized
-  workspace — shared-server mode creates the machine-global one on resolution,
-  and per-project mode creates it at init — so probing it made the guard a
-  no-op in shared-server mode, which is the topology of the 2026-08-11 loss.
-  User-visible wherever the data directory exists but the database is gone.
-
 - **The missing-database refusal no longer prints a ready-to-paste
   `bd init --recreate-missing` command line.** It names the flag and points
   to `bd help init-safety`, which keeps the full invocation behind the
@@ -5295,6 +10101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Dolt Schema: wrong database` — offering a `--fix` that would have repointed
   the rig at an unrelated rig's store. The redirect source is now captured
   before that resolution, matching the store-requiring path.
+
 - **An explicit `--db`, `BEADS_DB` or `BD_DB` target is no longer shadowed by
   the ambient repo's redirect-source database** (be-fyt). `beads.GetRedirectInfo()`
   deliberately resolves from the CWD repo's local `.beads` regardless of
@@ -5427,28 +10234,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolution never performed abbreviation matching in the first place) — a
   regression test now locks that in rather than leaving it undocumented.
 
-- **`bd delete` no longer resolves an id it cannot find to a different issue
-  whose id begins with it.**
-  ([#7375](https://github.com/gastownhall/beads/pull/7375)). The direct
-  (embedded and server) route resolved
-  each id with the abbreviation-tolerant resolver, so an id that was already
-  gone (a retried delete, a re-run `--from-file` list, a parent whose child
-  survives) resolved by leading-prefix match to whichever surviving issue's id
-  it begins: after `fx-t00003` was deleted, `bd delete fx-t00003` previewed
-  `fx-t000031` and printed `bd delete fx-t000031 --force` as the next step,
-  and with `--force` deleted it. `--quiet` silenced the partial-id notice, so
-  a `--force --quiet` re-run deleted issues it never named without a word.
-  `bd delete` now requires an exact id on the preview and with `--force`, as
-  `bd comment` does and as the team-server route already did; full ids, bare
-  full hashes, child ids and routed ids resolve as before. An abbreviation is
-  refused with `issue "t000" not found: bd delete needs the full issue id, and
-  "t000" is only the start of fx-t000031`, naming every id it matches; under
-  `--if-revision` it is the guard's lost race instead (`precondition_failed`,
-  exit 13), as for any other gone id. This is a user-visible change: a script
-  or habit that deletes by abbreviation now gets that error and must pass the
-  full id. Reads and other writes keep accepting abbreviations; see [Working
-  with IDs](docs/core-concepts/hash-ids.md#working-with-ids).
-
 - **A git hook beads never wrote is no longer reported as installed**
   ([#6084](https://github.com/gastownhall/beads/issues/6084)). `getHookVersion`
   returns no error for a readable hook file that carries no beads markers, so a
@@ -5493,18 +10278,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   string, and is deleted on the first forget. Only a key with no row is a
   miss.
 
-- **`bd remember <key>` recalls a long or dotted key instead of overwriting
-  another memory** ([#7275](https://github.com/gastownhall/beads/issues/7275)).
-  A bare argument was read as a key only when the key derived from it was the
-  argument itself, so a key with more than eight segments, over 60 bytes, or a
-  dot (`bd remember api.v2`) was stored as content under its derived key
-  (`api-v2`), replacing any memory already there. A bare argument made of
-  lowercase letters and digits joined by single dots or hyphens is now always
-  read as that exact key: `bd remember` prints its memory, or exits 1 without
-  writing anything. When only the derived key holds a memory, the refusal adds
-  a hint naming that key and its `bd recall` command. Text of that shape that
-  used to be stored now needs `--key` (`bd remember api.v2 --key <key>`).
-
 - **`bd doctor` no longer flags a `.local_version` that starts with `v`.** The
   canonical spelling of a Go module version — and the string a build stamped
   from a Go pseudo-version reports and writes into `.local_version` itself —
@@ -5512,101 +10285,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read as major 0 in version comparisons, because the helpers parsed digits
   first. They now accept an optional leading `v`; versions without it are
   unchanged ([#6152](https://github.com/gastownhall/beads/issues/6152)).
-
-- **`bd serve`'s blocked-close refusal names the blockers.** A `409
-  not_closable` for a live blocker — on `issues/{id}:close`, `issues:batchClose`
-  per-item outcomes, `PATCH issues/{id}` into a done status, and
-  `issues:batchApply` — said only "issue is blocked", so an HTTP client could
-  not tell the user what held the close, while `bd close` on the direct and
-  proxied routes prints `cannot close blocked issue: X is blocked by [Y]`. The
-  refusal now carries a `blockers` extension member (`[{id, kind, type}]`,
-  `kind` `local` or `external`, `type` the blocking edge type when known) and a
-  `detail` that opens with the direct route's sentence. The code, the status
-  and the `open_children` discriminator are unchanged. The list travels typed
-  end to end: close refusals are now an `issueops.BlockedError` (still matching
-  `ErrCloseBlocked`, with a byte-identical message), so the server never parses
-  prose to build the member and a client can rebuild the same typed error.
-
-- **The #6716 fan-in stall is fixed on the proxied-server route and the
-  remaining store routes.** Two blockers of one dependent taken away at the
-  same time (parallel workers closing both, or a close racing a
-  `bd dep remove` or a delete of the other) could leave the dependent
-  `is_blocked=1` and missing from `bd ready` until `bd recompute-blocked`
-  ([#6716](https://github.com/gastownhall/beads/issues/6716)). The post-commit
-  recheck the Dolt store write transactions gained for that issue now also
-  runs on every write the proxied-server (uow/domain-db) route serves, which
-  under `--proxied-server` — the default topology — is `bd close` (single
-  and batch), `bd update --status`, `bd dep remove`, `bd delete`, `bd batch`
-  and `bd serve`; on `RunInTransaction` (`bd batch` direct, `bd cook`,
-  `bd mol squash`/`burn`, and SDK callers that close or update inside a
-  transaction); and on the wisp close, update and delete writers and the
-  legacy dependency removal behind `bd duplicates --merge`. Demote-to-wisp
-  moves a row between planes without taking a blocker away and is unchanged.
-
-- **An explicit `BEADS_DIR` is authoritative during workspace discovery.**
-  When `BEADS_DIR` named a directory without project files yet (missing,
-  empty, or not initialized), discovery ignored it and walked up from the
-  current directory instead, then rebound `BEADS_DIR` to whatever ancestor
-  workspace it found. `bd init` refused with "already initialized" because of
-  the parent workspace, and data commands such as `bd create` and `bd list`
-  read and wrote the parent's store. Discovery now reports no workspace for
-  such a `BEADS_DIR`, so `bd init` initializes the named directory and other
-  commands fail with "no beads database found". `bd import`/`bd setup` and
-  `bd bootstrap` target the named directory when they create a workspace.
-  Behaviour with `BEADS_DIR` unset is unchanged. **Behaviour change:** a
-  `BEADS_DIR` that points at a project root rather than its `.beads`
-  directory (for example `BEADS_DIR=$repo` instead of `BEADS_DIR=$repo/.beads`),
-  or at a `.beads` that does not exist yet, used to work by accident because
-  discovery walked up to the nearest workspace; it now fails with "no beads
-  database found". Point `BEADS_DIR` at the `.beads` directory itself.
-  ([#6938](https://github.com/gastownhall/beads/pull/6938))
-
-- **A proxied workspace's proxy retires when its Dolt backend exits
-  cleanly.** The proxy noticed its `dolt sql-server` child exiting only when
-  the exit status was non-zero. A backend that shut down gracefully (for
-  example on SIGTERM) left the proxy up and adoptable in front of a dead store:
-  with `--proxied-server-idle-timeout 0` it never went away, `bd dolt status`
-  called it running, and every command failed until `bd dolt stop`. The proxy
-  now retires on any backend exit, as it already did on a crash, so the next bd
-  command (including `bd ping`) starts a fresh proxy and backend. `bd dolt
-  status` no longer reports a proxy whose managed backend is gone as running:
-  the text says "not serving" and the JSON reports `running: false` (with
-  `proxy_pid` still set), including for a stranded proxy started by an older
-  bd. ([#6937](https://github.com/gastownhall/beads/pull/6937))
-
-- **`bd sql` no longer drops the rows of CTE queries or CALL result sets**
-  ([#6932](https://github.com/gastownhall/beads/pull/6932)). In proxied-server
-  mode, `WITH name(cols) AS (...) SELECT ...` and `WITH RECURSIVE ...` queries
-  were misread as writes and printed `OK, 0 rows affected` with no error; they
-  now return their rows. Statements are now classified with the Dolt SQL
-  parser (shared by the proxied and direct paths): reads return rows, plain
-  writes (including CTE-prefixed `UPDATE`/`DELETE`) commit and report
-  `rows_affected`, and anything that may both write and return rows (`CALL`,
-  `EXPLAIN ANALYZE` of a write, `RETURNING`) or that the parser cannot
-  classify is committed and prints whatever rows it returns, so
-  `CALL DOLT_BRANCH(...)`-style result sets are rendered instead of discarded.
-  Visible changes for scripts: in direct server mode a multi-statement write,
-  or a single write statement the parser cannot classify, now prints `OK` /
-  `{"status":"ok"}` (as proxied mode already did) instead of
-  `OK, N rows affected` / `{"rows_affected":N}`; and `--readonly` now refuses
-  statements it cannot parse (for example `PRAGMA`) instead of treating them
-  as reads.
-
-- **`bd types` now lists exactly the types `bd create --type` accepts**
-  ([#6934](https://github.com/gastownhall/beads/pull/6934)). The two resolved
-  the type set through different code and could disagree: a server-mode
-  workspace's `bd types` dropped `.beads/config.yaml` `types.custom` entries
-  once the database had any custom type, although create accepts them; in
-  proxied mode `bd config set storage-class.<type>` checked `config.yaml` alone
-  and refused custom types registered in the database; and the built-in system
-  types `message`, `molecule`, `gate` and `event` were never listed. Every
-  mode now composes custom types by one rule (the `custom_types` table, else
-  the `types.custom` config row, always unioned with `config.yaml`). `bd types`
-  gains a "System types" section, and `bd types --json` an additive
-  `system_types` field; `core_types` and `custom_types` are unchanged. A
-  failure to read the custom types now fails `bd types`, `bd create --graph`
-  and `bd config set storage-class.*` instead of being silently treated as "no
-  custom types".
 
 - **`bd` refuses a bare tooling sentinel (`null`, `undefined`, an empty string)
   as an issue ID** ([#6214](https://github.com/gastownhall/beads/issues/6214)).
@@ -5668,43 +10346,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before can drop out: the added column is read only when the other two are
   both empty.
 
-- **`notion.token` is kept out of the Dolt database**
-  ([#6676](https://github.com/gastownhall/beads/issues/6676)). It was missing
-  from the yaml-only key list that holds the other tracker secrets, so
-  `bd config set notion.token` — the command `bd notion status` recommends —
-  wrote it to the database, whose contents `bd dolt push` sends to the remote.
-  It is now written to `config.yaml` like `github.token`, `gitlab.token` and
-  the other tracker secrets, and refused on a git-tracked `config.yaml` with a
-  pointer to `NOTION_TOKEN`. A token an older bd already stored in the database
-  is still read, after `config.yaml` and before `NOTION_TOKEN`, so existing
-  setups keep authenticating. `bd config unset notion.token` removes both
-  copies — the `config.yaml` entry and any row an older bd left in the database
-  — and reports which of them it actually removed; that cleanup covers every
-  yaml-only secret key, not just this one. The database half is best effort and
-  says so: it is skipped only where reaching the row would mean creating a
-  database (the command never creates one), so it still runs for a server-mode
-  or proxied workspace whose database is simply not on local disk, and it is
-  attempted even when the `config.yaml` edit fails, so a workspace whose only
-  copy is the stored row still has a remover. `bd notion status` now reports the
-  auth source as `database_legacy` rather than `config_token` while the stored
-  row is the one authenticating, so an affected workspace can identify itself.
-  A token that was already pushed should still be rotated: deleting the row
-  locally does not unpublish it from remotes that already have a copy.
-
-- **A server-mode workspace with an empty `.beads/dolt` is no longer refused
-  as legacy**
-  ([#5682](https://github.com/gastownhall/beads/issues/5682),
-  [#6935](https://github.com/gastownhall/beads/pull/6935)). bd creates `.beads/dolt` on use even when the data lives on an
-  external Dolt server, and leaves it empty. When the gitignored
-  `.local_version` witness was missing — after a fresh checkout, or when a
-  provisioner created the empty root before `bd init --server --external` —
-  the legacy-upgrade guard refused every command, `bd init` included, as a
-  "legacy Dolt server workspace", and no bd command could repair it. An empty
-  root holds nothing a legacy release could have left, so the guard now admits
-  it: `bd init` writes the witness, and an existing workspace in that state
-  re-seeds it on the next command. A pre-1.0 witness, or a `.beads/dolt` that
-  holds anything, is still refused.
-
 - **`bd -C dir prime` now describes the target workspace instead of the launch
   directory** ([#5509](https://github.com/gastownhall/beads/issues/5509)). `-C`
   resolves `BEADS_DIR` but never changes directory, so prime's cwd-relative
@@ -5722,18 +10363,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up, but it can flip auto-backup on or off for `-C` invocations whose launch
   directory and target differ in remote configuration.
 
-- **`bd show --watch` works under `--proxied-server`.** It was refused with
-  `proxy.watch.unsupported` although the provider can answer the poll the way
-  `bd list --watch` already does, so every proxied workspace — the default
-  transport for managed-local setups — had no way to watch a bead. The proxied
-  route now shares the direct route's loop: render once, re-read every 2s,
-  redraw only when the issue's status or `updated_at` changes, stop cleanly on
-  Ctrl+C/SIGTERM, and require exactly one id. Each poll opens its own short
-  unit of work, so a long watch never pins a transaction, and a poll that
-  fails (the issue was deleted, the backend blipped) keeps the last render
-  without printing, as on the direct route. On both routes a watch whose id
-  cannot be found now exits non-zero instead of 0.
-
 - **Generated git hooks accept uutils coreutils `timeout` as a deadline helper**
   ([#5541](https://github.com/gastownhall/beads/issues/5541)). The managed hook
   section probes `timeout` and `gtimeout` with `--version` and accepted only the
@@ -5750,39 +10379,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd hooks install` — hosts that already installed hooks must run it once to
   pick up the fix.
 
-- **`bd close` now exits non-zero when any issue in a batch fails to close**
-  ([#6648](https://github.com/gastownhall/beads/issues/6648)). A batch with one
-  refused id used to exit 0 as long as another id closed, so scripts could not
-  tell that part of the batch was left open. The closable ids still close, the
-  refusals are still printed, and a final `Error: N of M issues failed to close`
-  line is added; ids that were already closed still count as success. Both the
-  direct and proxied-server routes behave this way for ids the close policy or
-  the engine refuses. (An id that cannot be *resolved* at all is unchanged and
-  still differs by route: the direct route aborts the whole command before any
-  close runs, while the proxied route refuses that argument and closes the
-  rest.) In `--json` mode the summary is instead a compact JSON line on stderr
-  naming the failed ids, matching `bd update`'s partial-failure report, while
-  stdout keeps the usual closed-issues array. A single refused id gets that
-  JSON report too, as it does from `bd update`; only the text summary is left
-  off for it, since its refusal already names it. Each `failed[]` entry carries
-  the refusal as the engine worded it, identically on both routes; the `--force`
-  hint and the route's own framing stay on the human-readable stderr line, which
-  is unchanged. `--claim-next` still claims when
-  part of the batch closed — the claim commits inside the batch's own
-  transaction and a sibling's refusal does not roll it back — so the summary
-  names the claimed id rather than leaving it silently assigned.
-
-- Unblocking two blockers of one dependent at the same time — closing both,
-  or a close racing a `bd dep remove` or a delete of the other — no longer
-  leaves the dependent stuck as blocked and hidden from `bd ready` until
-  `bd recompute-blocked`: a write that takes a blocker away (a close, an
-  update to an inactive status, a dependency removal, a delete) and runs
-  through a Dolt store write transaction now rechecks the dependents it
-  recomputed once that transaction has committed
-  ([#6716](https://github.com/gastownhall/beads/issues/6716)). The
-  proxied-server route and the remaining store routes are covered by the
-  entry above.
-
+- **`bd close --json <id>` reports a single refused id the way a batch close
+  does** ([#7614](https://github.com/gastownhall/beads/pull/7614)). A batch
+  close ends with a compact JSON failure report on stderr
+  (`"error": "N of M issues failed to close"` with a `failed` array), matching
+  `bd update --json`, but a close of one id that was refused printed no
+  report. It now ends with the same report (`1 of 1 issues failed to close`).
+  Text output for a single refused id is unchanged: its refusal already names
+  it, so the summary line is still left off.
 
 - **`bd list --watch --format` is refused instead of silently dropping the
   format** ([#6277](https://github.com/gastownhall/beads/issues/6277)).
@@ -5796,103 +10400,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   items together, and `--claim-next` skips externally blocked work even when
   `--force` overrides the close guard.
 
-- **The smart migrate gate no longer auto-migrates a clone whose data is behind
-  the remote, and `bd dolt pull` now works from that state**
-  ([#6575](https://github.com/gastownhall/beads/issues/6575)). The gate's
-  first-mover verdict was computed from schema facts alone, so a clone level
-  with the remote on schema but behind it in unpulled data commits was
-  classified a safe first-mover and migrated in place — minting local-only
-  schema commits on a history missing those commits, which can leave every
-  later `bd dolt pull` refusing to merge
-  ([#6368](https://github.com/gastownhall/beads/issues/6368)). The
-  equal-version path now reads the branch position its callers already supply
-  and stops with a pull-first remedy instead.
-
-  The stop applies whenever the clone has commits left to pull, whether or not
-  it also has local commits of its own. Since bd auto-commits every write, a
-  clone that is both behind and ahead is the ordinary multi-machine state and
-  reaches the same wedge; it is told its pull will *merge* rather than
-  fast-forward, and how to resolve conflicts if it reports them. A clone that
-  is level, or that only has unpushed local commits with nothing to pull,
-  still auto-migrates exactly as before.
-
-  Crucially, the refusal no longer blocks its own remedy. `bd dolt pull` opens
-  the store too, so on a refused clone it used to hit the very refusal that
-  prescribed it — and an embedded workspace has no external `dolt` binary to
-  fall back to, which left `BD_ALLOW_REMOTE_MIGRATE=1` (performing the
-  migration the stop exists to prevent) as the only way forward. `bd dolt pull`
-  now opens leniently for this one refusal, the way `bd dolt commit` does for
-  the dirty-working-set refusal
-  ([#4566](https://github.com/gastownhall/beads/issues/4566)); every other gate
-  refusal still fails that open. This supersedes the 1.3.0 upgrade note's
-  statement that the pending-migration gate refuses `bd dolt pull`: for the
-  data-behind stop it does not, by design. Re-run the command you were blocked
-  on once the pull completes and the migration proceeds.
-
-  Commands that keep working through the stop say the same thing. `bd list`,
-  `bd ready` and `bd show` succeed against the old schema while it has every
-  column this bd reads, and `bd dolt commit`
-  still commits the working set; on embedded storage all of them used to print
-  the blunt migrate-or-adopt coordination bullets while doing so — naming
-  `bd migrate --force && bd dolt push`, which on a data-behind clone applies
-  the migration this stop exists to prevent and then fails the push
-  non-fast-forward, and `bd bootstrap`, which no-ops against an existing
-  workspace. They now print the pull-first guidance, shape-branched the same
-  way the fatal refusal is, alongside the note that the command in hand
-  continued at the current schema. Refusals that are *not* the data-behind stop
-  keep the coordination bullets, which are right for them.
-
-  `--json` callers get the same remedy the terminal does: `observed`,
-  `expected` and `options` describe the pull (a single `pull-first` option)
-  rather than the migrate-or-adopt decision that does not apply here, plus a
-  `data_behind_shape` of `fast-forward` or `diverged`. For the fast-forward
-  shape on a non-shared store — one unconditional option, no local commits,
-  nothing discarded — `human_decision_required` is now `false`, so an agent
-  can run the pull instead of stalling for approval of a step the same payload
-  calls riskless. It stays `true` for the diverged shape (the pull merges and
-  can need conflict resolution) and on a shared store (the follow-up consent
-  step needs an operator who can confirm every co-resident client is upgraded).
-  On a shared Dolt sql-server the guidance still carries #5920's consequence —
-  migrating promotes the schema for every co-resident client — and names the
-  consent step the retry needs there: `bd migrate schema --force`. It is the
-  forced form because this stop always has a remote configured (behind-ness is
-  read from the remote-tracking ref), and the bare `bd migrate schema` consent
-  is only read for a shared database with *no* remote; the flag consents to
-  migrating a remote-backed shared store, and by then the pull has landed the
-  commits the clone was missing. The payload's `docs` link points at the
-  data-behind section rather than the migrate-or-adopt recipe, and that
-  section — plus the upgrade and init-safety ordering rules — now records the
-  `bd dolt pull` exception instead of stating the pull is always refused.
-
-  **Proxied-server mode reaches the stop too, and is told where to run the
-  remedy.** The store-open gate on that path supplied no branch-position
-  callback, so a proxied clone that was level on schema and behind in data
-  could never be classified data-behind: it got the blunt shared-store refusal,
-  whose body is the designated-migrator recipe — `bd migrate --force` then
-  `bd dolt push` — which in this state is the wedge the stop exists to prevent.
-  It now routes to the same data-behind stop as every other topology. Because
-  `bd dolt pull` is refused at the proxied front door
-  (`proxy.dolt_pull.unsupported`), along with `bd dolt push`, the bare
-  `bd migrate` and `bd conflicts`, the guidance there names the machine the pull
-  has to run on rather than printing a command this binary rejects; the `--json`
-  option is `pull-first-on-server-host`, and `expected` carries the same
-  qualifier so a single-field reader is not handed a locally-refused command.
-  The shared-store consent step is the other way round: `bd migrate schema
-  --force` is *not* refused here — the capability registry permits the
-  two-word `migrate schema` path — so the guidance says it can be run from this
-  workspace but only after the pull lands on the server host, and the warning
-  against forcing past the stop names it alongside `BD_ALLOW_REMOTE_MIGRATE=1`
-  as the two consent surfaces this topology can still reach. Read-only proxied
-  opens print the same pull-first block instead of the shared-consent template.
-  The *Clone behind the remote* docs section the payload links to, and the
-  upgrade and init-safety ordering rules that point at it, now give the same
-  proxied-server answer.
-
-  Both existing escape hatches are unchanged: `bd migrate --force` /
-  `BD_ALLOW_REMOTE_MIGRATE=1` are still consulted before the smart gate, and
-  `BD_SMART_GATE=0` still yields the blunt gate unconditionally (including for
-  `bd dolt pull`, which is what opting out means). Pulling before the first
-  open after upgrading avoids the state entirely.
+- **The data-behind migration stop's `--json` error links the right section
+  of the upgrading guide**
+  ([#6692](https://github.com/gastownhall/beads/pull/6692),
+  [#6575](https://github.com/gastownhall/beads/issues/6575)). Its
+  `remote_migrate_gate.docs` now points at the "Clone behind the remote"
+  section instead of the migrate-or-adopt recipe, which says `bd dolt pull`
+  is refused.
 
 - **A `--format` typed on `bd list` now beats a `json: true` config default**
   ([#6278](https://github.com/gastownhall/beads/issues/6278)). With `json: true`
@@ -5926,242 +10440,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   just `bd show`'s DESCRIPTION field. An explicit `GLAMOUR_STYLE` override
   still takes priority over the detected background.
 
-- **Claims now reach the `.beads/interactions.jsonl` audit sidecar**
-  ([#6146](https://github.com/gastownhall/beads/issues/6146)). With
-  `audit.enabled` on, `bd update --claim` wrote no rows, and `--claim
-  --status` dropped the assignee. It now writes the same status and assignee
-  `field_change` rows an explicit update writes; their old values come from
-  a read just before the write, so they are advisory under concurrency.
-  `bd ready --claim` and
-  `bd close --claim-next`, which return no prior state, append a new
-  `claimed` entry with the claimed issue's status and assignee and no old
-  values. Through `--proxied-server`, `bd update` (an explicit `--status`,
-  `--assignee` or `--priority` too), `bd ready --claim` and
-  `bd close --claim-next` wrote nothing and now write the same entries.
-  Consumers that only read `field_change` must learn `claimed` to see these
-  claims. The sidecar stays best-effort and partial (`bd create` and
-  `bd comment` still append nothing); `bd audit --help` points replay
-  consumers at the events journal (`bd events tail`).
-
-### Added
-
-- **`POST /v0/beads/issues:batchApply` accepts up to 1000 items, up from 100.**
-  `issueops.MaxApplyBatchItems` moves from 100 to 1000; the request body cap
-  rises from 4 MiB to 16 MiB (`maxApplyBatchBodyBytes`); and the whole plan
-  still applies in exactly ONE transaction — the cap raise never chunks a
-  request. A request over 100 items now runs under a separate, EXTENDED
-  whole-run budget instead of the ordinary 60s request deadline: a new
-  `bd serve --large-apply-ceiling` flag sets it (5 minutes by default), applied
-  flat regardless of item count, never scaled down. A request at or under 100
-  items is completely unaffected and keeps exactly the 60s deadline it has
-  always had. A request over 100 items also serializes against every other
-  such request through a dedicated one-wide semaphore, so at most one
-  oversized write transaction is in flight at a time; the wait for that
-  semaphore is itself bounded, so a burst of oversized requests is shed with
-  `503` rather than queuing indefinitely and starving ordinary traffic. An
-  ordinary (<=100-item) request is never made to wait on it. Graceful shutdown
-  waits out an in-flight large apply up to its own deadline, but refuses any
-  large apply still queued for the semaphore once shutdown begins, rather than
-  extending the drain further. `bd serve`'s orchestrator stop grace must be at
-  least `--large-apply-ceiling` plus 5 seconds, or an external `SIGKILL` can
-  still cut off an in-flight large apply the drain would otherwise have waited
-  out; see `engdocs/SERVE_RUNBOOK.md`. A new `issues.batchApplyLarge`
-  capability token on `GET /v0/beads/context` lets a client learn whether a
-  given server accepts the raised envelope before sending a plan over the old
-  100-item bound. Measured wall-clock for the whole-transaction apply
-  (embedded Dolt, build+commit only) backs the 5-minute default: a 356-item
-  plan (the design doc's primary measured shape) commits in ~12.6s (23.8x
-  headroom under the ceiling), and a 1000-item plan (the new cap) commits in
-  ~57.5s (5.2x headroom).
-
-- **A long-running schema migration now says so instead of going quiet**
-  ([#5997](https://github.com/gastownhall/beads/pull/5997)). Migrations are
-  allowed to take a long time by design — migration 0047's full-table
-  `is_blocked` recompute is a real example — but until now a slow one and a
-  wedged one looked identical from outside: `bd` simply stopped printing. A
-  watchdog now emits a WARN naming the migration's version, name, and elapsed
-  time once the migration's own SQL has been running past the interval, and
-  repeats every interval while it keeps running, so an operator reading logs
-  can tell "still working" from "stopped emitting anything". Coverage is the
-  migration body specifically — the per-step Dolt commit that follows it on
-  the production embedded path is outside the watchdog, so a stall there is
-  still quiet. Set `BEADS_MIGRATION_WATCHDOG_INTERVAL` to change the
-  5-minute default; it accepts durations like `10m` and bare seconds like `90`,
-  and falls back to the default when unset or unparsable. This is observability
-  only and never a circuit breaker: the migration receives the caller's exact
-  context, its error is passed through unchanged, and nothing is aborted or
-  rolled back. The warning is deliberately not terminal-gated, so it survives
-  `bd serve`, systemd, CI, and piped invocations.
-
-- **Auto-backup runs on a managed-local proxied-server workspace.** The
-  proxied arm of the post-command hook now calls auto-backup, so an explicit
-  `backup.enabled=true` (or `BD_BACKUP_ENABLED=1`) takes the same throttled,
-  change-detected Dolt-native backup into `.beads/backup` it takes in direct
-  mode, through the proxied provider's non-transactional seam. Before this the
-  opt-in was inert on every proxied workspace and `bd backup status` said so.
-  The default stays OFF, as on every server-mode workspace: many bd clients
-  share one server. It is honored exactly where `bd backup sync` is — a
-  proxied server bd started itself — and stays inert on an external or
-  team-server topology, strict `--readonly`, `bd serve`, a preview
-  (`--dry-run`/`--inspect`) and a migration freeze. A command that opened no
-  provider (e.g. `bd dolt stop`) backs nothing up rather than relaunching the
-  server to do so. `bd backup status` now reports the proxied default as
-  `auto: off in proxied-server mode; set backup.enabled=true to opt in`.
-
-- **Auto-backup and `bd backup sync` no longer overlap.** A per-workspace
-  backup lock (`.beads/backup.lock`) serializes them in every mode:
-  auto-backup skips when another backup holds it, and `bd backup sync` waits
-  up to 5 seconds (the bound restore uses for the workspace gate) and then
-  fails with "another backup is running for this workspace".
-
-- **`bd purge` covers an orchestrator's wisp retention sweep.** Three changes
-  that together let `bd purge --wisps-plane --older-than 168h --force` replace
-  a raw `DELETE FROM wisps` retention step:
-  - **Live-dependent protection, always on.** `bd purge` no longer deletes a
-    closed bead that a live bead depends on through a `parent-child`,
-    `tracks` or `blocks` edge — a closed molecule root whose step is still
-    open, a closed wisp a live convoy tracks, a closed blocker of live work.
-    "Live" is any status that is not done, including custom statuses. The
-    held-back count is reported as `live_dependent_skipped` in `--json` (and
-    on its own line in text output). The protection is on the role
-    (`issueops.SweepRequest.ProtectLiveDependents`); `bd prune` asks for it
-    too (see Changed).
-  - **`--wisps-plane`** selects every closed row stored in the wisps table,
-    including `--no-history` beads, which the default ephemeral selection
-    leaves to `bd prune`. It works on embedded, server and proxied
-    workspaces, and because it reaches durable-tier rows it requires
-    `--older-than` or `--pattern`, like `bd prune`
-    (`issueops.SweepWispsPlane`).
-  - **`--older-than` accepts hour and finer durations** (`36h`, `168h`,
-    `90m`, down to `1s`) on both `bd purge` and `bd prune`. Day values (`7`,
-    `7d`, `2w`) are unchanged. An `Nh` value used to be converted to whole
-    days: floored above a day (`36h` swept rows only 24 hours old) and
-    rounded UP to one day below it (`12h` kept everything younger than 24
-    hours). Both are now taken exactly, so `bd prune --older-than 12h` now
-    deletes rows closed 12–24 hours ago that it used to keep. A value too
-    large to represent (e.g. `213504d`) is now refused instead of silently
-    wrapping to a tiny age.
-  - **`--limit N`** caps one `bd purge` run at N beads, oldest-closed first
-    (`issueops.SweepRequest.Limit`), so a large backlog drains in bounded
-    transactions; `--json` then adds `remaining` and `has_more`. Loop while
-    `has_more` is true.
-
-- **`bd backup` works on a proxied-server workspace bd runs the Dolt server
-  for.** `bd backup init`, `sync`, `remove`, `status` and `restore` are routed
-  over the proxied provider; before this, a proxied workspace — the default
-  topology since 1.3.0 — had no backup path at all. `bd backup restore` stops
-  the proxy and its Dolt child before replacing the database and leaves the
-  workspace quiescent, so the next command relaunches against the restored
-  data.
-
-  The family stays **refused by design** on a proxied workspace pointed at a
-  Dolt server bd does not own (an external host, socket, or a beads-team-server
-  database): `CALL DOLT_BACKUP('add', …)` registers the backup remote on the
-  *server*, where it is global to every client connected to it, so one
-  workspace's backup decision would silently become everyone's — the shape
-  `bd backup`'s own help text already warns about for auto-backup. A `file://`
-  destination has a second problem on top, since the server resolves that path
-  on its own filesystem. The refusal keeps the `proxy.backup.unsupported` code
-  and now carries `"reason": "design"`; a backup story for those deployments
-  belongs to whoever runs the server. Whether a *remote-scheme* destination
-  (DoltHub, `aws://`, `gs://`) should eventually be allowed there is recorded as
-  an open question rather than settled — the server pushes those over the
-  network from its own environment, which is the same credential question the
-  next slice has to answer for `dolt push`.
-
-  Backups on this topology are **explicit only**. Auto-backup has no
-  post-command hook on the proxied path, so `backup.enabled=true` does nothing
-  there; `bd backup status` and `bd backup` help now say so instead of
-  attributing the OFF to a missing git remote, which was never the reason on a
-  server topology. Wiring an auto-backup hook through the new routes is left to
-  a later slice.
-
-- **`bd` says when it resolved a partial ID instead of matching one exactly.**
-  ([#6302](https://github.com/gastownhall/beads/pull/6302)) ID resolution tries an exact match first and only then falls back to
-  leading-prefix abbreviation (`a3f8` -> `a3f8e9`). Ambiguity was already a hard
-  error naming every candidate, but a *sole* abbreviation match was returned
-  silently, so a caller could act on an issue it had not named without any
-  signal. bd now writes a one-line note to stderr identifying both the input and
-  what it resolved to. The case that motivates it: a hierarchical child is a
-  valid leading-prefix match for its own parent's ID, so after a parent is
-  renamed or deleted the vacated ID quietly resolves to the child. Note this
-  covers **every** leading-prefix abbreviation, not only that shape, so the
-  ordinary documented `a3f8` -> `bd-a3f8e9` path now emits a line too, once per
-  resolved argument. That breadth is deliberate: a `.`-boundary rule would fix
-  parent/child but leave `bd-x.1` -> `bd-x.11` just as silent. stdout and
-  `--json` are unchanged; silence it with `--quiet` or
-  `BD_NO_PARTIAL_ID_NOTICE=1`.
-
-- **`bd count` accepts `--has-metadata-key`**
-  ([#6160](https://github.com/gastownhall/beads/issues/6160)), closing the last
-  metadata-filter gap against `bd list`, `bd ready` and `bd search`. A caller
-  counting rows that merely carry a key no longer has to list them and measure
-  the page.
-
-- **`bd count` supports repeatable `--metadata-field key=value` filters**
-  ([#6023](https://github.com/gastownhall/beads/issues/6023)), so callers can
-  count the same metadata-scoped set `bd list` returns without fetching every
-  row.
-- **`bd label rename <old> <new>` fixes a label everywhere it appears, in one
-  command instead of a per-issue add-then-remove loop**
-  ([#6009](https://github.com/gastownhall/beads/pull/6009)). An issue that
-  already carries the new label doesn't error — the rename drops its stale
-  old label and counts the issue as a merge instead, reported honestly:
-  `Renamed label 'Backend' to 'backend': 6 issues (2 already had 'backend')`.
-  A label nothing carries is a clean no-op (`No issues found with label
-  'Backend'`, exit 0). The sweep covers both planes, durable issues and
-  wisps, and the direct and proxied-server routes end at the same
-  `issueops.RenameLabelInTx` primitive — the proxied route journals through
-  `domain.LabelUseCase.RenameLabel` rather than a per-issue add+remove
-  fan-out, so merge semantics, the zero-carrier no-op, and the single
-  `label_renamed` event per touched row are identical on both.
-
-  `--dry-run` previews the blast radius (a count and the first 10 issues,
-  all of them under `--json`) without writing anything, through a read-only
-  path kept apart from the write path so a preview can never reach a
-  transaction. Its `merged` count is a plain snapshot intersection of two
-  independent reads, though, not the write path's measured one: the real
-  rename derives `merged` from what its `INSERT IGNORE` actually affected,
-  specifically so a concurrent label add between two reads can't skew the
-  count, and the preview has no insert to measure against. Treat the
-  dry-run number as an estimate — the flag's own help text says so now too.
-  A rename that fails partway through reports an UPPER BOUND - up to how many
-  issues may have been renamed, and up to how many of those were merges -
-  rather than only the error. It cannot be a landed count: both routes assign
-  those numbers inside the transaction, so a rollback or an exhausted retry
-  returns them still describing an attempt that landed nothing. Only a Dolt
-  publication failure after the SQL side already committed is a genuine
-  partial, and the count alone cannot tell the two apart.
-
-
-- **`bd label remove --prefix` removes every label matching a prefix in one
-  call**, instead of requiring an exact label name per removal. `bd list`/`bd
-  ready` already supported `--label-pattern`/`--label-regex` for *finding*
-  issues by label shape; `label remove` had no equivalent for *stripping* a
-  whole label family (e.g. every `pool:refused:*` reason label) — callers had
-  to fetch the labels themselves and issue one `label remove` per exact name.
-  `--prefix` resolves the matching labels per issue and removes that issue's
-  whole matching set in a single edit; `bd label remove <id> --prefix
-  pool:refused:` replaces that fetch-then-loop. Routed through the same `issueops.Lifecycle`/
-  `issueops.Reader` roles as a plain `label remove`, so it works identically
-  on the embedded and proxied-server (`bd serve`) storage modes.
-
-- **`PATCH /v0/beads/issues/{id}` accepts `claim: true`**, the wire spelling of
-  `bd update <id> --claim`. It passes through to the same lifecycle role the
-  direct route uses (`issueops.UpdateRequest.Claim`), so the claim and the
-  patch land in one transaction with the direct route's semantics: a
-  same-actor re-claim is idempotent (`changed: false`), a foreign holder is
-  409 `already_claimed` and an unclaimable status 409 `not_claimable` — both
-  naming `claim` and carrying `{id}:claim`'s `assignee` / `issue_status`
-  members — and a refused claim writes none of the patch. With `claim: true`
-  the `patch` may be empty. `claim` beside `expected_assignee`,
-  `expected_status` or `force_assignee_transfer` is a 400. A server that
-  predates the member refuses it as `unknown_parameter` before any database
-  work, so an HTTP client can forward `bd update --claim` instead of refusing
-  it, and can never mistake an older server for one that dropped the claim.
-
-### Fixed
-
 - **`bd show` counts a wisp's comments instead of reporting `comment_count: 0`**
   ([#5565](https://github.com/gastownhall/beads/issues/5565)). On the
   direct/embedded path, `CountIssueComments` always queried the permanent
@@ -6170,18 +10448,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not exist and `comments_omitted` was never set. The count now routes by wisp
   status the same way, matching proxied-server mode.
 
-- **`bd dolt start` no longer puts a second sql-server over a proxied
-  workspace's data directory.** On a proxied-server workspace the default root
-  IS `.beads/dolt`, and `bd dolt start` knew nothing about proxied mode: with
-  the proxy quiesced it launched an unsupervised `dolt sql-server` directly
-  over that root, after which ordinary bd commands failed (`invalid
-  connection`) because the relaunched proxy found a foreign server on its
-  port; with the proxy live it instead adopted the proxy's own dolt child into
-  bd's classic PID/port records, leaving two managers for one process. It is
-  now a typed refusal with code `proxy.dolt_start.conflict`. The proxy owns
-  its backend's lifecycle — it starts on demand and `bd dolt stop` shuts it
-  down. Direct-server and embedded workspaces are unaffected.
-
 - **`bd info` honors `doctor.suppress.git-hooks`**
   ([#6027](https://github.com/gastownhall/beads/issues/6027)). `bd info`
   printed the "Git hooks not installed" / "outdated" warning unconditionally,
@@ -6189,21 +10455,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It now reads the same `doctor.suppress.*` config through the doctor helper
   and skips the warning when `git-hooks` is suppressed. `bd info --json` never
   carried the warning and is unchanged.
-
-- **`bd dolt status` tells the truth on a proxied workspace.** It read the
-  classic PID file, which proxied mode never writes, and so reported `Dolt
-  server: not running` while the proxy was serving CRUD — the wrong answer
-  that sent operators to `bd dolt start` in the first place. It now reads the
-  proxy's own records and reports the proxy and its dolt backend separately,
-  without starting either. **JSON output shape change**: on a proxied
-  workspace `bd dolt status --json` now emits
-  `{"mode": "proxied-server", "root": ..., "running": <proxy up>, "proxy_pid":
-  ..., "proxy_port": ..., "backend_managed": ..., "backend_running": ...,
-  "backend_pid": ..., "backend_port": ..., "idle_timeout": ...}` instead of
-  the always-false `{"running": false, "pid": 0, "port": 0}`. `running`
-  describes the proxy, the endpoint every bd command connects through;
-  `backend_managed` is false on external proxied topologies, where the dolt
-  server is not bd's process to report on.
 
 - **`bd create --metadata` and `bd update --metadata` now require a JSON
   object** ([#6035](https://github.com/gastownhall/beads/issues/6035)). Both
@@ -6243,236 +10494,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open, including the library API, `bd doctor --fix` and `bd bootstrap`, keeps
   the existing message.
 
-### Changed
-
-- **`bd init` refuses to initialize directly in your home directory**
-  ([#4635](https://github.com/gastownhall/beads/issues/4635)). `bd init` sets
-  up the directory it runs in as a project: it runs `git init` there unless it
-  finds a repository, and installs agent files — `CLAUDE.md`, `AGENTS.md`,
-  `.gitignore`, `.claude/`, `.codex/`, `.cursor/`, `.agents/`. In your home
-  directory most of those are your agents' user-wide settings, so bd's hooks
-  ended up running in every project, and init did this silently under
-  `--non-interactive`, which engages automatically whenever stdin is not a TTY
-  (so: whenever an agent runs it). A project is virtually never the home
-  directory itself, so this now refuses with exit code `15`
-  (`ExitHomeDirRefused`; `13` and `14` already mean a lost conditional-write
-  race and a migration freeze), documented at
-  `docs/recovery/init-safety.md#init-home-refused`.
-
-  Deliberately narrow: it fires only when the working directory is *exactly*
-  your home directory, your home is not itself a git repository (tracked
-  dotfiles are unaffected, but a home that only sits inside an enclosing
-  repository, or a `GIT_DIR` inherited from the environment, does not count),
-  and you did not name a `BEADS_DIR` yourself. A subdirectory of home is an
-  ordinary project and is never refused. If you do name a `BEADS_DIR` from
-  an untracked home, init sets up only that workspace: no `git init`, no
-  agent files or `.gitignore` in your home directory, and nothing in a
-  repository your home sits inside (no hooks, `beads.role`, Dolt remote taken
-  from its origin, or bootstrap commit) unless a flag such as `--stealth` or
-  `--setup-exclude` asks for it. `--force` and
-  `--reinit-local` do not override the refusal — they bypass the local
-  data-safety guard, which is a different question from "is this the right
-  directory". The guard runs first in init's `RunE`, ahead of every path with
-  an effect, including the proxied dispatch and the store-opening
-  `--reinit-local` pre-checks.
-
-- **The managed shared Dolt server now opens its configured remotesapi
-  listener** ([#6020](https://github.com/gastownhall/beads/pull/6020)).
-  `dolt.remotesapi-port` (machine-global user config) and
-  `BEADS_DOLT_REMOTESAPI_PORT` now reach the launched `dolt sql-server`
-  (as `--remotesapi-port` in flag mode, `remotesapi.port` in generated-YAML
-  mode), and `doltserver.Restart` applies a listener change under one
-  lifecycle lock. Zero (the shared-mode default) still means no listener.
-
-  This changes the meaning of a pre-existing knob: `BEADS_DOLT_REMOTESAPI_PORT`
-  previously only informed federation doctor checks; a managed server launched
-  with it set now actually opens that listener. A server still running from
-  before the setting appeared refuses `bd dolt start` with a
-  `bd dolt stop && bd dolt start` remedy, while auto-start keeps serving SQL
-  and prints a warning until the server is restarted.
-
-  Security caveat: Dolt binds the remotesapi listener on all interfaces and
-  serves it unauthenticated, unlike the managed 127.0.0.1 SQL listener. Only
-  enable it where a firewall, private interface, or tunnel bounds who can
-  reach the port.
-
-- **`bd mol pour` and `bd mol wisp` now reject a `--var` name the proto cannot
-  consume, instead of dropping it silently.** An unusable name was accepted and
-  ignored, which turned a typo in an optional var into a conditional step that
-  quietly never appeared, or a defaulted var that quietly kept its default -
-  with a successful exit and no output to suggest otherwise. A name is accepted
-  if any proto being poured declares it, references it as a `{{handlebar}}` in
-  any field the pour substitutes - the prose fields, `assignee`, `labels`, a
-  gate's `await_id`, and every string value in its metadata - references it
-  from a step `condition` or from a step that `condition` removed, or uses it
-  as a `{name}` placeholder that a standalone `type = "expansion"` formula
-  substitutes as it builds its steps from `[[template]]`. The last
-  three matter because the condition filter and the `[[template]]` expansion
-  both run before the cook, and nothing in the cooked subgraph records
-  the names they consume or drop; collecting them ahead of the filter
-  also keeps a name's validity a property of the formula rather than of
-  another var's value. Anything left over cannot affect the pour, so it
-  is reported: `unknown variables: has_spke (available: has_spike, story)`. A
-  var belonging to an `--attach` proto still passes, as do a proto's
-  documentation handlebars. The refusal applies only where the declared-var set
-  is fully known, which means a proto cooked from a formula: a proto loaded from
-  the database (`bd cook --persist` output, and every `--attach` proto) no
-  longer has its `[vars]` declarations, so a declared-but-unreferenced name is
-  indistinguishable from a typo and nothing is refused for that pour rather than
-  risk breaking one that works. Out of scope for now: `bd mol bond --var` and
-  `bd mol seed --var` go through `formula.ValidateProvidedVars`, which only
-  iterates declared vars, so they still drop an unknown name silently. Also
-  fixed alongside: the missing-var hint printed `--var =<value>` when there was
-  no missing var to name.
-
-- **A formula with a `waits_for` gate and no spawner to wait for is now
-  rejected, and an invalid formula is no longer reported as not found.** A gate
-  step infers its spawner from `needs[0]`, so with nothing to infer from,
-  cooking stamped the `gate:<value>` label and emitted no dependency edge at
-  all - a gate bead that never blocks and never resolves. `bd create` already
-  refused `--waits-for-gate` without `--waits-for`; the formula path was the
-  outlier. `Formula.Validate` now enforces the same rule. Separately, a
-  validation failure is distinguishable from "this name is not a formula":
-  callers that fall back to a proto/issue lookup previously swallowed the real
-  error and reported `not found as issue or formula`, so an invalid formula
-  looked like a typo. `bd mol bond --dry-run` also resolves through
-  `parser.Resolve` now, so it resolves and validates the same way the real
-  bond does rather than previewing a bond that then errors on those checks.
-  Later cook transforms (inline expansions, expansions, aspects and
-  condition filtering) are still only exercised by the real bond.
-
-- **`bd prime` describes the memory split instead of prohibiting `MEMORY.md`**
-  ([#6111](https://github.com/gastownhall/beads/pull/6111), refs
-  [#5169](https://github.com/gastownhall/beads/issues/5169)). The guidance
-  line used to read `Do NOT use MEMORY.md files — they fragment across
-  accounts`. That warning predates harnesses that ship a first-party,
-  machine-local memory whose index file is also named `MEMORY.md`, so in a
-  workspace running both, prime told the agent every session not to use a file
-  the harness was actively maintaining. The line now says what each store is
-  for: durable **project** facts go in `bd remember`, because per-tool memory
-  files fragment across accounts; per-operator preferences stay in the
-  harness's own memory. Output text only, no behaviour change. The same
-  sentence is updated in its sibling renderings — the MCP/minimal context, the
-  generated AGENTS.md sections for the minimal and Codex harness templates,
-  and the README snippet — so `bd init` and copy-paste do not re-introduce the
-  prohibition.
-
-- **BREAKING: unforced `bd update --notes` over existing notes is now refused,
-  not warned** ([#5946](https://github.com/gastownhall/beads/pull/5946)).
-  Replacing existing non-empty notes with different non-empty content — the
-  blind clobber that destroys another agent's handoff notes — previously
-  printed a warning *after* succeeding; it now writes nothing and exits 1. The
-  same fence turns `PATCH /v0/beads/issues/{id}` and `batch:apply` from 200
-  into 409 `notes_overwrite_refused` when `patch.notes` would do the same, on
-  both backends and both batch legs. Migration: pass `--force` (CLI) or
-  `force_notes_overwrite` (API) to overwrite deliberately — the CLI then
-  prints the old warning as an audit trail — or preserve history with
-  `--append-notes` / `bd note`.
-
-  Two edges are deliberate. **An explicit clear is never fenced behind
-  `--force`**: `--notes ""` (or an API patch to the empty string) does not
-  trip this refusal, because every sibling text field clears the same way,
-  the pattern the fence exists to stop is an agent writing its own content
-  over someone else's, and the refusal's advice — force, or append — is
-  meaningless for a clear. (The CLI gives the clear its own verb,
-  `--clear-notes` — see the next entry — but never gates it behind
-  `--force`.) And
-  **`--force` is no longer mutually exclusive with `--if-assignee`**, since a
-  guarded notes overwrite has to be able to say both. This widens what
-  `--force` reaches under the guard: its assignee half stays suppressed (a
-  transfer under `--if-assignee` authorizes only through the matching CAS,
-  never the force bypass), but its close-policy half — closing despite open
-  children or a live blocker — now applies there too, a combination the CLI
-  previously rejected outright. `bd edit` is unaffected: it pre-fills the
-  editor with the current notes, a sighted edit rather than a blind clobber.
-
-- **`bd mol bond --ref` no longer deadlocks the molecule it bonds into, and no
-  longer accepts `--type conditional`.** A `--ref` arm is nested inside its
-  target and its hierarchical ID records that, so an ordering edge onto the
-  target was unsatisfiable in both directions: the arm waited for the molecule
-  to close, and the molecule could not close while it held an open arm. `bd
-  ready` went empty with nothing to point at. For a sequential bond (the
-  default) that edge is now dropped, so the arm carries **no ordering** and is
-  ready as soon as it is spawned - containment is a nested arm's only
-  satisfiable relationship to its container. A conditional edge has no such
-  degradation: it means "run only if the target fails", so dropping it would
-  run the arm unconditionally, turning a deadlock into a silent false dispatch.
-  `--ref` with `--type conditional` is therefore refused outright (including
-  under `--dry-run` and on the proxied route); omit `--ref` to bond a
-  conditional arm as a sibling, which is satisfiable and keeps its edge.
-
 - **`bd mol ready --gated` prints a dispatch command that exists.** The hint
   named `bd sling`, which has never been a command in this binary, so the one
   actionable line in the output could not be run. It now prints `bd assign
   <ready-step-id> <agent>`, and says which listed molecule the example belongs
   to when more than one is waiting.
 
-- **`bd purge` keeps closed beads a live bead depends on.** A closed bead
-  that a not-done bead depends on through `parent-child`, `tracks` or
-  `blocks` is no longer purged (reported as `live_dependent_skipped`), so a
-  purge that used to delete a closed molecule root under a live step now
-  leaves it. See the `--wisps-plane` entry under Added.
-
-- **`bd status` now discloses the counted rows a default `bd list` will not
-  show.** `Total Issues` counts the database; `bd list` shows a filtered view of
-  it, and the two disagreed silently — an operator reconciling a total against
-  a listing found rows they could not account for. A new line names the
-  breakdown and the flags that reveal each part: `Not shown by bd list: 2 gates
-  (--include-gates --all), 1 template (--include-templates --all)`, omitted
-  entirely when there is nothing to disclose. The counts describe the database,
-  every status included, which is why the remedy names `--all` beside the type
-  flag: the default listing hides closed rows independently of what a row is,
-  so a closed gate is counted here and the type flag alone would not show it.
-  `gate_issues` and `template_issues` join the `--json` payload and the OpenAPI
-  `Statistics` schema, additively; they are broken out of `TotalIssues` rather
-  than removed from it, so the buckets still do not sum to the total in either
-  direction. `bd status --assigned` gets the same breakdown, which it needs for
-  the same reason against `bd list --assignee`. Not yet covered: durable rows
-  carrying a configured infra type (GH#6439), which need the workspace's
-  `types.infra` set that the portable count has no seam to read.
-
-- **Proxied-server refusals now say *why* they refuse.** The JSON a refused
-  command prints gains a `reason` field next to the existing `code`, `error`
-  and `mutates`: `design` for a refusal that is expected to stay (shared
-  history, multi-repo routing, destructive admin, strict `--readonly`) and
-  `unimplemented` for a capability gap with a named owner. Adding `reason` left
-  every existing code, message and exit status as it was, and `reason` is absent
-  on refusals that report a runtime state rather than a policy, so existing
-  consumers are unaffected. The policy behind it moved into one registry
-  (`cmd/bd/capability_registry.go`) that every command must appear in.
-- **A command with no proxied-server route now fails with a typed error**
-  (`proxy.store.unrouted`) instead of the bare string `proxy server store
-  should be uow provider`.
-- **`bd backup restore --json` prints a result object on every topology**
-  (`{"restored": true, "source": "<dir>"}`). It previously printed nothing at
-  all, which left a caller unable to tell a completed restore from a silently
-  skipped one. This applies to direct/embedded workspaces too, not only proxied
-  ones.
-- **`bd backup init`, `sync`, `remove` and `restore` no longer print a usage
-  block after a failure.** They now silence cobra's own error and usage
-  rendering like the rest of the CLI, so a failure is one error line on stderr
-  instead of the message followed by `Error: exit code 1` and the full usage
-  text. Exit statuses are unchanged; this applies on every topology.
-
-- **`bd label remove` and `bd label add` no longer claim a no-op edit**
-  ([#5988](https://github.com/gastownhall/beads/issues/5988)). Removing a
-  label the issue never had printed `✓ Removed label 'x' from <id>`, and
-  adding one it already had printed `✓ Added label`, so a real edit could not
-  be told from a no-op. Such a label is now reported as
-  `• Label 'x' was not on <id>` / `• <id> already has label 'x'`, with JSON
-  status `unchanged` instead of `removed`/`added`; a multi-label edit reports
-  each label by what actually happened to it. The exit code is still 0, so
-  idempotent callers are unaffected.
-
-- **Proxied `--repo` and row-cap refusals are typed again**
-  ([#6293](https://github.com/gastownhall/beads/pull/6293)). `bd create --repo`
-  under `--proxied-server` answers `--json` with the stable
-  `{"code": "proxy.repo.unsupported", …, "mutates": false}` on stdout rather
-  than prose on stderr, and `bd ready --claim --max-rows N` refuses with the
-  same `proxy.max_rows.unsupported` shape as `bd ready --max-rows N`: `--claim`
-  does not exempt a row cap the proxied route cannot enforce either way.
-  `bd create` is the only command that registers `--repo`, so it is the only
-  command this refusal applies to.
 - **`bd ready --gated` runs under `--proxied-server` with a row cap set**
   ([#6697](https://github.com/gastownhall/beads/pull/6697)). It was refused
   whenever `--max-rows` or `BEADS_MAX_ROWS` resolved to a positive cap, while
@@ -6482,44 +10509,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no cap on either route, so it no longer consults one; a cap passed alongside
   `--gated` is ignored, matching what the direct route has always done. Every
   other `bd ready` arm still refuses an active cap, `--claim` included.
-- **The proxied `bd admin compact` refusal names the command it means**
-  ([#6293](https://github.com/gastownhall/beads/pull/6293)). The message is now
-  "only 'bd admin compact --dolt' is supported in proxied-server mode"; it read
-  "only 'compact --dolt'", which names the root `bd compact` — a different
-  command, with no `--dolt` flag and its own proxied route. Scripts matching
-  the old text need updating.
-- **`bd query` no longer silently stops at 50 rows when its output is piped**
-  ([#6229](https://github.com/gastownhall/beads/issues/6229)). `bd list` has
-  treated piped stdout as unlimited since GH#4094, but `bd query` read its
-  `--limit` default of 50 straight through, so `bd query '...' | consumer`
-  dropped every row past 50 with no hint. An unflagged `bd query` now resolves
-  through the same policy as `bd list`: an explicit `--limit` wins, piped
-  stdout is unlimited, agent mode on a terminal gets 20, and a terminal gets 50.
-
-- **`bd preflight` honors the `json` config default**
-  ([#6293](https://github.com/gastownhall/beads/pull/6293)). `json: true` in the
-  config file selects JSON output for `bd preflight`, as it already did
-  elsewhere; previously only the explicit flag was honored.
-- **BREAKING: `bd update --notes ""` is now refused; clear with
-  `--clear-notes`** ([#6021](https://github.com/gastownhall/beads/issues/6021)).
-  An empty `--notes` previously wiped the whole notes field at exit 0 behind
-  the same `✓ Updated` receipt as a successful write — and the empty string
-  is exactly what a dead command substitution (`--notes "$(cat
-  missing.txt)"`) collapses to, the accident behind every recorded loss in
-  the report. At the flag layer the accident and the deliberate clear are the
-  same bytes, so the empty value is refused unconditionally (exit 1, naming
-  the alternative) and the deliberate clear gets its own verb: `bd update
-  <id> --clear-notes`, mutually exclusive with `--notes` and
-  `--append-notes`. A verb rather than an `--allow-empty-notes` opt-in
-  because what needs authorizing is an intent, not an input path — the
-  description guard's `--allow-empty-description` unblocks stdin/file
-  plumbing, which notes does not have — and because an opt-in passed
-  habitually would silently disarm the guard, while a habitual
-  `--clear-notes` fails loudly on the next real update. `--force` does not
-  bypass the refusal (the overwrite fence answers a different question),
-  `--append-notes ""` remains a safe no-op, and the HTTP API is unchanged:
-  `patch.notes: ""` still clears — a JSON payload is a deliberate
-  construction, not a shell substitution.
 
 - **`--notes` help no longer reads as additive**
   ([#6272](https://github.com/gastownhall/beads/issues/6272)). `bd update
@@ -6530,15 +10519,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--append-notes` contrast at the point of use, and the base/create help is
   field-named like `--description` and `--design`, implying no merge
   behavior.
-
-- **`bd gate check` resolves bead gates whose target lives in a prefix-routed
-  rig** ([#5859](https://github.com/gastownhall/beads/pull/5859)). After a local
-  miss, the evaluator follows the target bead ID through `routes.jsonl` and
-  reads the owning store without writing to it. This covers explicit gate
-  checks in embedded, server, and proxied-server command paths; the legacy
-  `<rig>:<bead-id>` await value remains accepted for compatibility.
-
-### Fixed
 
 - **`bd gate check` no longer reports an unreadable store as "pending".** The
   bead arm of the check dropped the lookup error on the floor, so with dolt
@@ -6600,6 +10580,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   7.5x per evaluation) and raising it is a one-constant change. Existing stores
   repair on the next write that touches the hierarchy, or with
   `bd doctor --fix`.
+
 - `bd dep add` no longer explains its refusal of a blocking edge onto your own
   descendant by claiming the block would cascade down and never clear — it
   does not, as of the fix above. The refusal stands, and now names the
@@ -6614,36 +10595,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hq-cv-` are configured, `hq-cv-*` IDs now take the `hq-cv-` route instead
   of `hq-`.
 
-- **A dotted config key now round-trips: what `bd config set` writes,
-  `bd config get` and bd's own readers find**
-  ([#6574](https://github.com/gastownhall/beads/pull/6574),
-  [#6594](https://github.com/gastownhall/beads/issues/6594), bd-zj95). Setting a
-  key like `sync.remote` or `dolt.host` into a `config.yaml` with no matching
-  section appended a key whose *name* contained the dot — a top-level
-  `sync.remote: "..."` — instead of nesting it under `sync:`. Viper finds a key
-  spelled that way; the direct reader `GetStringFromDir` splits on the dot and
-  walks nested mappings, so it does not. The value was set and invisible at the
-  same time depending on which reader asked, and `bd init --remote` in a fresh
-  workspace was the ordinary way in: the remote was recorded and then not found.
-  New dotted keys are written nested now. An existing flat spelling is updated
-  in place for compatibility with other writers of the shared config file —
-  rewriting that one line and nothing else, the comment on it included — and
-  bd's direct reader recognizes both forms with the same precedence as Viper.
-  `bd doctor` warns when both forms coexist. `bd config unset` removes the
-  nested form — it only ever matched the flat spelling, so unsetting
-  `sync.remote` silently left the remote live. Keys the write does not own,
-  including dotted ones somebody else put there, are left exactly as they are.
-
-  Four things that used to succeed now report an error instead, because each one
-  produced a value no reader could see, or claimed to remove a value it had
-  left live. On `bd config set`: a key under a parent that already holds a value
-  (`sync: enabled`, then `bd config set sync.remote`), and a key in a file whose
-  top level is not a mapping. On `bd config unset`: a key inside a flow-style
-  mapping (`sync: {remote: "..."}`), which bd matches by line and so cannot
-  edit, and a key whose value is a block scalar (`remote: |`, in either
-  spelling), where commenting the key out would leave the body behind as a value
-  of its own. Unsetting a key that is not set remains a successful no-op in
-  every shape.
 - **A self-hosted GitLab no longer re-creates its own issues on every push**
   ([#6735](https://github.com/gastownhall/beads/issues/6735)). The tracker
   decided whether a stored `external_ref` was one of its own by looking for
@@ -6665,49 +10616,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port (`https://host:443`) matches none of them and leaves the old behavior
   in place.
 
-### Changed
-
-- **`bd ready --json` answers a capped page and its total in one pass, and
-  `storage.Storage` gains a required `GetReadyWorkWithCountsAndTotal` method**
-  ([#6731](https://github.com/gastownhall/beads/pull/6731)). A full capped page
-  used to trigger a second counting pass in its own transaction, re-running the
-  expired-defer sweep and every wisp/deferred probe; the total now comes from
-  `COUNT(*) OVER ()` on the page's own query inside the same read transaction.
-  Two behaviors improve with it: the `--json` total honors external-dependency
-  exclusions (the old second pass counted externally blocked issues, so text and
-  `--json` could report different numbers), and the page and its total now come
-  from one snapshot instead of two, so "Showing N of M" can no longer be
-  internally inconsistent under concurrent writes. One contract change: a total
-  that fails now fails the command, where it previously could not — the total is
-  taken from the page's own query, so the page would have failed anyway.
-
-  **Out-of-tree storage backends must implement the new method to compile.**
-  Every in-tree implementer is updated, but `internal/storage/backends` is an
-  extension seam whose registrants are supplied by a downstream distribution and
-  return `storage.DoltStorage` directly. A registrant must implement
-  `GetReadyWorkWithCountsAndTotal(ctx, types.WorkFilter) ([]*types.IssueWithCounts, int, error)`:
-  the page identical to `GetReadyWorkWithCounts`, and the total identical to the
-  number `CountReadyWork` answers for the same filter (which ignores `Limit`),
-  resolved in the page's own read transaction. There is
-  deliberately no optional-interface fallback — a store that cannot size the
-  ready set should fail to compile rather than silently fall back to an
-  unbounded query.
-
-- **`storage.Storage` gains a required `SearchIssueSummaries` method**
-  ([#3458](https://github.com/gastownhall/beads/pull/3458)). It is a
-  narrow-projection variant of `SearchIssues` for list-shaped rendering: it
-  returns `[]*types.IssueSummary` (exported as `backend.IssueSummary`), which
-  carries the list columns, labels, and the four wisp-plane markers but none of
-  the TEXT/JSON columns. Nothing in `bd` calls it yet, so no command's output
-  changes. Consumers that only *call* the interface are unaffected; any external
-  type that *implements* it (a custom store, mock, or proxy, or an
-  `internal/storage/backends` registrant) must add the method to compile:
-  `SearchIssueSummaries(ctx context.Context, query string, filter types.IssueFilter) ([]*types.IssueSummary, error)`.
-  It honors `SortBy`/`SortDesc` and `SkipLabels` exactly as `SearchIssues`
-  does, `IncludeDependencies` is a silent no-op (a summary has nowhere to put
-  dependency records), and wisps are merged in unless `SkipWisps` is set, with
-  their markers set so a wisp row stays distinguishable from a durable issue.
-
 - **Push `--dry-run` now honors `--create-only`**
   ([#6337](https://github.com/gastownhall/beads/issues/6337)). The sequential
   tracker push previewed "Would update" for every already-linked issue, even
@@ -6718,113 +10626,204 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer counts an issue its batch filter skipped (create-only, a `ShouldPush`
   hook, parent, type, or conflict) as skipped twice. Notion's batch dry-run was already correct.
 
-- **`bd config unset` no longer reports success while the key stays set, and
-  now names where the unset actually landed.** A key present in
-  `config.yaml` but not claimed by `IsYamlOnlyKey` was deleted from the
-  database only, so it stayed effective; it is now cleared from both, and the
-  reported location - `Unset <key> (in database, config.yaml)` - is derived
-  from what the writes actually changed rather than from a pre-check of viper's
-  merged value, which counted defaults and environment variables as present in
-  the file. A yaml-only key that was not in the file prints `<key> was not set
-  in config.yaml` instead of claiming a write. A workspace with no project
-  `config.yaml` at all is an answer rather than a failure, so a database-backed
-  unset there no longer deletes the row and then exits non-zero. Unsetting a
-  key whose value is the indented block beneath it (a mapping or a list), which
-  used to comment out the key line and orphan the block into a `config.yaml`
-  that no longer parsed, is now refused alongside the flow-style and
-  block-scalar shapes above. An unset also keeps the file's trailing newline,
-  and an unset that changes nothing now leaves the file byte-identical - on a
-  CRLF `config.yaml` it previously reported a write for a key that was never
-  there and rewrote every line ending to LF. The stderr side-effect hint is
-  gated on the write too, so a no-op no longer announces a removal it did not
-  make, and the `--json` payload for a yaml-only key carries a `changed` boolean
-  so the machine branch can tell an absent key from an unpopulated field.
+### Known issues
 
-### Security
+These are not fixed in 1.4.0-rc.1.
 
-- **Raised the `golang.org/x/net` floor to `v0.60.0` and `golang.org/x/crypto`
-  to `v0.57.0`, past the seven fixable advisories they carry into a locally
-  built `bd`.** `govulncheck` reports all seven as reachable from `bd`'s own
-  code on `main`:
-
-  | Advisory | Module on `main` | Fixed in |
-  |---|---|---|
-  | GO-2026-6603 | `golang.org/x/net v0.58.0` | `v0.60.0` |
-  | GO-2026-6610 | `golang.org/x/net v0.58.0` | `v0.60.0` |
-  | GO-2026-6611 | `golang.org/x/net v0.58.0` | `v0.60.0` |
-  | GO-2026-6612 | `golang.org/x/net v0.58.0` | `v0.60.0` |
-  | GO-2026-6617 | `golang.org/x/net v0.58.0` | `v0.60.0` |
-  | GO-2026-6355 | `golang.org/x/crypto v0.55.0` | `v0.56.0` |
-  | GO-2026-6354 | `golang.org/x/crypto v0.55.0` | `v0.56.0` |
-
-  `x/net v0.60.0` requires `x/crypto v0.57.0`, `x/text v0.42.0` and
-  `x/mod v0.41.0`, so those rise with it.
-
-  GO-2026-5932 (also `x/crypto`) has no fixed version at any release, so it
-  is carried forward and named rather than counted as resolved. Both example
-  modules are mirrored so they cannot pin a lower floor than the module they
-  demonstrate. All upgrades, no downgrades.
-
-  The `grpc` half of the original change is gone: `main` reached `v1.83.2`
-  on its own. These floors matter because the versions are baked into the
-  binary `make build` and `make install` produce, so a downstream image-build
-  override cannot reach them; only the module floor can. Re-derive rather
-  than trusting this table: `govulncheck -scan module`.
-
-- A `.beads/redirect` that leads into another user's git repository no
-  longer makes bd run git there as you. bd pins `GIT_DIR` for its own git
-  commands, and git skips its `safe.directory` ownership check for an
-  explicit `GIT_DIR`, so `bd dolt remote add` could run that repository's
-  `core.fsmonitor` or filters with your account. bd now refuses a repository
-  git itself will not open, also when `bd -C` or `BEADS_DIR` names one
-  (GH#5700): its git-backed operations skip or fail instead of running there,
-  and `bd context` still shows the workspace. Add the repository to
-  `safe.directory` if you trust it.
-
-- A cloned repository's committed config can no longer make bd run a command
-  through a remote URL that git or ssh reads as an option. A `sync.remote` or
-  `sync.git-remote` starting with `-`, also after `git+`, such as
-  `--upload-pack=<command>`, reached `git ls-remote` as an option in
-  `bd bootstrap` and `bd init`, and `bd dolt remote reset-data` passed its
-  remote's URL to `git ls-remote`, `git fetch` and `git push` the same way.
-  An `ssh://` URL whose user name or host starts with `-`, such as
-  `ssh://-oProxyCommand=<command>@host/path`, reached ssh as an option
-  through Dolt's `ssh://` transport, which runs `ssh [user@]host <command>`,
-  and an ssh without OpenSSH 9.6's host name check (CVE-2023-51385) ran the
-  command; such a URL came from `sync.remote` (`bd bootstrap`, `bd init`),
-  `routing.*` (`bd create`), `repos.additional` (`bd repo sync`) or
-  `federation.remote` (`bd config apply`). bd now refuses these URLs before
-  it probes, clones or adds a remote, and passes remote URLs to git after
-  `--`; `bd bootstrap` still restores a local backup or `issues.jsonl` when
-  one exists. beads-mcp no longer passes tool arguments where bd reads them
-  as flags (a comment of `--file=<path>` made bd read that file into the
-  comment): it passes each value as one `--flag=value` argument and ids and
-  text after `--` (#7880, reported and fixed by @Wenjix in #7881).
-
-- **On a host shared with other accounts, the proxied-server proxy and
-  bd-managed Dolt startup no longer trust whoever answers on loopback**
-  (#7884). The proxy's data port opens every connection with a `BDPROXY1`
-  exchange keyed by the owner-only `proxy.secret`, which rotates on every
-  proxy start: the client proves the secret before the proxy dials its
-  backend, and the proxy proves it back before bd sends any SQL, so a process
-  that takes over a dead proxy's port (as another user can, under a long-lived
-  `bd serve`) receives no session. Only bd can use that port now (`bd sql`
-  runs ad-hoc queries through it). The control probe sends a MAC of a fresh
-  nonce instead of the secret. The proxy child validates and launches Dolt
-  from an owner-only snapshot of its config, so the config cannot change
-  between the check and Dolt reading it. bd-managed Dolt startup no longer
-  takes a listener another account put on its port for its own server: on
-  Linux and macOS it checks which process holds the listener wherever the host
-  can show that (on macOS a listener `lsof` cannot see counts as another
-  user's), and on other platforms, Windows included, the server logs at `info`
-  and startup waits for Dolt's own ready line. A group-writable HTTP CA file
-  (`BEADS_HTTP_CA_FILE`, `bd connect --ca-file`) is accepted only when
-  `/etc/passwd` and `/etc/group` show no other account in its group.
-  **Upgrading:** the first bd of this version to open a proxied workspace
-  stops a proxy an older bd started (verified through its pidfile) and starts
-  its own; an older bd cannot use that proxy and fails with a timeout waiting
-  for it, so upgrade every bd that shares the workspace, or run `bd dolt stop`
-  before going back to an older one.
+- **A merging `bd dolt pull` in server mode can publish a remote's
+  credentials.** When the stored remote URL carries a token (for example
+  `git+https://x-access-token:<token>@github.com/org/repo`), the merge
+  commit's message (`Merge branch '<branch>' of <url> into <branch>`) includes
+  it, and the next `bd dolt push` sends that commit to every remote.
+  [#8089](https://github.com/gastownhall/beads/pull/8089) redacts credentials
+  from transfer errors, not from this message. It also does not redact the
+  remote URL in `bd init --remote`'s success lines, some `bd bootstrap`
+  errors, some server-mode diagnostics and `DOLT_CLONE` errors, or a password
+  that contains an unencoded `/`. Workaround: keep credentials out of remote
+  URLs (use a git credential helper, or `DOLT_REMOTE_USER` and
+  `DOLT_REMOTE_PASSWORD`), look for tokens already in history with
+  `bd sql "SELECT commit_hash, message FROM dolt_log WHERE message LIKE '%@%'"`,
+  and rotate any you find: a remote that already has the commit keeps it.
+- **`bd backup restore --force` can still drop the database when the Dolt
+  server has its own filesystem.** In plain server mode bd checks the restore
+  source on its own machine, but the server opens the path on its own
+  filesystem, which differs for a server on another host or for one in a
+  container (even one you reach at localhost) without the backup mounted at
+  the same path. There a backup that only bd's
+  machine holds passes the check, and a `--force` restore drops the database
+  before the server finds nothing to restore
+  ([#7098](https://github.com/gastownhall/beads/issues/7098) in that
+  topology), or restores a different backup that the server holds at that
+  path. A backup that only the server holds is refused. A fix for a server on
+  another host is open in
+  [#8413](https://github.com/gastownhall/beads/pull/8413) for a later
+  release; it is not in 1.4.0. Workaround: before passing `--force`, make
+  sure the server reads the directory bd checks. For a server on another
+  host, run `bd backup restore` on that host, in a workspace that reaches the
+  server at localhost and names the same `dolt_database`. For a server in a
+  container, mount the backup at the same path in the container and on the
+  host.
+- **`bd doctor --fix` can point a workspace at another project's database**
+  ([#5576](https://github.com/gastownhall/beads/issues/5576)). When
+  `.beads/metadata.json` names no `dolt_database`, the repair adopts the first
+  database on the Dolt server that has beads tables, with no project-identity
+  check. Workaround: on a shared server, set `dolt_database` in
+  `.beads/metadata.json` by hand instead of running `bd doctor --fix`.
+- **Concurrent creates can overwrite each other**
+  ([#7289](https://github.com/gastownhall/beads/issues/7289)). A create that
+  loses a commit-time conflict is retried with the ID it already generated and
+  overwrites the winner's row, and both callers are told they own the ID. It
+  is frequent only with `issue_id_mode=counter` on a shared Dolt server
+  (through `bd q`, `bd todo`, `bd import`, swarms and tracker sync) and rare
+  with hash IDs; a plain `bd create` refuses instead. Workaround: keep the
+  default hash IDs for workspaces with concurrent writers.
+- **An edit to an ID that exists in both the issues and wisps tables lands in
+  the wisp copy** ([#5991](https://github.com/gastownhall/beads/issues/5991)),
+  which `bd list` and `bd ready` show. `bd doctor` flags such IDs. Workaround:
+  run `bd doctor --check=validate --fix`, which drops the stale issues copy.
+- **`bd import` drops dependency edges whose target is not loaded yet, and
+  exits 0** ([#6113](https://github.com/gastownhall/beads/issues/6113)). An
+  edge to an issue that is neither in the database nor in the same import is
+  skipped with one stderr line each (`skipped_dependencies` in `--json`), so a
+  restore split into chunks loses every edge into a later chunk. Workaround:
+  re-run the import; with every issue present, it converges.
+- **Server-mode `bd init` refuses a database that a legacy SDK left dirty**
+  ([#6089](https://github.com/gastownhall/beads/issues/6089)). Workaround: run
+  `bd dolt commit`, then `bd init`.
+- **`bd update --description ""` clears the field and exits 0**
+  ([#8149](https://github.com/gastownhall/beads/issues/8149)), as do
+  `--design ""` and `--acceptance ""`, so a command substitution that fails
+  and expands to nothing wipes the field behind the normal success line
+  (`--notes ""` is refused in 1.4.0). Workaround: guard substitutions before
+  passing them, for example `--description "${DESC:?}"`.
+- **`bd mol wisp gc` can delete wisps you still need**
+  ([#5152](https://github.com/gastownhall/beads/issues/5152),
+  [#8202](https://github.com/gastownhall/beads/issues/8202)). The default age
+  mode deletes without `--force`, and any abandoned wisp past `--age`
+  qualifies, not only molecule steps. `--closed --force` deletes every closed
+  wisp regardless of age, together with its edges, and wisps are not kept in
+  Dolt history, so the deletion cannot be undone. Workaround: run
+  `bd mol wisp gc --dry-run` first, and protect wisps you keep with the pinned
+  flag or `--exclude-type`.
+- **Some server-mode writes still make their Dolt commit inside the open SQL
+  transaction** ([#5752](https://github.com/gastownhall/beads/issues/5752)).
+  With concurrent writers on one database, such a commit can write rows
+  another writer just committed back to their earlier values. There is no
+  workaround in bd; the overwritten values remain in Dolt history.
+- **bd does not restart a running Dolt server after an upgrade**
+  ([#6064](https://github.com/gastownhall/beads/issues/6064)); an old server
+  and newer clients on one store have corrupted a chunk journal. 1.4.0 refuses
+  servers older than 2.6.0, which covers the upgrade from 1.3.x, but not a
+  later Dolt upgrade. Workaround: after upgrading bd or Dolt, restart the
+  servers bd uses (`bd dolt stop && bd dolt start` for bd's own).
+- **A store past migration 0062 cannot merge pre-0062 history from a clone it
+  has not pulled**
+  ([#6727](https://github.com/gastownhall/beads/issues/6727)): the merge stops
+  on an `events` schema conflict that neither `--ours` nor `--theirs`
+  resolves. This matters for stores upgrading from 1.2.x or older. Workaround:
+  before migrating, have every clone push and the migrating clone pull with
+  the old binary, and migrate every peer before merging pre-0062 history.
+- **JSONL recovery is lossy**
+  ([#3884](https://github.com/gastownhall/beads/issues/3884)). `issues.jsonl`
+  and a default `bd export` hold issues with their labels, dependencies and
+  comments, but not events or Dolt history (and wisps only with
+  `bd export --all`), so a rebuild from JSONL (`bd init --from-jsonl`, or a
+  bootstrap that falls back to JSONL) loses them. Workaround: keep a Dolt
+  backup (`bd backup init`, then `bd backup sync`) or a Dolt remote, and
+  recover from that.
+- **Concurrent label writers on one issue can union or lose labels**
+  ([#5657](https://github.com/gastownhall/beads/issues/5657)). `--add-label`,
+  `--remove-label`, `--set-labels` and `bd set-state` read the issue's labels
+  and write back a full set in a separate step, and both writers exit 0.
+  Workaround: serialize label changes to an issue, for example with a
+  per-issue lock.
+- **A hostile checkout can make bd write or delete files outside the
+  workspace** ([#7888](https://github.com/gastownhall/beads/issues/7888)).
+  Several file writes and deletions still follow symlinks or accept escaping
+  paths. A fix is open in
+  [#8067](https://github.com/gastownhall/beads/pull/8067) for a later
+  release; it is not in 1.4.0. Workaround: do not run bd in a checkout you do
+  not trust.
+- **An untrusted federation peer can obtain a stored peer password, and
+  `federation.exclude_types` can lose data**
+  ([#7890](https://github.com/gastownhall/beads/issues/7890),
+  [#7873](https://github.com/gastownhall/beads/issues/7873)). A peer can copy
+  another peer's encrypted password into a row that points at its own server,
+  and the next `bd federation sync` sends it the password. Embedded sync
+  ignores `federation.exclude_types`, and in server mode a filtered push
+  merges back on the next sync and deletes the excluded issues locally. A fix
+  is open in [#8074](https://github.com/gastownhall/beads/pull/8074) for a
+  later release; it is not in 1.4.0. Workaround: federate only with trusted
+  peers, and in server mode list only wisp types in
+  `federation.exclude_types`.
+- **A declined conflict on a git-protocol pull leaves the merge open**
+  ([#7839](https://github.com/gastownhall/beads/issues/7839)). `bd dolt pull`
+  over an `ssh://`, `git+ssh://`, `git@`, `git+https://` or other git-protocol
+  remote leaves the shared server's merge open when the auto-resolver declines
+  a conflict, and every later write and pull fails. A fix is open in
+  [#7849](https://github.com/gastownhall/beads/pull/7849) for a later
+  release; it is not in 1.4.0. Workaround: run `bd conflicts resolve`.
+- **A stalled `git+ssh` transfer holds the embedded lock**
+  ([#7989](https://github.com/gastownhall/beads/issues/7989)). Every other bd
+  on the machine fails with `the database is locked by another dolt process`
+  meanwhile, and bd leaves its `git` and `ssh` children behind when it exits.
+  A fix is open in [#8066](https://github.com/gastownhall/beads/pull/8066) for
+  a later release; it is not in 1.4.0. Workaround: a second Ctrl-C or killing
+  the bd process ends it; then kill the orphaned `git` and
+  `ssh ... git-upload-pack` processes.
+- **Embedded mode can silently stop creating Dolt commits**
+  ([#5433](https://github.com/gastownhall/beads/issues/5433)): writes reach
+  the working set, `bd dolt commit` says there is nothing to commit, and
+  `bd dolt push` reports success without moving the remote. A push now
+  commits pending changes first
+  ([#5795](https://github.com/gastownhall/beads/pull/5795), under Fixed),
+  which covers writes that were only left uncommitted, but not this state,
+  where that commit finds nothing either. Workaround: after a write, check
+  that `bd history <id>` shows it, or that the remote's ref moves after a
+  push; the issue describes a recovery by re-bootstrapping from the remote.
+- **An embedded-mode run that misses the workspace's config can create a
+  sibling database**
+  ([#4381](https://github.com/gastownhall/beads/issues/4381)). An invocation
+  that does not resolve `dolt_database` (for example in a git worktree without
+  `.beads` config, or with a stale pre-Dolt `metadata.json`) falls back to the
+  default database name, creates that database in the same
+  `.beads/embeddeddolt/` and writes there. Workaround: give each worktree a
+  `.beads/redirect`, check that `bd context` names your database, and treat an
+  unexpected database in `.beads/embeddeddolt/` as an incident.
+- **Stores that crossed migration 0059 under bd 1.3.x can still hide ready
+  work** ([#7037](https://github.com/gastownhall/beads/issues/7037)). On the
+  embedded engine and on Dolt servers older than 2.4.0, 0059 over-set
+  `is_blocked`, and upgrading does not repair it. Workaround: run
+  `bd recompute-blocked` once per workspace (it is idempotent;
+  `rows_corrected` above 0 means the store was affected).
+- **`bd migrate schema` can leave the recorded bd version stale**
+  ([#7283](https://github.com/gastownhall/beads/issues/7283)). The
+  migrations apply while the command opens the store, so the run that
+  migrates prints `Schema already at v74` and skips recording the new version
+  (proxied-server mode records it). Server mode reports the stale version: on
+  a shared or external Dolt server it stays stale every time, and on bd's own
+  server when another bd command ran after the upgrade first. `bd doctor`
+  then warns, for example,
+  `Database: version 1.3.4 (CLI: 1.4.0-rc.1)` (its advice to update bd does
+  not help), and `bd doctor --check-health` reports a version mismatch and
+  exits 1. The schema itself is migrated. Workaround: run `bd migrate` with no
+  subcommand (`--dry-run` previews it) once per database; it writes only
+  metadata, in the database the workspace already uses.
+- **With no `issue_prefix` row in the database, `bd create` fails**
+  ([#3494](https://github.com/gastownhall/beads/issues/3494)), for example
+  after a tool wrote the prefix only to `config.yaml`; `bd config set`,
+  `bd bootstrap` and `bd rename-prefix` do not repair it. Workaround: on a
+  server-backed store, insert an `issue_prefix` row into the `config` table
+  with `bd sql`, then run `bd dolt commit`. Embedded mode, the default, has no
+  `bd sql`, and there is no non-destructive workaround for it yet.
+- **The managed server's remotesapi listener binds every interface**
+  ([#6176](https://github.com/gastownhall/beads/issues/6176)). It is opt-in
+  (`dolt.remotesapi-port` or `BEADS_DOLT_REMOTESAPI_PORT`) and has no
+  loopback-only option. Dolt authenticates each request as a SQL user (clone
+  and fetch need `CLONE_ADMIN`, push needs `SUPER`), so access needs SQL
+  credentials, but anyone who can reach the port can try them. Workaround:
+  enable it only where a firewall, private interface or tunnel limits who can
+  reach it.
 
 ## [1.3.4] - 2026-11-04
 

@@ -41,7 +41,7 @@ func handleMigrateConsentJSON(e *schema.MigrateConsentError) {
 				"risk":     o.Risk,
 			})
 		}
-		m["migrate_consent"] = map[string]interface{}{
+		consent := map[string]interface{}{
 			"current_version":         e.CurrentVersion,
 			"required_version":        e.LatestVersion,
 			"pending":                 e.Pending,
@@ -49,6 +49,14 @@ func handleMigrateConsentJSON(e *schema.MigrateConsentError) {
 			"human_decision_required": true,
 			"options":                 opts,
 		}
+		// gastownhall/beads#8974: `bd dolt pull`'s own open could not fetch
+		// the remote, so this refusal reflects the last successful fetch.
+		// Reported as a field of this block, as the remote-migrate gate's
+		// refusals report theirs (remote_migrate_gate.refresh_error).
+		if e.RefreshError != "" {
+			consent["refresh_error"] = e.RefreshError
+		}
+		m["migrate_consent"] = consent
 	}
 	encoder := json.NewEncoder(os.Stderr)
 	encoder.SetIndent("", "  ")

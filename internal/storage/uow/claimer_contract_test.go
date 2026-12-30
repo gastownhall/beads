@@ -45,6 +45,7 @@ func TestClaimerContract(t *testing.T) {
 		{name: "TakesAPoolAssignedIssueButRefusesAForeignHolder", run: conformance.RunClaimerTakesAPoolAssignedIssueButRefusesAForeignHolder},
 		{name: "RefusesABuiltInIneligibleStatusWithTheStateThatRefusedIt", run: conformance.RunClaimerRefusesABuiltInIneligibleStatusWithTheStateThatRefusedIt},
 		{name: "GrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone", run: conformance.RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone},
+		{name: "LeasesAClaimThatHasNoLease", run: conformance.RunClaimerLeasesAClaimThatHasNoLease},
 		{name: "StampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween", run: conformance.RunClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween},
 		{name: "RefusesAWispIDAsNotFound", run: conformance.RunClaimerRefusesAWispIDAsNotFound},
 		{name: "RefusesIncompleteRequestsAndAnAbsentIDWithoutTouchingState", run: conformance.RunClaimerRefusesIncompleteRequestsAndAnAbsentIDWithoutTouchingState},

@@ -1859,24 +1859,33 @@ func TestBearerAuthGuardsEveryOperationButLiveness(t *testing.T) {
 	// drive every one of them down the claim's path.
 	for _, e := range authedEndpoints(t, ts.Server) {
 		rt, path := *e.row, e.path
+		// The challenge follows RFC 6750 §3.1: no error code when the request
+		// carries no Bearer credential, invalid_request for a malformed one,
+		// invalid_token for one the server does not accept.
+		const (
+			noCode         = `Bearer realm="beads"`
+			invalidRequest = `Bearer realm="beads", error="invalid_request"`
+			invalidToken   = `Bearer realm="beads", error="invalid_token"`
+		)
 		for _, tc := range []struct {
-			name   string
-			header http.Header
+			name      string
+			header    http.Header
+			challenge string
 		}{
-			{"no header", nil},
-			{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}},
-			{"scheme only", http.Header{"Authorization": {"Bearer"}}},
-			{"empty token", http.Header{"Authorization": {"Bearer   "}}},
-			{"unknown token", bearer("not-the-token")},
-			{"near miss", bearer("primary-toke")},
+			{"no header", nil, noCode},
+			{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}, noCode},
+			{"scheme only", http.Header{"Authorization": {"Bearer"}}, invalidRequest},
+			{"empty token", http.Header{"Authorization": {"Bearer   "}}, invalidRequest},
+			{"unknown token", bearer("not-the-token"), invalidToken},
+			{"near miss", bearer("primary-toke"), invalidToken},
 		} {
 			t.Run(rt.op+"/"+tc.name, func(t *testing.T) {
 				resp := ts.do(t, rt.method, path, tc.header)
 				if resp.StatusCode != http.StatusUnauthorized {
 					t.Fatalf("%s %s = %d, want 401", rt.method, path, resp.StatusCode)
 				}
-				if got := resp.Header.Get("WWW-Authenticate"); got != "Bearer" {
-					t.Errorf("WWW-Authenticate = %q, want Bearer", got)
+				if got := resp.Header.Values("WWW-Authenticate"); len(got) != 1 || got[0] != tc.challenge {
+					t.Errorf("WWW-Authenticate = %q, want %q", got, tc.challenge)
 				}
 				if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
 					t.Errorf("Content-Type = %q, want problem+json", ct)

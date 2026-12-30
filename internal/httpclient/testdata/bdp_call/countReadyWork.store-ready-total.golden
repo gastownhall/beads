@@ -1,0 +1,29 @@
+=== call 1 of 3: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "1"
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 3: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 3 of 3: countReadyWork
+POST /sys/packages/asbuilt/countReadyWork/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}

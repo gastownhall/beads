@@ -3,16 +3,20 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/procid"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 )
 
@@ -170,19 +174,11 @@ func TestServerModeServe(t *testing.T) {
 		}
 	})
 
-	// The proxy serve fronts the server through must survive every quiet period
-	// the process can have. Its only client is serve's pool, which drops its last
-	// connection after ConnMaxIdleTime (20s, servePoolLimits) of no requests; a
-	// proxy with a finite idle timeout then exits and takes the OS-assigned port
-	// the provider's DSN pinned at construction, permanently, with /healthz still
-	// green.
-	//
-	// Asserted on the spawned child's own command line because observing the
-	// failure directly means idling out serve's pool and then the proxy's own
-	// idle timeout (20s + the 30s default) before a request can fail — a minute
-	// of enforced dead time gated on two independent timers, which is neither
-	// cheap nor reliable enough for a test.
-	assertProxyChildNeverIdles(t, filepath.Join(p.beadsDir, "dolt"))
+	// serve's proxy child is serve's own (gastownhall/beads#8985): it carries
+	// serve's process identity, so it stays up through every quiet period while
+	// serve lives, and a finite idle timeout, so it goes once serve does.
+	// TestServerModeServeProxyGoesWithServe exercises both halves.
+	assertProxyChildHeldBy(t, readProxyChild(t, filepath.Join(p.beadsDir, "dolt")), sp.cmd.Process.Pid)
 
 	sp.shutdown(t)
 
@@ -194,37 +190,240 @@ func TestServerModeServe(t *testing.T) {
 	}
 }
 
-// assertProxyChildNeverIdles reads the running proxy's pid record and checks the
-// process was started with no idle timeout.
-func assertProxyChildNeverIdles(t *testing.T, proxyRoot string) {
-	t.Helper()
+// proxyChild is a running db-proxy-child as its root's pid record names it.
+type proxyChild struct {
+	pid   int
+	birth string
+	argv  []string
+}
 
-	record, err := os.ReadFile(filepath.Join(proxyRoot, "proxy.pid"))
-	if err != nil {
-		t.Fatalf("read the proxy pid record: %v", err)
+// readProxyChild reads proxyRoot's pid record and the recorded process's
+// command line, skipping the test where that cannot be read (no /proc).
+func readProxyChild(t *testing.T, proxyRoot string) proxyChild {
+	t.Helper()
+	record, err := pidfile.Read(proxyRoot, proxy.PIDFileName)
+	if err != nil || record == nil {
+		t.Fatalf("read the proxy pid record in %s: %v (record %+v)", proxyRoot, err, record)
 	}
-	var pid struct {
-		PID int `json:"pid"`
-	}
-	if err := json.Unmarshal(record, &pid); err != nil {
-		t.Fatalf("parse %s: %v", record, err)
-	}
-	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid.PID), "cmdline"))
+	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(record.Pid), "cmdline"))
 	if err != nil {
 		t.Skipf("cannot read the proxy child's command line on this platform: %v", err)
 	}
+	return proxyChild{
+		pid:   record.Pid,
+		birth: record.Birth,
+		argv:  strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"),
+	}
+}
 
-	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-	var idle string
-	for i, a := range args {
-		if a == "--idle-timeout" && i+1 < len(args) {
-			idle = args[i+1]
+// flag returns the value after name on the child's command line.
+func (c proxyChild) flag(name string) (string, bool) {
+	for i, a := range c.argv {
+		if a == name && i+1 < len(c.argv) {
+			return c.argv[i+1], true
 		}
 	}
-	if want := proxy.IdleTimeoutNever.String(); idle != want {
-		t.Errorf("proxy child --idle-timeout = %q, want %q: a finite timeout lets the proxy exit during a quiet period and strands serve on a dead port\nargv: %v",
-			idle, want, args)
+	return "", false
+}
+
+// alive reports whether the recorded process still runs: procid.Verify, for
+// which an exited or zombie process, or a recycled PID, is gone.
+func (c proxyChild) alive() bool {
+	ok, err := procid.Verify(c.pid, procid.Token(c.birth))
+	return err == nil && ok
+}
+
+// assertProxyChildHeldBy checks that serve's proxy child was started held by
+// serve (gastownhall/beads#8985): serve's own process identity as its owner,
+// and serveProxyIdleTimeout, not proxy.IdleTimeoutNever, as its idle timeout.
+func assertProxyChildHeldBy(t *testing.T, child proxyChild, servePID int) {
+	t.Helper()
+	serveBirth, err := procid.Capture(servePID)
+	if err != nil {
+		t.Fatalf("capture serve's process identity: %v", err)
 	}
+	if pid, _ := child.flag("--owner-pid"); pid != strconv.Itoa(servePID) {
+		t.Errorf("proxy child --owner-pid = %q, want serve's pid %d\nargv: %q", pid, servePID, child.argv)
+	}
+	if birth, _ := child.flag("--owner-birth"); birth != string(serveBirth) {
+		t.Errorf("proxy child --owner-birth = %q, want serve's %q\nargv: %q", birth, serveBirth, child.argv)
+	}
+	if idle, _ := child.flag("--idle-timeout"); idle != serveProxyIdleTimeout.String() {
+		t.Errorf("proxy child --idle-timeout = %q, want %s: a never-idle proxy outlives serve\nargv: %q",
+			idle, serveProxyIdleTimeout, child.argv)
+	}
+}
+
+// liveProxyChildren lists the running db-proxy-child processes whose --root
+// is proxyRoot.
+func liveProxyChildren(t *testing.T, proxyRoot string) []int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Skipf("cannot list processes on this platform: %v", err)
+	}
+	var pids []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		// A zombie's command line reads empty, so it never matches.
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		c := proxyChild{argv: strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")}
+		if root, ok := c.flag("--root"); ok && root == proxyRoot && slices.Contains(c.argv, "db-proxy-child") {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// requireProxyGone waits up to within for child to exit and for no
+// db-proxy-child for proxyRoot to be left running.
+func requireProxyGone(t *testing.T, proxyRoot string, child proxyChild, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		left := liveProxyChildren(t, proxyRoot)
+		if !child.alive() && len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			log, _ := os.ReadFile(filepath.Join(proxyRoot, proxy.LogFileName))
+			t.Fatalf("db-proxy-child for %s still running %s after serve exited (recorded pid %d alive=%v, live %v)\nproxy.log:\n%s",
+				proxyRoot, within, child.pid, child.alive(), left, log)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// requireReady makes a request that goes through serve's provider and so
+// through its proxy.
+func requireReady(t *testing.T, sp *serveProcess) {
+	t.Helper()
+	if status, body, _ := sp.get(t, "/v0/beads/ready"); status != http.StatusOK {
+		t.Fatalf("GET /v0/beads/ready = %d: %v\nstderr:\n%s", status, body, sp.stderr.String())
+	}
+}
+
+// TestServerModeServeProxyGoesWithServe: `bd serve` on a server-mode workspace
+// fronts its Dolt server through a db-proxy-child of its own, which is
+// setsid-detached. Before gastownhall/beads#8985 that child had no idle
+// timeout and outlived serve's SIGTERM and SIGKILL alike, and one host
+// accumulated 81 of them. It now stays up exactly while serve lives: through
+// a quiet period longer than serve's pool idle plus the proxy's own idle
+// timeout, and not past a bound once serve exits, by SIGTERM or SIGKILL.
+func TestServerModeServeProxyGoesWithServe(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newServerModeProject(t, bd, "srvown")
+	proxyRoot := filepath.Join(p.beadsDir, "dolt")
+	// serveProxyIdleTimeout after serve's last connection closes, plus one
+	// idle-watcher tick and the proxy's shutdown, with room to spare.
+	const goneWithin = 30 * time.Second
+
+	t.Run("SIGTERM", func(t *testing.T) {
+		sp := startServe(t, bd, p.dir, p.env)
+		requireReady(t, sp)
+		child := readProxyChild(t, proxyRoot)
+		assertProxyChildHeldBy(t, child, sp.cmd.Process.Pid)
+
+		// A quiet period: serve's pool releases its last connection after
+		// ConnMaxIdleTime (20s), and an unheld proxy would idle out
+		// serveProxyIdleTimeout after that. The held proxy is still the one
+		// the next request goes through.
+		time.Sleep(20*time.Second + serveProxyIdleTimeout + 5*time.Second)
+		if !child.alive() {
+			t.Fatalf("serve's proxy (pid %d) exited during a quiet period while serve was alive", child.pid)
+		}
+		requireReady(t, sp)
+		if again := readProxyChild(t, proxyRoot); again.pid != child.pid {
+			t.Fatalf("serve's proxy was replaced during a quiet period while serve was alive: pid %d, then %d", child.pid, again.pid)
+		}
+
+		sp.shutdown(t)
+		requireProxyGone(t, proxyRoot, child, goneWithin)
+	})
+
+	t.Run("SIGKILL", func(t *testing.T) {
+		sp := startServe(t, bd, p.dir, p.env)
+		requireReady(t, sp)
+		child := readProxyChild(t, proxyRoot)
+		assertProxyChildHeldBy(t, child, sp.cmd.Process.Pid)
+
+		if err := sp.cmd.Process.Kill(); err != nil {
+			t.Fatalf("SIGKILL serve: %v", err)
+		}
+		_ = sp.wait()
+		requireProxyGone(t, proxyRoot, child, goneWithin)
+	})
+}
+
+// TestProxiedServerProxyKeepsItsLifecycle pins what gastownhall/beads#8985 must
+// not change. A proxied workspace's proxy is shared by every bd process on the
+// workspace and held by none of them: a CLI command spawns it with the
+// workspace's idle timeout and no owner, exits, and the proxy stays up for
+// the next command. `bd serve` on a proxied workspace opens through the same
+// topology, so the proxy it spawns carries no owner either, and it outlives
+// serve.
+func TestProxiedServerProxyKeepsItsLifecycle(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newSharedProxiedProject(t, bd, "pxlife")
+
+	requireUnheld := func(t *testing.T, child proxyChild) {
+		t.Helper()
+		for _, owner := range []string{"--owner-pid", "--owner-birth"} {
+			if v, ok := child.flag(owner); ok {
+				t.Errorf("a proxied workspace's proxy carries %s %s\nargv: %q", owner, v, child.argv)
+			}
+		}
+		if idle, _ := child.flag("--idle-timeout"); idle != configfile.DefaultProxyIdleTimeout.String() {
+			t.Errorf("proxy --idle-timeout = %q, want the workspace's %s\nargv: %q", idle, configfile.DefaultProxyIdleTimeout, child.argv)
+		}
+	}
+	stopProxy := func(t *testing.T) {
+		t.Helper()
+		if err := proxy.Shutdown(p.proxyRoot); err != nil {
+			t.Fatalf("proxy.Shutdown(%s): %v", p.proxyRoot, err)
+		}
+		if left := liveProxyChildren(t, p.proxyRoot); len(left) != 0 {
+			t.Fatalf("db-proxy-child still running for %s after proxy.Shutdown: %v", p.proxyRoot, left)
+		}
+	}
+	// Longer than serve's proxy lingers once serve is gone.
+	outlives := serveProxyIdleTimeout + 3*time.Second
+
+	t.Run("a CLI command's proxy outlives the command", func(t *testing.T) {
+		stopProxy(t)
+		if out, err := bdProxiedRun(t, bd, p.dir, "list"); err != nil {
+			t.Fatalf("bd list: %v\n%s", err, out)
+		}
+		child := readProxyChild(t, p.proxyRoot)
+		requireUnheld(t, child)
+		time.Sleep(outlives)
+		if !child.alive() {
+			t.Fatalf("the proxy bd list spawned (pid %d) exited within %s of the command, before its idle timeout", child.pid, outlives)
+		}
+	})
+
+	t.Run("bd serve's proxy carries no owner and outlives serve", func(t *testing.T) {
+		stopProxy(t)
+		sp := startServe(t, bd, p.dir, bdProxiedEnv(p.dir))
+		requireReady(t, sp)
+		child := readProxyChild(t, p.proxyRoot)
+		requireUnheld(t, child)
+		sp.shutdown(t)
+		time.Sleep(outlives)
+		if !child.alive() {
+			t.Fatalf("a proxied workspace's proxy (pid %d) exited within %s of serve; it keeps its own idle timeout", child.pid, outlives)
+		}
+	})
 }
 
 // TestServerModeServeSkipsPostRunMaintenance is the behavioral half of the
@@ -340,7 +539,7 @@ func TestServerModeSharedServeGlobalReportsTheServedDatabase(t *testing.T) {
 			body["database"], doltserver.GlobalDatabaseName)
 	}
 
-	assertProxyChildNeverIdles(t, sharedProxyRoot)
+	assertProxyChildHeldBy(t, readProxyChild(t, sharedProxyRoot), sp.cmd.Process.Pid)
 
 	sp.shutdown(t)
 }

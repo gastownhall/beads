@@ -909,55 +909,77 @@ func TestEmbeddedInitBRemoteSchemaAndCloneFailure(t *testing.T) {
 			}
 		})
 
-		t.Run("opt_out_gates_with_guidance", func(t *testing.T) {
-			cloneDir := t.TempDir()
-			initGitRepoAt(t, cloneDir)
-			cmd := exec.Command(bd, "init", "--quiet", "--prefix", "bclone", "--remote", remoteURL, "--skip-hooks", "--skip-agents")
-			cmd.Dir = cloneDir
-			cmd.Env = append(bdEnv(cloneDir), schema.AllowRemoteMigrateEnv+"=0", schema.SmartGateEnv+"=0")
-			out, err := cmd.CombinedOutput()
-			if err == nil {
-				t.Fatalf("bd init --remote against a behind-schema remote should fail; output:\n%s", out)
-			}
-			for _, want := range []string{
-				"Re-running `bd init` will NOT fix this",
-				"bd migrate --force",
-				"bd dolt push",
-			} {
-				if !strings.Contains(string(out), want) {
-					t.Fatalf("init output missing %q:\n%s", want, out)
+		// The guidance names two designated-migrator commands: the forced verb
+		// for a person, and its environment form for scripts. Each recovery
+		// runs exactly the command the guidance printed, on a clone of its
+		// own, so neither form can drift into one that no longer unlocks.
+		for _, recovery := range []struct {
+			name string
+			// args and env are the command line and extra environment the
+			// guidance prescribes.
+			args []string
+			env  []string
+		}{
+			{
+				name: "forced verb",
+				args: strings.Fields(strings.TrimPrefix(schema.SharedConsentCommandForced, "bd ")),
+			},
+			{
+				name: "scripted env form",
+				args: strings.Fields(strings.TrimPrefix(schema.SharedConsentCommand, "bd ")),
+				env:  []string{schema.AllowRemoteMigrateEnv + "=1"},
+			},
+		} {
+			t.Run("opt_out_gates_with_guidance/"+strings.ReplaceAll(recovery.name, " ", "_"), func(t *testing.T) {
+				cloneDir := t.TempDir()
+				initGitRepoAt(t, cloneDir)
+				cmd := exec.Command(bd, "init", "--quiet", "--prefix", "bclone", "--remote", remoteURL, "--skip-hooks", "--skip-agents")
+				cmd.Dir = cloneDir
+				cmd.Env = append(bdEnv(cloneDir), schema.AllowRemoteMigrateEnv+"=0", schema.SmartGateEnv+"=0")
+				out, err := cmd.CombinedOutput()
+				if err == nil {
+					t.Fatalf("bd init --remote against a behind-schema remote should fail; output:\n%s", out)
 				}
-			}
-
-			// The failed init must leave a finalized workspace (metadata.json,
-			// config.yaml) so the guidance commands can open the cloned database.
-			cloneBeads := filepath.Join(cloneDir, ".beads")
-			for _, f := range []string{"metadata.json", "config.yaml"} {
-				if _, err := os.Stat(filepath.Join(cloneBeads, f)); err != nil {
-					t.Fatalf("failed init should leave %s behind: %v", f, err)
+				for _, want := range []string{
+					"Re-running `bd init` will NOT fix this",
+					schema.SharedConsentCommandForced,
+					"bd dolt push",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Fatalf("init output missing %q:\n%s", want, out)
+					}
 				}
-			}
 
-			// Recovery per the guidance: the designated migrator unlocks,
-			// migrates, and the workspace is usable.
-			cmd = exec.Command(bd, "migrate")
-			cmd.Dir = cloneDir
-			cmd.Env = append(bdEnv(cloneDir), schema.AllowRemoteMigrateEnv+"=1")
-			if migOut, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s=1 bd migrate failed: %v\n%s", schema.AllowRemoteMigrateEnv, err, migOut)
-			}
+				// The failed init must leave a finalized workspace (metadata.json,
+				// config.yaml) so the guidance commands can open the cloned database.
+				cloneBeads := filepath.Join(cloneDir, ".beads")
+				for _, f := range []string{"metadata.json", "config.yaml"} {
+					if _, err := os.Stat(filepath.Join(cloneBeads, f)); err != nil {
+						t.Fatalf("failed init should leave %s behind: %v", f, err)
+					}
+				}
 
-			cmd = exec.Command(bd, "list")
-			cmd.Dir = cloneDir
-			cmd.Env = bdEnv(cloneDir)
-			listOut, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("bd list after migrate failed: %v\n%s", err, listOut)
-			}
-			if !strings.Contains(string(listOut), "Behind remote issue") {
-				t.Fatalf("migrated clone missing source issue:\n%s", listOut)
-			}
-		})
+				// Recovery per the guidance: the designated migrator runs the
+				// command it names, which migrates, and the workspace is usable.
+				cmd = exec.Command(bd, recovery.args...)
+				cmd.Dir = cloneDir
+				cmd.Env = append(bdEnv(cloneDir), recovery.env...)
+				if migOut, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s %v failed: %v\n%s", strings.Join(recovery.env, " "), recovery.args, err, migOut)
+				}
+
+				cmd = exec.Command(bd, "list")
+				cmd.Dir = cloneDir
+				cmd.Env = bdEnv(cloneDir)
+				listOut, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("bd list after migrate failed: %v\n%s", err, listOut)
+				}
+				if !strings.Contains(string(listOut), "Behind remote issue") {
+					t.Fatalf("migrated clone missing source issue:\n%s", listOut)
+				}
+			})
+		}
 	})
 
 	t.Run("remote_clone_failure_emits_url_and_hint", func(t *testing.T) {

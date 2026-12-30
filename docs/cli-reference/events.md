@@ -139,11 +139,17 @@ Record contract (stable for external consumers):
   actor     string  the acting identity that performed the mutation, as resolved
                     for the audit-events table (on a comment row: the comment's
                     author). A delete — and the dep_remove rows a cascading
-                    delete produces — carries the identity that REQUESTED it.
-                    Empty (omitted) only when the path genuinely has no actor:
-                    derived maintenance, system cleanup with no request behind
-                    it, and rows older than the column. Never user attribution
-                    when empty.
+                    delete produces — carries the identity that REQUESTED it;
+                    a derived is_blocked update carries the actor of the
+                    request that caused it. Empty (omitted) when no actor is
+                    behind the row: no request at all (system maintenance:
+                    pull, recompute-blocked, doctor --fix; system cleanup), a
+                    request that named none (a served delete or sweep sent
+                    without one), a delete through a storage call that takes
+                    no actor (a local mol burn or mol squash, cook's proto
+                    delete) and the rows it causes, a post-commit blocked
+                    recheck settling writes by different actors, and rows
+                    older than the column. Never user attribution when empty.
   issue     object  full issue state AFTER the mutation; null on delete
   dep       object  &#123;"kind","target","metadata"&#125; for dep_add / dep_remove; omitted otherwise
   comment   object  &#123;"id","author","text","created_at","source"&#125; for comment; omitted otherwise
@@ -165,7 +171,8 @@ bd events tail [flags]
 **Flags:**
 
 ```
-      --follow      keep printing new records as they are committed (Ctrl-C to stop)
-      --limit int   maximum number of records to return (0 = no limit)
-      --since int   return records with seq greater than this value
+      --exit-on-stdin-eof   with --follow, exit when stdin closes (for parent-process lifecycle tracking)
+      --follow              keep printing new records as they are committed (Ctrl-C to stop)
+      --limit int           maximum number of records to return (0 = no limit)
+      --since int           return records with seq greater than this value
 ```
