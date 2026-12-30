@@ -401,7 +401,7 @@ func promptForkExclude(upstreamURL string, quiet bool) (bool, error) {
 		return false, nil // Don't prompt in quiet mode
 	}
 
-	fmt.Printf("\n%s Detected fork (upstream: %s)\n\n", ui.RenderAccent("▶"), upstreamURL)
+	fmt.Printf("\n%s Detected fork (upstream: %s)\n\n", ui.RenderAccent("▶"), redactRemoteURL(upstreamURL))
 	fmt.Println("Would you like to configure .git/info/exclude to keep beads files local?")
 	fmt.Println("This prevents beads from appearing in PRs to upstream.")
 	fmt.Print("\n[Y/n]: ")

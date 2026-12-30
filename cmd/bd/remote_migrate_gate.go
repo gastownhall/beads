@@ -86,12 +86,16 @@ func humanDecisionRequired(e *schema.RemoteMigrateGateError) bool {
 // alone would hand such a reader a command its own front door refuses
 // (proxy.dolt_pull.unsupported). Kept out of handleRemoteMigrateGateJSON so
 // the qualifier does not add another branch to that already-deep switch.
-func dataBehindExpectedField(proxied bool) string {
+//
+// It names the stop's own remedy (schema.RemoteMigrateGateError.DataBehindPull):
+// under dolt.local-only that is the pull that syncs anyway, since a plain pull
+// fetches nothing there (gastownhall/beads#8995).
+func dataBehindExpectedField(e *schema.RemoteMigrateGateError) string {
 	const tail = "; the migration is only allowed once this clone has nothing left to pull"
-	if proxied {
-		return "run `" + schema.DataBehindRemedyCommand + "` on the machine that hosts this database first — this workspace is in proxied-server mode, where it is refused (proxy.dolt_pull.unsupported)" + tail
+	if e.Proxied {
+		return "run `" + e.DataBehindPull() + "` on the machine that hosts this database first — this workspace is in proxied-server mode, where it is refused (proxy.dolt_pull.unsupported)" + tail
 	}
-	return "run `" + schema.DataBehindRemedyCommand + "` first" + tail
+	return "run `" + e.DataBehindPull() + "` first" + tail
 }
 
 // handleRemoteMigrateGateJSON renders the #4259 remote-migrate gate error as a
@@ -105,7 +109,14 @@ func dataBehindExpectedField(proxied bool) string {
 // migrator" precondition and annotated with its risk, so the agent surfaces a
 // human decision instead of auto-running it.
 func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
-	outer := buildJSONError(e.Error(), e.AgentDirective())
+	directive := e.AgentDirective()
+	if globalFlag {
+		// The adopt routes that no command of this bd's takes name the older
+		// release's commands in their text only, and under --global those
+		// need the flag as much as this bd's pull does.
+		directive = schema.OlderReleaseCommandsGlobal(directive)
+	}
+	outer := buildJSONError(e.Error(), directive)
 	if m, ok := outer.(map[string]interface{}); ok {
 		// The shared-no-remote consent verb is the one command in this block
 		// that is target-scoped: under --global the refused open aimed at
@@ -114,8 +125,8 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		// human/text path (printGlobalDatabaseConsentHint,
 		// noticeSharedMigrateRefusal) and name the --global verb when this
 		// invocation targeted the global database. `bd bootstrap`, which the
-		// plain adopt and fork-skew arms still name, is not retargeted:
-		// --global does not rewrite it. `bd dolt pull` is (see below).
+		// fork-skew arm still names, is not retargeted: --global does not
+		// rewrite it. `bd dolt pull` is (see below).
 		sharedConsent := schema.SharedConsentCommand
 		if globalFlag {
 			sharedConsent = schema.SharedConsentCommandGlobal
@@ -142,8 +153,11 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 
 		opts := make([]map[string]interface{}, 0, len(e.Options()))
 		for _, o := range e.Options() {
-			commands := o.Commands
+			commands, risk := o.Commands, o.Risk
 			if globalFlag {
+				// The older release's commands, which an option names in its
+				// risk only, aim at the same database.
+				risk = schema.OlderReleaseCommandsGlobal(risk)
 				// The runnable command deliberately lives inside the option, not
 				// in the top-level hint, so an agent that extracts it
 				// programmatically must get the --global verb too — fixing only
@@ -181,7 +195,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 				"id":       o.ID,
 				"when":     o.When,
 				"commands": commands,
-				"risk":     o.Risk,
+				"risk":     risk,
 			})
 		}
 		gate := map[string]interface{}{
@@ -201,7 +215,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 		case "adopt":
 			gate["decision"] = "adopt"
 			gate["observed"] = "the remote is already migrated; migrating here would fork it"
-			gate["expected"] = "adopt the remote's migrated database (destructive re-clone — operator decision)"
+			gate["expected"] = "adopt the remote's migrated database with the bd release this clone was upgraded from, whose bd dolt pull merges this clone's own work (operator decision)"
 		case "shared-no-remote":
 			// #5920: no remote at all, so the migrate-or-adopt framing above
 			// does not apply — there is one shared copy and the only question
@@ -256,7 +270,7 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 					gate["data_behind_shape"] = "fast-forward"
 				}
 				gate["observed"] = observed
-				gate["expected"] = dataBehindExpectedField(e.Proxied)
+				gate["expected"] = dataBehindExpectedField(e)
 				// The docs pointer is set once above alongside the blunt
 				// observed/expected pair, and has to move with them: the section it
 				// names tells the reader `bd dolt pull` is refused on every
