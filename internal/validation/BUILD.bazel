@@ -24,6 +24,7 @@ go_test(
         "bead_test.go",
         "issue_test.go",
         "remedy_printing_test.go",
+        "template_lint_max_chars_test.go",
         "template_lint_sections_test.go",
         "template_test.go",
     ],
