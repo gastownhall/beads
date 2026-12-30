@@ -313,7 +313,7 @@ func runFederationStatus(cmd *cobra.Command, args []string) error {
 
 	for _, peer := range peers {
 		ps := peerStatus{
-			URL: remoteURLs[peer],
+			URL: redactRemoteURL(remoteURLs[peer]),
 		}
 
 		status, _ := ds.SyncStatus(ctx, peer)
@@ -325,7 +325,7 @@ func runFederationStatus(cmd *cobra.Command, args []string) error {
 			status, _ = ds.SyncStatus(ctx, peer)
 			ps.Status = status
 		} else {
-			ps.ReachError = fetchErr.Error()
+			ps.ReachError = scrubURLCredentials(fetchErr.Error())
 			ps.localCredentialErr = errors.Is(fetchErr, storage.ErrCredentialKeyMismatch)
 		}
 
@@ -420,25 +420,26 @@ func runFederationAddPeer(cmd *cobra.Command, args []string) error {
 			Password:    password,
 			Sovereignty: sov,
 		}
+		// The store's error can repeat the URL being added.
 		if err := store.AddFederationPeer(ctx, peer); err != nil {
-			return HandleErrorRespectJSON("failed to add peer: %v", err)
+			return HandleErrorRespectJSON("failed to add peer: %s", scrubURLCredentials(err.Error()))
 		}
 	} else {
 		if err := store.AddRemote(ctx, name, url); err != nil {
-			return HandleErrorRespectJSON("failed to add peer: %v", err)
+			return HandleErrorRespectJSON("failed to add peer: %s", scrubURLCredentials(err.Error()))
 		}
 	}
 
 	if jsonOutput {
 		return outputJSON(map[string]interface{}{
 			"added":       name,
-			"url":         url,
+			"url":         redactRemoteURL(url),
 			"has_auth":    federationUser != "",
 			"sovereignty": sov,
 		})
 	}
 
-	fmt.Printf("Added peer %s: %s\n", ui.RenderAccent(name), url)
+	fmt.Printf("Added peer %s: %s\n", ui.RenderAccent(name), redactRemoteURL(url))
 	if federationUser != "" {
 		fmt.Printf("  User: %s (credentials stored)\n", federationUser)
 	}
@@ -506,7 +507,7 @@ func runFederationListPeers(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\n%s Federation Peers:\n\n", ui.RenderAccent("🌐"))
 	for _, r := range remotes {
-		fmt.Printf("  %s  %s\n", ui.RenderAccent(r.Name), ui.RenderMuted(r.URL))
+		fmt.Printf("  %s  %s\n", ui.RenderAccent(r.Name), ui.RenderMuted(redactRemoteURL(r.URL)))
 	}
 	fmt.Println()
 	return nil
@@ -522,7 +523,7 @@ func formatFederationPeerListJSON(remotes []storage.RemoteInfo) []federationPeer
 	for _, r := range remotes {
 		out = append(out, federationPeerListJSON{
 			Name: r.Name,
-			URL:  r.URL,
+			URL:  redactRemoteURL(r.URL),
 		})
 	}
 	return out

@@ -56,6 +56,10 @@ Examples:
 		sourceFilter, _ := cmd.Flags().GetString("source")
 
 		entries := collectConfigEntries()
+		// Remote URLs show without credentials (displayConfigValue).
+		for i := range entries {
+			entries[i].Value = displayConfigValue(entries[i].Key, entries[i].Value)
+		}
 
 		if sourceFilter != "" {
 			entries = filterBySource(entries, sourceFilter)
