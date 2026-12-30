@@ -279,7 +279,10 @@ keys and `password` (ignored, kept for older bd); any other key is an error.
 On `main`, `bd auth status` shows which of those rungs would supply the
 credential for the workspace's server (or a `<url>`), without printing it or
 sending anything; `bd auth status --check` also asks the server whether it
-accepts it. `bd auth token <url>` prints the token for scripts.
+accepts it. A login `bd remote login` saved for the server's URL is sent
+ahead of the ladder, and `bd auth status` reports that login instead
+(`active: "saved_login"` in `--json`, with a `saved_login` object).
+`bd auth token <url>` prints the token for scripts.
 `bd auth login [<url>]` runs the section's method's login step: a helper's
 `login` action (interactive, in bd's foreground process group), or one
 `client_credentials` mint to prove the client id and secret (the token is

@@ -225,13 +225,13 @@ var configSetCmd = &cobra.Command{
 			if jsonOutput {
 				if err := outputJSON(map[string]interface{}{
 					"key":      key,
-					"value":    value,
+					"value":    displayConfigValue(key, value),
 					"location": location,
 				}); err != nil {
 					return err
 				}
 			} else {
-				fmt.Printf("Set %s = %s (in %s)\n", key, value, location)
+				fmt.Printf("Set %s = %s (in %s)\n", key, displayConfigValue(key, value), location)
 			}
 			printConfigSideEffects(checkConfigSetSideEffects(key, value))
 			return nil
@@ -300,12 +300,12 @@ var configSetCmd = &cobra.Command{
 		if jsonOutput {
 			if err := outputJSON(map[string]string{
 				"key":   result.Key,
-				"value": result.Value,
+				"value": displayConfigValue(result.Key, result.Value),
 			}); err != nil {
 				return err
 			}
 		} else {
-			fmt.Printf("Set %s = %s\n", result.Key, result.Value)
+			fmt.Printf("Set %s = %s\n", result.Key, displayConfigValue(result.Key, result.Value))
 		}
 		printConfigSideEffects(checkConfigSetSideEffects(result.Key, result.Value))
 		return nil
@@ -615,14 +615,14 @@ var configGetCmd = &cobra.Command{
 			if jsonOutput {
 				return outputJSON(map[string]interface{}{
 					"key":      key,
-					"value":    value,
+					"value":    displayConfigValue(key, value),
 					"location": "config.yaml",
 				})
 			}
 			if value == "" {
 				fmt.Printf("%s (not set in config.yaml)\n", key)
 			} else {
-				fmt.Printf("%s\n", value)
+				fmt.Printf("%s\n", displayConfigValue(key, value))
 			}
 			return nil
 		}
@@ -663,7 +663,7 @@ var configGetCmd = &cobra.Command{
 		if jsonOutput {
 			return outputJSON(map[string]string{
 				"key":   result.Key,
-				"value": result.Value,
+				"value": displayConfigValue(result.Key, result.Value),
 			})
 		}
 		// "(not set)" also prints for a key stored as the empty string: the
@@ -671,7 +671,7 @@ var configGetCmd = &cobra.Command{
 		if result.Value == "" {
 			fmt.Printf("%s (not set)\n", result.Key)
 		} else {
-			fmt.Printf("%s\n", result.Value)
+			fmt.Printf("%s\n", displayConfigValue(result.Key, result.Value))
 		}
 		return nil
 	},
@@ -740,7 +740,7 @@ var configListCmd = &cobra.Command{
 		stored := result.Settings
 
 		if jsonOutput {
-			return outputJSON(stored)
+			return outputJSON(displayConfigMap(stored))
 		}
 
 		if len(stored) == 0 {
@@ -756,7 +756,7 @@ var configListCmd = &cobra.Command{
 
 		fmt.Println("\nConfiguration:")
 		for _, k := range keys {
-			fmt.Printf("  %s = %s\n", k, stored[k])
+			fmt.Printf("  %s = %s\n", k, displayConfigValue(k, stored[k]))
 		}
 
 		// The OTHER sources, reported beside the stored ones rather than merged
@@ -779,7 +779,7 @@ func showConfigYAMLOverrides(dbConfig map[string]string) {
 		if envName := config.EnvVarName(key); envName != "" {
 			envValue := os.Getenv(envName)
 			if envValue != dbValue {
-				envWarnings = append(envWarnings, fmt.Sprintf("  %s: DB has %q, but env %s=%q takes precedence", key, dbValue, envName, envValue))
+				envWarnings = append(envWarnings, fmt.Sprintf("  %s: DB has %q, but env %s=%q takes precedence", key, displayConfigValue(key, dbValue), envName, displayConfigValue(key, envValue)))
 			}
 		}
 	}
@@ -804,7 +804,7 @@ func showConfigYAMLOverrides(dbConfig map[string]string) {
 		}
 		val := config.GetString(key)
 		if val != "" {
-			yamlOverrides = append(yamlOverrides, fmt.Sprintf("  %s = %s", key, val))
+			yamlOverrides = append(yamlOverrides, fmt.Sprintf("  %s = %s", key, displayConfigValue(key, val)))
 		}
 	}
 
@@ -816,7 +816,7 @@ func showConfigYAMLOverrides(dbConfig map[string]string) {
 		if envName := config.EnvVarName(key); envName != "" {
 			src := config.GetValueSource(key)
 			if src == config.SourceEnvVar {
-				envWarnings = append(envWarnings, fmt.Sprintf("  %s: env %s=%q overrides config", key, envName, os.Getenv(envName)))
+				envWarnings = append(envWarnings, fmt.Sprintf("  %s: env %s=%q overrides config", key, envName, displayConfigValue(key, os.Getenv(envName))))
 			}
 		}
 	}
@@ -1339,7 +1339,7 @@ Examples:
 				}
 				results = append(results, map[string]string{
 					"key":      p.key,
-					"value":    p.value,
+					"value":    displayConfigValue(p.key, p.value),
 					"location": location,
 				})
 			}
@@ -1356,7 +1356,7 @@ Examples:
 				} else if p.key == "beads.role" {
 					location = " (in git config)"
 				}
-				fmt.Printf("Set %s = %s%s\n", p.key, p.value, location)
+				fmt.Printf("Set %s = %s%s\n", p.key, displayConfigValue(p.key, p.value), location)
 			}
 		}
 		return nil

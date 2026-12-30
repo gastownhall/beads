@@ -16,22 +16,20 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
-	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 const helperScope = "https://api.example.com:443/team"
 
 func namedHelper(t *testing.T, token string, extra ...map[string]string) (*httpclient.BearerProvider, string) {
 	t.Helper()
+	// Before HOME moves, so a go build of the helper sees the caller's
+	// Go environment.
+	exe := authFakeHelper(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	dir := filepath.Join(home, ".config", "bd")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := bazeltest.RunfileEnv("CREDHELPER_FAKE_BIN")
-	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := providerSpec{ID: "work", Helper: exe, Config: map[string]string{"account": "sample", "dir": dir, "mode": "counter", "sleep_ms": "50", "token": token}, Resources: []string{helperScope}}

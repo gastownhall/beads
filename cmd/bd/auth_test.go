@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -803,5 +805,496 @@ func TestAuthStatusNamesASectionHiddenByAByteOrderMark(t *testing.T) {
 	r.mustNotLeak(t)
 	if !strings.Contains(r.stdout, "byte-order mark") || strings.Contains(r.stdout, "has no password") {
 		t.Errorf("%s", r.stdout)
+	}
+}
+
+// The bearers of the saved-login tests: one per source, so what the server
+// received names the source it came from.
+const (
+	authSavedBearer = "saved-login-bearer-1f4c"
+	authEnvBearer   = "env-rung-bearer-77d0"
+	authFileBearer  = "file-rung-bearer-03b9"
+)
+
+// authWireServe answers the v0 handshake (or, with refuse, a challenged 401)
+// and records the Authorization header of every request it receives.
+func authWireServe(t *testing.T, refuse bool) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if refuse {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="beads", error="invalid_token"`)
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated","request_id":"r1"}`)
+			return
+		}
+		if r.URL.Path != wire.PathContext {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"api_version":"v0","backend":"dolt","bd_version":"1.1.0","beads_dir":"/srv/repo/.beads","capabilities":["issues.list"],"database":"beads","dolt_mode":"embedded","project_id":"p1","repo_root":"/srv/repo","schema_version":7}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+// authSaveURLLogin writes, in a private user configuration, the login
+// bd remote login <url> saves for rawURL: the URL's default login, whose
+// bearer is read from variable on every request (--token-env), or kept in
+// bd's file store when variable is "". It returns the login's scope.
+func authSaveURLLogin(t *testing.T, rawURL, variable, token string) string {
+	t.Helper()
+	isolateUserConfigDirs(t, t.TempDir())
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := httpclient.LoginScope(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := loginFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const handle = "ACCTAUTHSTATUSACCTAUTHSTAT"
+	account := remoteAccount{Env: variable}
+	if variable != "" {
+		t.Setenv(variable, token)
+	} else {
+		files := fileStore{dir: remoteSecretDir}
+		if err := files.Set(keyringService(scope), handle, token); err != nil {
+			t.Fatal(err)
+		}
+		account.Store = inFileStore
+		prev := remoteSecrets
+		remoteSecrets = &layeredStore{keychain: failingStore{err: errNoSessionBus}, file: files, stderr: io.Discard}
+		t.Cleanup(func() { remoteSecrets = prev })
+	}
+	book := loginBook{Version: 1, Scopes: map[string]*remoteLogins{scope: {Default: handle, Accounts: map[string]remoteAccount{handle: account}}}}
+	if err := book.save(file); err != nil {
+		t.Fatal(err)
+	}
+	return scope
+}
+
+// authStatusJSON is the part of bd auth status --json these tests read.
+type authStatusJSON struct {
+	Active string `json:"active"`
+	Rungs  []struct {
+		Rung     string `json:"rung"`
+		Shadowed bool   `json:"shadowed"`
+	} `json:"rungs"`
+	SavedLogin *struct {
+		Scope string `json:"scope"`
+		State string `json:"state"`
+		Error string `json:"error"`
+	} `json:"saved_login"`
+	Error string `json:"error"`
+	Check *struct {
+		Accepted bool   `json:"accepted"`
+		Status   int    `json:"status"`
+		Detail   string `json:"detail"`
+	} `json:"check"`
+}
+
+func (r authRun) mustNotPrint(t *testing.T, secrets ...string) {
+	t.Helper()
+	for _, s := range secrets {
+		if strings.Contains(r.stdout, s) || strings.Contains(r.stderr, s) {
+			t.Fatalf("a bearer was printed:\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
+		}
+	}
+}
+
+// TestAuthStatusReportsTheCredentialItSends: the credential bd auth status
+// reports is the one --check puts on the wire. A login bd remote login saved
+// for the server's URL is sent ahead of the ladder, as on every other
+// command, so the report names it and marks the ladder's configured rungs as
+// not reached; with BD_NO_PERSONAL_REMOTES set the login is not sent and the
+// ladder's credential is reported and sent.
+func TestAuthStatusReportsTheCredentialItSends(t *testing.T) {
+	onWire := map[string]string{
+		"saved_login":                  "Bearer " + authSavedBearer,
+		httpclient.RungEnvToken:        "Bearer " + authEnvBearer,
+		httpclient.RungCredentialsFile: "Bearer " + authFileBearer,
+		httpclient.RungNone:            "",
+	}
+	fileSection := func(srv *httptest.Server) string {
+		return "[127.0.0.1:" + srv.URL[strings.LastIndex(srv.URL, ":")+1:] + "]\npassword = " + authFileBearer + "\n"
+	}
+	cases := []struct {
+		name string
+		// setup configures the sources and returns the saved login's scope
+		// ("" when none is saved).
+		setup    func(t *testing.T, srv *httptest.Server) string
+		active   string
+		shadowed []string
+	}{
+		{"a saved login and BEADS_HTTP_TOKEN", func(t *testing.T, srv *httptest.Server) string {
+			authEnv(t, "")
+			t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authEnvBearer)
+			return authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, "saved_login", []string{httpclient.RungEnvToken}},
+		{"a saved login and the credentials file", func(t *testing.T, srv *httptest.Server) string {
+			authEnv(t, fileSection(srv))
+			return authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, "saved_login", []string{httpclient.RungCredentialsFile}},
+		{"a saved login alone, kept in the file store", func(t *testing.T, srv *httptest.Server) string {
+			authEnv(t, "")
+			return authSaveURLLogin(t, srv.URL, "", authSavedBearer)
+		}, "saved_login", nil},
+		// A broken rung fails the ladder closed, but no request reaches it.
+		{"a saved login and a broken BEADS_HTTP_TOKEN", func(t *testing.T, srv *httptest.Server) string {
+			authEnv(t, "")
+			t.Setenv(httpclient.TokenEnv, authEnvBearer) // unscoped: broken
+			return authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, "saved_login", []string{httpclient.RungEnvToken}},
+		{"BD_NO_PERSONAL_REMOTES: the ladder, not the saved login", func(t *testing.T, srv *httptest.Server) string {
+			authEnv(t, "")
+			t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authEnvBearer)
+			authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+			t.Setenv(noPersonalRemotesEnv, "1")
+			return ""
+		}, httpclient.RungEnvToken, nil},
+		{"the credentials file alone", func(t *testing.T, srv *httptest.Server) string {
+			isolateUserConfigDirs(t, t.TempDir())
+			authEnv(t, fileSection(srv))
+			return ""
+		}, httpclient.RungCredentialsFile, nil},
+		{"none", func(t *testing.T, srv *httptest.Server) string {
+			isolateUserConfigDirs(t, t.TempDir())
+			authEnv(t, "")
+			return ""
+		}, httpclient.RungNone, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(noPersonalRemotesEnv, "")
+			srv, seen := authWireServe(t, false)
+			scope := tc.setup(t, srv)
+
+			js := runStatus(t, authStatusOptions{URL: srv.URL, Check: true, JSON: true})
+			js.mustNotPrint(t, authSavedBearer, authEnvBearer, authFileBearer)
+			var got authStatusJSON
+			if err := json.Unmarshal([]byte(js.stdout), &got); err != nil {
+				t.Fatalf("--json: %v\n%s", err, js.stdout)
+			}
+			sent := seen()
+			if len(sent) != 1 {
+				t.Fatalf("--check sent %d requests, want 1", len(sent))
+			}
+			if want, ok := onWire[got.Active]; !ok || sent[0] != want {
+				t.Fatalf("bd auth status reported %q, but the server received %q\n%s", got.Active, sent[0], js.stdout)
+			}
+			if got.Active != tc.active {
+				t.Errorf("active = %q, want %q", got.Active, tc.active)
+			}
+			if js.code != 0 || got.Check == nil || !got.Check.Accepted {
+				t.Errorf("exit %d, check %+v\n%s", js.code, got.Check, js.stdout)
+			}
+			switch {
+			case scope == "" && got.SavedLogin != nil:
+				t.Errorf("saved_login = %+v with no saved login sent", *got.SavedLogin)
+			case scope != "" && (got.SavedLogin == nil || got.SavedLogin.Scope != scope || got.SavedLogin.State != httpclient.StateConfigured):
+				t.Errorf("saved_login = %+v, want scope %q configured", got.SavedLogin, scope)
+			}
+			for _, r := range got.Rungs {
+				if want := slices.Contains(tc.shadowed, r.Rung); r.Shadowed != want {
+					t.Errorf("rung %s shadowed = %v, want %v", r.Rung, r.Shadowed, want)
+				}
+			}
+
+			human := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
+			human.mustNotPrint(t, authSavedBearer, authEnvBearer, authFileBearer)
+			if sent := seen(); len(sent) != 2 || sent[1] != onWire[tc.active] {
+				t.Errorf("the text run's --check sent %q, want %q", sent[1:], onWire[tc.active])
+			}
+			credential := map[string]string{
+				"saved_login":                  "Credential:  the saved login for " + scope + " (bd remote login)\n",
+				httpclient.RungEnvToken:        "Credential:  BEADS_HTTP_TOKEN (scoped to 127.0.0.1)\n",
+				httpclient.RungCredentialsFile: "Credential:  the credentials file ",
+				httpclient.RungNone:            "Credential:  none: no Authorization header is sent\n",
+			}[tc.active]
+			if human.code != 0 || !strings.Contains(human.stdout, credential) || !strings.Contains(human.stdout, "Check:       accepted") {
+				t.Errorf("exit %d; text lacks %q:\n%s", human.code, credential, human.stdout)
+			}
+			if scope != "" && strings.Contains(human.stdout, "<- used") {
+				t.Errorf("a ladder rung is marked as used under a saved login:\n%s", human.stdout)
+			}
+			if want := "\nLadder (not reached: the saved login is sent instead):\n"; (scope != "") != strings.Contains(human.stdout, want) {
+				t.Errorf("text and %q disagree on whether the saved login is sent:\n%s", want, human.stdout)
+			}
+		})
+	}
+}
+
+// TestAuthStatusCheckNamesARefusedSavedLogin: when the server refuses the
+// saved login, --check says the saved login was refused, not a ladder rung.
+func TestAuthStatusCheckNamesARefusedSavedLogin(t *testing.T) {
+	t.Setenv(noPersonalRemotesEnv, "")
+	srv, seen := authWireServe(t, true)
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authEnvBearer)
+	scope := authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
+	r.mustNotPrint(t, authSavedBearer, authEnvBearer)
+	if r.code != 2 {
+		t.Fatalf("exit = %d, want 2\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "Check:       refused: ") || !strings.Contains(r.stdout, "(credential from the saved login for "+scope+")") || strings.Contains(r.stdout, "(credential from BEADS_HTTP_TOKEN)") {
+		t.Errorf("the refusal does not name the saved login:\n%s", r.stdout)
+	}
+	// One request: a saved login is not refreshed after a 401.
+	if sent := seen(); len(sent) != 1 || sent[0] != "Bearer "+authSavedBearer {
+		t.Errorf("--check sent %q", sent)
+	}
+	js := runStatus(t, authStatusOptions{URL: srv.URL, Check: true, JSON: true})
+	var got authStatusJSON
+	if err := json.Unmarshal([]byte(js.stdout), &got); err != nil {
+		t.Fatalf("--json: %v\n%s", err, js.stdout)
+	}
+	if js.code != 2 || got.Active != "saved_login" || got.Check == nil || got.Check.Status != 401 || !strings.Contains(got.Check.Detail, "the saved login for "+scope) {
+		t.Errorf("exit %d\n%s", js.code, js.stdout)
+	}
+}
+
+// TestAuthStatusReportsABrokenSavedLogin: a URL whose default login names an
+// account the login book no longer holds fails every request, ladder or not.
+// bd auth status says so and exits 1, and --check sends nothing, as for a
+// broken rung.
+func TestAuthStatusReportsABrokenSavedLogin(t *testing.T) {
+	t.Setenv(noPersonalRemotesEnv, "")
+	srv, seen := authWireServe(t, false)
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authEnvBearer)
+	scope := authSaveURLLogin(t, srv.URL, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+	file, err := loginFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := loadLoginBook(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(book.Scopes[scope].Accounts)
+	if err := book.save(file); err != nil {
+		t.Fatal(err)
+	}
+	why := "signed out of " + srv.URL + "; run bd remote login " + srv.URL
+	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
+	r.mustNotPrint(t, authSavedBearer, authEnvBearer)
+	if r.code != 1 || !strings.Contains(r.stdout, "Credential:  error in the saved login for "+scope+" (bd remote login): "+why) || strings.Contains(r.stdout, "Check:") {
+		t.Errorf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	// Nothing is sent, and the text says so: no "sent instead", and the
+	// error line names the saved login.
+	for _, want := range []string{
+		"\nLadder (not reached: every request fails on the saved login first):\n",
+		"\nError: bd fails every request to this server until the saved login is fixed.\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("text lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	if strings.Contains(r.stdout, "sent instead") {
+		t.Errorf("text says the broken login is sent:\n%s", r.stdout)
+	}
+	// Without --check too: the ladder's working rung does not hide it.
+	if plain := runStatus(t, authStatusOptions{URL: srv.URL}); plain.code != 1 || !strings.Contains(plain.stdout, "until the saved login is fixed") {
+		t.Errorf("without --check: exit %d\n%s%s", plain.code, plain.stdout, plain.stderr)
+	}
+	js := runStatus(t, authStatusOptions{URL: srv.URL, Check: true, JSON: true})
+	var got authStatusJSON
+	if err := json.Unmarshal([]byte(js.stdout), &got); err != nil {
+		t.Fatalf("--json: %v\n%s", err, js.stdout)
+	}
+	if js.code != 1 || got.Active != "saved_login" || got.SavedLogin == nil || got.SavedLogin.State != httpclient.StateError || got.SavedLogin.Error != why || got.Error != why || got.Check != nil {
+		t.Errorf("exit %d\n%s", js.code, js.stdout)
+	}
+	if sent := seen(); len(sent) != 0 {
+		t.Errorf("--check sent %q for a login every request fails on", sent)
+	}
+}
+
+// TestAuthSavedLoginFollowsPersonalBearer: bd auth status's account of the
+// saved login (authSavedLoginFor) is personalBearer's choice, which is what
+// every request's provider sends, in each state of the login book: no login
+// is reported exactly when personalBearer leaves the request to the ladder, a
+// broken login with the error personalBearer fails with, and a configured
+// one when personalBearer yields its bearer.
+func TestAuthSavedLoginFollowsPersonalBearer(t *testing.T) {
+	const raw = "https://bd.example.com/team"
+	base, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book := func(t *testing.T, body string, mode os.FileMode) {
+		t.Helper()
+		file, err := loginFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(file, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T)
+		base  *url.URL
+		want  string // "" (none), configured or error
+	}{
+		{"no login book", func(t *testing.T) { isolateUserConfigDirs(t, t.TempDir()) }, base, ""},
+		{"an empty login book", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `{"version":1,"scopes":{}}`, 0o600)
+		}, base, ""},
+		{"a login for another URL only", func(t *testing.T) {
+			authSaveURLLogin(t, "https://other.example.com", "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, base, ""},
+		{"a login without a URL default", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `{"version":1,"scopes":{"https://bd.example.com:443/team":{"accounts":{"ACCTNAMEDACCTNAMEDACCTNAME":{"token_env":"BD_TOKEN_AUTH_STATUS"}}}}}`, 0o600)
+		}, base, ""},
+		{"the URL default", func(t *testing.T) {
+			authSaveURLLogin(t, raw, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, base, httpclient.StateConfigured},
+		{"the URL default, with BD_NO_PERSONAL_REMOTES", func(t *testing.T) {
+			authSaveURLLogin(t, raw, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+			t.Setenv(noPersonalRemotesEnv, "yes")
+		}, base, ""},
+		{"a URL default naming a removed account", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `{"version":1,"scopes":{"https://bd.example.com:443/team":{"default":"ACCTGONEACCTGONEACCTGONEAC","accounts":{}}}}`, 0o600)
+		}, base, httpclient.StateError},
+		{"an unreadable login book", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `not json`, 0o600)
+		}, base, httpclient.StateError},
+		{"a URL bd cannot scope a login to, beside a saved login", func(t *testing.T) {
+			authSaveURLLogin(t, "https://other.example.com", "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+		}, &url.URL{Scheme: "https", Host: "bd.example.com", Path: "/team", RawQuery: "q=1"}, httpclient.StateError},
+		// With no login saved anywhere, such a URL takes the ladder: the
+		// login book is not asked for its scope.
+		{"a URL bd cannot scope a login to, with no login book", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+		}, &url.URL{Scheme: "https", Host: "bd.example.com", Path: "/team", RawQuery: "q=1"}, ""},
+		{"a URL bd cannot scope a login to, with an empty login book", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `{"version":1,"scopes":{}}`, 0o600)
+		}, &url.URL{Scheme: "https", Host: "bd.example.com", Path: "/team", RawQuery: "q=1"}, ""},
+	}
+	if ownerChecked {
+		cases = append(cases, struct {
+			name  string
+			setup func(t *testing.T)
+			base  *url.URL
+			want  string
+		}{"a login book others can read", func(t *testing.T) {
+			isolateUserConfigDirs(t, t.TempDir())
+			book(t, `{"version":1,"scopes":{}}`, 0o644)
+		}, base, httpclient.StateError})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(noPersonalRemotesEnv, "")
+			tc.setup(t)
+			got := authSavedLoginFor(tc.base)
+			read := personalBearer(tc.base)
+			if (got == nil) != (read == nil) {
+				t.Fatalf("bd auth status reports %+v, but personalBearer returned a login: %v", got, read != nil)
+			}
+			state := ""
+			if got != nil {
+				state = got.State
+			}
+			if state != tc.want {
+				t.Fatalf("state = %q, want %q (%+v)", state, tc.want, got)
+			}
+			if got == nil {
+				return
+			}
+			value, err := read()
+			switch got.State {
+			case httpclient.StateError:
+				if err == nil || err.Error() != got.Error {
+					t.Errorf("reported error %q, personalBearer fails with %v", got.Error, err)
+				}
+			case httpclient.StateConfigured:
+				if err != nil || value != authSavedBearer {
+					t.Errorf("reported configured, personalBearer yields %v", err)
+				}
+			}
+		})
+	}
+}
+
+// TestAuthStatusRefusesASavedLoginOverPlaintext: a saved login for a
+// plain-http server that is not loopback is refused before it is sent, like
+// any credential bd would send there. bd auth status reports that refusal
+// and exits 1, with or without --check, and sends nothing; a dial's request
+// is refused the same way. BEADS_HTTP_ALLOW_INSECURE for the server lifts
+// it, as for a ladder rung.
+func TestAuthStatusRefusesASavedLoginOverPlaintext(t *testing.T) {
+	const raw = "http://bd.example.com"
+	t.Setenv(noPersonalRemotesEnv, "")
+	authEnv(t, "")
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "")
+	// A login book edited by hand: bd remote login itself refuses plain
+	// http outside loopback.
+	scope := authSaveURLLogin(t, raw, "BD_TOKEN_AUTH_STATUS", authSavedBearer)
+	for _, check := range []bool{false, true} {
+		r := runStatus(t, authStatusOptions{URL: raw, Check: check})
+		r.mustNotPrint(t, authSavedBearer)
+		if r.code != 1 || !strings.Contains(r.stdout, "Credential:  the saved login for "+scope+" (bd remote login)\n") || !strings.Contains(r.stdout, "plain http and not loopback") || strings.Contains(r.stdout, "Check:") {
+			t.Errorf("--check=%v: exit %d\n%s%s", check, r.code, r.stdout, r.stderr)
+		}
+	}
+	js := runStatus(t, authStatusOptions{URL: raw, JSON: true})
+	var got struct {
+		Active           string `json:"active"`
+		PlaintextRefused bool   `json:"plaintext_refused"`
+		Error            string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(js.stdout), &got); err != nil || js.code != 1 || got.Active != "saved_login" || !got.PlaintextRefused || !strings.Contains(got.Error, "plain http") {
+		t.Errorf("--json: exit %d, %v\n%s", js.code, err, js.stdout)
+	}
+	// What bd auth status reports is what a request meets: the saved login
+	// is refused before it is sent.
+	target, _, err := authTarget(raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := httpclient.DialWith(target, httpclient.NewBearerProvider(target.BaseURL), httpclient.DialOptions{})
+	if err == nil {
+		_, err = conn.ServerContext(context.Background())
+	}
+	if err == nil || !strings.Contains(err.Error(), "refusing to send a credential") {
+		t.Errorf("a request with the saved login over plain http = %v, want the plaintext refusal", err)
+	}
+	// Granted for this server: no refusal.
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "bd.example.com")
+	if r := runStatus(t, authStatusOptions{URL: raw}); r.code != 0 || strings.Contains(r.stdout, "plain http") {
+		t.Errorf("granted: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
