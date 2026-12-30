@@ -449,6 +449,108 @@ func TestEnginePullDoesNotTreatPreviousPullAsLocalConflict(t *testing.T) {
 	}
 }
 
+// TestEnginePullTakesGapChangeOverSyncedCopy pins, on a Dolt store, that the
+// issue the store reads back after an update push or a pull by id still
+// matches the engine's record of what that sync left on both sides
+// (recordSynced). The pure tests' stores hold exactly what the engine wrote;
+// this one stamps updated_at and round-trips every field the record covers,
+// labels and assignee too. So a remote change from between the last full pull
+// and the last sync is taken under --prefer-local over that synced copy, and
+// the push sends nothing back.
+func TestEnginePullTakesGapChangeOverSyncedCopy(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		intervening SyncOptions // the sync that syncs bd-synced after the last full pull
+	}{
+		{name: "update_push", intervening: SyncOptions{Push: true}},
+		{name: "pull_by_id", intervening: SyncOptions{Pull: true, IssueIDs: []string{"EXT-1"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := newTestStore(t)
+			defer store.Close()
+			setMetadata := func(key string, at time.Time) {
+				t.Helper()
+				if err := store.SetLocalMetadata(ctx, key, at.UTC().Format(time.RFC3339)); err != nil {
+					t.Fatalf("SetLocalMetadata(%s): %v", key, err)
+				}
+			}
+
+			ref := "https://test.test/EXT-1"
+			localTitle, remoteTitle := "synced title", "old title"
+			if test.intervening.Pull {
+				localTitle, remoteTitle = remoteTitle, localTitle
+			}
+			issue := &types.Issue{
+				ID:          "bd-synced",
+				Title:       localTitle,
+				Description: "body",
+				Status:      types.StatusOpen,
+				IssueType:   types.TypeTask,
+				Priority:    2,
+				Assignee:    "alice",
+				Labels:      []string{"triage"},
+				ExternalRef: &ref,
+			}
+			if err := store.CreateIssue(ctx, issue, "test-actor"); err != nil {
+				t.Fatalf("CreateIssue() error: %v", err)
+			}
+			// The last full pull ran an hour ago. last_sync is ahead of the
+			// new row, so the pull by id may write it.
+			now := time.Now().UTC()
+			setMetadata("test.last_full_pull", now.Add(-time.Hour))
+			setMetadata("test.last_sync", now.Add(time.Minute))
+
+			tracker := newMockTracker("test")
+			tracker.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+				return &IssueConversion{Issue: &types.Issue{
+					Title:       ti.Title,
+					Description: ti.Description,
+					Priority:    2,
+					Status:      types.StatusOpen,
+					IssueType:   types.TypeTask,
+					Assignee:    "alice",
+					Labels:      []string{"triage"},
+				}}
+			}}
+			remote := TrackerIssue{ID: "EXT-1", Identifier: "EXT-1", URL: ref, Title: remoteTitle, Description: "body", UpdatedAt: now.Add(-2 * time.Hour)}
+			tracker.issues = []TrackerIssue{remote}
+			engine := NewEngine(tracker, store, "test-actor")
+			engine.PushHooks = overlapTitleHooks
+
+			if _, err := engine.Sync(ctx, test.intervening); err != nil {
+				t.Fatalf("intervening Sync() error: %v", err)
+			}
+			synced, err := store.GetIssue(ctx, issue.ID)
+			if err != nil {
+				t.Fatalf("GetIssue() error: %v", err)
+			}
+			if pushed := tracker.updated["EXT-1"]; synced.Title != "synced title" || (!test.intervening.Pull && (pushed == nil || pushed.Title != "synced title")) {
+				t.Fatalf("the intervening sync did not sync bd-synced: local title %q, pushed %v", synced.Title, pushed)
+			}
+
+			// A teammate renames the issue after that sync, and a later sync
+			// that was not a full pull moved last_sync past the rename.
+			remote.Title, remote.UpdatedAt = "renamed remotely", synced.UpdatedAt.Add(time.Minute)
+			tracker.issues = []TrackerIssue{remote}
+			tracker.updated = make(map[string]*types.Issue)
+			setMetadata("test.last_sync", remote.UpdatedAt.Add(time.Hour))
+
+			result, err := engine.Sync(ctx, SyncOptions{Pull: true, Push: true, ConflictResolution: ConflictLocal})
+			if err != nil {
+				t.Fatalf("Sync() error: %v", err)
+			}
+			got, err := store.GetIssue(ctx, issue.ID)
+			if err != nil {
+				t.Fatalf("GetIssue() error: %v", err)
+			}
+			if got.Title != "renamed remotely" || result.Stats.Conflicts != 0 || len(tracker.updated) != 0 {
+				t.Fatalf("local title = %q, Conflicts = %d, pushed %v; want the remote rename taken with no conflict and nothing pushed", got.Title, result.Stats.Conflicts, tracker.updated)
+			}
+		})
+	}
+}
+
 func TestEnginePullOnly(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
