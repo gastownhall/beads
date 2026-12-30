@@ -3575,6 +3575,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and restores a legacy `.backup` only when it is a regular file, so a
   symlink or directory never becomes the hook (#7889, #8070, from @Wenjix).
 
+- **`bd hooks install --shared` no longer copies hooks from external Beads
+  storage into `.beads-hooks/`
+  ([#7023](https://github.com/gastownhall/beads/issues/7023)).** When
+  `BEADS_DIR` or `.beads/redirect` put the storage outside the repository,
+  switching from `--beads` to `--shared` copied the storage's hooks into the
+  committed directory. They now stay in the storage, as hooks in an
+  in-repository `.beads/hooks/` already did. A hook of your own that lives only
+  in the storage's `hooks/` therefore does not run after `--shared`.
+  `bd hooks install --beads` also reports the directory it set
+  `core.hooksPath` to, instead of `.beads/hooks`.
+
 - **`bd delete --cascade` and `bd admin cleanup --cascade` now delete only
   parent-child descendants** (GH#6301). The cascade used to follow every
   dependency type, so deleting an issue also deleted whatever was
