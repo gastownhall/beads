@@ -62,6 +62,34 @@ func proxiedBootstrapRefusal(plan BootstrapPlan, topology ProxyTopology) Bootstr
 	return plan
 }
 
+// proxiedLocalActionRefusal turns a restore, jsonl-import or fresh-init
+// plan for a managed-local proxied-server workspace (dbDir non-empty) into a
+// refusal at plan time, naming the commands that do it there: those actions
+// open the embedded or plain server store, which has no proxied-server route
+// (errProxiedStoreUnrouted), so running them could only fail after the
+// confirmation. A clone plan never reaches here. Blocked is derived by
+// detectBootstrapAction, as for every other refusal.
+func proxiedLocalActionRefusal(plan BootstrapPlan, dbDir string) BootstrapPlan {
+	if dbDir == "" {
+		return plan
+	}
+	missing := "this proxied-server workspace has no database at " + remedy.PrintedValue(dbDir) + " and no Dolt remote with history to clone"
+	switch plan.Action {
+	case "init":
+		plan.Reason = missing + "; bd bootstrap does not create a proxied-server database: run bd init --proxied-server"
+	case "restore":
+		plan.Reason = missing + "; bd bootstrap cannot restore " + remedy.PrintedValue(plan.BackupDir) +
+			" into a proxied-server workspace: run bd init --proxied-server, then bd backup restore --force " + remedy.PrintedValue(plan.BackupDir)
+	case "jsonl-import":
+		plan.Reason = missing + "; bd bootstrap cannot import " + remedy.PrintedValue(plan.JSONLFile) +
+			" into a proxied-server workspace: run bd init --proxied-server, then bd import " + remedy.PrintedValue(plan.JSONLFile)
+	default:
+		return plan
+	}
+	plan.Action = "refuse"
+	return plan
+}
+
 // proxiedBootstrapTarget is <proxied root>/<db>, where a managed-local
 // proxied-server workspace's database lives.
 func proxiedBootstrapTarget(beadsDir, dbName string) (root, dbDir string, err error) {

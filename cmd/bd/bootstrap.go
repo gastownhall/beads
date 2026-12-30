@@ -622,7 +622,7 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	// issues.jsonl. When a forge sync.remote had no Dolt data yet, plan already
 	// carries its SyncRemote so the restored/imported workspace stays wired to it.
 	if recoveryPlan, ok := localFileRecoveryPlan(plan, beadsDir); ok {
-		return recoveryPlan
+		return proxiedLocalActionRefusal(recoveryPlan, proxiedDBDir)
 	}
 
 	if deferredExistingPlan != nil {
@@ -654,7 +654,7 @@ func detectBootstrapPlan(beadsDir string, cfg *configfile.Config) BootstrapPlan 
 	// Fresh setup
 	plan.Action = "init"
 	plan.Reason = "No existing database, remote, or backup — will create fresh database"
-	return plan
+	return proxiedLocalActionRefusal(plan, proxiedDBDir)
 }
 
 // proxiedSyncPlanTarget names a proxied-server workspace's clone target in a

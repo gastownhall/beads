@@ -242,3 +242,58 @@ func TestProxiedCloneIdentityMismatch(t *testing.T) {
 		}
 	}
 }
+
+// TestDetectBootstrapAction_ProxiedLocalActionsRefuse: with no database and
+// nothing to clone, a managed-local proxied workspace's restore,
+// jsonl-import and fresh-init plans refuse at plan time and name the
+// commands that work there, instead of running a store open that has no
+// proxied-server route.
+func TestDetectBootstrapAction_ProxiedLocalActionsRefuse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, beadsDir string) string // returns the path the remedy names
+		want  []string
+	}{
+		{name: "init", want: []string{"bd init --proxied-server"}},
+		{name: "restore", setup: func(t *testing.T, beadsDir string) string {
+			dir := filepath.Join(beadsDir, "backup")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "issues.jsonl"), []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, want: []string{"bd init --proxied-server, then bd backup restore --force "}},
+		{name: "jsonl-import", setup: func(t *testing.T, beadsDir string) string {
+			file := filepath.Join(beadsDir, "issues.jsonl")
+			if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}, want: []string{"bd init --proxied-server, then bd import "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, beadsDir, cfg := proxiedBootstrapWorkspace(t, false, nil)
+			want := tc.want
+			if tc.setup != nil {
+				want = append(want, tc.setup(t, beadsDir))
+			}
+			plan := detectBootstrapAction(beadsDir, cfg)
+			if plan.Action != "refuse" || !plan.Blocked || plan.HasExisting {
+				t.Fatalf("plan = %+v, want a blocked refusal", plan)
+			}
+			for _, w := range append(want, filepath.Join(beadsDir, "dolt", "proj")) {
+				if !strings.Contains(plan.Reason, w) {
+					t.Errorf("reason %q lacks %q", plan.Reason, w)
+				}
+			}
+			if err := executeBootstrapPlan(plan, cfg, true); err == nil {
+				t.Fatal("executeBootstrapPlan of the refusal succeeded")
+			}
+			if _, err := os.Stat(filepath.Join(beadsDir, "embeddeddolt")); !os.IsNotExist(err) {
+				t.Fatalf("the refusal created .beads/embeddeddolt (stat err=%v)", err)
+			}
+		})
+	}
+}
