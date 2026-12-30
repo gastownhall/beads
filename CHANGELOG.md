@@ -4256,6 +4256,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over TCP. Joining another workspace's server stays explicit with
   `--server-port`, `BEADS_DOLT_SERVER_PORT`, `BEADS_DOLT_PORT`, or a
   `dolt.port` in the new workspace's own config.
+- **`bd init --server` reads the server password from the credentials file.**
+  Init's store presented only `BEADS_DOLT_PASSWORD`, so a server whose
+  password lives in the credentials file refused init with `Error 1045 (28000):
+  Access denied` while every later command logged in. Init now presents
+  `BEADS_DOLT_PASSWORD`, else the credentials file's `[host:port]` entry for
+  the port its store dials, as every later command does (#8686).
+
 - **`bd init --server` against a local Dolt server you run now clones the
   remote through that server.** With a live unix socket (`--server-socket`),
   or a port resolved in a way that declares the server externally managed
