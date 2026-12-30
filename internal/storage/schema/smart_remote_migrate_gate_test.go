@@ -420,6 +420,13 @@ type fakeAdopter struct {
 
 	readOnly bool
 
+	// ancestorRecheck and cleanRecheck, when set, replace ancestorResult and
+	// cleanResult from the second call on. The gate asks each callback once to
+	// route and once more in attemptFastForward's TOCTOU re-check, so these
+	// model a clone that changed between the two.
+	ancestorRecheck *bool
+	cleanRecheck    *bool
+
 	// aheadResult/behindResult/aheadBehindErr back the AheadBehind callback,
 	// counted by aheadBehindCalls. Wired into the adopter only when
 	// withAheadBehind is true, so the tests that leave it off keep exercising
@@ -436,10 +443,16 @@ func (f *fakeAdopter) adopter() *FastForwardAdopter {
 	a := &FastForwardAdopter{
 		IsStrictAncestor: func(_ context.Context, _ DBConn, _ string) (bool, error) {
 			f.ancestorCalls++
+			if f.ancestorRecheck != nil && f.ancestorCalls > 1 {
+				return *f.ancestorRecheck, f.ancestorErr
+			}
 			return f.ancestorResult, f.ancestorErr
 		},
 		WorkingSetClean: func(_ context.Context, _ DBConn) (bool, error) {
 			f.cleanCalls++
+			if f.cleanRecheck != nil && f.cleanCalls > 1 {
+				return *f.cleanRecheck, f.cleanErr
+			}
 			return f.cleanResult, f.cleanErr
 		},
 		ReadOnly: f.readOnly,
@@ -658,6 +671,93 @@ func TestSmartGateRoutingFastForward(t *testing.T) {
 		}
 	})
 
+	// attemptFastForward reads the cached ref a second time, immediately before
+	// the write. Each row routes to the fast-forward on a first read that lands
+	// exactly at latest, then answers the second read differently, as a fetch
+	// by another session between the two would. The write must not run on a
+	// ref that no longer lands exactly at latest, in either direction, or that
+	// has no migration rows.
+	for _, tc := range []struct {
+		name   string
+		reread map[int]string
+	}{
+		{"the ref moved past latest", map[int]string{floor: "h1", latest: "h2", latest + 1: "h3"}},
+		{"the ref fell short of latest", map[int]string{floor: "h1"}},
+		{"the ref has no migration rows", map[int]string{}},
+	} {
+		t.Run("plain adopt: TOCTOU re-check miss never writes ("+tc.name+")", func(t *testing.T) {
+			t.Setenv(SmartGateEnv, "1")
+			t.Setenv(AllowRemoteMigrateEnv, "0")
+			db, mock, _ := sqlmock.New()
+			defer db.Close()
+			expectSmartFiringGate(mock, floor)
+			local := map[int]string{floor: "h1"}
+			remote := map[int]string{floor: "h1", latest: "h2"}
+			expectSmartRemoteRead(mock, local, remote)
+			expectRemoteMaxReread(mock, "", tc.reread)
+
+			fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true}
+			err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, fa.adopter())
+			var gateErr *RemoteMigrateGateError
+			if !errors.As(err, &gateErr) {
+				t.Fatalf("expected gate error, got %v", err)
+			}
+			if gateErr.Decision != gateDecisionAdopt {
+				t.Errorf("Decision = %q, want %q (a re-check miss degrades to the plain adopt)", gateErr.Decision, gateDecisionAdopt)
+			}
+			if fa.ffCalls != 0 {
+				t.Errorf("FastForward calls = %d, want 0 (the re-read no longer lands exactly at latest)", fa.ffCalls)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+
+	// The same re-check asks the ancestry and working-set callbacks again. Each
+	// row routes to the fast-forward, then has one callback answer false the
+	// second time, as a local write between the two would. The gate must stop
+	// there. The re-read of the ref is mocked although a correct gate never
+	// issues it here, so that a gate which ignored the failed re-check would
+	// find the ref at latest and reach the write; for that reason these rows
+	// do not assert that every mocked read was consumed.
+	no := false
+	for _, tc := range []struct {
+		name string
+		fa   *fakeAdopter
+	}{
+		{"local HEAD is no longer a strict ancestor", &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, ancestorRecheck: &no}},
+		{"the working set is no longer clean", &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true, cleanRecheck: &no}},
+	} {
+		t.Run("plain adopt: TOCTOU re-check miss never writes ("+tc.name+")", func(t *testing.T) {
+			t.Setenv(SmartGateEnv, "1")
+			t.Setenv(AllowRemoteMigrateEnv, "0")
+			db, mock, _ := sqlmock.New()
+			defer db.Close()
+			expectSmartFiringGate(mock, floor)
+			local := map[int]string{floor: "h1"}
+			remote := map[int]string{floor: "h1", latest: "h2"}
+			expectSmartRemoteRead(mock, local, remote)
+			expectRemoteMaxReread(mock, "", remote) // reached only by a gate that ignores the re-check
+
+			fa := tc.fa
+			err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, fa.adopter())
+			var gateErr *RemoteMigrateGateError
+			if !errors.As(err, &gateErr) {
+				t.Fatalf("expected gate error, got %v", err)
+			}
+			if gateErr.Decision != gateDecisionAdopt {
+				t.Errorf("Decision = %q, want %q (a re-check miss degrades to the plain adopt)", gateErr.Decision, gateDecisionAdopt)
+			}
+			if fa.ancestorCalls != 2 {
+				t.Errorf("IsStrictAncestor calls = %d, want 2 (initial verdict + TOCTOU re-check)", fa.ancestorCalls)
+			}
+			if fa.ffCalls != 0 {
+				t.Errorf("FastForward calls = %d, want 0 (the clone changed between routing and the write)", fa.ffCalls)
+			}
+		})
+	}
+
 	t.Run("plain adopt: remote ahead, no skew, dirty working set degrades from adopt-ff", func(t *testing.T) {
 		t.Setenv(SmartGateEnv, "1")
 		t.Setenv(AllowRemoteMigrateEnv, "0")
@@ -715,29 +815,47 @@ func TestSmartGateRoutingFastForward(t *testing.T) {
 		}
 	})
 
-	t.Run("plain adopt: ancestry callback error is treated as not fast-forwardable", func(t *testing.T) {
-		t.Setenv(SmartGateEnv, "1")
-		t.Setenv(AllowRemoteMigrateEnv, "0")
-		db, mock, _ := sqlmock.New()
-		defer db.Close()
-		expectSmartFiringGate(mock, floor)
-		local := map[int]string{floor: "h1"}
-		remote := map[int]string{floor: "h1", floor + 1: "h2"}
-		expectSmartRemoteRead(mock, local, remote)
+	// An ancestry read that fails is inconclusive whatever bool comes back with
+	// the error. The working set is clean in every row, so the failed read is
+	// the only precondition that does not hold: the gate must stop at it,
+	// before the working-set check, and must not offer adopt-ff.
+	for _, tc := range []struct {
+		name     string
+		ancestor bool
+	}{
+		{"false with the error", false},
+		{"true with the error", true},
+	} {
+		t.Run("plain adopt: ancestry callback error is treated as not fast-forwardable ("+tc.name+")", func(t *testing.T) {
+			t.Setenv(SmartGateEnv, "1")
+			t.Setenv(AllowRemoteMigrateEnv, "0")
+			db, mock, _ := sqlmock.New()
+			defer db.Close()
+			expectSmartFiringGate(mock, floor)
+			local := map[int]string{floor: "h1"}
+			remote := map[int]string{floor: "h1", floor + 1: "h2"}
+			expectSmartRemoteRead(mock, local, remote)
 
-		fa := &fakeAdopter{ancestorErr: errors.New("dolt_log AS OF: branch not found")}
-		err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, fa.adopter())
-		var gateErr *RemoteMigrateGateError
-		if !errors.As(err, &gateErr) {
-			t.Fatalf("expected gate error, got %v", err)
-		}
-		if gateErr.Decision != gateDecisionAdopt {
-			t.Errorf("Decision = %q, want %q (an inconclusive ancestry read must never promote past the plain adopt)", gateErr.Decision, gateDecisionAdopt)
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Fatalf("unmet expectations: %v", err)
-		}
-	})
+			fa := &fakeAdopter{
+				ancestorResult: tc.ancestor, ancestorErr: errors.New("dolt_log AS OF: branch not found"),
+				cleanResult: true,
+			}
+			err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, fa.adopter())
+			var gateErr *RemoteMigrateGateError
+			if !errors.As(err, &gateErr) {
+				t.Fatalf("expected gate error, got %v", err)
+			}
+			if gateErr.Decision != gateDecisionAdopt {
+				t.Errorf("Decision = %q, want %q (an inconclusive ancestry read must never promote past the plain adopt)", gateErr.Decision, gateDecisionAdopt)
+			}
+			if fa.ancestorCalls != 1 || fa.cleanCalls != 0 {
+				t.Errorf("expected the ancestry error to stop before the working-set check, got ancestor=%d clean=%d", fa.ancestorCalls, fa.cleanCalls)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
 
 	t.Run("plain adopt: working-set callback error is treated as not fast-forwardable", func(t *testing.T) {
 		t.Setenv(SmartGateEnv, "1")
