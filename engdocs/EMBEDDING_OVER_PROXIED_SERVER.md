@@ -251,9 +251,10 @@ one created by bd 1.4.1 or later (`bd init --proxied-server`, or the first
 start on a root no server has run on), one secured with `bd dolt secure-root`,
 or one a 1.4.1 release candidate secured. An existing workspace whose server an
 older bd created without a password keeps that passwordless root, so every
-older bd keeps working on it, until `bd dolt secure-root` opts it in; bd never
-takes a password off by itself. The shared server's data directory gets none
-(see Scope below).
+older bd keeps working on it, until `bd dolt secure-root` opts it in. bd takes
+a password off a root of the workspace's own only when a migration out of
+proxied-server mode asks it to. The shared server's data directory gets none,
+and a password a bd set there by mistake is taken back off (see Scope below).
 For a root bd manages a password for,
 `server.EnsureRootPassword` (`internal/storage/dbproxy/server/rootpassword.go`)
 writes a random 256-bit password, hex-encoded, to `root_password` in the server
@@ -280,7 +281,10 @@ still replace the password while a 1.5.1 bd uses the workspace: until every one
 of them is on 1.5.1, give them all one key (one HOME, or copies of one
 `root-binding.key`, as the
 [1.5.1 upgrade notes](https://github.com/gastownhall/beads/blob/v1.5.1/CHANGELOG.md#upgrade-notes)
-describe). A bd that cannot read or create the key does not open the
+describe). Even on 1.5.1, two HOMEs that open a brand-new workspace at once,
+before its server first starts, can still replace each other's password: run
+the first bd command (or `bd init`) under one HOME before other HOMEs use it,
+or share the key. A bd that cannot read or create the key does not open the
 workspace. A bound `root_password`
 that is a symlink or not a regular file, malformed, or (on unix) readable or
 writable by group or others is refused, never presented; the one exception is
