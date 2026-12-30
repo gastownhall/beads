@@ -2850,3 +2850,57 @@ func TestInitTargetYamlDoltModeIgnoresEnclosingWorkspace(t *testing.T) {
 		t.Fatalf("initTargetYamlDoltMode() with user global config.yaml = %q, want server", got)
 	}
 }
+
+func TestInitTargetYamlConfigIgnoresOuterRemoteHostAndPort(t *testing.T) {
+	outer := t.TempDir()
+	outerBeads := filepath.Join(outer, ".beads")
+	if err := os.MkdirAll(outerBeads, 0o755); err != nil {
+		t.Fatalf("mkdir outer .beads: %v", err)
+	}
+	outerCfg := "dolt:\n  mode: server\n  host: 10.20.30.40\n  port: 13307\n"
+	if err := os.WriteFile(filepath.Join(outerBeads, "config.yaml"), []byte(outerCfg), 0o644); err != nil {
+		t.Fatalf("write outer config.yaml: %v", err)
+	}
+
+	inner := filepath.Join(outer, "nested-repo")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatalf("mkdir inner: %v", err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(inner); err != nil {
+		t.Fatalf("chdir inner: %v", err)
+	}
+
+	t.Setenv("BEADS_DIR", "")
+	t.Setenv("BEADS_DOLT_SERVER_MODE", "")
+	t.Setenv("BEADS_DOLT_SERVER_HOST", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	config.ResetForTesting()
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	// Sanity check: startup walk did load the outer workspace's remote host.
+	if got := config.GetYamlConfig("dolt.host"); got != "10.20.30.40" {
+		t.Fatalf("expected startup config.GetYamlConfig(dolt.host)=10.20.30.40, got %q", got)
+	}
+
+	configHost := initTargetYamlConfig("dolt.host")
+	configPort := initTargetYamlConfig("dolt.port")
+	if configHost != "" {
+		t.Fatalf("expected initTargetYamlConfig(dolt.host) to ignore outer workspace, got %q", configHost)
+	}
+	if configPort != "" {
+		t.Fatalf("expected initTargetYamlConfig(dolt.port) to ignore outer workspace, got %q", configPort)
+	}
+	if conflict := detectInitRemoteHostConflict(configHost, "", configPort, ""); conflict != nil {
+		t.Fatalf("expected no remote-host conflict for nested init, got %+v", conflict)
+	}
+}
