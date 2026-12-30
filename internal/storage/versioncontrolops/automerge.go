@@ -90,6 +90,17 @@ type issuesRowMerge struct {
 	lww []string
 }
 
+// conflictKeyText renders a raw conflict key for a notice or error message.
+// The driver scans the key cell as []byte, which %v would print as a list of
+// byte values instead of the issue ID; the raw value is still what binds to
+// SQL.
+func conflictKeyText(key any) string {
+	if s := formatConflictValue(key); s != nil {
+		return *s
+	}
+	return fmt.Sprint(key)
+}
+
 // loadConflictRows reads every live conflict row of table in raw scanned form.
 func loadConflictRows(ctx context.Context, db DBConn, table string) ([]rawConflictRow, error) {
 	if err := ValidateConflictTable(table); err != nil {
@@ -570,14 +581,15 @@ func issuesConflictsAreFieldMergeable(ctx context.Context, db DBConn) ([]issuesR
 // whose merge equals our side needs no write at all.
 func resolveIssuesFieldMerge(ctx context.Context, db DBConn, plan []issuesRowMerge) error {
 	for _, m := range plan {
+		key := conflictKeyText(m.ourKey)
 		if len(m.lww) > 0 {
 			// Both sides edited these cells since the merge base, so one
 			// side's value was superseded by timestamp. That supersession is
 			// otherwise undiagnosable once the conflict row is gone — the same
 			// reason the config path names its resolved keys.
 			fmt.Fprintf(os.Stderr,
-				"Notice: auto-merged issue %v; %s settled last-write-wins (the older side's edit was superseded)\n",
-				m.ourKey, strings.Join(m.lww, ", "))
+				"Notice: auto-merged issue %s; %s settled last-write-wins (the older side's edit was superseded)\n",
+				key, strings.Join(m.lww, ", "))
 		}
 		if m.ourKey == nil {
 			return fmt.Errorf("unexpected conflict row with no issue id (safety check bypassed)")
@@ -599,7 +611,7 @@ func resolveIssuesFieldMerge(ctx context.Context, db DBConn, plan []issuesRowMer
 			stmt := fmt.Sprintf("UPDATE `issues` SET %s WHERE `%s` = ?", strings.Join(sets, ", "), issuesKeyColumn) //nolint:gosec // identifiers validated above
 			res, err := db.ExecContext(ctx, stmt, args...)
 			if err != nil {
-				return fmt.Errorf("apply merged values for issue %v: %w", m.ourKey, err)
+				return fmt.Errorf("apply merged values for issue %s: %w", key, err)
 			}
 			// Zero rows would mean the row we planned against is gone —
 			// another session deleted it between the read and the write, and
@@ -611,20 +623,20 @@ func resolveIssuesFieldMerge(ctx context.Context, db DBConn, plan []issuesRowMer
 			if n, err := res.RowsAffected(); err != nil || n == 0 {
 				present, err := conflictTargetStillPresent(ctx, db, "issues", issuesKeyColumn, m.ourKey)
 				if err != nil {
-					return fmt.Errorf("confirm issue %v still exists after writing merged values: %w", m.ourKey, err)
+					return fmt.Errorf("confirm issue %s still exists after writing merged values: %w", key, err)
 				}
 				if !present {
-					return fmt.Errorf("merged values for issue %v matched no row (was it deleted concurrently?); conflict left unresolved", m.ourKey)
+					return fmt.Errorf("merged values for issue %s matched no row (was it deleted concurrently?); conflict left unresolved", key)
 				}
 			}
 		}
 		res, err := db.ExecContext(ctx,
 			"DELETE FROM dolt_conflicts_issues WHERE our_"+issuesKeyColumn+" = ?", m.ourKey)
 		if err != nil {
-			return fmt.Errorf("clear conflict for issue %v: %w", m.ourKey, err)
+			return fmt.Errorf("clear conflict for issue %s: %w", key, err)
 		}
 		if n, err := res.RowsAffected(); err == nil && n == 0 {
-			return fmt.Errorf("conflict for issue %v was not cleared (no conflict row deleted)", m.ourKey)
+			return fmt.Errorf("conflict for issue %s was not cleared (no conflict row deleted)", key)
 		}
 	}
 	return nil
