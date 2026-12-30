@@ -456,6 +456,10 @@ func TestAdoptsByPull(t *testing.T) {
 		{name: "adopt-ff at latest", e: RemoteMigrateGateError{Shared: true, Decision: gateDecisionAdoptFastForward, PullFastForwards: true}, want: true},
 		{name: "adopt-ff off latest", e: RemoteMigrateGateError{Shared: true, Decision: gateDecisionAdoptFastForward}, want: false},
 		{name: "adopt-ff at latest, proxied", e: RemoteMigrateGateError{Shared: true, Proxied: true, Decision: gateDecisionAdoptFastForward, PullFastForwards: true}, want: false},
+		// A managed-local workspace runs the pull, but its pull does not take a
+		// schema migration from the remote.
+		{name: "blunt, managed-local proxied", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, FallbackReason: fallbackReasonSharedStore}, want: false},
+		{name: "adopt-ff at latest, managed-local proxied", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, Decision: gateDecisionAdoptFastForward, PullFastForwards: true}, want: false},
 		{name: "plain adopt", e: RemoteMigrateGateError{Shared: true, Decision: gateDecisionAdopt}, want: false},
 		{name: "fork-skew", e: RemoteMigrateGateError{Decision: gateDecisionForkSkew, SkewVersions: []int{70}}, want: false},
 		{name: "shared-no-remote", e: RemoteMigrateGateError{Shared: true, Decision: gateDecisionSharedNoRemote}, want: false},
@@ -1157,6 +1161,51 @@ const plainAdoptBodyProxied = "\n" +
 	"  Without the older release, follow\n" +
 	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
 
+// managedLocalAdoptBlockText is the manual adopt route a managed-local
+// proxied-server workspace's adopt stops print: its pull runs, but does not
+// take a schema migration from the remote (#6656), so the route is Dolt's own
+// pull with the proxy stopped, the 1.4.0-rc.4 known issue's route.
+const managedLocalAdoptBlockText = "" +
+	"  This proxied-server workspace's `bd dolt pull` does not take a schema\n" +
+	"  migration from the remote: it would change the schema underneath the\n" +
+	"  library clients connected to this proxy (#6656). `bd bootstrap` never\n" +
+	"  replaces an existing database. If this clone has nothing unpushed, adopt\n" +
+	"  the remote by hand:\n" +
+	"    1. Stop every client of this workspace: anything that runs bd here,\n" +
+	"       and the library clients connected to this proxy.\n" +
+	"    2. Run `bd dolt stop`.\n" +
+	"    3. In the database's directory under the root `bd dolt status` prints\n" +
+	"       (by default `.beads/dolt/<database>`), run:\n" +
+	"        dolt pull origin main\n" +
+	"    4. Run a bd command: it restarts the proxy.\n" +
+	"  If this clone has unpushed work, follow\n" +
+	"  https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n"
+
+// plainAdoptBodyManagedLocal is the body on a managed-local proxied-server
+// workspace.
+const plainAdoptBodyManagedLocal = "\n" +
+	"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+	"  adopt the remote's migrated database instead.\n" +
+	managedLocalAdoptBlockText +
+	"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+	"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+
+// assertBootstrapOnlyInline fails when msg names `bd bootstrap` anywhere but
+// inside the managed-local sentence that says it never replaces an existing
+// database: Gas City reads a line that is only `bd bootstrap` as advice to
+// re-clone.
+func assertBootstrapOnlyInline(t *testing.T, msg string) {
+	t.Helper()
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.Trim(strings.TrimSpace(line), `",`) == "bd bootstrap" {
+			t.Errorf("a line of its own names bd bootstrap:\n%s", msg)
+		}
+	}
+	if n, m := strings.Count(msg, "bd bootstrap"), strings.Count(msg, "`bd bootstrap` never"); n != m {
+		t.Errorf("bd bootstrap is named %d times, %d of them in the never-replaces sentence:\n%s", n, m, msg)
+	}
+}
+
 // TestPlainAdoptStopBody pins the plain adopt stop in every mode that prints
 // it. Its remedy used to be `bd bootstrap`, which never replaces an existing
 // database (gastownhall/beads#8974), and "push first", which cannot work once
@@ -1190,6 +1239,8 @@ func TestPlainAdoptStopBody(t *testing.T) {
 			e:    RemoteMigrateGateError{Shared: true, Proxied: true, RemoteSyncDisabled: true},
 			want: plainAdoptBodyProxied,
 		},
+		{name: "managed-local proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true}, want: plainAdoptBodyManagedLocal},
+		{name: "dolt.local-only, managed-local proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, RemoteSyncDisabled: true}, want: plainAdoptBodyManagedLocal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := tc.e
@@ -1208,9 +1259,20 @@ func TestPlainAdoptStopBody(t *testing.T) {
 				t.Errorf("UserMessage changed.\n got:\n%s\nwant:\n%s", msg, want)
 			}
 			// None of these adopts an existing clone in this state.
-			for _, dead := range []string{"bd bootstrap", "Push first", "bd dolt push", "re-clon", "\n        bd dolt pull\n"} {
-				if strings.Contains(msg, dead) {
-					t.Errorf("the stop still names %q:\n%s", dead, msg)
+			dead := []string{"bd bootstrap", "Push first", "bd dolt push", "re-clon", "\n        bd dolt pull\n"}
+			if e.PullRunsHere {
+				// The managed-local block says bootstrap does not adopt.
+				dead = dead[1:]
+				assertBootstrapOnlyInline(t, msg)
+				for _, refused := range []string{"proxy.dolt_pull.unsupported", "server host", "direct access", "<older bd>"} {
+					if strings.Contains(msg, refused) {
+						t.Errorf("the managed-local stop names %q:\n%s", refused, msg)
+					}
+				}
+			}
+			for _, d := range dead {
+				if strings.Contains(msg, d) {
+					t.Errorf("the stop still names %q:\n%s", d, msg)
 				}
 			}
 			// The copy step names the older release, which reads its own
@@ -1333,6 +1395,9 @@ func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
 		// its risk and the directive must say.
 		noCommand string
 		route     []string
+		// directive is what the agent directive must say; empty means the
+		// older release's route.
+		directive string
 	}{
 		{name: "plain adopt", e: RemoteMigrateGateError{Decision: gateDecisionAdopt},
 			ids: []string{"adopt"}, noCommand: "adopt", route: []string{"the bd release this clone was upgraded from", "`<older bd> dolt pull`"}},
@@ -1350,6 +1415,14 @@ func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
 			ids: []string{"adopt-fast-forward"}, noCommand: "adopt-fast-forward", route: []string{"server host"}},
 		{name: "blunt, smart gate opted out", e: RemoteMigrateGateError{FallbackReason: fallbackReasonOptedOut},
 			ids: []string{"migrate", "adopt"}, noCommand: "adopt", route: []string{SmartGateEnv + "=0", "the bd release this clone was upgraded from"}},
+		// A managed-local proxied workspace runs the pull, but no release's
+		// pull adopts there: the route is the manual one.
+		{name: "plain adopt, managed-local proxied-server", e: RemoteMigrateGateError{Decision: gateDecisionAdopt, Shared: true, Proxied: true, PullRunsHere: true},
+			ids: []string{"adopt"}, noCommand: "adopt", route: []string{ManagedLocalNoAdoptReason, ManagedLocalAdoptRoute, "co-resident"}, directive: ManagedLocalAdoptRoute},
+		{name: "adopt-ff, managed-local proxied-server", e: RemoteMigrateGateError{Decision: gateDecisionAdoptFastForward, Shared: true, Proxied: true, PullRunsHere: true, PullFastForwards: true},
+			ids: []string{"adopt-fast-forward"}, noCommand: "adopt-fast-forward", route: []string{ManagedLocalNoAdoptReason, ManagedLocalAdoptRoute}, directive: ManagedLocalAdoptRoute},
+		{name: "blunt, managed-local proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, FallbackReason: fallbackReasonSharedStore},
+			ids: []string{"migrate", "adopt"}, noCommand: "adopt", route: []string{ManagedLocalNoAdoptReason, ManagedLocalAdoptRoute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := tc.e
@@ -1386,8 +1459,21 @@ func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
 					t.Errorf("AgentDirective still names %q:\n%s", unwanted, d)
 				}
 			}
-			if e.Decision != "" && !strings.Contains(d, "the bd release this clone was upgraded from") {
-				t.Errorf("AgentDirective does not name the route:\n%s", d)
+			directive := tc.directive
+			if directive == "" {
+				directive = "the bd release this clone was upgraded from"
+			}
+			if e.Decision != "" && !strings.Contains(d, directive) {
+				t.Errorf("AgentDirective does not name the route %q:\n%s", directive, d)
+			}
+			if e.PullRunsHere {
+				for _, surface := range []string{d, fmt.Sprint(e.Options())} {
+					for _, refused := range []string{"proxy.dolt_pull.unsupported", "proxy.dolt_push.unsupported", "server host", "direct access", "<older bd>"} {
+						if strings.Contains(surface, refused) {
+							t.Errorf("managed-local surface names %q:\n%s", refused, surface)
+						}
+					}
+				}
 			}
 		})
 	}
@@ -1402,6 +1488,12 @@ func TestNoOptionSendsAnExistingCloneToBootstrap(t *testing.T) {
 	if len(proxied) != 2 || proxied[1].ID != "adopt-on-server-host" ||
 		proxied[1].Risk != "re-clones and replaces the local database; push or export unpushed work first or it is lost; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded" {
 		t.Errorf("proxied blunt options changed: %+v", proxied)
+	}
+	// On a managed-local workspace the designated migrator pushes from here.
+	managed := (&RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, FallbackReason: fallbackReasonSharedStore}).Options()
+	if len(managed) != 2 || !slices.Equal(managed[0].Commands, []string{SharedConsentCommandForced, "bd dolt push"}) ||
+		!strings.Contains(managed[0].When, "library client") || managed[1].ID != "adopt" {
+		t.Errorf("managed-local blunt options = %+v", managed)
 	}
 }
 
@@ -1589,6 +1681,15 @@ func TestOlderReleaseFastForwardStopBody(t *testing.T) {
 			"  at the front door (proxy.dolt_pull.unsupported). Run it where the database\n"+
 			"  lives, on the server host, from a workspace with direct access to that\n"+
 			"  database, with the bd release you upgraded from:\n", 1)
+	// A managed-local workspace runs the pull, but no release's pull adopts
+	// there, so the body gives the manual route.
+	managedLocal := "\n" +
+		"  The remote has already been migrated by another clone, and this clone's local\n" +
+		"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
+		"  local would be lost by adopting it. Do NOT migrate here.\n" +
+		managedLocalAdoptBlockText +
+		"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+		"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
 	for _, tc := range []struct {
 		name string
 		e    RemoteMigrateGateError
@@ -1599,6 +1700,8 @@ func TestOlderReleaseFastForwardStopBody(t *testing.T) {
 		{name: "dolt.local-only", e: RemoteMigrateGateError{RemoteSyncDisabled: true}, body: localOnly},
 		{name: "proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true}, body: proxied},
 		{name: "proxied-server, remote at latest", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullFastForwards: true}, body: proxied},
+		{name: "managed-local proxied-server", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true}, body: managedLocal},
+		{name: "managed-local proxied-server, remote at latest", e: RemoteMigrateGateError{Shared: true, Proxied: true, PullRunsHere: true, PullFastForwards: true}, body: managedLocal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := tc.e
@@ -1614,9 +1717,14 @@ func TestOlderReleaseFastForwardStopBody(t *testing.T) {
 			if want := header + tc.body + e.Notes(); msg != want {
 				t.Errorf("UserMessage changed.\n got:\n%s\nwant:\n%s", msg, want)
 			}
-			for _, dead := range []string{"bd bootstrap", "re-clone", "\n        bd dolt pull\n", "1.4.x"} {
-				if strings.Contains(msg, dead) {
-					t.Errorf("the stop still names %q:\n%s", dead, msg)
+			dead := []string{"bd bootstrap", "re-clone", "\n        bd dolt pull\n", "1.4.x"}
+			if e.PullRunsHere {
+				dead = append(dead[1:], "proxy.dolt_pull.unsupported", "server host", "<older bd>")
+				assertBootstrapOnlyInline(t, msg)
+			}
+			for _, d := range dead {
+				if strings.Contains(msg, d) {
+					t.Errorf("the stop still names %q:\n%s", d, msg)
 				}
 			}
 			// Every line this body adds fits in 80 columns; the opening it

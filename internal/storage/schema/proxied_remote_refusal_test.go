@@ -118,6 +118,83 @@ func TestBluntRemoteRefusalProxied(t *testing.T) {
 	}
 }
 
+// bluntRemoteBodyManagedLocal is the blunt body on a managed-local
+// proxied-server workspace, which runs `bd dolt push` and `bd dolt pull`
+// itself (PullRunsHere): the designated migrator pushes from here, with the
+// library clients stopped around the forced migrate, and the adopt route is
+// the manual one, since the pull does not take a schema migration.
+const bluntRemoteBodyManagedLocal = "\n" +
+	"  This database syncs with a remote. Applying schema migrations on more than\n" +
+	"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
+	"  merge — the break is silent and unrecoverable.\n" +
+	"\n" +
+	"  This workspace is in proxied-server mode. Its front door refuses the bare\n" +
+	"  `bd migrate`.\n" +
+	"\n" +
+	"  Choose one:\n" +
+	"    • You are the designated migrator (migrate on ONE clone of that remote\n" +
+	"      only): stop every library client connected to this proxy's backend,\n" +
+	"      then run, once, from this workspace:\n" +
+	"        bd migrate schema --force\n" +
+	"      Restart those clients once it completes, then publish the migrated\n" +
+	"      database:\n" +
+	"        bd dolt push\n" +
+	"    • Another clone has already migrated: do NOT migrate here.\n" +
+	"      This proxied-server workspace's `bd dolt pull` does not take a schema\n" +
+	"      migration from the remote: it would change the schema underneath the\n" +
+	"      library clients connected to this proxy (#6656). `bd bootstrap` never\n" +
+	"      replaces an existing database. If this clone has nothing unpushed, adopt\n" +
+	"      the remote by hand:\n" +
+	"        1. Stop every client of this workspace: anything that runs bd here,\n" +
+	"           and the library clients connected to this proxy.\n" +
+	"        2. Run `bd dolt stop`.\n" +
+	"        3. In the database's directory under the root `bd dolt status` prints\n" +
+	"           (by default `.beads/dolt/<database>`), run:\n" +
+	"            dolt pull origin main\n" +
+	"        4. Run a bd command: it restarts the proxy.\n" +
+	"      If this clone has unpushed work, follow\n" +
+	"      https://beads.gascity.com/recovery/upgrade#another-clone-already-migrated\n" +
+	"\n" +
+	"  Several machines on one remote? Only ONE migrates; every other clone\n" +
+	"  adopts its result instead of migrating too.\n"
+
+// TestBluntRemoteRefusalManagedLocal pins the blunt refusal on a managed-local
+// proxied-server workspace byte for byte, and that an external one keeps the
+// refusal wording TestBluntRemoteRefusalProxied pins.
+func TestBluntRemoteRefusalManagedLocal(t *testing.T) {
+	e := bluntRemoteRefusal(true, true, fallbackReasonSharedStore)
+	e.PullRunsHere = true
+	msg := e.UserMessage()
+	want := "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)\n" +
+		bluntRemoteBodyManagedLocal + e.fallbackReasonNote()
+	if msg != want {
+		t.Errorf("managed-local blunt refusal changed.\n got:\n%s\nwant:\n%s", msg, want)
+	}
+	// Gas City classifies the blunt stop by these fragments, and reads a
+	// line that is only `bd bootstrap` as advice to re-clone.
+	for _, marker := range []string{"refusing to auto-apply ", " to a remote-backed database"} {
+		if !strings.Contains(msg, marker) {
+			t.Errorf("managed-local blunt refusal lost the marker %q", marker)
+		}
+	}
+	assertBootstrapOnlyInline(t, msg)
+	for _, refused := range []string{"proxy.dolt_pull.unsupported", "proxy.dolt_push.unsupported", "server host", "direct access", AllowRemoteMigrateEnv + "=1 " + SharedConsentCommand} {
+		if strings.Contains(msg, refused) {
+			t.Errorf("managed-local blunt refusal names %q:\n%s", refused, msg)
+		}
+	}
+	for _, line := range strings.Split(bluntRemoteBodyManagedLocal, "\n") {
+		if n := len([]rune(line)); n > 80 && !strings.Contains(line, "https://") {
+			t.Errorf("line is %d columns wide, want at most 80: %q", n, line)
+		}
+	}
+
+	// The external proxied body is unchanged by the managed-local one.
+	if ext := bluntRemoteRefusal(true, true, fallbackReasonSharedStore).UserMessage(); !strings.Contains(ext, "server host") || ext == msg {
+		t.Errorf("external proxied blunt refusal lost its refusal wording:\n%s", ext)
+	}
+}
+
 // TestRemoteRefusalEscapeHint pins the escape command on every remote-backed
 // arm: the forced two-word verb, on and off proxied-server mode. The proxied
 // front door refuses the bare `bd migrate` on every arm (bd-5hl9dg), and
@@ -150,5 +227,38 @@ func TestRemoteRefusalEscapeHint(t *testing.T) {
 				t.Errorf("EscapeHint = %q, want %q", got, SharedConsentCommandForced)
 			}
 		})
+	}
+}
+
+// TestRemoteBackedConsentWarningByFront pins the warning forced consent prints
+// per front door: a managed-local proxied workspace runs `bd dolt push`
+// itself, so only an external one sends the push elsewhere.
+func TestRemoteBackedConsentWarningByFront(t *testing.T) {
+	consent := migrateConsent{allowed: true, how: "--force"}
+	direct := remoteBackedConsentWarning(8, consent, frontDirect)
+	external := remoteBackedConsentWarning(8, consent, frontProxied)
+	managed := remoteBackedConsentWarning(8, consent, frontProxiedPushRunsHere)
+	if want := "Warning: applying 8 pending schema migration(s) to a remote-backed database (--force); only one clone should migrate, then `bd dolt push`\n"; direct != want {
+		t.Errorf("direct warning = %q, want %q", direct, want)
+	}
+	if !strings.Contains(external, "this proxied-server workspace refuses it") {
+		t.Errorf("external proxied warning lost the refusal: %q", external)
+	}
+	if want := "Warning: applying 8 pending schema migration(s) to a remote-backed database (--force); only one clone of that remote should migrate. Publish the result with `bd dolt push`\n"; managed != want {
+		t.Errorf("managed-local warning = %q, want %q", managed, want)
+	}
+}
+
+// TestRemoteSyncOpenWarning pins the warning a remote-sync open prints when it
+// continues past the data-behind stop. The server store and the proxied
+// provider both print this one text.
+func TestRemoteSyncOpenWarning(t *testing.T) {
+	e := &RemoteMigrateGateError{CurrentVersion: 66, LatestVersion: 74, Pending: 8, FallbackReason: fallbackReasonDataBehind, Shared: true}
+	want := "Warning: " + e.UserMessage() +
+		"  Remote-sync command: continuing on schema v66 without migrating, so this\n" +
+		"  pull can bring in the commits this clone is behind on. Re-run the command\n" +
+		"  you were blocked on once it completes.\n"
+	if got := e.RemoteSyncOpenWarning(); got != want {
+		t.Errorf("RemoteSyncOpenWarning() =\n%s\nwant:\n%s", got, want)
 	}
 }

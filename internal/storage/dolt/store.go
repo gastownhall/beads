@@ -2805,15 +2805,13 @@ func warnLenientOpenRefusal(err error) bool {
 // open. A pull cannot resolve a fork skew, a below-floor database or a
 // shared-store consent decision, so letting it through those refusals would
 // buy nothing and hide them.
+//
+// The warning text is schema.RemoteMigrateGateError.RemoteSyncOpenWarning,
+// which the proxied unit-of-work provider's remote-sync open prints too.
 func warnRemoteSyncOpenRefusal(err error) bool {
 	var gateErr *schema.RemoteMigrateGateError
 	if errors.As(err, &gateErr) && gateErr.IsDataBehind() {
-		fmt.Fprintf(os.Stderr,
-			"Warning: %s"+
-				"  Remote-sync command: continuing on schema v%d without migrating, so this\n"+
-				"  pull can bring in the commits this clone is behind on. Re-run the command\n"+
-				"  you were blocked on once it completes.\n",
-			gateErr.UserMessage(), gateErr.CurrentVersion)
+		fmt.Fprint(os.Stderr, gateErr.RemoteSyncOpenWarning())
 		return true
 	}
 	return false
