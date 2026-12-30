@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.5.0] - 2026-12-30
 
 The first stable release of the 1.5 line. Its code is identical to
-1.5.0-rc.3; only the version stamp and these notes changed. The full list of
+1.5.0-rc.3; only the version stamp, these notes and the docs' version references changed. The full list of
 changes since 1.4.2 is in the [1.5.0-rc.3], [1.5.0-rc.2] and [1.5.0-rc.1]
 sections below. Coming from 1.4.x, read **Upgrading from 1.4.x** first: the
 upgrade is one-way. Coming from a 1.5.0 release candidate, it is a binary
@@ -34,8 +34,9 @@ The [1.5.0-rc.1] **Upgrade notes** give the details, as amended by
   bd 1.5 refuses the database until you consent, once per database, with
   `bd migrate schema`; bare `bd migrate` does not consent. On a
   proxied-server workspace (Gas City's default), stop every client of the
-  workspace first (`gc stop` for a city), then run
-  `bd migrate schema --force`, and restart the clients.
+  workspace first (`gc stop` for a city); if the database has a Dolt remote,
+  run `bd list` first and follow any stop it prints instead of forcing. Then
+  run `bd migrate schema --force`, and restart the clients.
 - **A database with a Dolt remote is migrated on one clone only, the
   designated migrator.** Run `bd migrate schema` there first, and follow any
   adopt, pull-first or forked-schema stop it prints instead of forcing; where
