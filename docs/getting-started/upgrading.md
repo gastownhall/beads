@@ -237,7 +237,8 @@ interrupted, the next command that migrates the database finishes the
 recompute without asking for consent again.
 
 **Gas City:** bd 1.5 needs Gas City 1.6.0 or later, which links the beads 1.5
-library and admits bd 1.5.x. Gas City 1.5.x refuses bd 1.5. Upgrade Gas City
+library and admits bd 1.5.x. Gas City 1.5.2 and 1.5.3 refuse bd 1.5, and
+earlier Gas City releases can't use a database bd 1.5 migrated. Upgrade Gas City
 first, then every bd that uses the city's stores, together. Gas City never
 migrates an existing database: `gc start` names the bd command for each one.
 Its own steps are in the Gas City
