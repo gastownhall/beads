@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
@@ -373,6 +374,71 @@ func (s *proxiedRemoteStore) pull(ctx context.Context, remote string) error {
 	})
 }
 
+// GetConflicts reads the live conflicts (dolt_conflicts), bd sync's positive
+// conflict check.
+func (s *proxiedRemoteStore) GetConflicts(ctx context.Context) ([]storage.Conflict, error) {
+	var conflicts []storage.Conflict
+	err := s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		conflicts, err = versioncontrolops.GetConflicts(ctx, conn)
+		return err
+	})
+	return conflicts, err
+}
+
+// RecomputeAllBlocked is bd sync's unconditional is_blocked repair: the full
+// guarded recompute `bd recompute-blocked` runs on this route
+// (runRecomputeBlockedProxiedServer), returning the rows it corrected. Its
+// dirty-graph refusal is issueops.ErrBlockedRecomputeDirtyGraph, which the
+// loop retries.
+func (s *proxiedRemoteStore) RecomputeAllBlocked(ctx context.Context) (int, error) {
+	var corrected int
+	err := s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		counts, err := versioncontrolops.RecomputeAllBlockedOnConn(ctx, conn, "")
+		corrected = counts.Corrected
+		return err
+	})
+	return corrected, err
+}
+
+// DirtyGraphFingerprint is the loop's stuck-vs-busy evidence
+// (issueops.DirtyGraphFingerprint).
+func (s *proxiedRemoteStore) DirtyGraphFingerprint(ctx context.Context) (string, error) {
+	var fingerprint string
+	err := s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		fingerprint, err = issueops.DirtyGraphFingerprint(ctx, conn)
+		return err
+	})
+	return fingerprint, err
+}
+
+// GetMergeBlockers is the loop's positive constraint-violation probe
+// (storage.MergeBlockerInspector).
+func (s *proxiedRemoteStore) GetMergeBlockers(ctx context.Context) (storage.MergeBlockers, error) {
+	var blockers storage.MergeBlockers
+	err := s.run(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		blockers, err = versioncontrolops.GetMergeBlockers(ctx, conn)
+		return err
+	})
+	return blockers, err
+}
+
+// proxiedSyncOps is bd sync's loop over the proxied provider: the same steps
+// the direct route builds (newSyncOps), with the pull's conflicts coming back
+// from PullInTx's MergeConflictsError through classifyPullError, the full
+// recompute, and both evidence hooks always present. It takes the store, and
+// through it the provider, explicitly, so the loop can be driven in-process
+// against a provider a test opened.
+func proxiedSyncOps(st *proxiedRemoteStore, remote string, noPush bool) syncOps {
+	ops := newSyncOps(st, remote, noPush)
+	ops.recompute = st.RecomputeAllBlocked
+	ops.dirtyFingerprint = st.DirtyGraphFingerprint
+	ops.mergeBlockers = st.GetMergeBlockers
+	return ops
+}
+
 // reportTransferFailure is the push route's afterFailure: the
 // server-environment note, when it applies.
 func (s *proxiedRemoteStore) reportTransferFailure(err error) {
@@ -558,6 +624,7 @@ func printProxiedTransferNote(w io.Writer, err error) {
 var (
 	_ doltPushStore         = (*proxiedRemoteStore)(nil)
 	_ doltPullStore         = (*proxiedRemoteStore)(nil)
+	_ syncStore             = (*proxiedRemoteStore)(nil)
 	_ remoteLister          = (*proxiedRemoteStore)(nil)
 	_ gitOriginAdoptStore   = (*proxiedRemoteStore)(nil)
 	_ doltRemoteAddStore    = (*proxiedRemoteStore)(nil)

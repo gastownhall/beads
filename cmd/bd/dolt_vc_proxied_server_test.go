@@ -443,3 +443,70 @@ func TestProxiedPullFailureReport(t *testing.T) {
 		t.Errorf("the schema refusal printed more than its error:\n%s", refused)
 	}
 }
+
+// TestProxiedSyncOps pins the proxied sync loop's steps (proxiedSyncOps): every
+// hook is wired (the loop never escalates on a hook it does not have), the
+// conflict check reads dolt_conflicts, no-push publishes nothing, and a pull
+// whose fetch fails is the typed, redacted transfer failure the loop reports,
+// with nothing merged and the session flags reset.
+func TestProxiedSyncOps(t *testing.T) {
+	t.Setenv("DOLT_REMOTE_USER", "")
+	ctx := context.Background()
+
+	st, mock, provider := newSqlmockProxiedRemoteStore(t, t.TempDir())
+	ops := proxiedSyncOps(st, "", true)
+	if ops.pull == nil || ops.conflicts == nil || ops.recompute == nil || ops.push == nil ||
+		ops.dirtyFingerprint == nil || ops.mergeBlockers == nil {
+		t.Fatalf("proxiedSyncOps left a step unwired: %+v", ops)
+	}
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `table`, num_conflicts FROM dolt_conflicts")).
+		WillReturnRows(sqlmock.NewRows([]string{"table", "num_conflicts"}).AddRow("config", 1).AddRow("issues", 2))
+	if tables, err := ops.conflicts(ctx); err != nil || strings.Join(tables, ",") != "config,issues" {
+		t.Fatalf("conflicts = %v, %v", tables, err)
+	}
+
+	runs := provider.runs
+	if err := ops.push(ctx); err != nil || provider.runs != runs {
+		t.Fatalf("no-push push = %v after %d provider runs, want nil and none", err, provider.runs-runs)
+	}
+
+	expectNothingPending(mock)
+	expectActiveBranch(mock, "main")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT hash FROM dolt_branches WHERE name = ?")).WithArgs("main").
+		WillReturnRows(sqlmock.NewRows([]string{"hash"}).AddRow("prehead"))
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("SET @@dolt_allow_commit_conflicts = 1")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("SET @@dolt_force_transaction_commit = 1")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_FETCH(?, ?)")).WithArgs("origin", "main").
+		WillReturnError(errors.New("failed to get remote db: https://bob:t0ken@example.com/db: permission denied"))
+	mock.ExpectRollback()
+	mock.ExpectExec(regexp.QuoteMeta("SET @@dolt_allow_commit_conflicts = 0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("SET @@dolt_force_transaction_commit = 0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	tables, err := ops.pull(ctx)
+	var transfer *versioncontrolops.RemoteTransferError
+	if len(tables) != 0 || !errors.As(err, &transfer) || transfer.Procedure != "DOLT_FETCH" {
+		t.Fatalf("pull = %v, %v; want the DOLT_FETCH transfer failure", tables, err)
+	}
+	if strings.Contains(err.Error(), "t0ken") {
+		t.Fatalf("pull error leaks credentials: %v", err)
+	}
+	if proxiedTransferNote(fmt.Errorf("pull: %w", err)) == "" {
+		t.Fatal("the loop's wrapped fetch failure gets no server-environment note")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	// With publishing on, push is the proxied push to the named remote.
+	named := proxiedSyncOps(st, "mirror", false)
+	expectNothingPending(mock)
+	expectActiveBranch(mock, "main")
+	mock.ExpectExec(regexp.QuoteMeta("CALL DOLT_PUSH(?, ?)")).WithArgs("mirror", "main").WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := named.push(ctx); err != nil {
+		t.Fatalf("push to mirror: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

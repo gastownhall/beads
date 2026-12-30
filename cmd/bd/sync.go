@@ -732,9 +732,6 @@ func init() {
 var syncAdoptGitOrigin func(context.Context, gitOriginAdoptStore, adoptPolicy, adoptOptIn) (bool, error) = adoptGitOriginRemoteForPush
 
 func runSyncCommand(cmd *cobra.Command, _ []string) error {
-	if usesProxiedServer() {
-		return HandleErrorRespectJSON("sync is not supported in proxied-server mode")
-	}
 	CheckReadonly("sync")
 
 	evt := metrics.NewCommandEvent("sync")
@@ -759,13 +756,47 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 	}
 	remote, _ := cmd.Flags().GetString("remote")
 
-	st := getStore()
-	if st == nil {
-		return HandleErrorRespectJSON("no store available")
-	}
-	recomputer, ok := storage.UnwrapStore(st).(storage.BlockedRecomputer)
-	if !ok {
-		return HandleErrorRespectJSON("storage backend does not support is_blocked recompute")
+	// target is what the steps around the loop consult: the adoption below,
+	// the no-remote proof and the guidance printers. newOps builds the loop's
+	// steps over the same store once noPush is known. On a proxied-server
+	// workspace (managed-local: the registry refuses sync elsewhere) both are
+	// the provider's pinned connection, through proxiedRemoteStore; the loop
+	// itself is the same runSyncLoop.
+	var (
+		target       gitOriginAdoptStore
+		newOps       func(noPush bool) syncOps
+		proxiedStore *proxiedRemoteStore
+	)
+	if usesProxiedServer() {
+		ps, err := newProxiedRemoteStoreForCommand("sync")
+		if err != nil {
+			return err
+		}
+		proxiedStore = ps
+		target = ps
+		newOps = func(noPush bool) syncOps { return proxiedSyncOps(ps, remote, noPush) }
+	} else {
+		st := getStore()
+		if st == nil {
+			return HandleErrorRespectJSON("no store available")
+		}
+		recomputer, ok := storage.UnwrapStore(st).(storage.BlockedRecomputer)
+		if !ok {
+			return HandleErrorRespectJSON("storage backend does not support is_blocked recompute")
+		}
+		target = st
+		newOps = func(noPush bool) syncOps {
+			ops := newSyncOps(st, remote, noPush)
+			ops.recompute = func(ctx context.Context) (int, error) {
+				return recomputer.RecomputeAllBlocked(ctx)
+			}
+			// Evidence for the stuck-vs-busy question, read straight from the
+			// working set rather than parsed out of the guard's message. Absent
+			// raw-SQL access the hook stays nil and the loop simply never escalates.
+			ops.dirtyFingerprint = dirtyGraphFingerprintOp(st)
+			ops.mergeBlockers = mergeBlockersOp(st)
+			return ops
+		}
 	}
 
 	// Mirror what `bd dolt push` does before it pushes (dolt.go): a rig whose
@@ -793,7 +824,7 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 		// history to the same derived remote, so it cannot be the soft way in.
 		syncYes, _ := cmd.Flags().GetBool("yes")
 		syncNoAdopt, _ := cmd.Flags().GetBool("no-adopt")
-		adopted, adoptErr := syncAdoptGitOrigin(rootCtx, st, currentAdoptPolicy(syncYes, syncNoAdopt, stdinIsTerminal(), jsonOutput), syncAdoptOptIn)
+		adopted, adoptErr := syncAdoptGitOrigin(rootCtx, target, currentAdoptPolicy(syncYes, syncNoAdopt, stdinIsTerminal(), jsonOutput), syncAdoptOptIn)
 		var leftover *remoteOnlyInLeftoverDatabaseError
 		if errors.As(adoptErr, &leftover) {
 			// Refused before any adoption: the remote is set up, but not on the server.
@@ -812,41 +843,7 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 	// local-only mirror look broken.
 	noPush := config.GetBool("no-push")
 
-	ops := syncOps{
-		pull: func(ctx context.Context) ([]string, error) {
-			var err error
-			if remote != "" {
-				err = st.PullRemote(ctx, remote)
-			} else {
-				err = st.Pull(ctx)
-			}
-			return classifyPullError(err)
-		},
-		conflicts: func(ctx context.Context) ([]string, error) {
-			cs, err := st.GetConflicts(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return conflictTables(cs), nil
-		},
-		recompute: func(ctx context.Context) (int, error) {
-			return recomputer.RecomputeAllBlocked(ctx)
-		},
-		// Evidence for the stuck-vs-busy question, read straight from the
-		// working set rather than parsed out of the guard's message. Absent
-		// raw-SQL access the hook stays nil and the loop simply never escalates.
-		dirtyFingerprint: dirtyGraphFingerprintOp(st),
-		mergeBlockers:    mergeBlockersOp(st),
-		push: func(ctx context.Context) error {
-			if noPush {
-				return nil
-			}
-			if remote != "" {
-				return st.PushRemote(ctx, remote, false)
-			}
-			return st.Push(ctx)
-		},
-	}
+	ops := newOps(noPush)
 	// Per-step progress is the non-essential output -q exists to silence: this
 	// verb's whole point is running on a short timer.
 	if !jsonOutput && !isQuiet() {
@@ -865,7 +862,7 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 		// already exit 0 on — only when the emptiness is *confirmed*, and only
 		// on the default-remote path: an explicitly named remote that does not
 		// exist is a misconfiguration and stays an error.
-		if remote == "" && isNoRemoteConfiguredErr(err) && hasNoRemoteConfigured(rootCtx, st) {
+		if remote == "" && isNoRemoteConfiguredErr(err) && hasNoRemoteConfigured(rootCtx, target) {
 			if jsonOutput {
 				return outputJSON(&syncOutcome{Status: syncStatusNoRemote})
 			}
@@ -879,7 +876,12 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 		}
 		exitErr := HandleErrorRespectJSON("sync failed: %s", syncFailureText(err))
 		if !jsonOutput {
-			printSyncErrorGuidance(rootCtx, st, remote, err)
+			printSyncErrorGuidance(rootCtx, target, remote, err)
+		}
+		if proxiedStore != nil {
+			// The server-environment note, on stderr in both output modes
+			// (stdout carries the JSON report).
+			printProxiedTransferNote(os.Stderr, err)
 		}
 		return exitErr
 	}
@@ -894,6 +896,11 @@ func runSyncCommand(cmd *cobra.Command, _ []string) error {
 		}
 	} else {
 		printSyncOutcome(out, noPush)
+		if proxiedStore != nil && out.Status == syncStatusConflict {
+			// The halt report names `bd conflicts` and `bd vc merge`, which
+			// proxied-server mode refuses; name the route that works here.
+			proxiedStore.printConflictRoute(os.Stderr)
+		}
 	}
 
 	switch out.Status {
@@ -941,6 +948,51 @@ func syncFailureStep(err error, line string) string {
 		return ""
 	}
 	return scrubURLCredentials(prefix)
+}
+
+// syncStore is the part of a store the loop's pull, conflict check and push
+// steps drive: the store on the direct routes, proxiedRemoteStore on the
+// proxied-server route.
+type syncStore interface {
+	Pull(ctx context.Context) error
+	PullRemote(ctx context.Context, remote string) error
+	Push(ctx context.Context) error
+	PushRemote(ctx context.Context, remote string, force bool) error
+	GetConflicts(ctx context.Context) ([]storage.Conflict, error)
+}
+
+// newSyncOps builds the loop's pull, conflicts and push steps over st: the
+// default remote unless remote names one, and no publish under noPush. The
+// caller adds recompute and the stuck-vs-busy evidence hooks, which differ by
+// route.
+func newSyncOps(st syncStore, remote string, noPush bool) syncOps {
+	return syncOps{
+		pull: func(ctx context.Context) ([]string, error) {
+			var err error
+			if remote != "" {
+				err = st.PullRemote(ctx, remote)
+			} else {
+				err = st.Pull(ctx)
+			}
+			return classifyPullError(err)
+		},
+		conflicts: func(ctx context.Context) ([]string, error) {
+			cs, err := st.GetConflicts(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return conflictTables(cs), nil
+		},
+		push: func(ctx context.Context) error {
+			if noPush {
+				return nil
+			}
+			if remote != "" {
+				return st.PushRemote(ctx, remote, false)
+			}
+			return st.Push(ctx)
+		},
+	}
 }
 
 // mergeBlockersOp builds the loop's positive constraint-violation hook, or nil
