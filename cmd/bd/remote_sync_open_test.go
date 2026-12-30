@@ -115,6 +115,16 @@ func TestRemoteSyncAdopts(t *testing.T) {
 				t.Errorf("remoteSyncAdopts(%s %v, --remote=%q, local-only=%v) = %v, want %v",
 					tc.cmd.CommandPath(), tc.args, tc.flag, tc.localOnly, got, tc.want)
 			}
+			// The proxied open's #8974 refresh follows the same rule: it
+			// fetches the default remote exactly when the pull syncs it.
+			wantRefresh := ""
+			if tc.want {
+				wantRefresh = doltDefaultRemote
+			}
+			if got := proxiedRemoteSyncRefresh(tc.cmd, tc.args); got != wantRefresh {
+				t.Errorf("proxiedRemoteSyncRefresh(%s %v, --remote=%q, local-only=%v) = %q, want %q",
+					tc.cmd.CommandPath(), tc.args, tc.flag, tc.localOnly, got, wantRefresh)
+			}
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/proxiedopen"
@@ -52,7 +53,16 @@ type sqlServerUOWTopology = proxiedopen.Topology
 // how a refused migration is handled. Preview wins, then readOnly. reconcile
 // (bd dolt commit) changes nothing about the open; it only tells events-journal
 // activation that the command writes no beads (uow.OpensForBeadWrites).
-func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption {
+//
+// remoteSync is `bd dolt pull` (isRemoteSyncCommand): its open tolerates the
+// #6575 data-behind stop, whose remedy is that pull, and never adopts a
+// migrated remote (uow.WithRemoteSyncOpen). refreshRemote is the remote
+// that open fetches before the migration gate routes, so the stop it prints
+// describes the remote as it is now (#8974): the default remote for a pull
+// that syncs it (proxiedRemoteSyncRefresh), else "". The other postures never
+// coincide with it (a pull is neither a preview nor a read-only command), and
+// they win if one ever does.
+func rootProviderOptions(preview, readOnly, reconcile, remoteSync bool, refreshRemote string) []uow.ProviderOption {
 	switch {
 	case preview:
 		return []uow.ProviderOption{uow.WithPreview()}
@@ -60,9 +70,22 @@ func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption
 		return []uow.ProviderOption{uow.WithReadOnly()}
 	case reconcile:
 		return []uow.ProviderOption{uow.WithWorkingSetReconcile()}
+	case remoteSync:
+		return []uow.ProviderOption{uow.WithRemoteSyncOpen(refreshRemote)}
 	default:
 		return nil
 	}
+}
+
+// proxiedRemoteSyncRefresh is the refreshRemote of a proxied `bd dolt pull`'s
+// open: the default remote when the pull syncs it with remote sync enabled
+// (remoteSyncAdopts), else "". The name says what the server-mode
+// RemoteSyncAdopt also arms; on the proxied open it only fetches.
+func proxiedRemoteSyncRefresh(cmd *cobra.Command, args []string) string {
+	if remoteSyncAdopts(cmd, args) {
+		return doltDefaultRemote
+	}
+	return ""
 }
 
 // newProxiedServerUOWProvider opens the proxied-server provider and, in
