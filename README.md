@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.1](https://github.com/gastownhall/beads/releases/tag/v1.4.1), the latest stable release.
+This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.5.1](https://github.com/gastownhall/beads/releases/tag/v1.5.1), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -121,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 **Requirements:** macOS, Linux, Windows, or FreeBSD. See [docs/getting-started/installation.md](docs/getting-started/installation.md) for complete installation guide.
 
 **Upgrading?** Back up the database with your current `bd` before installing
-1.4.1. An issue export cannot restore it. Running `bd migrate schema` grants
+1.5.1. An issue export cannot restore it. Running `bd migrate schema` grants
 consent to a one-way migration. For a shared remote, only one clone migrates
 and pushes. See the full
 [upgrade guide](https://beads.gascity.com/getting-started/upgrading)
@@ -176,7 +176,7 @@ See [Upgrading](docs/getting-started/upgrading.md#shared-servers).
 
 ## 🔌 HTTP Backend (experimental)
 
-In Beads 1.4.1, you can work with issues on another machine without running
+In Beads 1.5.1, you can work with issues on another machine without running
 Dolt locally. The host runs [`bd serve`](docs/cli-reference/serve.md) with
 Dolt in server mode. Use HTTPS for remote connections.
 
@@ -188,7 +188,7 @@ credentials-file method (a credential helper, or OAuth client credentials).
 
 See [HTTP setup, credentials and command limitations](engdocs/cli-compatibility.md#http-compatibility-credentials-timeouts-and-sdk-details).
 
-### Personal remotes (unreleased)
+### Personal remotes
 
 Register a service with a case-sensitive name, then select it with `-R NAME`
 or `BD_REMOTE`. Use `bd connect NAME` to select it for the current directory
@@ -323,16 +323,21 @@ URL: `bd remote login https://example.org/issues --with-token`.
 
 That login belongs to the URL, not to the directory: bd sends it to that URL
 from every directory connected to it, including a cloned repository whose
-`.beads/http_target.json` names the URL. Such a file cannot send the token
-anywhere else or weaken TLS for it (a `ca_file` it names must lie outside
-the workspace and its repository), as with the credentials file's
-`[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
+`.beads/http_target.json` names the URL. `bd auth status` reports it as the
+credential bd sends there, ahead of the credential ladder (in `--json`,
+`active` is `saved_login`, with a `saved_login` object). Such a file cannot
+send the token anywhere else or weaken TLS for it (a `ca_file` it names must
+lie outside the workspace and its repository), as with the credentials
+file's `[host:port]` sections. `bd remote whoami URL` and `bd remote logout URL`
 show and remove it from any directory, connected or not. `bd remote logout
 URL` also removes every login at that URL that no registered name uses,
 such as one `bd remote remove` had to keep, and reports how many
 (`alsoRemoved` in JSON); `bd remote whoami URL` counts them
 (`unboundLogins`). A logout with no NAME in a `bd connect URL` directory
-removes only the connection's own login.
+removes only the connection's own login. Once the URL's own login is logged
+out, requests to the URL send no credential and fail with an error that names
+`bd remote login URL`, which then works from any directory, until a new login
+is saved; logging out again succeeds.
 
 For a BDP service that requires named Call arguments, use
 `bd -R docs bdp call sys/packages/stdlib/reflect --named-arguments --arguments '{}'`.
@@ -566,7 +571,7 @@ and rename each `<name>.md.backup` back to `<name>.md`.
 
 ## 🔁 GitHub Issues Sync
 
-Beads 1.4.1 syncs one GitHub repository at a time. **Sync runs both ways by
+Beads 1.5.1 syncs one GitHub repository at a time. **Sync runs both ways by
 default**, so it can publish local issues to GitHub.
 
 [Configure the repository and token](docs/reference/configuration.md#github),

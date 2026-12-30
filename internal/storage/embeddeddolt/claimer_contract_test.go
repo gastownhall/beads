@@ -62,6 +62,12 @@ func TestEmbeddedClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t
 	conformance.RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t, ctx, newEmbeddedClaimerFixture(t, "cllease"))
 }
 
+func TestEmbeddedClaimerLeasesAClaimThatHasNoLease(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	ctx := t.Context()
+	conformance.RunClaimerLeasesAClaimThatHasNoLease(t, ctx, newEmbeddedClaimerFixture(t, "clnolease"))
+}
+
 func TestEmbeddedClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween(t *testing.T) {
 	skipUnlessEmbeddedDolt(t)
 	ctx := t.Context()

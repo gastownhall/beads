@@ -28,7 +28,8 @@ type ClaimResult struct {
 // ClaimPoolAliasesInTx).
 // Returns storage.ErrAlreadyClaimed if already claimed by a different user.
 // Idempotent: re-claiming an in_progress issue by the same actor is a no-op
-// success (supports agent retry workflows).
+// success (supports agent retry workflows), except that a claim with no lease
+// is leased (GrantMissingLeaseInTx).
 // Routes to the correct table (issues/wisps) automatically.
 // The caller is responsible for Dolt versioning (DOLT_ADD/COMMIT) if needed.
 // A claim that wrote the row mints one version row (assignee, status and
@@ -188,6 +189,11 @@ func claimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, mintV
 		// success. This supports agent retry workflows where claim may be
 		// called multiple times after transient failures (GH#8).
 		if actorMatches(assignee, actor) && currentStatus == types.StatusInProgress {
+			if !isWisp {
+				if _, err := GrantMissingLeaseInTx(ctx, tx, id, actor, now); err != nil {
+					return nil, err
+				}
+			}
 			return &ClaimResult{OldIssue: oldIssue, IsWisp: isWisp}, nil
 		}
 		// The refusal carries the state that lost the CAS, read just above in
