@@ -22,7 +22,7 @@ import (
 // served_test.go: always the Roles arm over embedded Dolt) or opens an
 // embedded store itself would run on roles inside the provider lane and pass
 // there without testing the arm the lane exists for.
-const servedProviderCuratedRun = `^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames)`
+const servedProviderCuratedRun = `^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames|TestServedBlockedColumnIsTheStoredFlagUnderThePolicy)`
 
 const servedEmbeddedDoltImport = "github.com/steveyegge/beads/internal/storage/embeddeddolt"
 

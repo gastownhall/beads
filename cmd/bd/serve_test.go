@@ -41,20 +41,21 @@ func TestServeFlags(t *testing.T) {
 
 	want := []string{
 		"addr", "allow-non-loopback", "allowed-host", "auth-token-file",
-		"insecure-no-auth", "large-apply-ceiling",
+		"insecure-no-auth", "large-apply-ceiling", "protocol",
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("bd serve flags = %v, want %v", got, want)
 	}
 
 	// The defaults ARE the compatibility promise: no token file, no extra
-	// hosts, no waiver, and the large-apply ceiling that SERVE_RUNBOOK.md
-	// sizes an orchestrator's stop grace against.
+	// hosts, no waiver, the large-apply ceiling that SERVE_RUNBOOK.md sizes
+	// an orchestrator's stop grace against, and /v0 alone (BDP is opt-in).
 	for _, tc := range []struct{ flag, want string }{
 		{"auth-token-file", ""},
 		{"insecure-no-auth", "false"},
 		{"allowed-host", "[]"},
 		{"large-apply-ceiling", "5m0s"},
+		{"protocol", "v0"},
 	} {
 		f := serveCmd.Flags().Lookup(tc.flag)
 		if f == nil {
@@ -611,16 +612,19 @@ func withServeFlags(t *testing.T) {
 	token, insecure := serveAuthTokenFile, serveInsecureNoAuth
 	hosts := serveAllowedHosts
 	largeApplyCeiling := serveLargeApplyCeiling
+	protocol := serveProtocol
 	t.Cleanup(func() {
 		serveAddr, serveAllowNonLoopback = addr, nonLoopback
 		serveAuthTokenFile, serveInsecureNoAuth = token, insecure
 		serveAllowedHosts = hosts
 		serveLargeApplyCeiling = largeApplyCeiling
+		serveProtocol = protocol
 	})
 	serveAddr, serveAllowNonLoopback = "127.0.0.1:0", false
 	serveAuthTokenFile, serveInsecureNoAuth = "", false
 	serveAllowedHosts = nil
 	serveLargeApplyCeiling = httpapi.DefaultLargeApplyCeiling
+	serveProtocol = string(httpapi.ServeProtocolV0)
 }
 
 func serveTokenFile(t *testing.T) string {
@@ -700,6 +704,19 @@ func TestServeConfigRefusesAnUnservablePosture(t *testing.T) {
 			name:  "a non-default large-apply ceiling",
 			apply: func(*testing.T) { serveLargeApplyCeiling = 90 * time.Second },
 		},
+		{
+			name:    "an unknown protocol",
+			apply:   func(*testing.T) { serveProtocol = "v1" },
+			wantErr: "--protocol",
+		},
+		{
+			name:  "the bdp protocol",
+			apply: func(*testing.T) { serveProtocol = "bdp" },
+		},
+		{
+			name:  "both protocols",
+			apply: func(*testing.T) { serveProtocol = "both" },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearServeEnv(t)
@@ -764,6 +781,7 @@ func TestServeConfigCarriesTheOperatorsChoicesThrough(t *testing.T) {
 	serveAuthTokenFile = serveTokenFile(t)
 	serveAllowedHosts = []string{"bd-proj.beads.svc.cluster.local", "bd-proj.beads.svc"}
 	serveLargeApplyCeiling = 90 * time.Second
+	serveProtocol = "both"
 
 	cfg, err := resolveServeConfig()
 	if err != nil {
@@ -782,10 +800,17 @@ func TestServeConfigCarriesTheOperatorsChoicesThrough(t *testing.T) {
 		t.Errorf("LargeApplyCeiling = %s, want %s (--large-apply-ceiling did not reach the server config)", cfg.LargeApplyCeiling, serveLargeApplyCeiling)
 	}
 
+	if cfg.Protocol != httpapi.ServeProtocolBoth {
+		t.Errorf("Protocol = %q, want %q (--protocol did not reach the server config)", cfg.Protocol, httpapi.ServeProtocolBoth)
+	}
+
 	var httpCfg httpapi.Config
 	cfg.applyTo(&httpCfg)
 	if httpCfg.LargeApplyCeiling != serveLargeApplyCeiling {
 		t.Errorf("serveOptions.applyTo did not carry LargeApplyCeiling through: got %s, want %s", httpCfg.LargeApplyCeiling, serveLargeApplyCeiling)
+	}
+	if httpCfg.Protocol != httpapi.ServeProtocolBoth {
+		t.Errorf("serveOptions.applyTo did not carry Protocol through: got %q", httpCfg.Protocol)
 	}
 }
 

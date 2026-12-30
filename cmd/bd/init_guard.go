@@ -101,7 +101,7 @@ func initGuardServerMessage(dbName, host string, port int, prefix, syncRemote st
 	b.WriteString("This is the safe entry point for existing-project recovery and may recover or initialize depending on detected state.\n")
 
 	if syncRemote != "" {
-		fmt.Fprintf(&b, "\nTip: sync.remote is configured (%s).\n", remedy.PrintedValue(syncRemote))
+		fmt.Fprintf(&b, "\nTip: sync.remote is configured (%s).\n", remedy.PrintedValue(redactRemoteURL(syncRemote)))
 		b.WriteString("Run bd bootstrap to recover from the configured remote, or use --dry-run to inspect the plan first.\n")
 	} else {
 		b.WriteString("\nIf this is a brand-new project, create the database with:\n")

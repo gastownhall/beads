@@ -30,6 +30,7 @@ go_test(
         "backend_messages_test.go",
         "central_config_test.go",
         "configfile_test.go",
+        "credentials_section_test.go",
         "credentials_test.go",
         "credentials_unix_remedy_test.go",
         "dolt_host_test.go",

@@ -66,10 +66,14 @@ import (
 // would have built for one (wire/client.go: &http.Client{Timeout:
 // DefaultTimeout} over the default transport), so a served client still runs on
 // production's defaults; TestServedWireOptionsChangesOnlyTheTransport pins that.
-// The BDP client-transport slice sets opts.Protocol here.
+// Under BEADS_TEST_PROTOCOL=bdp it also sets opts.Protocol to BDP (v0 bridge,
+// slice 5); the dial's base then comes from servedBase.
 func servedWireOptions(w *servedWitness, opts wire.Options) wire.Options {
 	if w == nil {
 		panic("servedWireOptions: a served dial needs a witness (newServedWitness(t, ...) or compositionWitness)")
+	}
+	if servedProtocol() == wire.ProtocolBDP {
+		opts.Protocol = wire.ProtocolBDP
 	}
 	hc := &http.Client{Timeout: wire.DefaultTimeout}
 	if opts.HTTPClient != nil {
@@ -90,9 +94,39 @@ func servedWireOptions(w *servedWitness, opts wire.Options) wire.Options {
 // case's own options, so a case can still pin its own protocol (the landing
 // sets cfg.Protocol in the same place). On main v0 is the zero Config —
 // httpapi.Config has no Protocol field — so it sets nothing; the BDP
-// client-transport slice sets cfg.Protocol here.
+// client-transport slice sets cfg.Protocol here: under BDP the server answers
+// both protocols, so the declared v0-only dials (servedDialsOutsideTheSwitch)
+// still reach /v0 while every switched client speaks BDP at /v-bdp.
 func servedServerConfig(cfg *httpapi.Config) {
-	_ = cfg
+	if servedProtocol() == wire.ProtocolBDP {
+		cfg.Protocol = httpapi.ServeProtocolBoth
+	}
+}
+
+// servedProtocolEnv selects the protocol the served tier speaks: "bdp", or
+// unset for v0 (the control). It is the same switch the corpus and the
+// cmd/bd parity tests take (docs/plans/2026-12-07-bd-serve-bdp-call.md).
+const servedProtocolEnv = "BEADS_TEST_PROTOCOL"
+
+// servedProtocol is the protocol every switched served client speaks.
+func servedProtocol() wire.Protocol {
+	if os.Getenv(servedProtocolEnv) == string(wire.ProtocolBDP) {
+		return wire.ProtocolBDP
+	}
+	return wire.ProtocolV0
+}
+
+// servedBase is the base a switched served client dials for a server at
+// root: root itself under v0, the server's BDP scope (root + /v-bdp) under
+// BDP. A switched dial that forgets it sends to /v0 under BDP, which the
+// witness reports.
+func servedBase(root *url.URL) *url.URL {
+	if servedProtocol() != wire.ProtocolBDP {
+		return root
+	}
+	u := *root
+	u.Path = strings.TrimSuffix(u.Path, "/") + httpapi.BDPMountPath
+	return &u
 }
 
 // servedWitness records what one served client sent and judges it against the
@@ -177,13 +211,28 @@ func (r servedRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // servedProtocolForbids is the tier's protocol rule: why a request may not be
-// sent, or "" if it may. On main the tier runs v0, which sends nothing to BDP's
-// /bdp mount. method is unused under v0; the BDP slice's rule (only POST
-// /bdp/call/* and the declared plain ops) needs it, and replaces this body.
+// sent, or "" if it may. Under v0 the tier sends nothing to a BDP mount (the
+// old /bdp, or bd serve's /v-bdp). Under BDP every request goes to the
+// server's BDP scope: a v0 operation travels as POST
+// {scope}/sys/packages/asbuilt/<op>/-/call,
+// change events as GET {scope}/sys/changes/-/pull, and BDP's own reads (discovery,
+// capabilities) are GETs under the scope; nothing reaches /v0 or the root.
 func servedProtocolForbids(method, path string) string {
-	_ = method
-	if strings.HasPrefix(path, "/bdp") {
-		return "the tier runs v0, which sends nothing to BDP's /bdp mount"
+	return servedProtocolForbidsUnder(servedProtocol(), method, path)
+}
+
+func servedProtocolForbidsUnder(p wire.Protocol, method, path string) string {
+	if p != wire.ProtocolBDP {
+		if strings.HasPrefix(path, "/bdp") || strings.HasPrefix(path, httpapi.BDPMountPath) {
+			return "the tier runs v0, which sends nothing to BDP's /bdp mount or bd serve's " + httpapi.BDPMountPath
+		}
+		return ""
+	}
+	if path != httpapi.BDPMountPath && !strings.HasPrefix(path, httpapi.BDPMountPath+"/") {
+		return "the tier runs BDP, which sends everything to the server's BDP scope at " + httpapi.BDPMountPath
+	}
+	if method != http.MethodGet && !strings.HasSuffix(path, "/-/call") {
+		return "the tier runs BDP, whose only writes are calls (POST {scope}/<op>/-/call)"
 	}
 	return ""
 }
@@ -800,6 +849,7 @@ func (s *seamStubTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func TestTheServedWitnessCatchesABDPRequestUnderV0(t *testing.T) {
+	t.Setenv(servedProtocolEnv, "")
 	tb := &seamTB{}
 	w := newServedWitness(tb, "a falsification client")
 	stub := &seamStubTransport{}
@@ -842,6 +892,7 @@ func TestTheServedWitnessCatchesABDPRequestUnderV0(t *testing.T) {
 }
 
 func TestServedWireOptionsChangesOnlyTheTransport(t *testing.T) {
+	t.Setenv(servedProtocolEnv, "")
 	w := &servedWitness{subject: "options"}
 
 	// 1. A nil client becomes what wire.New would build for one.
@@ -897,4 +948,47 @@ func TestServedWireOptionsChangesOnlyTheTransport(t *testing.T) {
 		}()
 		_ = servedWireOptions(nil, wire.Options{})
 	}()
+}
+
+// TestTheServedSwitchUnderBDP: with BEADS_TEST_PROTOCOL=bdp the switch sets
+// the client's and the server's protocol, moves the base to /v-bdp, and the
+// witness forbids anything that is not BDP at that scope.
+func TestTheServedSwitchUnderBDP(t *testing.T) {
+	t.Setenv(servedProtocolEnv, "bdp")
+	w := &servedWitness{subject: "bdp options"}
+	if got := servedWireOptions(w, wire.Options{}); got.Protocol != wire.ProtocolBDP {
+		t.Errorf("servedWireOptions protocol %q, want bdp", got.Protocol)
+	}
+	var cfg httpapi.Config
+	servedServerConfig(&cfg)
+	if cfg.Protocol != httpapi.ServeProtocolBoth {
+		t.Errorf("servedServerConfig protocol %q, want both", cfg.Protocol)
+	}
+	root, _ := url.Parse("http://127.0.0.1:1")
+	if got := servedBase(root).String(); got != "http://127.0.0.1:1"+httpapi.BDPMountPath {
+		t.Errorf("servedBase = %s, want the root's BDP scope", got)
+	}
+
+	for _, tc := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{http.MethodPost, httpapi.BDPMountPath + "/sys/packages/asbuilt/getIssue/-/call", true},
+		{http.MethodGet, httpapi.BDPMountPath + "/sys/changes/-/pull", true},
+		{http.MethodGet, httpapi.BDPMountPath, true},
+		{http.MethodGet, httpapi.BDPMountPath + "/sys/capabilities", true},
+		{http.MethodGet, "/v0/context", false},
+		{http.MethodPost, "/v0/beads", false},
+		{http.MethodGet, wire.PathHealth, false},
+		{http.MethodPost, httpapi.BDPMountPath + "/issues/a", false},
+		{http.MethodGet, "/v-bdpx/sys", false},
+	} {
+		if reason := servedProtocolForbids(tc.method, tc.path); (reason == "") != tc.allowed {
+			t.Errorf("under BDP, %s %s: forbidden=%q, want allowed=%v", tc.method, tc.path, reason, tc.allowed)
+		}
+	}
+	// Under v0 the new mount is forbidden as well as the old one.
+	if servedProtocolForbidsUnder(wire.ProtocolV0, http.MethodGet, httpapi.BDPMountPath+"/sys/changes") == "" {
+		t.Error("under v0, a request to /v-bdp was allowed")
+	}
 }

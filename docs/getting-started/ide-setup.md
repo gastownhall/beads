@@ -5,13 +5,17 @@ description: Configure bd setup recipes, hooks, and instruction files for Claude
 
 Configure your IDE or coding agent for optimal beads integration.
 
-Last reviewed: 2026-10-05
+{/*
+Last reviewed: 2026-12-18
 
 Freshness source: `cmd/bd/setup*.go` and `internal/recipes/`.
+*/}
 
 ## How `bd setup` Works
 
 The `bd setup` command uses a **recipe-based architecture**: recipes define where beads workflow instructions are written. Built-in recipes cover popular tools, and you can add custom recipes for any other tool (see Custom Recipes below). Integrations complement each other — you can install several at once.
+
+`bd init` may already have set up your editor. Check first with `bd setup claude --check` or your tool's recipe. Run setup only if it's missing or stale. The commands below are alternatives.
 
 ```bash
 bd setup --list             # Show all available recipes
@@ -274,7 +278,7 @@ Create `.vscode/mcp.json` in your project:
 Initialize beads and reload VS Code:
 
 ```bash
-bd init --quiet
+bd init
 ```
 
 See [GitHub Copilot Integration](/integrations/github-copilot) for detailed setup.
@@ -403,8 +407,8 @@ Run a complete health check:
 # Check version
 bd version
 
-# Check project health (includes integration status)
-bd doctor
+# Check the Dolt server (server mode only)
+bd doctor --server
 
 # Check git hooks
 bd hooks list

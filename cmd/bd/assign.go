@@ -89,7 +89,9 @@ Examples:
 		// pre-read is already stale against an active --if-revision guard, so a
 		// lost race reports precondition_failed from the guarded write below
 		// instead of this policy refusal — see ifRevisionAlreadyStale's doc.
-		if !ifRevisionAlreadyStale(result.Issue, ifRevision) {
+		// On an http workspace the fence is the server's
+		// (reassignFenceIsServers); its refusal is printed below.
+		if !reassignFenceIsServers(issueStore) && !ifRevisionAlreadyStale(result.Issue, ifRevision) {
 			if err := validateIssueReassignable(id, result.Issue, currentActor(), assignee,
 				storeClaimPoolAliases(ctx, issueStore), force); err != nil {
 				return HandleErrorRespectJSON("%s", err)
@@ -124,6 +126,9 @@ Examples:
 				}
 			}
 			if refusal, ok := templateReadOnlyRefusal(id, err); ok {
+				return HandleErrorRespectJSON("%s", refusal)
+			}
+			if refusal := reassignServerRefusal(true, issueStore, id, result.Issue, err); refusal != nil {
 				return HandleErrorRespectJSON("%s", refusal)
 			}
 			return HandleErrorRespectJSON("updating %s: %v", id, err)

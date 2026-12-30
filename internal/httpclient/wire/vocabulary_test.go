@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
@@ -168,6 +169,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if CapBlockingIsBlocked != httpapi.CapDependenciesBlockingIsBlocked {
 		t.Errorf("CapBlockingIsBlocked = %q, server says %q", CapBlockingIsBlocked, httpapi.CapDependenciesBlockingIsBlocked)
 	}
+	if CapBlockingIsBlockedColumn != httpapi.CapDependenciesBlockingIsBlockedColumn {
+		t.Errorf("CapBlockingIsBlockedColumn = %q, server says %q", CapBlockingIsBlockedColumn, httpapi.CapDependenciesBlockingIsBlockedColumn)
+	}
 	if CapArrivalSeq != httpapi.CapIssuesArrivalSeq {
 		t.Errorf("CapArrivalSeq = %q, server says %q", CapArrivalSeq, httpapi.CapIssuesArrivalSeq)
 	}
@@ -194,6 +198,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	}
 	if CapIssuesUpdateLabelPrefixes != httpapi.CapIssuesUpdateLabelPrefixes {
 		t.Errorf("CapIssuesUpdateLabelPrefixes = %q, server says %q", CapIssuesUpdateLabelPrefixes, httpapi.CapIssuesUpdateLabelPrefixes)
+	}
+	if CapIssuesUpdateClosedBySession != httpapi.CapIssuesUpdateClosedBySession {
+		t.Errorf("CapIssuesUpdateClosedBySession = %q, server says %q", CapIssuesUpdateClosedBySession, httpapi.CapIssuesUpdateClosedBySession)
 	}
 	if CapSweepLimit != httpapi.CapIssuesSweepLimit {
 		t.Errorf("CapSweepLimit = %q, server says %q", CapSweepLimit, httpapi.CapIssuesSweepLimit)
@@ -240,15 +247,17 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 		httpapi.CapIssuesSweepWispsPlane, httpapi.CapIssuesSweepLiveDependents, httpapi.CapIssuesSweepLimit,
 		httpapi.CapIssuesSweepRetainIDs, httpapi.CapIssuesSweepRetainedTypes,
 		httpapi.CapBatchApplyDepAddLineage, httpapi.CapIssuesUpdateAllowTemplate, httpapi.CapIssuesCreateDefaultPriority,
-		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapIssuesListSearch,
+		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapBatchCloseClaimNext, httpapi.CapIssuesListSearch,
 		httpapi.CapIssuesListNoAssignee, httpapi.CapIssuesListTitle, httpapi.CapListIDs, httpapi.CapIssuesUpdatePersistence, httpapi.CapDependenciesBlockingIsBlocked, httpapi.CapIssuesUpdateClaim,
 		httpapi.CapIssuesCreateGates, httpapi.CapIssuesUpdateGates, httpapi.CapIssuesListFilters,
 		httpapi.CapIssuesArrivalSeq, httpapi.CapIssuesDeleteContainmentCascade, httpapi.CapIssuesUpdateForceClaimBlocked, httpapi.CapIssuesUpdateLabelPrefixes,
+		httpapi.CapIssuesUpdateClosedBySession,
+		httpapi.CapDependenciesBlockingIsBlockedColumn,
 	}) {
 		t.Errorf("behaviorCapabilities = %v, want the server's project.enforce, issues.batchApplyLarge, issues.list.sort, "+
 			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, "+
-			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.list.search, "+
-			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq, issues.delete.containmentCascade, issues.update.forceClaimBlocked and issues.update.labelPrefixes tokens", behaviorCapabilities)
+			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.batchClose.claimNext, issues.list.search, "+
+			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq, issues.delete.containmentCascade, issues.update.forceClaimBlocked, issues.update.labelPrefixes, issues.update.closedBySession and dependencies.blocking.isBlockedColumn tokens", behaviorCapabilities)
 	}
 }
 
@@ -286,6 +295,19 @@ func TestTheCodeTableIsSetEqualWithTheDocumentedVocabulary(t *testing.T) {
 	// And the converse, so the probe above is meaningful.
 	if got := sentinelFor(&ProblemError{Code: "no_such_code", Status: 418}, target{}); !errors.Is(got, ErrBadRequest) {
 		t.Errorf("an unmapped code did not take the default branch: %v", got)
+	}
+}
+
+// TestTheGatewaysNotForwardedMarkerIsNotBdServes: bd serve never answers with
+// the hosted gateway's not-forwarded refusal, so a write sent straight to it is
+// never resent (ProblemError.NotForwarded). Its documented vocabulary names
+// neither the gateway's code nor its reason.
+func TestTheGatewaysNotForwardedMarkerIsNotBdServes(t *testing.T) {
+	if slices.Contains(documentedCodes(t), CodeGatewayUnavailable) {
+		t.Errorf("bd serve documents the code %q, which the client reads as the gateway's", CodeGatewayUnavailable)
+	}
+	if bytes.Contains(spec.OpenAPIV0(), []byte(ReasonNotForwarded)) {
+		t.Errorf("bd serve's document names %q, which the client reads as the gateway's", ReasonNotForwarded)
 	}
 }
 

@@ -26,6 +26,7 @@ go_library(
     deps = [
         "//internal/config",
         "//internal/configfile",
+        "//internal/doltremote",
         "//internal/idgen",
         "//internal/storage",
         "//internal/storage/dberrors",

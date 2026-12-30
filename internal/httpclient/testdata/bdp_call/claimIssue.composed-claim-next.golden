@@ -1,0 +1,44 @@
+=== call 1 of 3: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 3: listReadyWork
+POST /sys/packages/asbuilt/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "label",
+      "value": [
+        "a"
+      ]
+    },
+    {
+      "name": "limit",
+      "value": "25"
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 3 of 3: claimIssue
+POST /sys/packages/asbuilt/claimIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd-1"
+    },
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -61,6 +61,37 @@ That is how a caller who asked for an ephemeral port discovers it — read one
 line from stdout and stop. Everything else, including the request log, goes to
 stderr, so the two can be redirected separately.
 
+### Serving BDP ([EXPERIMENTAL])
+
+`--protocol` chooses the wire: `v0` (the default), `bdp` or `both`. With
+`bdp` or `both`, bd serve also answers BDP 0.2.3, the Beads Protocol
+([design/bdp.md](design/bdp.md)), as one BDP scope at `/v-bdp`: the discovery
+document at `GET /v-bdp/` and the scope's capabilities at
+`GET /v-bdp/sys/capabilities`. `bdp` alone mounts no `/v0` operation but
+`/healthz`. Every `/v-bdp` route asks for the same bearer credential as `/v0`
+and refuses in BDP's own problem vocabulary (`resource-not-found`,
+`unauthenticated`, ...), not v0's. Every v0 operation but `watchEvents` is
+callable at `POST /v-bdp/sys/packages/asbuilt/<operationId>/-/call`, and
+runs through that operation's own `/v0` checks, `bdp` alone included: the
+answer is a BDP `Reply` whose `success` value is the v0 response body, whose
+`failure` is a 409 the operation declares, and whose `fault` carries any other
+v0 problem in its `v0` member. `POST /v-bdp/sys/packages/stdlib/reflect/-/call`
+(the standard library's `reflect`) lists those operations, after `reflect`
+itself, without running any of them. The events journal is the changefeed,
+`GET /v-bdp/sys/changes/-/pull` (BDP `pull`): a page of ChangeEvents by default, or
+the live stream with the `format: sse` header, which holds one of the
+`watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The bare
+`GET /v-bdp/sys/changes` (BDP `get`) is the changefeed's descriptor, a Core
+`Channel` whose retention is the workspace's `events-journal-retain-rows`
+floor; with the journal off, it and `pull` are both 404. The request
+log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
+`op=bdpCall:sys/packages/asbuilt/<operationId>`, `op=bdpReflect`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes`,
+`op=bdpUnrouted`, and `op=bdpList`, `op=bdpCreate`, `op=bdpExport`,
+`op=bdpImport`, `op=bdpPut`, `op=bdpPatch`, `op=bdpDelete` and
+`op=bdpRevisions` for the Core
+primitives bd serve does not offer, which answer `capability-not-supported`
+(405).
+
 ### Run it under a supervisor
 
 `bd serve` runs in the foreground and shuts down gracefully on **SIGHUP** as
@@ -104,8 +135,11 @@ truncates before writing cannot lock every client out.
 Tokens are held and compared as SHA-256 digests in constant time, so the
 process holds no raw credential and a heap dump discloses none.
 
-The refusal is `401` with `code: unauthenticated` and `WWW-Authenticate:
-Bearer`. Its `detail` is a fixed string and never echoes what was presented; a
+The refusal is `401` with `code: unauthenticated` and an RFC 6750 challenge:
+`WWW-Authenticate: Bearer realm="beads"` with no credential or another scheme,
+`Bearer realm="beads", error="invalid_request"` for a `Bearer` header with no
+token, and `Bearer realm="beads", error="invalid_token"` for a token the file
+does not hold. BDP mounts send the same header. Its `detail` is a fixed string and never echoes what was presented; a
 missing header, a wrong scheme and an unrecognized token are deliberately one
 code. Each one logs `event=auth_refused` with `reason=missing`,
 `reason=malformed` or `reason=unknown_token`, which is where an operator tells
@@ -191,9 +225,31 @@ ready; 503 means live but not ready, and its `code` says which kind:
 saturation. Both carry `Retry-After`; a probe should treat either as not-ready
 and retry, not as a hard failure.
 
+**In a proxied-server workspace, an idle `bd serve` lets the workspace proxy
+exit, and the next request brings it back** (releases after 1.3.4; through
+1.3.4, serve kept dialing the exited proxy's port and answered 503
+`db_unavailable` until it was restarted, gastownhall/beads#7295). The pool
+retires idle connections after 20s and the proxy exits after its own idle
+timeout (30s by default), so a quiet server routinely has no proxy. Every new
+database connection looks the proxy up first, adopting one another `bd`
+process started or starting it under the workspace's idle policy, so the
+first request after a quiet period waits for that cold start within its own
+deadline; requests that overlap it share one lookup. A lookup that fails, such
+as a cold start that overruns the proxy's 15s start deadline, answers only the
+requests waiting on it, with 503 `db_unavailable` and `Retry-After` like any
+other unreachable database, and the next request looks again. To keep the
+proxy down — `bd dolt stop`, a migration — stop `bd serve` first: a running
+server starts it again the next time it opens a database connection, for a
+request or for background work.
+
 Suggested probe settings: the readiness probe inherits the server's 60s
 whole-request deadline as its worst case, so give it a timeout well under that
-(2–5s) and let the probe's own failure threshold do the smoothing.
+(2–5s) and let the probe's own failure threshold do the smoothing. In a
+proxied-server workspace, also probe more often than the proxy's idle timeout,
+or give the probe more time than a cold start takes: a probe that times out
+during a cold start leaves the cold start running for the next probe, but a
+proxy that no request reaches exits again after its idle timeout, so with
+probes spaced further apart than that, every probe meets a cold start.
 
 **On a server started with `--auth-token-file`, the readiness probe needs the
 token and the liveness probe does not.** `/healthz` is the one auth-exempt
@@ -415,6 +471,8 @@ Fields, in order:
 | `conns` | Live accepted connections at that moment — watch this climb toward 64. |
 | `remote_addr` | Which client; on loopback the port identifies the local process. |
 | `refused` | Present only when the request was refused for a specific value: the offending value. |
+| `auth_method` | Present only on a request whose credential was accepted: the method that accepted it, `static-bearer` for the token file (`unknown` if an authenticator accepted without naming one). Never a credential. |
+| `auth_subject` | Present only when the accepting authenticator verified an identity. Never set for the token file: a token from it is a shared secret that names nobody. |
 
 The per-process random prefix means ids from two servers, or two runs of one
 server, never collide in a shared log.
@@ -430,7 +488,7 @@ Other events on the same stream:
 | Event | When |
 |---|---|
 | `startup` | Bound address, mode, database source (`db=provider` or `db=roles`), workspace, beads directory, database, host allowlist, capabilities, and `auth` — `none`, or `bearer (<token file path>)`. Check `auth` after a deploy rather than inferring it from a process listing. |
-| `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. |
+| `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. A server built with further authenticators (a library caller's `Config.Authenticators`; `bd serve` configures none) can also log `ambiguous_credential` (a `400`: more than one credential carrier), `error` (an authenticator could not decide) and `invalid_reason` (an authenticator gave a reason that is not a short lowercase token). |
 | `auth_reload_error` | The token file could not be re-read. **Not** a refusal — the last-good set stays in force — but the file an operator is rotating is unreadable and nothing else says so. |
 | `limits` | The operating envelope this build compiled in. Log it, then compare against this page. |
 | `request_error` | Accompanies a ≥500, carrying the real error the body withholds. Join on `request_id`. Not emitted when the client hung up (see above). |
