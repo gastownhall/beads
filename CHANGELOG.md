@@ -2165,6 +2165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not at this bd's schema, names the same older release's pull, which
   fast-forwards the clone, in its text and notice instead of `bd bootstrap`.
 
+- **A Notion, Linear or Jira push no longer rereads its filter settings for
+  every issue.** On embedded Dolt each read opens the engine, so a Notion push
+  over 1,189 linked issues took over six minutes to find nothing to do; it now
+  takes seconds. The settings are read once per sync.
+
 - **A claim handed to another worker can be reclaimed again
   ([#8996](https://github.com/gastownhall/beads/issues/8996)).** Handing an
   in-progress issue over with `bd update --assignee` drops the old holder's

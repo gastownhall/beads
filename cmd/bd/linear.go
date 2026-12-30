@@ -778,6 +778,8 @@ func buildLinearPushHooksForStore(ctx context.Context, st tracker.Store, lt *lin
 		}
 		return linear.PushFieldsEqualToBeads(local, remoteConv.Issue)
 	}
+	projectID, _ := st.GetConfig(ctx, "linear.project_id")
+	pushPrefix, _ := st.GetConfig(ctx, "linear.push_prefix")
 	return &tracker.PushHooks{
 		FormatDescription: func(issue *types.Issue) string {
 			return linear.BuildLinearDescription(issue)
@@ -799,7 +801,7 @@ func buildLinearPushHooksForStore(ctx context.Context, st tracker.Store, lt *lin
 			if isLinearMilestoneIssue(issue) {
 				return false
 			}
-			if projectID, _ := st.GetConfig(ctx, "linear.project_id"); projectID != "" {
+			if projectID != "" {
 				if issue.ExternalRef == nil || strings.TrimSpace(*issue.ExternalRef) == "" {
 					if !allowProjectCreates {
 						return false
@@ -808,7 +810,6 @@ func buildLinearPushHooksForStore(ctx context.Context, st tracker.Store, lt *lin
 			}
 
 			// Apply push prefix filtering if configured
-			pushPrefix, _ := st.GetConfig(ctx, "linear.push_prefix")
 			if pushPrefix == "" {
 				return true
 			}

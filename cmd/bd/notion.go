@@ -593,14 +593,14 @@ func buildNotionPullHooks(ctx context.Context) *tracker.PullHooks {
 }
 
 func buildNotionPushHooks(ctx context.Context, tr tracker.IssueTracker, stats *notionUnsupportedPushStats) *tracker.PushHooks {
+	pushPrefix, _ := store.GetConfig(ctx, "notion.push_prefix")
+	pushLabel, _ := store.GetConfig(ctx, "notion.push_label")
 	return &tracker.PushHooks{
 		ShouldPush: func(issue *types.Issue) bool {
 			if issue == nil || tr == nil {
 				return false
 			}
 			if notion.SupportsIssueType(issue.IssueType, nil) {
-				pushPrefix, _ := store.GetConfig(ctx, "notion.push_prefix")
-				pushLabel, _ := store.GetConfig(ctx, "notion.push_label")
 				return shouldPushNotionIssue(issue, tr, pushPrefix, pushLabel)
 			}
 			stats.record(issue.IssueType)

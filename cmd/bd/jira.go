@@ -209,9 +209,9 @@ func buildJiraPushHooks(ctx context.Context) *tracker.PushHooks {
 }
 
 func buildJiraPushHooksForStore(ctx context.Context, st tracker.Store) *tracker.PushHooks {
+	pushPrefix, _ := st.GetConfig(ctx, "jira.push_prefix")
 	return &tracker.PushHooks{
 		ShouldPush: func(issue *types.Issue) bool {
-			pushPrefix, _ := st.GetConfig(ctx, "jira.push_prefix")
 			if pushPrefix == "" {
 				return true
 			}

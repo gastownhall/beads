@@ -4,8 +4,13 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/notion"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 func TestGetNotionConfigReadsDBPathWhenStoreUnset(t *testing.T) {
@@ -35,5 +40,32 @@ func TestGetNotionConfigReadsDBPathWhenStoreUnset(t *testing.T) {
 	cfg := getNotionConfig()
 	if cfg.DataSourceID != "path-ds" {
 		t.Fatalf("config = %+v", cfg)
+	}
+}
+
+// BenchmarkNotionShouldPush runs one push's issue filter over 200 issues
+// against an embedded store. Set BEADS_TEST_EMBEDDED_DOLT=1 to run.
+func BenchmarkNotionShouldPush(b *testing.B) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		b.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt benchmarks")
+	}
+	ctx := b.Context()
+	embedded, err := embeddeddolt.Open(ctx, filepath.Join(b.TempDir(), ".beads"), "bench", "main")
+	if err != nil {
+		b.Fatalf("open embedded store: %v", err)
+	}
+	oldStore := store
+	store = embedded
+	b.Cleanup(func() {
+		store = oldStore
+		_ = embedded.Close()
+	})
+
+	issue := &types.Issue{ID: "bench-1", IssueType: types.TypeTask}
+	for b.Loop() {
+		hooks := buildNotionPushHooks(ctx, &notion.Tracker{}, newNotionUnsupportedPushStats())
+		for range 200 {
+			hooks.ShouldPush(issue)
+		}
 	}
 }

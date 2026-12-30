@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
 	"io"
+	"reflect"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/github"
+	"github.com/steveyegge/beads/internal/linear"
+	"github.com/steveyegge/beads/internal/notion"
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/tracker"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -119,5 +125,49 @@ func TestNewGitHubEngineCarriesThePushHash(t *testing.T) {
 	want := github.PushContentHash(issue, github.DefaultMappingConfig())
 	if got := engine.PushHooks.ContentHash(issue); got == "" || got != want {
 		t.Fatalf("ContentHash = %q, want GitHub's push hash %q", got, want)
+	}
+}
+
+type configReadCounter struct {
+	storage.DoltStorage
+	reads map[string]int
+}
+
+func (s *configReadCounter) GetConfig(_ context.Context, key string) (string, error) {
+	s.reads[key]++
+	return "", nil
+}
+
+func TestPushHooksReadConfigOnce(t *testing.T) {
+	saveAndRestoreGlobals(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name  string
+		build func(*configReadCounter) *tracker.PushHooks
+		want  map[string]int
+	}{
+		{"notion", func(st *configReadCounter) *tracker.PushHooks {
+			store = st
+			return buildNotionPushHooks(ctx, &notion.Tracker{}, newNotionUnsupportedPushStats())
+		}, map[string]int{"notion.push_prefix": 1, "notion.push_label": 1}},
+		{"linear", func(st *configReadCounter) *tracker.PushHooks {
+			return buildLinearPushHooksForStore(ctx, st, &linear.Tracker{}, false)
+		}, map[string]int{"linear.project_id": 1, "linear.push_prefix": 1}},
+		{"jira", func(st *configReadCounter) *tracker.PushHooks {
+			return buildJiraPushHooksForStore(ctx, st)
+		}, map[string]int{"jira.push_prefix": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &configReadCounter{reads: map[string]int{}}
+			hooks := tc.build(st)
+			for _, id := range []string{"bd-1", "bd-2", "bd-3"} {
+				if !hooks.ShouldPush(&types.Issue{ID: id, IssueType: types.TypeTask}) {
+					t.Errorf("ShouldPush(%s) = false, want true with no filter configured", id)
+				}
+			}
+			if !reflect.DeepEqual(st.reads, tc.want) {
+				t.Errorf("config reads for 3 issues = %v, want %v", st.reads, tc.want)
+			}
+		})
 	}
 }
