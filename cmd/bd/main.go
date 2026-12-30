@@ -383,6 +383,8 @@ var (
 	runPostRunAutoBackup = maybeAutoBackup
 	runPostRunAutoExport = maybeAutoExport
 	runPostRunAutoPush   = maybeAutoPush
+	// runPostRunAutoPushProxied is the proxied post-run's auto-push.
+	runPostRunAutoPushProxied = maybeAutoPushProxied
 )
 
 // isWorkingSetReconcileCommand reports whether cmd's whole purpose is to
@@ -514,7 +516,9 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// adopt routes since gastownhall/beads#8974) needs that pull aimed at the
 	// same database: --global is a root flag, so the pull's open moves
 	// whichever database it selects, and the bare one moves the project's.
-	if e != nil && !e.Proxied && (e.IsDataBehind() || e.AdoptsByPull()) {
+	// A managed-local proxied workspace runs that pull here (PullRunsHere);
+	// an external one sends it elsewhere, where this flag is not the hint.
+	if e != nil && !e.PullRefusedHere() && (e.IsDataBehind() || e.AdoptsByPull()) {
 		pull := globalPullCommand
 		if e.RemoteSyncDisabled {
 			// The pull under dolt.local-only, the adopting one
@@ -533,7 +537,17 @@ func printGlobalDatabaseConsentHint(w io.Writer, e *schema.RemoteMigrateGateErro
 	// The plain adopt stop, and the adopt-ff stop where this bd's pull does
 	// not adopt, adopt with the older release's pull: under --global that
 	// pull needs the flag too, and the migrate step below would contradict
-	// their "Do NOT migrate here".
+	// their "Do NOT migrate here". On a managed-local proxied workspace no
+	// release's pull adopts, and the stop's route is Dolt's own pull in the
+	// database's directory, so the hint names the global database's one.
+	if e != nil && (e.Decision == "adopt" || (e.Decision == "adopt-ff" && !e.AdoptsByPull())) && e.Proxied && e.PullRunsHere {
+		fmt.Fprintf(w,
+			"\n  This command targeted the global database (--global), so run the manual\n"+
+				"  adopt route above in that database's directory, %s, not this\n"+
+				"  project's.\n",
+			doltserver.GlobalDatabaseName)
+		return
+	}
 	if e != nil && (e.Decision == "adopt" || (e.Decision == "adopt-ff" && !e.AdoptsByPull())) {
 		fmt.Fprintf(w,
 			"\n  This command targeted the global database (--global), so run the\n"+
@@ -2421,7 +2435,8 @@ var rootCmd = &cobra.Command{
 		// mode is where that is least visible, not where it is acceptable.
 		if proxiedServerMode {
 			p, err := newProxiedServerUOWProvider(rootCtx, beadsDir, databaseOverride,
-				rootProviderOptions(previewMode, useReadOnly, isWorkingSetReconcileCommand(cmd))...)
+				rootProviderOptions(previewMode, useReadOnly, isWorkingSetReconcileCommand(cmd),
+					isRemoteSyncCommand(cmd), proxiedRemoteSyncRefresh(cmd, args))...)
 			if err != nil {
 				// Same typed rendering the store path gets below: a schema
 				// skew or a migration-gate refusal here carries a whole
@@ -2710,6 +2725,13 @@ var rootCmd = &cobra.Command{
 			// topology, so this stays inert off managed-local.
 			if runsPostCommandMaintenance(cmd.Name(), readonlyMode) && !isPreviewCommand(cmd) && !commandFreeze.Frozen() {
 				runPostRunAutoBackup(rootCtx)
+			}
+			// Auto-push (dolt.auto-push=true, off by default), through the
+			// same provider and for the same command classes as the direct
+			// arm's; maybeAutoPushProxied keeps it to managed-local, where
+			// `bd dolt push` is honored.
+			if proxiedAutoPushRuns(cmd, readonlyMode, commandFreeze.Frozen()) {
+				runPostRunAutoPushProxied(rootCtx)
 			}
 			if uowProvider != nil {
 				_ = uowProvider.Close(rootCtx)

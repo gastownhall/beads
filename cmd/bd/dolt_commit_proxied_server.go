@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
 // runDoltCommitProxiedServer is the proxied dual of `bd dolt commit`: the
@@ -31,24 +31,13 @@ func runDoltCommitProxiedServer(ctx context.Context, message string) (bool, erro
 	// commit` keeps emitting the JSON error envelope the rest of the proxied
 	// surface emits.
 	err := runProxiedNonTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		// The same gate doltServerTx.Commit uses, and for the same reason: an
-		// empty DOLT_COMMIT is rejected server-side with "nothing to commit"
-		// and floods the server log.
-		pending, err := issueops.HasPendingChanges(ctx, conn)
-		if err != nil {
-			return err
-		}
-		if !pending {
-			return nil
-		}
-		if _, err := conn.ExecContext(ctx, "CALL DOLT_COMMIT('-Am', ?, '--author', ?);", message, proxiedCommitAuthor()); err != nil {
-			if isDoltNothingToCommit(err) {
-				return nil
-			}
-			return err
-		}
-		committed = true
-		return nil
+		// CommitPendingOnConn is the same gate doltServerTx.Commit uses, and
+		// for the same reason: an empty DOLT_COMMIT is rejected server-side
+		// with "nothing to commit" and floods the server log. It is also the
+		// pre-push and pre-pull commit of the proxied dolt push/pull routes.
+		var err error
+		committed, err = versioncontrolops.CommitPendingOnConn(ctx, conn, message, proxiedCommitAuthor())
+		return err
 	})
 	return committed, err
 }

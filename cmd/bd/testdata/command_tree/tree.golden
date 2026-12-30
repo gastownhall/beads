@@ -1170,6 +1170,12 @@ bd bootstrap
     | If sync.remote points at a git repository, bootstrap verifies refs/dolt/data
     | before cloning. Bootstrap exits non-zero when it cannot set up a database.
     |
+    | On a proxied-server workspace bootstrap clones into the directory its managed
+    | Dolt server serves (.beads/dolt/<database> by default), never into
+    | .beads/embeddeddolt, and leaves a git-tracked config.yaml and metadata.json as
+    | they are. It refuses a workspace whose database lives on an external Dolt
+    | server or is provisioned by beads-team-server: bd commands use it there.
+    |
     | Values starting with - in sync.remote or sync.git-remote are refused as invalid
     | remote URLs: bd init returns an error naming the key; bd bootstrap restores a
     | local backup or issues.jsonl when available, otherwise reports a blocked plan
@@ -2787,6 +2793,16 @@ bd dolt pull
     | aborting the pull for manual resolution. Embedded storage only (#4992); on
     | server-mode/sql-server storage use 'bd conflicts resolve' after a pull that
     | reports conflicts.
+    |
+    | In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+    | the pull runs through that server, which reads credentials from the
+    | environment of the bd command that started it ('bd dolt stop', and the next
+    | bd command starts it with yours). There a pull never takes a schema migration
+    | from the remote: it refuses a remote whose schema is newer than this
+    | database's, and merges nothing. The strategy flag is not supported there; a
+    | pull that stops on a conflict rolls back and names the route that resolves it.
+    | On a proxied workspace whose Dolt server is external or a team server, this
+    | command is refused.
   flag --remote type=string default="" usage="Pull from a specific named remote instead of the default"
   flag --strategy type=string default="" usage="Conflict resolution strategy for conflicts the auto-resolver declines: 'ours' or 'theirs' (embedded storage only, #4992)"
 
@@ -2814,6 +2830,13 @@ bd dolt push
     | Name a remote to push to it instead of the default: 'bd dolt push <remote>'
     | or 'bd dolt push --remote <remote>'. The remote must already exist (see
     | 'bd dolt remote add').
+    |
+    | In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+    | the push runs through that server, which reads DOLT_REMOTE_PASSWORD and cloud
+    | and git credentials from the environment of the bd command that started it,
+    | not from this one: after 'bd dolt stop' the next bd command starts it with
+    | yours. On a proxied workspace whose Dolt server is external or a team server,
+    | this command is refused.
   flag --force type=bool default="false" usage="Force push (overwrite remote changes)"
   flag --no-adopt type=bool default="false" usage="Never derive a Dolt remote from git origin (also BD_NO_REMOTE_ADOPT=1)"
   flag --remote type=string default="" usage="Push to a specific named remote instead of the default"
@@ -4544,6 +4567,12 @@ bd init
     | issue history and identity. bd init asks once before adopting it; --yes
     | consents ahead of time. Without --yes, non-interactive and --json runs refuse.
     | --no-adopt (or BD_NO_REMOTE_ADOPT=1) never derives a remote from git origin.
+    |
+    | On a managed-local proxied-server workspace a remote with Dolt history is
+    | cloned into the directory the workspace's Dolt server serves, as on the direct
+    | route, with the same safety checks and consent rules. There a re-initialization
+    | with --reinit-local moves the existing database aside, into
+    | .reinit/<database>-<unix time> under that directory, instead of deleting it.
     |
     | Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
     |   Skips all interactive prompts, using sensible defaults:
@@ -8210,6 +8239,10 @@ bd sync
     | configured adopts that origin as its Dolt remote first, exactly as 'bd dolt push'
     | does — so 'bd sync' works as a first-time federation bring-up step instead of
     | reporting 'no remote' and doing nothing. Passing --remote never adopts anything.
+    |
+    | In proxied-server mode this runs through the workspace's own Dolt server when
+    | bd manages it locally, and is refused when that server is external or a team
+    | server.
     |
     | This is not 'bd federation sync', which syncs with named peer towns and takes a
     | --strategy ours|theirs to resolve whatever conflicts it meets. 'bd sync' targets

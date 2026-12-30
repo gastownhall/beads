@@ -325,6 +325,14 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 				want:    []string{"'<older bd> dolt pull'", "server host", "refuses it"},
 				absent:  []string{"bd bootstrap", "BD_DOLT_LOCAL_ONLY"},
 			},
+			{
+				// A managed-local workspace runs the pull, but no release's
+				// pull adopts there: the notice gives the manual route.
+				name:    "managed-local proxied-server",
+				refusal: &schema.RemoteMigrateGateError{CurrentVersion: 65, LatestVersion: 66, Pending: 1, Decision: "adopt", Proxied: true, PullRunsHere: true, RemoteSyncDisabled: true},
+				want:    []string{schema.ManagedLocalAdoptRoute, "does not take a schema migration", "`bd bootstrap` never replaces an existing database"},
+				absent:  []string{"<older bd>", "server host", "refuses it", "BD_DOLT_LOCAL_ONLY"},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				orig := globalFlag
@@ -574,6 +582,38 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 			t.Errorf("%s: the --global hint must name %q and no migrate step:\n%s", name, want, hint.String())
 		}
 	}
+	// A managed-local proxied workspace runs the pull here, so its
+	// data-behind stop gets the pull hint; its adopt stops name no release's
+	// pull, so the hint points the manual route at the global database.
+	var managedBehind bytes.Buffer
+	printGlobalDatabaseConsentHint(&managedBehind, &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: "data-behind", Shared: true, Proxied: true, PullRunsHere: true,
+	})
+	if !strings.Contains(managedBehind.String(), globalPullCommand) || !strings.Contains(managedBehind.String(), schema.SharedConsentCommandForcedGlobal) {
+		t.Errorf("managed-local data-behind: the --global hint must name %q and %q:\n%s", globalPullCommand, schema.SharedConsentCommandForcedGlobal, managedBehind.String())
+	}
+	var externalBehind bytes.Buffer
+	printGlobalDatabaseConsentHint(&externalBehind, &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1, FallbackReason: "data-behind", Shared: true, Proxied: true,
+	})
+	if strings.Contains(externalBehind.String(), globalPullCommand) {
+		t.Errorf("external proxied data-behind: the --global hint names the pull its front door refuses:\n%s", externalBehind.String())
+	}
+	for _, decision := range []string{"adopt", "adopt-ff"} {
+		var hint bytes.Buffer
+		printGlobalDatabaseConsentHint(&hint, &schema.RemoteMigrateGateError{
+			CurrentVersion: 66, LatestVersion: 67, Pending: 1, Decision: decision, Shared: true, Proxied: true, PullRunsHere: true,
+		})
+		out := hint.String()
+		if !strings.Contains(out, "manual\n  adopt route above") || !strings.Contains(out, "beads_global") {
+			t.Errorf("managed-local %s: the --global hint must point the manual route at the global database:\n%s", decision, out)
+		}
+		for _, absent := range []string{"<older bd>", "bd migrate schema", "bd dolt pull"} {
+			if strings.Contains(out, absent) {
+				t.Errorf("managed-local %s: the --global hint names %q:\n%s", decision, absent, out)
+			}
+		}
+	}
 }
 
 // expectRemoteBackedSharedProbe mocks the probe sequence a shared,
@@ -814,6 +854,29 @@ func TestNoticeSharedMigrateRefusalProxiedPrescribesTheForcedVerb(t *testing.T) 
 // to run it instead, and, as everywhere else on this stop, never names a forced
 // migrate: the proxied front door lets `bd migrate schema --force` through, so
 // naming it would hand the wedge to the one topology that can still take it.
+// TestNoticeDataBehindManagedLocalNamesThePullHere pins the version-bump
+// notice's data-behind remedy on a managed-local proxied workspace, whose
+// `bd dolt pull` runs here: the plain pull, with no server host, and still no
+// forced migrate.
+func TestNoticeDataBehindManagedLocalNamesThePullHere(t *testing.T) {
+	pinJSONOutput(t, false)
+	pinProxiedServerGlobals(t, true)
+	out := captureNoticeStderr(t, func() {
+		noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
+			CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+			FallbackReason: "data-behind", Shared: true, Proxied: true, PullRunsHere: true,
+		})
+	})
+	if want := "run '" + schema.DataBehindRemedyCommand + "' first."; !strings.Contains(out, want) {
+		t.Errorf("managed-local data-behind notice is missing %q:\n%s", want, out)
+	}
+	for _, absent := range []string{"server host", "refuses it", "--force", "bd dolt push", "designated migrator"} {
+		if strings.Contains(out, absent) {
+			t.Errorf("managed-local data-behind notice names %q:\n%s", absent, out)
+		}
+	}
+}
+
 func TestNoticeDataBehindProxiedSendsThePullToTheServerHost(t *testing.T) {
 	pinJSONOutput(t, false)
 	for _, tt := range []struct {

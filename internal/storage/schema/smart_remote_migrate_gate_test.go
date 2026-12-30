@@ -1409,6 +1409,74 @@ func TestDataBehindRemedySurfaces(t *testing.T) {
 			t.Error("non-proxied pull option id changed")
 		}
 	})
+
+	// A managed-local proxied-server workspace (PullRunsHere) runs the pull
+	// here, and the pull's own open tolerates this stop, so every surface
+	// names the plain pull with no refusal and no server host. What stays
+	// proxied is the forced-consent wording and the library clients to stop.
+	t.Run("managed-local surfaces name the pull that runs here", func(t *testing.T) {
+		managedLocal := func(shared, diverged bool) *RemoteMigrateGateError {
+			e := base(shared, diverged)
+			e.Proxied, e.PullRunsHere = true, true
+			return e
+		}
+		for _, shared := range []bool{false, true} {
+			for _, diverged := range []bool{false, true} {
+				e := managedLocal(shared, diverged)
+				msg := e.UserMessage()
+				d := e.AgentDirective()
+				opts := e.Options()
+				var optText strings.Builder
+				for _, o := range opts {
+					optText.WriteString(o.ID + " " + o.When + " " + o.Risk + "\n")
+				}
+				for name, surface := range map[string]string{"body": msg, "directive": d, "options": optText.String()} {
+					for _, forbidden := range []string{"proxy.dolt_pull.unsupported", "server host", "direct access", "do NOT attempt it here"} {
+						if strings.Contains(surface, forbidden) {
+							t.Errorf("shared=%v diverged=%v: managed-local %s carries %q:\n%s", shared, diverged, name, forbidden, surface)
+						}
+					}
+				}
+				for _, want := range []string{
+					"Pull first — that is the whole remedy:\n        " + DataBehindRemedyCommand + "\n",
+					"that pull runs here",
+					"Run `" + DataBehindRemedyCommand + "` first, then retry",
+					// Gas City classifies the stop by these fragments.
+					"This clone is BEHIND the remote", "this clone is behind the remote in data commits",
+					// The consent surfaces the front door does not refuse.
+					AllowRemoteMigrateEnv + "=1", SharedConsentCommandForced,
+				} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("shared=%v diverged=%v: managed-local body missing %q:\n%s", shared, diverged, want, msg)
+					}
+				}
+				if got := strings.Contains(msg, "`--strategy` are refused in this mode"); got != diverged {
+					t.Errorf("shared=%v diverged=%v: body names the refused conflict tooling = %v:\n%s", shared, diverged, got, msg)
+				}
+				if !strings.Contains(d, "that pull runs here") {
+					t.Errorf("shared=%v diverged=%v: managed-local directive must say the pull runs here:\n%s", shared, diverged, d)
+				}
+				if opts[0].ID != "pull-first" {
+					t.Errorf("shared=%v diverged=%v: pull option id = %q, want pull-first", shared, diverged, opts[0].ID)
+				}
+				if len(opts[0].Commands) != 1 || opts[0].Commands[0] != DataBehindRemedyCommand {
+					t.Errorf("shared=%v diverged=%v: pull option commands = %v", shared, diverged, opts[0].Commands)
+				}
+				if want := base(shared, diverged).Options()[0]; opts[0].When != want.When || opts[0].Risk != want.Risk {
+					t.Errorf("shared=%v diverged=%v: pull option = %+v, want the direct one %+v", shared, diverged, opts[0], want)
+				}
+				if shared {
+					// The proxied consent wording stays (#6656).
+					if !strings.Contains(msg, "library client") || !strings.Contains(opts[1].When, "library client") {
+						t.Errorf("diverged=%v: managed-local consent step lost the library-client precondition:\n%s\n%+v", diverged, msg, opts[1])
+					}
+					if !strings.Contains(msg, "run it only after the pull completes") {
+						t.Errorf("diverged=%v: managed-local consent step must wait for the pull here:\n%s", diverged, msg)
+					}
+				}
+			}
+		}
+	})
 }
 
 // TestSmartGateEnabled pins the default-on contract: unset and unparseable

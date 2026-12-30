@@ -106,19 +106,43 @@ func TestProxyMaintenanceAllowsTheSharedConsentVerb(t *testing.T) {
 			// The counterfactuals, so "only the bare `bd migrate` verb is
 			// refused here" and "the pull cannot be run from here" are claims
 			// and not vacuous ones. The push and conflicts rows hold the rest
-			// of the refusal list the proxied body recites: `dolt push` is
-			// refused as unimplemented, the class of row that flips to allowed
-			// once a route lands (as `dolt commit`'s did), and the body would
-			// then name a refusal that no longer exists.
-			for _, tc := range []struct {
+			// of the refusal list the proxied body recites. On managed-local
+			// `bd dolt pull` and `bd dolt push` run (their rows are honored
+			// there, and the gate's guidance says so through PullRunsHere,
+			// TestRemoteSyncRowsAgreeWithPullRunsHere), so they are allowed
+			// there and refused everywhere else.
+			pullRunsHere := topology == ProxyTopologyManagedLocal
+			for _, cmd := range []*cobra.Command{doltPull, doltPush} {
+				if !pullRunsHere {
+					continue
+				}
+				var err error
+				out := captureStdout(t, func() error {
+					err = validateProxyRegistryBeforeProvider(cmd, topology)
+					return nil
+				})
+				if err != nil || out != "" {
+					t.Errorf("bd %s is refused on managed-local (%v %s), but the managed-local guidance tells the operator to run it here",
+						commandRegistryPath(cmd), err, out)
+				}
+			}
+			refused := []struct {
 				cmd  *cobra.Command
 				code string
 			}{
 				{bareMigrate, "proxy.migrate.unsupported"},
-				{doltPull, "proxy.dolt_pull.unsupported"},
-				{doltPush, "proxy.dolt_push.unsupported"},
 				{conflictsResolve, "proxy.conflicts.unsupported"},
-			} {
+			}
+			if !pullRunsHere {
+				refused = append(refused, []struct {
+					cmd  *cobra.Command
+					code string
+				}{
+					{doltPull, "proxy.dolt_pull.unsupported"},
+					{doltPush, "proxy.dolt_push.unsupported"},
+				}...)
+			}
+			for _, tc := range refused {
 				var refuseErr error
 				refusal := captureStdout(t, func() error {
 					refuseErr = validateProxyRegistryBeforeProvider(tc.cmd, topology)

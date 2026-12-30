@@ -173,22 +173,43 @@ type RemoteMigrateGateError struct {
 
 	// Proxied marks a refusal raised on a proxied-server-mode open — the unit
 	// of work provider, which reaches its database only through the dbproxy.
-	// It changes WHERE the data-behind remedy can be run, not what it is: in
-	// that mode `bd dolt pull` is refused at the front door
-	// (proxy.dolt_pull.unsupported, cmd/bd/capability_registry.go), along with
-	// `bd dolt push`, `bd migrate` and `bd conflicts`. Printing the bare
-	// command there would hand the operator a remedy their own binary rejects,
-	// so the surfaces that name it say to run it where the database lives.
-	// The same front door refuses `bd migrate schema` unless --force
+	// The proxied front door refuses `bd migrate schema` unless --force
 	// (gastownhall/beads#6656), so the shared-no-remote stop names the forced
 	// verb when this is set, and every stop that prescribes the forced verb
-	// (shared-no-remote, and the shared data-behind consent step) names the
-	// library clients to stop first.
+	// (shared-no-remote, the shared data-behind consent step, the blunt
+	// stop's designated migrator) names the library clients to stop first.
+	// A proxied workspace's `bd dolt pull` never adopts a migrated remote
+	// (AdoptsByPull), since that would change the schema underneath those
+	// clients too.
+	//
+	// Where `bd dolt pull` and `bd dolt push` can be run depends on the
+	// topology as well, which PullRunsHere records. With Proxied set and
+	// PullRunsHere clear, the front door refuses both
+	// (proxy.dolt_pull.unsupported, proxy.dolt_push.unsupported,
+	// cmd/bd/capability_registry.go), so the surfaces that name them say to
+	// run them where the database lives.
 	//
 	// Deliberately set by the provider after the gate returns rather than
 	// plumbed into the gate: the topology is the caller's fact, and every
 	// other injection site would have to pass a constant false.
 	Proxied bool
+
+	// PullRunsHere marks a Proxied refusal from a proxied-server workspace
+	// that runs `bd dolt pull` and `bd dolt push` itself: a managed-local
+	// workspace, whose Dolt server is bd's own, on bd 1.5.1 and later. It is
+	// false for external and team-server workspaces, where the front door
+	// still refuses them, and meaningless without Proxied. With it set the
+	// data-behind remedy is the plain pull, run here (its open tolerates that
+	// stop), and the designated migrator's push is the plain `bd dolt push`;
+	// the adopt stops still say the pull does not adopt, and give the manual
+	// route (ManagedLocalAdoptRoute).
+	//
+	// The unit-of-work provider sets it, next to Proxied, only for a proxied
+	// open of bd's own managed local server. That must agree with the rows of
+	// cmd/bd's capability registry that honor push and pull on
+	// ProxyTopologyManagedLocal only, and cmd/bd's registry test pins the
+	// agreement.
+	PullRunsHere bool
 
 	// PullFastForwards marks an adopt-ff stop that `bd dolt pull` resolves
 	// (gastownhall/beads#8974): the remote is exactly at this binary's latest
@@ -302,16 +323,110 @@ func (e *RemoteMigrateGateError) IsDataBehind() bool {
 // DataBehindRemedyCommand, or under dolt.local-only (RemoteSyncDisabled)
 // LocalOnlyPullCommand, the pull that syncs anyway. A plain pull prints
 // "Nothing to pull." there and leaves the clone behind, so naming it sent the
-// operator back to this same stop (gastownhall/beads#8995). The proxied
-// variant names the same command, to run on the server host: that is often
-// this same project switched to direct access (a managed-local proxy), whose
-// configuration then sets dolt.local-only too, and the prefix is harmless
-// where it does not.
+// operator back to this same stop (gastownhall/beads#8995). A managed-local
+// proxied-server workspace (PullRunsHere) runs that same command here. An
+// external one names it too, to run on the server host: that is often this
+// same project with direct access, whose configuration then sets
+// dolt.local-only too, and the prefix is harmless where it does not.
 func (e *RemoteMigrateGateError) DataBehindPull() string {
 	if e.RemoteSyncDisabled {
 		return LocalOnlyPullCommand
 	}
 	return DataBehindRemedyCommand
+}
+
+// RemoteSyncOpenWarning is what a remote-sync open prints when it continues
+// past this refusal instead of failing: the open of `bd dolt pull`, which
+// tolerates exactly the #6575 data-behind stop (IsDataBehind), whose remedy is
+// that pull. The server store (dolt.Config.RemoteSyncOpen) and the proxied
+// unit-of-work provider (uow.WithRemoteSyncOpen) both print it, so their
+// warnings cannot drift apart. It leads with the stop's own block and ends
+// with what the open does instead of migrating.
+func (e *RemoteMigrateGateError) RemoteSyncOpenWarning() string {
+	return fmt.Sprintf("Warning: %s"+
+		"  Remote-sync command: continuing on schema v%d without migrating, so this\n"+
+		"  pull can bring in the commits this clone is behind on. Re-run the command\n"+
+		"  you were blocked on once it completes.\n",
+		e.UserMessage(), e.CurrentVersion)
+}
+
+// PullRefusedHere reports whether the front door of the workspace that hit
+// this refusal refuses `bd dolt pull` and `bd dolt push`: a proxied-server
+// workspace that is not managed-local (Proxied without PullRunsHere). The
+// surfaces that name the pull or the push send them where the database lives
+// exactly when this holds.
+func (e *RemoteMigrateGateError) PullRefusedHere() bool {
+	return e != nil && e.Proxied && !e.PullRunsHere
+}
+
+// managedLocal reports whether this refusal was raised on a managed-local
+// proxied-server workspace (PullRunsHere), whose pull runs here but does not
+// adopt a migrated remote.
+func (e *RemoteMigrateGateError) managedLocal() bool {
+	return e != nil && e.Proxied && e.PullRunsHere
+}
+
+// ManagedLocalAdoptRoute is how a managed-local proxied-server workspace
+// (RemoteMigrateGateError.PullRunsHere) adopts a remote another clone already
+// migrated, when this clone has nothing unpushed. Its `bd dolt pull` does not
+// take the migration (ManagedLocalNoAdoptReason) and `bd bootstrap` never
+// replaces an existing database, so the route is Dolt's own pull with the
+// proxy stopped: the 1.4.0-rc.4 known issue's route. It completes a sentence
+// such as "adopt the remote by hand: ". The fork-skew stop never names it: a
+// pull cannot merge a forked schema.
+const ManagedLocalAdoptRoute = "stop every client of this workspace, run `bd dolt stop`, then run " +
+	"`dolt pull origin main` in the database's directory under the root `bd dolt status` prints " +
+	"(by default `.beads/dolt/<database>`), then run a bd command, which restarts the proxy"
+
+// ManagedLocalNoAdoptReason says why a managed-local proxied-server
+// workspace's `bd dolt pull` does not adopt a migrated remote
+// (gastownhall/beads#6656): taking the migration would change the schema
+// underneath the library clients of the proxy, which bd cannot see or stop.
+const ManagedLocalNoAdoptReason = "this proxied-server workspace's `bd dolt pull` does not take a schema " +
+	"migration from the remote: it would change the schema underneath the library clients connected to " +
+	"this proxy (#6656)"
+
+// managedLocalAdoptBlock is the managed-local adopt route as the stops' text
+// blocks print it: ManagedLocalNoAdoptReason, bootstrap, and the manual
+// steps, with the recovery guide for a clone that has unpushed work.
+func managedLocalAdoptBlock() string {
+	return "" +
+		"  This proxied-server workspace's `bd dolt pull` does not take a schema\n" +
+		"  migration from the remote: it would change the schema underneath the\n" +
+		"  library clients connected to this proxy (#6656). `bd bootstrap` never\n" +
+		"  replaces an existing database. If this clone has nothing unpushed, adopt\n" +
+		"  the remote by hand:\n" +
+		"    1. Stop every client of this workspace: anything that runs bd here,\n" +
+		"       and the library clients connected to this proxy.\n" +
+		"    2. Run `bd dolt stop`.\n" +
+		"    3. In the database's directory under the root `bd dolt status` prints\n" +
+		"       (by default `.beads/dolt/<database>`), run:\n" +
+		"        dolt pull origin main\n" +
+		"    4. Run a bd command: it restarts the proxy.\n" +
+		"  If this clone has unpushed work, follow\n" +
+		"  " + adoptRecoveryURL + "\n"
+}
+
+// indentLines prefixes every line of block, a run of newline-terminated
+// lines, with indent, so a text block can be nested under a bullet.
+func indentLines(block, indent string) string {
+	lines := strings.SplitAfter(block, "\n")
+	var b strings.Builder
+	for _, l := range lines {
+		if l == "" {
+			continue
+		}
+		b.WriteString(indent + l)
+	}
+	return b.String()
+}
+
+// managedLocalAdoptRisk is the managed-local adopt route as an option's risk
+// and an agent directive say it, in one sentence.
+func managedLocalAdoptRisk() string {
+	return "no bd command adopts this clone: " + ManagedLocalNoAdoptReason + ", and `bd bootstrap` never " +
+		"replaces an existing database. If this clone has nothing unpushed, adopt the remote by hand: " +
+		ManagedLocalAdoptRoute + ". If it has unpushed work, follow " + adoptRecoveryURL
 }
 
 // IsBluntStop reports whether this refusal is the blunt #4515 stop: no smart
@@ -336,8 +451,9 @@ func (e *RemoteMigrateGateError) IsBluntStop() bool {
 //     on this same block. The data-behind stop names its pull for a different
 //     reason (DataBehindRemedyCommand) and is not covered here.
 //   - never a plain adopt (unpushed commits or uncommitted changes: the pull
-//     would have to merge), a fork, or a proxied workspace, whose front door
-//     refuses the pull.
+//     would have to merge), a fork, or a proxied workspace: an external one's
+//     front door refuses the pull, and a managed-local one's pull does not
+//     take a schema migration from the remote (ManagedLocalNoAdoptReason).
 //
 // Under dolt.local-only (RemoteSyncDisabled) a plain pull fetches nothing, so
 // the route is adoptPullCommands: the pull that syncs anyway.
@@ -482,12 +598,14 @@ func (e *RemoteMigrateGateError) fallbackReasonNote() string {
 		why = "this store is shared (dolt sql-server); the first-mover auto-migrate is disabled here because it would lock out co-resident clients (#5920)"
 	case fallbackReasonDataBehind:
 		// UserMessage prints this note AFTER userBody, so on a proxied
-		// workspace an unqualified remedy makes the LAST paragraph tell the
-		// operator to type here the command the paragraph above just said the
-		// front door refuses. Gate it the same way dataBehindBody and
-		// Options() already do.
+		// workspace whose front door refuses the pull an unqualified remedy
+		// makes the LAST paragraph tell the operator to type here the command
+		// the paragraph above just said the front door refuses. Gate it the
+		// same way dataBehindBody and Options() already do. A managed-local
+		// workspace runs the pull here (PullRunsHere), so it keeps the plain
+		// remedy.
 		remedy := "Run `" + e.DataBehindPull() + "` first, then retry"
-		if e.Proxied {
+		if e.PullRefusedHere() {
 			remedy = "Run `" + e.DataBehindPull() + "` on the server host first (this workspace is in proxied-server mode, which refuses it — proxy.dolt_pull.unsupported), then retry here"
 		}
 		why = "this clone is behind the remote in data commits it has not pulled, so it is not the first-mover it looks like on schema alone — migrating in place would diverge from those commits, and can leave every later `bd dolt pull` refusing to merge (#6575, #6368). " + remedy + ": this clone is then the true first-mover it looked like"
@@ -561,14 +679,29 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 			"  This clone has no commits of its own, so the pull is a pure fast-forward:\n" +
 			"  nothing local is merged or discarded.\n"
 	}
-	if e.Proxied {
+	if e.managedLocal() {
+		// A managed-local workspace runs the pull here, and the pull's own
+		// open tolerates this one stop (the uow provider's remote-sync open),
+		// so the line above is runnable as it stands. What differs from a
+		// direct workspace is the conflict tooling the shape clause names:
+		// `bd conflicts` and the pull's --strategy stay refused here.
+		body += "" +
+			"\n" +
+			"  This workspace is in proxied-server mode, and that pull runs here: its open\n" +
+			"  allows this stop and migrates nothing.\n"
+		if e.DataDiverged {
+			body += "" +
+				"  `bd conflicts` and the pull's `--strategy` are refused in this mode; if the\n" +
+				"  pull reports conflicts, follow the steps it prints.\n"
+		}
+	} else if e.Proxied {
 		// The remedy is the same command; what changes is where it can be
 		// typed. This workspace reaches the database through the dbproxy, and
-		// the proxied front door refuses `bd dolt pull` outright — so leaving
-		// the line above unqualified would name a command this very binary
-		// rejects (gastownhall/beads#6575 follow-up). It sits after the shape
-		// clause because the conflict handling that clause describes moves to
-		// the same machine.
+		// its front door refuses `bd dolt pull` outright — so leaving the line
+		// above unqualified would name a command this very binary rejects
+		// (gastownhall/beads#6575 follow-up). It sits after the shape clause
+		// because the conflict handling that clause describes moves to the
+		// same machine.
 		body += "" +
 			"\n" +
 			"  That pull cannot be run from here: this workspace is in proxied-server mode,\n" +
@@ -610,11 +743,19 @@ func (e *RemoteMigrateGateError) dataBehindBody() string {
 			// ever routed, so the wedge lands on the one topology that can
 			// still take it. State the real precondition instead: not where,
 			// but when.
-			body += "" +
-				"  Unlike the pull, that consent step CAN be run from here: the proxied front\n" +
-				"  door refuses the bare `bd migrate` verb, not `" + SharedConsentCommandForced + "`,\n" +
-				"  and the provider open applies the migration under it. That is exactly why\n" +
-				"  it has to wait — run it only after the pull on the server host completes.\n"
+			if e.PullRunsHere {
+				body += "" +
+					"  That consent step can be run from here too: the proxied front door refuses\n" +
+					"  the bare `bd migrate` verb, not `" + SharedConsentCommandForced + "`, and the\n" +
+					"  provider open applies the migration under it. That is exactly why it has\n" +
+					"  to wait — run it only after the pull completes.\n"
+			} else {
+				body += "" +
+					"  Unlike the pull, that consent step CAN be run from here: the proxied front\n" +
+					"  door refuses the bare `bd migrate` verb, not `" + SharedConsentCommandForced + "`,\n" +
+					"  and the provider open applies the migration under it. That is exactly why\n" +
+					"  it has to wait — run it only after the pull on the server host completes.\n"
+			}
 			// gastownhall/beads#6656: the same open changes the schema
 			// underneath every library client of the proxy's backend. The
 			// front door's refusal of the bare verb names that route, but an
@@ -816,13 +957,27 @@ func (e *RemoteMigrateGateError) userBody() string {
 // gate knows schema versions, not releases, so the text names the release by
 // what it is to the operator: the one they upgraded from. The copy step names
 // that release too: it reads its own schema, while this bd's export refuses a
-// database whose schema lacks columns this bd's reads select. A
+// database whose schema lacks columns this bd's reads select. An external
 // proxied-server front door refuses `bd dolt pull` on every release, so that
 // variant sends the pull to where the database lives, as the data-behind and
-// blunt bodies do. Under dolt.local-only the older release's pull fetches
-// nothing either, so the command carries the override LocalOnlyPullCommand
-// does.
+// blunt bodies do. A managed-local one runs the pull, but the pull of no
+// release adopts there (ManagedLocalNoAdoptReason), so that variant gives the
+// manual route instead (managedLocalAdoptBlock). Under dolt.local-only the
+// older release's pull fetches nothing either, so the command carries the
+// override LocalOnlyPullCommand does.
 func (e *RemoteMigrateGateError) plainAdoptBody() string {
+	if e.managedLocal() {
+		body := "\n" +
+			"  The remote has already been migrated by another clone. Do NOT migrate here —\n" +
+			"  adopt the remote's migrated database instead.\n" +
+			managedLocalAdoptBlock()
+		if e.Shared {
+			body += "" +
+				"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+				"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+		}
+		return body
+	}
 	pull := e.OlderReleasePull()
 	var body string
 	if e.Proxied {
@@ -879,17 +1034,28 @@ const olderReleaseAfterwards = "" +
 // olderReleaseFastForwardBody is the adopt-fast-forward stop's guidance where
 // this bd's pull does not adopt (AdoptsByPull): the remote is not at this bd's
 // schema, so the pull's open stops on this same refusal instead of
-// fast-forwarding, or the workspace is proxied-server, whose front door
-// refuses the pull. `bd bootstrap`, which it used to name, never replaces an
-// existing database. What adopts the clone is the pull of the release it was
-// upgraded from, which has nothing to migrate and so fast-forwards it
+// fast-forwarding, or the workspace is proxied-server, whose pull does not
+// adopt. `bd bootstrap`, which it used to name, never replaces an existing
+// database. What adopts the clone is the pull of the release it was upgraded
+// from, which has nothing to migrate and so fast-forwards it
 // (OlderReleasePull), as the option and directive say
-// (olderReleaseFastForwardRoute).
+// (olderReleaseFastForwardRoute); on a managed-local proxied-server
+// workspace, which runs no release's adopting pull, it is the manual route
+// (managedLocalAdoptBlock).
 func (e *RemoteMigrateGateError) olderReleaseFastForwardBody() string {
 	body := "\n" +
 		"  The remote has already been migrated by another clone, and this clone's local\n" +
 		"  history is a strict ancestor of the remote's with a clean working set — nothing\n" +
 		"  local would be lost by adopting it. "
+	if e.managedLocal() {
+		body += "Do NOT migrate here.\n" + managedLocalAdoptBlock()
+		if e.Shared {
+			body += "" +
+				"  This database is served to co-resident bd clients, so the adopted schema is\n" +
+				"  theirs too: any still on an older bd will refuse it until upgraded (#5920).\n"
+		}
+		return body
+	}
 	switch {
 	case e.Proxied:
 		body += "" +
@@ -1027,7 +1193,35 @@ func (e *RemoteMigrateGateError) bluntAdoptBullet() string {
 // (gastownhall/beads#6656), and on any other command it skips the warning
 // that names the library clients to stop. The decision and the consent it
 // takes are unchanged.
+//
+// A managed-local workspace (PullRunsHere) runs `bd dolt push` and
+// `bd dolt pull` itself, so there the designated migrator pushes from here,
+// and the adopt route is the manual one, since the pull does not adopt
+// (managedLocalAdoptBlock).
 func (e *RemoteMigrateGateError) proxiedBluntBody() string {
+	if e.PullRunsHere {
+		return "\n" +
+			"  This database syncs with a remote. Applying schema migrations on more than\n" +
+			"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
+			"  merge — the break is silent and unrecoverable.\n" +
+			"\n" +
+			"  This workspace is in proxied-server mode. Its front door refuses the bare\n" +
+			"  `bd migrate`.\n" +
+			"\n" +
+			"  Choose one:\n" +
+			"    • You are the designated migrator (migrate on ONE clone of that remote\n" +
+			"      only): stop every library client connected to this proxy's backend,\n" +
+			"      then run, once, from this workspace:\n" +
+			"        " + SharedConsentCommandForced + "\n" +
+			"      Restart those clients once it completes, then publish the migrated\n" +
+			"      database:\n" +
+			"        bd dolt push\n" +
+			"    • Another clone has already migrated: do NOT migrate here.\n" +
+			indentLines(managedLocalAdoptBlock(), "    ") +
+			"\n" +
+			"  Several machines on one remote? Only ONE migrates; every other clone\n" +
+			"  adopts its result instead of migrating too.\n"
+	}
 	return "\n" +
 		"  This database syncs with a remote. Applying schema migrations on more than\n" +
 		"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
@@ -1104,7 +1298,10 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 		} else {
 			d += " This clone has no commits of its own, so that pull is a pure fast-forward and discards nothing."
 		}
-		if e.Proxied {
+		if e.managedLocal() {
+			d += " This workspace is in proxied-server mode, and that pull runs here: its open allows this stop and " +
+				"migrates nothing."
+		} else if e.Proxied {
 			d += " This workspace is in proxied-server mode, where `" + DataBehindRemedyCommand + "` is refused at the " +
 				"front door (proxy.dolt_pull.unsupported) — do NOT attempt it here. The pull has to be run where the " +
 				"database lives (the server host, from a workspace with direct access to it); surface that to the " +
@@ -1133,6 +1330,18 @@ func (e *RemoteMigrateGateError) AgentDirective() string {
 		// No command this bd runs adopts this clone (Options), so the route
 		// is said here: the older release's pull, as the stop's text says.
 		d := "Adopt, do NOT migrate: the remote is already migrated, so migrating here would fork it (#4259). "
+		if e.managedLocal() {
+			// No release's pull adopts here, so the older-release tail below
+			// does not apply: the route is the manual one.
+			d += strings.ToUpper(managedLocalAdoptRisk()[:1]) + managedLocalAdoptRisk()[1:] + ". That is why the adopt " +
+				"option in remote_migrate_gate.options carries no command. It is an operator decision: surface it to the " +
+				"operator rather than running anything yourself"
+			if e.Shared {
+				d += "; on this shared server the adopted schema is promoted for every co-resident client, and clients " +
+					"still on an older bd will refuse the database until upgraded (#5920)"
+			}
+			return d + "."
+		}
 		if e.Proxied {
 			d += "No command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
 				"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. The adopt is " +
@@ -1257,7 +1466,7 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 		// (DataBehindPull), and the risk says so as the adopt options do.
 		risk += e.adoptPullRisk()
 		id := "pull-first"
-		if e.Proxied {
+		if e.PullRefusedHere() {
 			// An option an agent can read as runnable-here is the harm on this
 			// topology: the proxied front door refuses the command. Say WHERE
 			// in both the id and the precondition, so neither a Commands-only
@@ -1293,8 +1502,13 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 				// temporal, not locational — and it is the only thing between
 				// an agent on this topology and the wedge, because forced
 				// consent is honored before this stop is routed at all.
-				consentWhen += ". Unlike the pull this one IS runnable from this proxied workspace — the front door refuses the bare `bd migrate`, not this two-word path — so the pull-first half of this precondition is load-bearing here, not a formality"
-				consentRisk += ". Running it from this proxied workspace does NOT fail closed the way the pull does: the consent is honored before this stop is routed, and the provider open applies the migration"
+				if e.PullRunsHere {
+					consentWhen += ". Like the pull, this one is runnable from this proxied workspace — the front door refuses the bare `bd migrate`, not this two-word path — so the pull-first half of this precondition is load-bearing here, not a formality"
+					consentRisk += ". Running it from this proxied workspace does NOT fail closed: the consent is honored before this stop is routed, and the provider open applies the migration"
+				} else {
+					consentWhen += ". Unlike the pull this one IS runnable from this proxied workspace — the front door refuses the bare `bd migrate`, not this two-word path — so the pull-first half of this precondition is load-bearing here, not a formality"
+					consentRisk += ". Running it from this proxied workspace does NOT fail closed the way the pull does: the consent is honored before this stop is routed, and the provider open applies the migration"
+				}
 				// gastownhall/beads#6656: the precondition the front door's
 				// refusal of the bare verb states, carried onto the forced
 				// verb this option hands out directly.
@@ -1403,6 +1617,10 @@ func (e *RemoteMigrateGateError) Options() []GateOption {
 // command: an option's commands are ones this bd can run.
 func (e *RemoteMigrateGateError) olderReleaseAdoptRisk() string {
 	const saveCopy = "after saving a copy with it (`<older bd> export --all -o backup.jsonl`)"
+	if e.managedLocal() {
+		// No release's pull adopts on a managed-local proxied workspace.
+		return managedLocalAdoptRisk()
+	}
 	if e.Proxied {
 		return "no command this workspace runs adopts this clone: it is in proxied-server mode, which refuses `bd dolt pull` " +
 			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the server " +
@@ -1426,6 +1644,9 @@ func (e *RemoteMigrateGateError) olderReleaseAdoptRisk() string {
 // (PullFastForwards), so the pull that fast-forwards the clone is the one the
 // release it was upgraded from runs, which has nothing to migrate.
 func (e *RemoteMigrateGateError) olderReleaseFastForwardRoute() string {
+	if e.managedLocal() {
+		return managedLocalAdoptRisk()
+	}
 	if e.Proxied {
 		return "no command this workspace runs adopts it: it is in proxied-server mode, which refuses `bd dolt pull` " +
 			"(proxy.dolt_pull.unsupported), and `bd bootstrap` run here clones a separate local database. Adopt it on the " +
@@ -1458,7 +1679,30 @@ func (e *RemoteMigrateGateError) olderReleasePullRisk() string {
 // run, and where the rest of the work happens. The adopt path carries no
 // command because nothing run from this workspace adopts: its id and
 // precondition say where to do it.
+//
+// A managed-local workspace (PullRunsHere) runs `bd dolt push`, so there the
+// migrate option carries the push after the forced migrate, and the adopt
+// option, still without a command, names the manual route in its risk.
 func (e *RemoteMigrateGateError) proxiedBluntOptions(adoptRisk string) []GateOption {
+	if e.PullRunsHere {
+		return []GateOption{
+			{
+				ID: "migrate",
+				When: "you are the single designated migrator (migrate on ONE clone of that remote only, confirmed with the operator) and no other clone has migrated yet, " +
+					"AND every library client connected to this proxy's backend is stopped first and restarted after the migration completes (the proxy does not track them). " +
+					"Then publish the migrated database with `bd dolt push`",
+				Commands: []string{SharedConsentCommandForced, "bd dolt push"},
+				Risk: "if another clone also migrates independently, the schema forks unrecoverably (#4259); library clients left running have the schema changed underneath them. " +
+					"The bare `bd migrate` is refused in proxied-server mode (proxy.migrate.unsupported)",
+			},
+			{
+				ID:       "adopt",
+				When:     "another clone has already migrated and pushed: do NOT migrate here",
+				Commands: []string{},
+				Risk:     managedLocalAdoptRisk(),
+			},
+		}
+	}
 	return []GateOption{
 		{
 			ID: "migrate",
@@ -1551,7 +1795,7 @@ func CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(ctx context.Context,
 // A fresh database (current == 0) still migrates: creating a database is
 // consent for its schema.
 func CheckSharedStoreMigrateGate(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter) error {
-	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, true, false)
+	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, true, frontDirect)
 }
 
 // CheckProxiedSharedStoreMigrateGate is CheckSharedStoreMigrateGate for a
@@ -1562,14 +1806,37 @@ func CheckSharedStoreMigrateGate(ctx context.Context, db DBConn, remoteName stri
 // verb it lets through is `bd migrate schema --force`. A refusal still leaves
 // the gate unmarked; the provider sets RemoteMigrateGateError.Proxied.
 func CheckProxiedSharedStoreMigrateGate(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter) error {
-	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, true, true)
+	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, true, frontProxied)
 }
+
+// CheckManagedLocalSharedStoreMigrateGate is CheckProxiedSharedStoreMigrateGate
+// for a managed-local proxied-server workspace, which runs `bd dolt push`
+// itself (RemoteMigrateGateError.PullRunsHere). The decisions are identical;
+// only the warning forced consent prints names the push as runnable here.
+func CheckManagedLocalSharedStoreMigrateGate(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter) error {
+	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, true, frontProxiedPushRunsHere)
+}
+
+// gateFront is the front door of the workspace whose open runs the gate, as
+// far as the warning forced consent prints depends on it.
+type gateFront int
+
+const (
+	// frontDirect: embedded, server mode, or `bd serve`'s provider.
+	frontDirect gateFront = iota
+	// frontProxied: a proxied-server workspace whose front door refuses
+	// `bd dolt push` (external, team-server).
+	frontProxied
+	// frontProxiedPushRunsHere: a managed-local proxied-server workspace,
+	// which runs `bd dolt push` itself.
+	frontProxiedPushRunsHere
+)
 
 func checkRemoteMigrateGate(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter, shared bool) error {
-	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, shared, false)
+	return checkRemoteMigrateGateMode(ctx, db, remoteName, extraHasRemote, adopt, shared, frontDirect)
 }
 
-func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter, shared, proxied bool) error {
+func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName string, extraHasRemote func() bool, adopt *FastForwardAdopter, shared bool, front gateFront) error {
 	// CurrentVersion treats a missing schema_migrations table as version 0, so a
 	// brand-new database falls through the current==0 check below — nothing to fork.
 	current, err := CurrentVersion(ctx, db)
@@ -1610,7 +1877,7 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 
 	consent := forceOrEnvConsent()
 	if consent.allowed {
-		fmt.Fprint(os.Stderr, remoteBackedConsentWarning(len(pending), consent, proxied))
+		fmt.Fprint(os.Stderr, remoteBackedConsentWarning(len(pending), consent, front))
 		return nil
 	}
 	unrecognizedEnv := consent.unrecognizedEnv
@@ -1870,14 +2137,19 @@ func forceOrEnvConsent() migrateConsent {
 
 // remoteBackedConsentWarning is what the gate prints when forced consent lets
 // a migration of a remote-backed database through. On a proxied-server
-// workspace (bd-5hl9dg) the front door refuses `bd dolt push`, so the push is
-// sent to a workspace with direct access to the database. The programmatic
-// consent is named for the one forced verb every topology accepts
-// (forceOrEnvConsent): `bd migrate --force` is refused there, so
-// `bd migrate schema --force` is what the operator typed.
-func remoteBackedConsentWarning(pending int, consent migrateConsent, proxied bool) string {
-	if !proxied {
+// workspace whose front door refuses `bd dolt push` (bd-5hl9dg) the push is
+// sent to a workspace with direct access to the database; a managed-local
+// one runs it here. The programmatic consent is named for the one forced verb
+// every topology accepts (forceOrEnvConsent): `bd migrate --force` is refused
+// on a proxied workspace, so `bd migrate schema --force` is what the operator
+// typed.
+func remoteBackedConsentWarning(pending int, consent migrateConsent, front gateFront) string {
+	switch front {
+	case frontDirect:
 		return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone should migrate, then `bd dolt push`\n",
+			pending, consent.how)
+	case frontProxiedPushRunsHere:
+		return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone of that remote should migrate. Publish the result with `bd dolt push`\n",
 			pending, consent.how)
 	}
 	return fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone of that remote should migrate. Publish the result with `bd dolt push` from a workspace with direct access to the database: this proxied-server workspace refuses it\n",

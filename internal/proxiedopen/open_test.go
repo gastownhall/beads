@@ -54,6 +54,22 @@ func TestOpenRefusesAnEmptyManagedRootWithoutCreatingIt(t *testing.T) {
 	}
 }
 
+// TestFreshStoreRefusalNamesBootstrapForASyncedWorkspace: a managed-local
+// workspace that syncs with a Dolt remote joins it with bd bootstrap, which
+// clones into the root the refusal names. A team-server database is
+// provisioned by beads-team-server, so its refusal names no bd remedy.
+func TestFreshStoreRefusalNamesBootstrapForASyncedWorkspace(t *testing.T) {
+	const want = "bd bootstrap clones its database into that root"
+	err := FreshStoreRefusal(t.TempDir(), Topology{Database: "beads"})
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "bd init --proxied-server") {
+		t.Fatalf("managed-local refusal = %v, want it to name bd bootstrap and keep bd init --proxied-server", err)
+	}
+	err = FreshStoreRefusal(t.TempDir(), Topology{Database: "beads", TeamServer: true})
+	if err == nil || strings.Contains(err.Error(), "bd bootstrap") {
+		t.Fatalf("team-server refusal = %v, want one that names no bd remedy", err)
+	}
+}
+
 func TestFreshStoreRefusalExemptsExternalTopology(t *testing.T) {
 	ext := Topology{Database: "beads", External: &configfile.ExternalDoltConfig{Host: "db.invalid", Port: 3306}}
 	if err := FreshStoreRefusal(t.TempDir(), ext); err != nil {

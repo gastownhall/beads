@@ -18,6 +18,13 @@ import (
 // returns what the gate printed.
 func forcedRemoteBackedOpen(t *testing.T, proxied, forced bool) string {
 	t.Helper()
+	return forcedRemoteBackedOpenOn(t, proxied, false, forced)
+}
+
+// forcedRemoteBackedOpenOn is forcedRemoteBackedOpen, with pullRunsHere marking
+// a managed-local proxied open.
+func forcedRemoteBackedOpenOn(t *testing.T, proxied, pullRunsHere, forced bool) string {
+	t.Helper()
 	t.Cleanup(func() {
 		schema.SetSharedMigrateConsent(false)
 		schema.SetForceAllowRemoteMigrate(false)
@@ -43,7 +50,7 @@ func forcedRemoteBackedOpen(t *testing.T, proxied, forced bool) string {
 		WillReturnError(errors.New("reached the first migration statement"))
 	expectLockRelease(mock, lockName)
 
-	p := &doltSQLProvider{defaultBranch: defaultBranch, db: db, serverEndpoint: "tcp:127.0.0.1:3306", proxiedServerMode: proxied}
+	p := &doltSQLProvider{defaultBranch: defaultBranch, db: db, serverEndpoint: "tcp:127.0.0.1:3306", proxiedServerMode: proxied, pullRunsHere: pullRunsHere}
 	var initErr error
 	stderr := captureStderr(t, func() {
 		initErr = p.initSchema(context.Background(), "beads")
@@ -108,6 +115,17 @@ func TestForcedRemoteMigrateWarning(t *testing.T) {
 				if strings.Contains(got, refused) {
 					t.Errorf("proxied warning still says %q, which this workspace cannot run:\n%s", refused, got)
 				}
+			}
+		})
+		// A managed-local workspace runs `bd dolt push` itself.
+		t.Run("managed-local proxied: "+tc.name, func(t *testing.T) {
+			got := forcedRemoteBackedOpenOn(t, true, true, tc.forced)
+			want := fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database %s; only one clone of that remote should migrate. Publish the result with `bd dolt push`\n", pending, tc.how)
+			if !strings.Contains(got, want) {
+				t.Errorf("managed-local warning changed.\n got:\n%s\nwant line:\n%s", got, want)
+			}
+			if strings.Contains(got, "refuses it") {
+				t.Errorf("managed-local warning says the push is refused:\n%s", got)
 			}
 		})
 	}

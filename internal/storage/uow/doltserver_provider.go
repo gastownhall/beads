@@ -93,6 +93,9 @@ func NewDoltServerUOWProvider(
 	}
 
 	resolved := applyProviderOptions(opts)
+	// Only the constructor knows the backend is bd's own server; see
+	// providerOptions.managedLocalBackend.
+	resolved.managedLocalBackend = backend == proxy.BackendLocalServer
 	discover := workspaceProxyDiscovery(absServerRootDir, proxy.OpenOpts{
 		Backend:           backend,
 		ConfigFilePath:    serverConfigFilePath,

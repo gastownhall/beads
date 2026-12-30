@@ -604,6 +604,8 @@ func TestHandleRemoteMigrateGateJSON_NoBootstrapForAnExistingClone(t *testing.T)
 		{name: "plain adopt", gate: &schema.RemoteMigrateGateError{Decision: "adopt"}, gateKeys: decisionKeys, ids: "adopt"},
 		{name: "plain adopt, shared server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true}, gateKeys: decisionKeys, ids: "adopt"},
 		{name: "plain adopt, proxied-server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true, Proxied: true}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "plain adopt, managed-local proxied-server", gate: &schema.RemoteMigrateGateError{Decision: "adopt", Shared: true, Proxied: true, PullRunsHere: true}, gateKeys: decisionKeys, ids: "adopt"},
+		{name: "blunt, managed-local proxied-server", gate: &schema.RemoteMigrateGateError{FallbackReason: "shared-store", Shared: true, Proxied: true, PullRunsHere: true}, gateKeys: bluntKeys, ids: "migrate,adopt"},
 		{name: "plain adopt, dolt.local-only", gate: &schema.RemoteMigrateGateError{Decision: "adopt", RemoteSyncDisabled: true}, gateKeys: decisionKeys, ids: "adopt"},
 		{name: "adopt-ff off this bd's schema", gate: &schema.RemoteMigrateGateError{Decision: "adopt-ff"}, gateKeys: decisionKeys, ids: "adopt-fast-forward"},
 		{name: "blunt, smart gate opted out", gate: &schema.RemoteMigrateGateError{FallbackReason: "opted-out"}, gateKeys: bluntKeys, ids: "migrate,adopt"},

@@ -359,6 +359,14 @@ var capabilityProbes = []probe{
 			outcome: outcomeHonored, reason: reasonNA,
 		},
 	},
+	//
+	// push, remote list and sync are the backup family's shape (S4, S5;
+	// capability_registry.go remoteSyncRefusal): routed over the proxied
+	// provider on managed-local, refused BY DESIGN against a server bd does
+	// not own, where the transfer runs with that server's credentials and the
+	// remotes are global to every client of the database. So managed-local
+	// answers like the direct topologies, which its overrides pin; the
+	// workspace has no remote, so the honored answers are the no-remote ones.
 	{
 		name: "dolt push",
 		args: []string{"dolt", "push"},
@@ -367,8 +375,13 @@ var capabilityProbes = []probe{
 		},
 		proxied: expectation{
 			outcome: outcomeRefusedTyped, code: "proxy.dolt_push.unsupported",
-			substr: "dolt push is not supported in proxied-server mode",
-			reason: reasonUnimplemented,
+			substr: "dolt push is not supported in proxied-server mode against a Dolt server bd does not own",
+			reason: reasonDesign,
+		},
+		override: map[string]expectation{
+			topoProxiedLocal: {
+				outcome: outcomeHonored, substr: "No remote is configured", reason: reasonNA,
+			},
 		},
 	},
 	{
@@ -381,8 +394,13 @@ var capabilityProbes = []probe{
 		},
 		proxied: expectation{
 			outcome: outcomeRefusedTyped, code: "proxy.dolt_remote.unsupported",
-			substr: "dolt remote list is not supported in proxied-server mode",
-			reason: reasonUnimplemented,
+			substr: "dolt remote list is not supported in proxied-server mode against a Dolt server bd does not own",
+			reason: reasonDesign,
+		},
+		override: map[string]expectation{
+			topoProxiedLocal: {
+				outcome: outcomeHonored, substr: "[]", reason: reasonNA,
+			},
 		},
 	},
 	{
@@ -392,11 +410,14 @@ var capabilityProbes = []probe{
 			outcome: outcomeHonored, substr: `"status": "no-remote"`, reason: reasonNA,
 		},
 		proxied: expectation{
-			// Refused three independent ways today: the maintenance table, the
-			// history class, and an inline RunE string (design 1.3).
 			outcome: outcomeRefusedTyped, code: "proxy.sync.unsupported",
-			substr: "sync is not supported in proxied-server mode",
-			reason: reasonUnimplemented,
+			substr: "sync is not supported in proxied-server mode against a Dolt server bd does not own",
+			reason: reasonDesign,
+		},
+		override: map[string]expectation{
+			topoProxiedLocal: {
+				outcome: outcomeHonored, substr: `"status": "no-remote"`, reason: reasonNA,
+			},
 		},
 	},
 

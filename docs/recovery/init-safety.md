@@ -68,6 +68,12 @@ bd bootstrap
 This clones the remote's Dolt database into a fresh local `.beads/`.
 Your local state is ignored; the team's history becomes yours.
 
+From bd 1.5.1 `bd init --proxied-server` meets this refusal too, on a
+workspace whose Dolt server bd manages locally. There `bd bootstrap` clones
+only when no database is in place, so the refusal adds the steps: run
+`bd dolt stop`, move the database directory it names
+(`.beads/dolt/<database>` by default) aside, then run `bd bootstrap`.
+
 If you set aside the old `.beads/dolt` instead of deleting it, or `bd list`
 fails right after this with `table not found: leases`, see
 [re-clone-gotchas](#re-clone-gotchas) below before you do anything else.
@@ -184,6 +190,18 @@ its own — `--discard-remote` is not required to trigger it.
 
 A plain `bd init` over an initialized workspace does not reach either code:
 the local-safety guard refuses it with an ordinary error before this point.
+
+From bd 1.5.1 the same confirmation applies to `bd init --proxied-server
+--reinit-local` on a workspace whose Dolt server bd manages locally (1.5.0
+refused it there whatever the flags,
+[#6312](https://github.com/gastownhall/beads/issues/6312)). There a database
+whose issues cannot be counted needs the confirmation too
+(`Type 'destroy the existing database' to confirm:`), and the old database is
+not deleted: bd stops the proxy and moves it to `.reinit/<database>-<unix time>`
+under the proxied root (`.beads/dolt/.reinit/` by default). To undo, run
+`bd dolt stop` and move it back. On an external or team-server proxied
+workspace `--reinit-local` is still refused, because bd does not drop a
+database it does not own.
 
 **Recovery paths**
 
@@ -532,8 +550,9 @@ skipping straight to `bd list`) can hit either of two live gotchas — see
   `bd dolt push`/`bd dolt pull` are gated too, so this must happen first. The
   one exception is the *data-behind* stop — a clone level on schema but
   missing commits the remote has — where `bd dolt pull` **is** the remedy and
-  is allowed through (a proxied-server workspace refuses it, so there the pull
-  runs on the server host); the gate says so when it fires, and
+  is allowed through (before bd 1.5.1 a proxied-server workspace refuses it, so
+  there the pull runs on the server host; from 1.5.1 a workspace whose Dolt
+  server bd manages locally runs it itself); the gate says so when it fires, and
   [Clone behind the remote](/getting-started/upgrading#clone-behind-the-remote)
   has the recipe. Plan for the rule, not the exception.
 - **One designated migrator**: upgrade one machine, let it migrate, then

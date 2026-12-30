@@ -81,10 +81,13 @@ func Open(ctx context.Context, beadsDir string, o Options) (uow.UnitOfWorkProvid
 	}
 	// This is the one entry point that is proxied-server mode by definition;
 	// OpenTopology is shared with `bd serve`'s SERVER-mode provider, which
-	// must not be told it is proxied. The distinction reaches exactly one
-	// thing: a migration-gate refusal whose remedy is `bd dolt pull` has to
-	// say where that pull can be run, because proxied mode refuses it at the
-	// front door (proxy.dolt_pull.unsupported) and server mode does not.
+	// must not be told it is proxied. The distinction reaches the guidance a
+	// migration-gate refusal prints: a proxied front door refuses the bare
+	// `bd migrate schema`, and an external or team-server one also refuses
+	// `bd dolt pull` and `bd dolt push` (proxy.dolt_pull.unsupported), so a
+	// refusal whose remedy is the pull has to say where it can be run. A
+	// managed-local workspace runs them; the provider tells it apart by its
+	// backend (bd's own local server), and server mode refuses none of them.
 	o.ProviderOptions = ProxiedProviderOptions(o.ProviderOptions)
 	return OpenTopology(ctx, beadsDir, topology, o)
 }

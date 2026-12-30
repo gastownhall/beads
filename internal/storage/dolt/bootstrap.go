@@ -57,6 +57,27 @@ func BootstrapFromRemoteWithDB(ctx context.Context, doltDir, remoteURL, database
 // remote whose Dolt data lives on the git ref ref (`dolt clone --ref`). An
 // empty ref is Dolt's default, refs/dolt/data.
 func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, database, ref string) (bool, error) {
+	return bootstrapFromRemote(ctx, "", doltDir, remoteURL, database, ref, func() bool { return doltExists(doltDir) })
+}
+
+// BootstrapFromRemoteIntoDB clones remoteURL into <doltDir>/<database> with
+// the dolt binary doltBin, for a data directory that a Dolt sql-server serves
+// as a whole, every subdirectory one database: a proxied-server root. The
+// clone runs with that server's binary so the database it writes is one the
+// server opens, and it is skipped (false, nil) only when <doltDir>/<database>
+// already holds a Dolt database: other databases in doltDir are another
+// workspace's and do not count, as they do for BootstrapFromRemoteWithDBRef.
+// An empty doltBin is the dolt on PATH. The URL, database-name and version
+// checks, the clone environment guards and the failed-clone cleanup are
+// BootstrapFromRemoteWithDBRef's.
+func BootstrapFromRemoteIntoDB(ctx context.Context, doltBin, doltDir, remoteURL, database, ref string) (bool, error) {
+	return bootstrapFromRemote(ctx, doltBin, doltDir, remoteURL, database, ref, func() bool {
+		info, err := os.Stat(filepath.Join(doltDir, database, ".dolt"))
+		return err == nil && info.IsDir()
+	})
+}
+
+func bootstrapFromRemote(ctx context.Context, doltBin, doltDir, remoteURL, database, ref string, exists func() bool) (bool, error) {
 	// The ref is checked before the already-exists early return so the same
 	// --ref argument is accepted or refused the same way on every host, rather
 	// than surfacing a typo only on a machine that has not bootstrapped yet.
@@ -66,7 +87,7 @@ func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, datab
 	}
 
 	// Skip if Dolt database already exists
-	if doltExists(doltDir) {
+	if exists() {
 		return false, nil
 	}
 
@@ -79,9 +100,12 @@ func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, datab
 	}
 
 	// Verify dolt CLI is available
-	doltBin, err := exec.LookPath("dolt")
-	if err != nil {
-		return false, fmt.Errorf("dolt CLI not found (required for remote bootstrap): %w", err)
+	if doltBin == "" {
+		bin, err := exec.LookPath("dolt")
+		if err != nil {
+			return false, fmt.Errorf("dolt CLI not found (required for remote bootstrap): %w", err)
+		}
+		doltBin = bin
 	}
 	// Refuse a dolt CLI older than bd's minimum before it writes the clone.
 	// bd clones with the CLI for a workspace whose server it starts on that
@@ -105,7 +129,7 @@ func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, datab
 	// from an earlier bootstrap that a stale/empty doltExists() check
 	// missed) that we must not delete.
 	targetPreExisted := pathExists(cloneTarget)
-	cmd := bootstrapCloneCmd(ctx, remoteURL, cloneTarget, ref)
+	cmd := bootstrapCloneCmd(ctx, doltBin, remoteURL, cloneTarget, ref)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if targetPreExisted {
 			return false, fmt.Errorf("dolt clone failed: %w\nOutput: %s\nClone target %q already existed before this attempt; left untouched to avoid deleting a pre-existing Dolt repo", err, doltremote.RedactText(string(output)), cloneTarget)
@@ -121,8 +145,8 @@ func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, datab
 // bootstrapCloneCmd builds the `dolt clone` for remote bootstrap. It does not
 // route through prepareDoltCLITransferCommand, so it applies the remote env
 // guards itself (see internal/gittraceenv and internal/githooksenv).
-func bootstrapCloneCmd(ctx context.Context, remoteURL, cloneTarget, ref string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "dolt", doltCloneArgs(remoteURL, cloneTarget, ref)...) // #nosec G204 -- validated remote URL; the ref is an option value, taken verbatim by dolt's argparser and checked by doltutil.ValidateGitDataRefArg
+func bootstrapCloneCmd(ctx context.Context, doltBin, remoteURL, cloneTarget, ref string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, doltBin, doltCloneArgs(remoteURL, cloneTarget, ref)...) // #nosec G204 -- validated remote URL; the ref is an option value, taken verbatim by dolt's argparser and checked by doltutil.ValidateGitDataRefArg
 	cmd.Env = githooksenv.DisabledEnv(gittraceenv.ScrubEnv(os.Environ()))
 	return cmd
 }

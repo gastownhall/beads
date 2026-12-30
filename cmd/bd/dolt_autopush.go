@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
 // pushState tracks auto-push state in a local file (.beads/push-state.json)
@@ -118,18 +120,25 @@ func pushedCommitForState(ctx context.Context, target autoPushTarget, prePush st
 	return c
 }
 
-// maybeAutoPush pushes to the Dolt remote if enabled and the debounce interval has passed.
-// Called from PersistentPostRun after auto-commit and auto-backup.
-func maybeAutoPush(ctx context.Context) {
+// autoPushWanted reports whether this invocation may auto-push at all, on
+// any route: not in sandbox mode, not under dolt.local-only, and only with
+// dolt.auto-push opted in.
+func autoPushWanted(ctx context.Context) bool {
 	if isSandboxMode() {
 		debug.Logf("dolt auto-push: skipped (sandbox mode)\n")
-		return
+		return false
 	}
 	if isDoltLocalOnly() {
 		debug.Logf("dolt auto-push: skipped (dolt.local-only=true)\n")
-		return
+		return false
 	}
-	if !isDoltAutoPushEnabled(ctx) {
+	return isDoltAutoPushEnabled(ctx)
+}
+
+// maybeAutoPush pushes to the Dolt remote if enabled and the debounce interval has passed.
+// Called from PersistentPostRun after auto-commit and auto-backup.
+func maybeAutoPush(ctx context.Context) {
+	if !autoPushWanted(ctx) {
 		return
 	}
 
@@ -140,7 +149,59 @@ func maybeAutoPush(ctx context.Context) {
 	if lm, ok := storage.UnwrapStore(st).(storage.LifecycleManager); ok && lm.IsClosed() {
 		return
 	}
+	runAutoPush(ctx, st, nil)
+}
 
+// maybeAutoPushProxied is maybeAutoPush for a proxied-server workspace,
+// called from the proxied PersistentPostRunE branch before the provider
+// closes. Before it, `dolt.auto-push=true` was silently ignored there:
+// getStore() is nil in proxied mode. It pushes through proxiedAutoPushTarget,
+// so only where `bd dolt push` is honored (managed-local), with the same
+// debounce, change detection, timeout and push-state.json as the direct arm.
+func maybeAutoPushProxied(ctx context.Context) {
+	if !autoPushWanted(ctx) {
+		return
+	}
+	ps, ok := proxiedAutoPushTarget(resolveProxiedTopology(beads.FindBeadsDir()), uowProvider)
+	if !ok {
+		return
+	}
+	runAutoPush(ctx, ps, ps.reportTransferFailure)
+}
+
+// proxiedAutoPushTarget returns the push target post-command auto-push uses
+// on a proxied workspace of the given topology, or ok=false when it must not
+// run. Auto-push is a `bd dolt push` nobody typed, so it runs exactly where
+// that verb is honored (the "dolt push" registry row: managed-local only).
+// Anywhere else it would push from a server bd does not own, with that
+// server's credentials, which is what the explicit verb refuses by design.
+// It never opens a provider of its own.
+func proxiedAutoPushTarget(topology ProxyTopology, provider uow.UnitOfWorkProvider) (*proxiedRemoteStore, bool) {
+	row, ok := LookupCapabilityRow("dolt push", "")
+	if !ok || row.ruleFor(topology).Outcome != ProxyOutcomeHonored {
+		debug.Logf("dolt auto-push: skipped (proxied topology %s does not honor dolt push)\n", topology)
+		return nil, false
+	}
+	mp, ok := provider.(uow.MaintenanceProvider)
+	if !ok {
+		return nil, false
+	}
+	return newProxiedRemoteStore(mp, beads.FindBeadsDir()), true
+}
+
+// proxiedAutoPushRuns is the proxied post-run's gate for auto-push: the
+// command classes the direct arm runs it for (runsPostCommandMaintenance, no
+// preview, no migration freeze, not a read-only command, GH#2191).
+func proxiedAutoPushRuns(cmd *cobra.Command, strictReadonly, frozen bool) bool {
+	return runsPostCommandMaintenance(cmd.Name(), strictReadonly) && !isPreviewCommand(cmd) && !frozen &&
+		!isReadOnlyCommand(cmd.Name())
+}
+
+// runAutoPush is auto-push's debounce, change detection, bounded push and
+// push-state bookkeeping, on any target. afterFailure, when non-nil, runs
+// after the guidance a failed push prints (the proxied route's
+// server-environment note), only when that guidance is shown.
+func runAutoPush(ctx context.Context, target autoPushTarget, afterFailure func(error)) {
 	// Load local push state (file-based, not in Dolt metadata table).
 	// This avoids merge conflicts on multi-machine setups (GH#2466).
 	ps, err := loadPushState()
@@ -165,7 +226,7 @@ func maybeAutoPush(ctx context.Context) {
 	}
 
 	// Change detection: skip if nothing changed since last push
-	currentCommit, err := st.GetCurrentCommit(ctx)
+	currentCommit, err := target.GetCurrentCommit(ctx)
 	if err != nil {
 		debug.Logf("dolt auto-push: failed to get current commit: %v\n", err)
 		return
@@ -186,7 +247,7 @@ func maybeAutoPush(ctx context.Context) {
 	defer pushCancel()
 
 	debug.Logf("dolt auto-push: pushing to origin (timeout %s)...\n", pushTimeout)
-	if err := pushWithContext(pushCtx, st); err != nil {
+	if err := pushWithContext(pushCtx, target); err != nil {
 		if !isQuiet() && !jsonOutput {
 			if pushCtx.Err() == context.DeadlineExceeded {
 				fmt.Fprintf(os.Stderr, "Warning: dolt auto-push timed out after %s (remote may be unreachable)\n", pushTimeout)
@@ -198,7 +259,10 @@ func maybeAutoPush(ctx context.Context) {
 			} else if isDivergedHistoryErr(err) {
 				printDivergedHistoryGuidance("push")
 			} else if isRemoteDanglingReferenceErr(err) {
-				printRemoteDanglingReferenceGuidance(ctx, st, "")
+				printRemoteDanglingReferenceGuidance(ctx, target, "")
+			}
+			if afterFailure != nil {
+				afterFailure(err)
 			}
 		}
 		debug.Logf("dolt auto-push: push error: %v\n", err)
@@ -218,7 +282,7 @@ func maybeAutoPush(ctx context.Context) {
 
 	// Record last push time and commit to local file.
 	now := time.Now().UTC().Format(time.RFC3339)
-	if err := savePushState(&pushState{LastPush: now, LastCommit: pushedCommitForState(ctx, st, currentCommit)}); err != nil {
+	if err := savePushState(&pushState{LastPush: now, LastCommit: pushedCommitForState(ctx, target, currentCommit)}); err != nil {
 		debug.Logf("dolt auto-push: failed to save push state: %v\n", err)
 	}
 

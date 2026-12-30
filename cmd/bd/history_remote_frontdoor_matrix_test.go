@@ -55,6 +55,14 @@ func TestProxiedServerHistoryRemoteRefusalFrontDoorMatrix(t *testing.T) {
 			}},
 		)
 	}
+	// honoredOnManagedLocal marks the remote-sync family (remoteSyncRefusal):
+	// routed on managed-local, where its honored behavior is covered by the
+	// TestManagedLocalProxied* sync tests and the capability matrix, and refused
+	// by design on the external transports, with the frozen prefix followed by
+	// the reason.
+	honoredOnManagedLocal := map[string]bool{
+		"dolt push": true, "dolt pull": true, "dolt remote add": true, "dolt remote list": true, "sync": true,
+	}
 	commands := []struct {
 		name, code, message string
 		args                []string
@@ -92,6 +100,9 @@ func TestProxiedServerHistoryRemoteRefusalFrontDoorMatrix(t *testing.T) {
 			_ = proxy.Shutdown(p.proxyRoot)
 			before := snapshotHistoryState(t, bd, p)
 			for _, tc := range commands {
+				if f.name == "managed-local" && honoredOnManagedLocal[tc.name] {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
 					// Put the global flag before the subcommand. A few nested
 					// front doors do not inherit persistent flags after their args.
@@ -104,11 +115,18 @@ func TestProxiedServerHistoryRemoteRefusalFrontDoorMatrix(t *testing.T) {
 						Code    string `json:"code"`
 						Error   string `json:"error"`
 						Mutates bool   `json:"mutates"`
+						Reason  string `json:"reason"`
 					}
 					if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); jsonErr != nil {
 						t.Fatalf("refusal must be strict JSON: %v stdout=%q stderr=%q", jsonErr, stdout, stderr)
 					}
-					if got.Code != tc.code || got.Error != tc.message || got.Mutates {
+					if honoredOnManagedLocal[tc.name] {
+						if got.Code != tc.code || got.Mutates || got.Reason != string(ProxyReasonDesign) ||
+							!strings.HasPrefix(got.Error, tc.message+" against a Dolt server bd does not own: ") {
+							t.Fatalf("refusal=%+v, want code=%q, error starting %q plus the reason, mutates=false, reason=design",
+								got, tc.code, tc.message)
+						}
+					} else if got.Code != tc.code || got.Error != tc.message || got.Mutates {
 						t.Fatalf("refusal=%+v, want code=%q error=%q mutates=false", got, tc.code, tc.message)
 					}
 					var exitErr *exec.ExitError

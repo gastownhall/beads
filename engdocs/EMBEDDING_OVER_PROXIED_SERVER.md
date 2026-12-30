@@ -14,6 +14,9 @@ workspace: `TestProxiedServerSDKOpenBestAvailable` (`cmd/bd`, the
 doltserver-proxied lane) and the `TestOpenBestAvailableProxied*` refusal tests
 at the module root.
 
+§7's first observation carries one dated note on bd 1.5.1's proxied
+`bd dolt pull`; the rest of §7 is 1.3.1's.
+
 Freshness source: `internal/storage/dbproxy/pidfile/pidfile.go`,
 `internal/storage/dbproxy/proxy/` (`endpoint.go`, `server.go`, `shutdown.go`,
 `read_status.go`, `backend.go`), `internal/storage/dbproxy/server/doltserver.go`,
@@ -793,6 +796,14 @@ Two observations worth carrying, neither of them this document's to fix:
   named remedy you must route around is at least diagnosable. An embedder that
   surfaces gate remedies to users should expect to detect the data-behind state
   itself on this path, and to pull outside proxied mode to clear it.
+
+  *Later, 2026-12-30 (bd 1.5.1, not 1.3.1):* a managed-local proxied workspace
+  runs `bd dolt pull` itself (gastownhall/beads#7913). Its open tolerates the
+  data-behind stop (`uow.WithRemoteSyncOpen`), and on managed-local opens the
+  gate's texts name that pull (`RemoteMigrateGateError.PullRunsHere`). The pull
+  still never adopts a migrated remote. External and team-server proxied
+  workspaces still refuse it with `proxy.dolt_pull.unsupported`, now with
+  reason `design`; the row lives in `cmd/bd/capability_registry.go`.
 - The shared store's second option names `SharedConsentCommand`
   (`bd migrate schema`), whose own declaration scopes it to "a shared database
   that has **no** remote". Do not read that option as a confirmed unlock for the

@@ -220,6 +220,14 @@ type remoteLister interface {
 	ListRemotes(ctx context.Context) ([]storage.RemoteInfo, error)
 }
 
+// gitOriginAdoptStore is what adoptGitOriginRemoteForPush needs from a store:
+// the listing hasConfiguredRemote decides from (with the on-disk probes it
+// finds behind the value) and the add that registers the adopted remote.
+type gitOriginAdoptStore interface {
+	remoteLister
+	AddRemote(ctx context.Context, name, url string) error
+}
+
 // persistedRemoteProber is implemented by stores that can check on-disk
 // remote persistence (.dolt/repo_state.json) independently of the SQL
 // server's dolt_remotes table (server-mode DoltStore).
@@ -538,7 +546,11 @@ func isRemoteDanglingReferenceErr(err error) bool {
 // twice and matches neither HEAD value. bd reads those two values through st
 // itself, because bd sql, the way to read them by hand, does not run in
 // embedded mode.
-func printRemoteDanglingReferenceGuidance(ctx context.Context, st storage.DoltStorage, remote string) {
+//
+// st is anything that reaches a storage.HeadHasher, directly or behind a
+// chain of storage decorators: the store on the direct routes, the
+// proxied-server route's proxiedRemoteStore on its own.
+func printRemoteDanglingReferenceGuidance(ctx context.Context, st any, remote string) {
 	w := os.Stderr
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Dolt refused to update the remote: the remote reported that a chunk this")
@@ -573,7 +585,7 @@ func printRemoteDanglingReferenceGuidance(ctx context.Context, st storage.DoltSt
 // this clone's HEAD commit and root hashes, read through st right after the
 // failure. When bd cannot read them it says why, and in server mode prints
 // the bd sql query that reads them.
-func printDanglingHeadStep(ctx context.Context, w io.Writer, st storage.DoltStorage) {
+func printDanglingHeadStep(ctx context.Context, w io.Writer, st any) {
 	commit, root, err := readHeadHashes(ctx, st)
 	if err == nil {
 		fmt.Fprintln(w, "  1. Compare the hash in the error with this clone's HEAD:")
@@ -589,13 +601,26 @@ func printDanglingHeadStep(ctx context.Context, w io.Writer, st storage.DoltStor
 	}
 }
 
-// readHeadHashes reads this clone's HEAD commit and root hashes through st.
-func readHeadHashes(ctx context.Context, st storage.DoltStorage) (commit, root string, err error) {
-	hasher, ok := storage.UnwrapStore(st).(storage.HeadHasher)
-	if !ok {
-		return "", "", errors.New("this store does not report them")
+// readHeadHashes reads this clone's HEAD commit and root hashes through st,
+// peeling storage decorators the way storage.UnwrapStore does. A value that
+// implements storage.HeadHasher itself is asked before any peeling; only the
+// concrete stores and the proxied-server adapter do, so for a decorated store
+// this is the innermost store's answer, as before.
+func readHeadHashes(ctx context.Context, st any) (commit, root string, err error) {
+	for {
+		if hasher, ok := st.(storage.HeadHasher); ok {
+			return hasher.GetHeadHashes(ctx)
+		}
+		u, ok := st.(storage.Unwrapper)
+		if !ok {
+			return "", "", errors.New("this store does not report them")
+		}
+		inner := u.Unwrap()
+		if inner == nil {
+			return "", "", errors.New("this store does not report them")
+		}
+		st = inner
 	}
-	return hasher.GetHeadHashes(ctx)
 }
 
 // printDanglingSeedStep finishes step 2 of the dangling-reference guidance
@@ -656,7 +681,10 @@ func printNoRemoteGuidance() {
 // decideRemoteAdoption in dolt_remote_adopt.go and applied here, after the URL
 // is known and before anything is written: nothing below this point is
 // reachable without either --yes or an interactive confirmation.
-func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, policy adoptPolicy, optIn adoptOptIn) (bool, error) {
+//
+// st is the narrow surface adoption uses (gitOriginAdoptStore): the store on
+// the direct routes, proxiedRemoteStore on the proxied-server route.
+func adoptGitOriginRemoteForPush(ctx context.Context, st gitOriginAdoptStore, policy adoptPolicy, optIn adoptOptIn) (bool, error) {
 	configured, err := hasConfiguredRemote(ctx, st)
 	if err != nil || configured {
 		return false, err
@@ -775,7 +803,14 @@ uncommitted changes in its working set).
 
 Name a remote to push to it instead of the default: 'bd dolt push <remote>'
 or 'bd dolt push --remote <remote>'. The remote must already exist (see
-'bd dolt remote add').`,
+'bd dolt remote add').
+
+In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+the push runs through that server, which reads DOLT_REMOTE_PASSWORD and cloud
+and git credentials from the environment of the bd command that started it,
+not from this one: after 'bd dolt stop' the next bd command starts it with
+yours. On a proxied workspace whose Dolt server is external or a team server,
+this command is refused.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if config.GetBool("no-push") {
 			fmt.Println("skipping push: rig is local-only (no-push: true)")
@@ -794,6 +829,20 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 			return nil
 		}
 		ctx := context.Background()
+		if usesProxiedServer() {
+			// Proxied mode opens no store (getStore() is nil): the provider's
+			// pinned connection is the handle, through the same body.
+			force, _ := cmd.Flags().GetBool("force")
+			remote, err := remoteFromArgs(cmd, args)
+			if err != nil {
+				return err
+			}
+			ps, err := newProxiedRemoteStoreForCommand("dolt push")
+			if err != nil {
+				return err
+			}
+			return runDoltPushOn(ctx, cmd, ps, remote, force, ps.reportTransferFailure)
+		}
 		st := getStore()
 		if st == nil {
 			return HandleError("no store available")
@@ -803,64 +852,88 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 		if err != nil {
 			return err
 		}
-		if remote != "" {
-			fmt.Printf("Pushing to Dolt remote %q...\n", remote)
-			if err := st.PushRemote(ctx, remote, force); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-				if isRemoteNotFoundErr(err) {
-					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
-					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
-					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
-				} else if isAncestorPKMismatchErr(err) {
-					printAncestorPKMismatchGuidance(err)
-				} else if isDivergedHistoryErr(err) {
-					printDivergedHistoryGuidance("push --force")
-				} else if isRemoteDanglingReferenceErr(err) {
-					printRemoteDanglingReferenceGuidance(ctx, st, remote)
-				}
-				return SilentExit()
-			}
-			fmt.Println("Push complete.")
-			return nil
-		}
-		assumeYes, _ := cmd.Flags().GetBool("yes")
-		noAdopt, _ := cmd.Flags().GetBool("no-adopt")
-		policy := currentAdoptPolicy(assumeYes, noAdopt, stdinIsTerminal(), jsonOutput)
-		if adopted, err := adoptGitOriginRemoteForPush(ctx, st, policy, pushAdoptOptIn); err != nil {
-			return HandleError("%v", err)
-		} else if adopted {
-			fmt.Println("Configured Dolt remote origin from git origin.")
-		}
-		fmt.Println("Pushing to Dolt remote...")
+		return runDoltPushOn(ctx, cmd, st, remote, force, nil)
+	},
+}
 
-		var pushErr error
-		if force {
-			pushErr = st.ForcePush(ctx)
-		} else {
-			pushErr = st.Push(ctx)
+// doltPushStore is what `bd dolt push` drives: the store on the direct
+// routes, proxiedRemoteStore on the proxied-server route.
+type doltPushStore interface {
+	gitOriginAdoptStore
+	Push(ctx context.Context) error
+	ForcePush(ctx context.Context) error
+	PushRemote(ctx context.Context, remote string, force bool) error
+}
+
+// runDoltPushOn is `bd dolt push`'s body after its prechecks: adoption of the
+// git origin for the default remote, the push, and the output and error
+// classification every route shares. afterFailure, when non-nil, runs after
+// the guidance a failed push prints (the proxied route's server-environment
+// note); it is not called for the no-remote exit 0.
+func runDoltPushOn(ctx context.Context, cmd *cobra.Command, st doltPushStore, remote string, force bool, afterFailure func(error)) error {
+	failed := func(err error) error {
+		if afterFailure != nil {
+			afterFailure(err)
 		}
-		if pushErr != nil {
-			if isConfirmedNoRemote(ctx, st, pushErr) {
-				printNoRemoteGuidance()
-				return nil
+		return SilentExit()
+	}
+	if remote != "" {
+		fmt.Printf("Pushing to Dolt remote %q...\n", remote)
+		if err := st.PushRemote(ctx, remote, force); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			if isRemoteNotFoundErr(err) {
+				fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
+				fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
+				fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+			} else if isAncestorPKMismatchErr(err) {
+				printAncestorPKMismatchGuidance(err)
+			} else if isDivergedHistoryErr(err) {
+				printDivergedHistoryGuidance("push --force")
+			} else if isRemoteDanglingReferenceErr(err) {
+				printRemoteDanglingReferenceGuidance(ctx, st, remote)
 			}
-			fmt.Fprintf(os.Stderr, "Error: %v\n", pushErr)
-			if isAncestorPKMismatchErr(pushErr) {
-				printAncestorPKMismatchGuidance(pushErr)
-			} else if isDivergedHistoryErr(pushErr) {
-				op := "push"
-				if force {
-					op = "push --force"
-				}
-				printDivergedHistoryGuidance(op)
-			} else if isRemoteDanglingReferenceErr(pushErr) {
-				printRemoteDanglingReferenceGuidance(ctx, st, "")
-			}
-			return SilentExit()
+			return failed(err)
 		}
 		fmt.Println("Push complete.")
 		return nil
-	},
+	}
+	assumeYes, _ := cmd.Flags().GetBool("yes")
+	noAdopt, _ := cmd.Flags().GetBool("no-adopt")
+	policy := currentAdoptPolicy(assumeYes, noAdopt, stdinIsTerminal(), jsonOutput)
+	if adopted, err := adoptGitOriginRemoteForPush(ctx, st, policy, pushAdoptOptIn); err != nil {
+		return HandleError("%v", err)
+	} else if adopted {
+		fmt.Println("Configured Dolt remote origin from git origin.")
+	}
+	fmt.Println("Pushing to Dolt remote...")
+
+	var pushErr error
+	if force {
+		pushErr = st.ForcePush(ctx)
+	} else {
+		pushErr = st.Push(ctx)
+	}
+	if pushErr != nil {
+		if isConfirmedNoRemote(ctx, st, pushErr) {
+			printNoRemoteGuidance()
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", pushErr)
+		if isAncestorPKMismatchErr(pushErr) {
+			printAncestorPKMismatchGuidance(pushErr)
+		} else if isDivergedHistoryErr(pushErr) {
+			op := "push"
+			if force {
+				op = "push --force"
+			}
+			printDivergedHistoryGuidance(op)
+		} else if isRemoteDanglingReferenceErr(pushErr) {
+			printRemoteDanglingReferenceGuidance(ctx, st, "")
+		}
+		return failed(pushErr)
+	}
+	fmt.Println("Push complete.")
+	return nil
 }
 
 var doltPullCmd = &cobra.Command{
@@ -886,7 +959,17 @@ Use --strategy ours|theirs to resolve conflicts the auto-resolver declines
 (e.g. both sides edited the same issue since the last sync) instead of
 aborting the pull for manual resolution. Embedded storage only (#4992); on
 server-mode/sql-server storage use 'bd conflicts resolve' after a pull that
-reports conflicts.`,
+reports conflicts.
+
+In proxied-server mode, on a workspace whose Dolt server bd manages locally,
+the pull runs through that server, which reads credentials from the
+environment of the bd command that started it ('bd dolt stop', and the next
+bd command starts it with yours). There a pull never takes a schema migration
+from the remote: it refuses a remote whose schema is newer than this
+database's, and merges nothing. The strategy flag is not supported there; a
+pull that stops on a conflict rolls back and names the route that resolves it.
+On a proxied workspace whose Dolt server is external or a team server, this
+command is refused.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if isDoltLocalOnly() {
 			if jsonOutput {
@@ -901,6 +984,26 @@ reports conflicts.`,
 			return nil
 		}
 		ctx := context.Background()
+		if usesProxiedServer() {
+			remote, err := remoteFromArgs(cmd, args)
+			if err != nil {
+				return err
+			}
+			strategy, _ := cmd.Flags().GetString("strategy")
+			if strategy != "" {
+				if err := versioncontrolops.ValidateConflictStrategy(strategy); err != nil {
+					return HandleError("%v", err)
+				}
+				// Honoring --strategy here would change its usage
+				// string, which Gas City 1.6.0 compares exactly.
+				return HandleError("%s", proxiedPullStrategyRefusal)
+			}
+			ps, err := newProxiedRemoteStoreForCommand("dolt pull")
+			if err != nil {
+				return err
+			}
+			return runDoltPullOn(ctx, ps, nil, remote, "", ps.reportPullFailure)
+		}
 		st := getStore()
 		if st == nil {
 			return HandleError("no store available")
@@ -923,60 +1026,84 @@ reports conflicts.`,
 				return HandleError("storage backend %T does not support --strategy pulls (#4992): only embedded storage does; on server-mode/sql-server storage, resolve conflicts with 'bd conflicts resolve' or the raw dolt CLI", storage.UnwrapStore(st))
 			}
 		}
-		if remote != "" {
-			fmt.Printf("Pulling from Dolt remote %q...\n", remote)
-			var err error
-			if strategy != "" {
-				err = puller.PullRemoteWithStrategy(ctx, remote, strategy)
-			} else {
-				err = st.PullRemote(ctx, remote)
-			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-				if isRemoteNotFoundErr(err) {
-					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
-					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
-					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
-				} else if isAncestorPKMismatchErr(err) {
-					printAncestorPKMismatchGuidance(err)
-				} else if isDivergedHistoryErr(err) {
-					printDivergedHistoryGuidance("pull")
-				}
-				return SilentExit()
-			}
-			fmt.Println("Pull complete.")
-			return nil
+		return runDoltPullOn(ctx, st, puller, remote, strategy, nil)
+	},
+}
+
+// doltPullStore is what `bd dolt pull` drives: the store on the direct
+// routes, proxiedRemoteStore on the proxied-server route.
+type doltPullStore interface {
+	remoteLister
+	Pull(ctx context.Context) error
+	PullRemote(ctx context.Context, remote string) error
+}
+
+// runDoltPullOn is `bd dolt pull`'s body after its prechecks: the pull and the
+// output and error classification every route shares. puller is non-nil
+// exactly when strategy is set. afterFailure, when non-nil, runs after the
+// guidance a failed pull prints (the proxied route's conflict route and
+// server-environment note); it is not called for the no-remote exit 0.
+func runDoltPullOn(ctx context.Context, st doltPullStore, puller storage.StrategicPuller, remote, strategy string, afterFailure func(error)) error {
+	failed := func(err error) error {
+		if afterFailure != nil {
+			afterFailure(err)
 		}
-		// The check `bd dolt push` and `bd sync` make through
-		// adoptGitOriginRemoteForPush: a remote recorded only in a database the
-		// server does not serve is one this pull cannot reach, and the
-		// no-remote skip below must not report it as none.
-		var leftover *remoteOnlyInLeftoverDatabaseError
-		if _, err := hasConfiguredRemote(ctx, st); errors.As(err, &leftover) {
-			return HandleError("%v", err)
-		}
-		fmt.Println("Pulling from Dolt remote...")
+		return SilentExit()
+	}
+	if remote != "" {
+		fmt.Printf("Pulling from Dolt remote %q...\n", remote)
+		var err error
 		if strategy != "" {
-			err = puller.PullWithStrategy(ctx, strategy)
+			err = puller.PullRemoteWithStrategy(ctx, remote, strategy)
 		} else {
-			err = st.Pull(ctx)
+			err = st.PullRemote(ctx, remote)
 		}
 		if err != nil {
-			if isConfirmedNoRemote(ctx, st, err) {
-				printNoRemoteGuidance()
-				return nil
-			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			if isAncestorPKMismatchErr(err) {
+			if isRemoteNotFoundErr(err) {
+				fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
+				fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
+				fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+			} else if isAncestorPKMismatchErr(err) {
 				printAncestorPKMismatchGuidance(err)
 			} else if isDivergedHistoryErr(err) {
 				printDivergedHistoryGuidance("pull")
 			}
-			return SilentExit()
+			return failed(err)
 		}
 		fmt.Println("Pull complete.")
 		return nil
-	},
+	}
+	// The check `bd dolt push` and `bd sync` make through
+	// adoptGitOriginRemoteForPush: a remote recorded only in a database the
+	// server does not serve is one this pull cannot reach, and the
+	// no-remote skip below must not report it as none.
+	var leftover *remoteOnlyInLeftoverDatabaseError
+	if _, err := hasConfiguredRemote(ctx, st); errors.As(err, &leftover) {
+		return HandleError("%v", err)
+	}
+	fmt.Println("Pulling from Dolt remote...")
+	var err error
+	if strategy != "" {
+		err = puller.PullWithStrategy(ctx, strategy)
+	} else {
+		err = st.Pull(ctx)
+	}
+	if err != nil {
+		if isConfirmedNoRemote(ctx, st, err) {
+			printNoRemoteGuidance()
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		if isAncestorPKMismatchErr(err) {
+			printAncestorPKMismatchGuidance(err)
+		} else if isDivergedHistoryErr(err) {
+			printDivergedHistoryGuidance("pull")
+		}
+		return failed(err)
+	}
+	fmt.Println("Pull complete.")
+	return nil
 }
 
 var doltCommitCmd = &cobra.Command{
@@ -2161,54 +2288,67 @@ var doltRemoteAddCmd = &cobra.Command{
 			fmt.Fprintf(os.Stderr, "Warning: %q matches the git origin — proceeding because --allow-git-origin is set.\n", redactRemoteURL(args[1]))
 		}
 		ctx := context.Background()
+		name, url := args[0], args[1]
+		if usesProxiedServer() {
+			ps, err := newProxiedRemoteStoreForCommand("dolt remote add")
+			if err != nil {
+				return err
+			}
+			return runDoltRemoteAddOn(ctx, ps, name, url)
+		}
 		st := getStore()
 		if st == nil {
 			return HandleError("no store available")
 		}
-		name, url := args[0], args[1]
-
-		result, err := ensureDoltRemote(ctx, st, name, url, confirmDoltRemoteOverwrite)
-		if err != nil {
-			// The store's error can repeat the URL being added.
-			err = doltremote.RedactError(err)
-			if jsonOutput {
-				_ = outputJSONError(err, "remote_add_failed")
-			} else {
-				fmt.Fprintf(os.Stderr, "Error adding remote: %v\n", err)
-			}
-			return SilentExit()
-		}
-		if result.Canceled {
-			fmt.Println("Canceled.")
-			return nil
-		}
-
-		if name == "origin" {
-			if err := config.SetYamlConfig("sync.remote", url); err != nil {
-				return HandleError("failed to persist sync.remote to config.yaml: %v", err)
-			}
-			if isGitRepo() {
-				commitBeadsConfig("bd: update sync.remote")
-			}
-			// Claim only what is so of the file written: committed, or
-			// else tracked (not a stealth workspace's, nor one outside git).
-			if configPath, err := config.FindConfigYAMLPath(); err == nil {
-				warnRemoteAddURLCredentials(filepath.Dir(configPath), name, url)
-			}
-		}
-
-		if jsonOutput {
-			if err := outputJSON(map[string]interface{}{
-				"name": name,
-				"url":  redactRemoteURL(url),
-			}); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			}
-		} else {
-			fmt.Printf("Added remote %q → %s\n", name, redactRemoteURL(url))
-		}
-		return nil
+		return runDoltRemoteAddOn(ctx, st, name, url)
 	},
+}
+
+// runDoltRemoteAddOn is `bd dolt remote add`'s body after its prechecks, on
+// every route: ensureDoltRemote's overwrite confirmation and cold-start
+// re-registration, then, for origin, the sync.remote record.
+func runDoltRemoteAddOn(ctx context.Context, st doltRemoteAddStore, name, url string) error {
+	result, err := ensureDoltRemote(ctx, st, name, url, confirmDoltRemoteOverwrite)
+	if err != nil {
+		// The store's error can repeat the URL being added.
+		err = doltremote.RedactError(err)
+		if jsonOutput {
+			_ = outputJSONError(err, "remote_add_failed")
+		} else {
+			fmt.Fprintf(os.Stderr, "Error adding remote: %v\n", err)
+		}
+		return SilentExit()
+	}
+	if result.Canceled {
+		fmt.Println("Canceled.")
+		return nil
+	}
+
+	if name == "origin" {
+		if err := config.SetYamlConfig("sync.remote", url); err != nil {
+			return HandleError("failed to persist sync.remote to config.yaml: %v", err)
+		}
+		if isGitRepo() {
+			commitBeadsConfig("bd: update sync.remote")
+		}
+		// Claim only what is so of the file written: committed, or
+		// else tracked (not a stealth workspace's, nor one outside git).
+		if configPath, err := config.FindConfigYAMLPath(); err == nil {
+			warnRemoteAddURLCredentials(filepath.Dir(configPath), name, url)
+		}
+	}
+
+	if jsonOutput {
+		if err := outputJSON(map[string]interface{}{
+			"name": name,
+			"url":  redactRemoteURL(url),
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		}
+	} else {
+		fmt.Printf("Added remote %q → %s\n", name, redactRemoteURL(url))
+	}
+	return nil
 }
 
 var doltRemoteListCmd = &cobra.Command{
@@ -2218,38 +2358,49 @@ var doltRemoteListCmd = &cobra.Command{
 	Short:         "List configured Dolt remotes",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
+		if usesProxiedServer() {
+			ps, err := newProxiedRemoteStoreForCommand("dolt remote list")
+			if err != nil {
+				return err
+			}
+			return runDoltRemoteListOn(ctx, ps)
+		}
 		st := getStore()
 		if st == nil {
 			return HandleError("no store available")
 		}
+		return runDoltRemoteListOn(ctx, st)
+	},
+}
 
-		remotes, err := st.ListRemotes(ctx)
-		if err != nil {
-			if jsonOutput {
-				_ = outputJSONError(err, "remote_list_failed")
-			} else {
-				fmt.Fprintf(os.Stderr, "Error listing remotes: %v\n", err)
-			}
-			return SilentExit()
-		}
-
+// runDoltRemoteListOn is `bd dolt remote list`'s body on every route.
+func runDoltRemoteListOn(ctx context.Context, st remoteLister) error {
+	remotes, err := st.ListRemotes(ctx)
+	if err != nil {
 		if jsonOutput {
-			if err := outputJSON(formatDoltRemoteListJSON(remotes)); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			}
-			return nil
+			_ = outputJSONError(err, "remote_list_failed")
+		} else {
+			fmt.Fprintf(os.Stderr, "Error listing remotes: %v\n", err)
 		}
+		return SilentExit()
+	}
 
-		if len(remotes) == 0 {
-			fmt.Println("No remotes configured.")
-			return nil
-		}
-
-		for _, r := range remotes {
-			fmt.Printf("%-20s %s\n", r.Name, redactRemoteURL(r.URL))
+	if jsonOutput {
+		if err := outputJSON(formatDoltRemoteListJSON(remotes)); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		}
 		return nil
-	},
+	}
+
+	if len(remotes) == 0 {
+		fmt.Println("No remotes configured.")
+		return nil
+	}
+
+	for _, r := range remotes {
+		fmt.Printf("%-20s %s\n", r.Name, redactRemoteURL(r.URL))
+	}
+	return nil
 }
 
 type doltRemoteListJSON struct {

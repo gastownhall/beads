@@ -12,7 +12,8 @@ use the [upgrade guide](/getting-started/upgrading) first.
 The schemas match but another clone has pushed work this clone lacks.
 With direct database access, run `bd dolt pull` and resolve any conflicts
 before the designated clone migrates. In a proxied workspace, arrange
-the pull on the server host. Forcing migration can strand the missing
+the pull on the server host; from bd 1.5.1, a proxied workspace whose Dolt
+server bd manages locally runs `bd dolt pull` itself. Forcing migration can strand the missing
 commits ([#6368](https://github.com/gastownhall/beads/issues/6368)).
 
 If a pull fails with `local changes would be stomped by merge: events`,
@@ -21,10 +22,12 @@ before trying anything else.
 
 ## Another clone already migrated
 
-**Proxied workspace?** Stop. In 1.4.0 and 1.4.1, `bd bootstrap` can create a
+**Proxied workspace?** Stop. From 1.4.0 through 1.5.0, `bd bootstrap` can create a
 separate embedded database while leaving the served database unchanged.
 Only a managed local proxy with no unpushed work and a confirmed
 fast-forward can use the [manual adoption procedure](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
+From bd 1.5.1, on such a workspace, `bd dolt pull` still does not adopt the
+migrated database: it refuses, changing nothing, and prints the manual steps.
 
 **bd 1.5 or later**, on a clone with no unpushed commits and no uncommitted
 changes: run `bd dolt pull`. It fetches the remote and fast-forwards this

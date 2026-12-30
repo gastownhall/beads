@@ -21,7 +21,7 @@ func TestBootstrapCloneCmdEnvIsGuarded(t *testing.T) {
 	t.Setenv("GIT_TRACE", "1")
 	t.Setenv("GIT_CURL_VERBOSE", "1")
 
-	cmd := bootstrapCloneCmd(context.Background(), "git+https://example.com/repo.git", filepath.Join(t.TempDir(), "beads"), "")
+	cmd := bootstrapCloneCmd(context.Background(), "dolt", "git+https://example.com/repo.git", filepath.Join(t.TempDir(), "beads"), "")
 	if cmd.Env == nil {
 		t.Fatal("bootstrapCloneCmd() left cmd.Env nil; the clone would inherit stderr-directed git tracing")
 	}
@@ -350,5 +350,52 @@ func TestBootstrapFromRemoteWithDBRefusesDoltBelowRequiredMin(t *testing.T) {
 	}
 	if _, statErr := os.Stat(doltDir); !os.IsNotExist(statErr) {
 		t.Errorf("stat %s = %v, want nothing created before the refusal", doltDir, statErr)
+	}
+}
+
+// TestBootstrapFromRemoteIntoDB pins the proxied-root clone: it runs the
+// dolt binary it is given (not the one on PATH), it clones into
+// <doltDir>/<database> beside another workspace's database, which a
+// whole-directory skip would have read as "already bootstrapped", and it
+// skips only when <doltDir>/<database> itself holds a Dolt database.
+func TestBootstrapFromRemoteIntoDB(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the dolt stub is a POSIX shell script")
+	}
+	calls := filepath.Join(t.TempDir(), "calls")
+	stub := filepath.Join(t.TempDir(), "served-dolt")
+	body := "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'dolt version 99.0.0'; exit 0; fi\n" +
+		"echo \"$@\" >> '" + calls + "'\nfor a; do last=$a; done\n/bin/mkdir -p \"$last/.dolt\"\n"
+	if err := os.WriteFile(stub, []byte(body), 0o755); err != nil { //nolint:gosec // G306: the stub must be executable
+		t.Fatal(err)
+	}
+	// No dolt on PATH: the clone must use the binary it was given.
+	t.Setenv("PATH", t.TempDir())
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "other", ".dolt"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := BootstrapFromRemoteIntoDB(context.Background(), stub, root, "file:///tmp/remote.git", "proj", "")
+	if err != nil || !synced {
+		t.Fatalf("BootstrapFromRemoteIntoDB beside another database = (%v, %v), want (true, nil)", synced, err)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("the given dolt binary never ran the clone: %v", err)
+	}
+	if want := "clone file:///tmp/remote.git " + filepath.Join(root, "proj"); !strings.Contains(string(got), want) {
+		t.Fatalf("clone argv = %q, want it to contain %q", got, want)
+	}
+
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	synced, err = BootstrapFromRemoteIntoDB(context.Background(), stub, root, "file:///tmp/remote.git", "proj", "")
+	if err != nil || synced {
+		t.Fatalf("BootstrapFromRemoteIntoDB over an existing <root>/proj = (%v, %v), want (false, nil)", synced, err)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatalf("the clone ran over an existing database (calls file stat = %v)", err)
 	}
 }

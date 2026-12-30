@@ -8,45 +8,71 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
 func TestHistoryCapabilityMatrixExactPaths(t *testing.T) {
 	if got, ok := LookupHistoryCapability("history"); !ok || got != HistoryProxySupported {
 		t.Fatalf("history = %q, %v; want proxy-supported", got, ok)
 	}
-	for _, path := range []string{"branch", "conflicts", "repo", "federation", "vc", "flatten", "dolt push", "dolt pull", "dolt remote", "sync"} {
+	for _, path := range []string{"branch", "conflicts", "repo", "federation", "vc", "flatten", "dolt remote reset-data"} {
 		if got, ok := LookupHistoryCapability(path); !ok || got != HistoryDirectOnly {
 			t.Errorf("%q = %q, %v; want direct-only", path, got, ok)
 		}
 	}
 	// dolt commit is the flush point dolt.auto-commit=batch/off defers to
-	// (GH#4995), so it must stay reachable on the proxied route.
-	for _, path := range []string{"dolt remote remove", "dolt commit"} {
+	// (GH#4995), so it must stay reachable on the proxied route. The Dolt
+	// remote-sync family is supported through the proxy where its rows are
+	// honored (managed-local; remoteSyncRefusal).
+	for _, path := range []string{"dolt remote remove", "dolt commit",
+		"dolt push", "dolt pull", "dolt remote", "dolt remote add", "dolt remote list", "sync"} {
 		if got, ok := LookupHistoryCapability(path); !ok || got != HistoryProxySupported {
-			t.Fatalf("%s = %q, %v; want proxy-supported", path, got, ok)
-		}
-	}
-	for _, path := range []string{"dolt remote add", "dolt remote list", "dolt remote reset-data"} {
-		if got, ok := LookupHistoryCapability(path); !ok || got != HistoryDirectOnly {
-			t.Errorf("%q = %q, %v; want direct-only", path, got, ok)
+			t.Errorf("%s = %q, %v; want proxy-supported", path, got, ok)
 		}
 	}
 }
 
+// remoteSyncFamilyPaths are the rows remoteSyncRefusal builds.
+var remoteSyncFamilyPaths = []string{"dolt push", "dolt pull", "dolt remote", "dolt remote add", "dolt remote list", "sync"}
+
+// refusingProxiedTopologies are the shapes the remote-sync family refuses on:
+// every proxied shape but managed-local, unknown included.
+var refusingProxiedTopologies = []ProxyTopology{
+	ProxyTopologyExternalTCP, ProxyTopologyExternalUnix, ProxyTopologyTeamServer, ProxyTopologyUnknown,
+}
+
+// TestSyncRefusesBeforeProvider: bd sync is refused at the front door on every
+// proxied shape bd does not own the server of, and passes on managed-local,
+// where its route runs.
 func TestSyncRefusesBeforeProvider(t *testing.T) {
+	oldJSON := jsonOutput
+	jsonOutput = false
+	t.Cleanup(func() { jsonOutput = oldJSON })
 	root := &cobra.Command{Use: "bd"}
 	cmd := &cobra.Command{Use: "sync"}
 	root.AddCommand(cmd)
-	err := validateProxyRegistryBeforeProvider(cmd, ProxyTopologyManagedLocal)
-	if err == nil {
-		t.Fatalf("sync refusal = %#v", err)
+	if err := validateProxyRegistryBeforeProvider(cmd, ProxyTopologyManagedLocal); err != nil {
+		t.Fatalf("sync on managed-local refused: %v", err)
 	}
-	if code, ok := exitCodeFromError(err); !ok || code != 1 {
-		t.Fatalf("sync exit = %#v", err)
+	for _, topology := range refusingProxiedTopologies {
+		var err error
+		_, _ = captureStdio(t, func() { err = validateProxyRegistryBeforeProvider(cmd, topology) })
+		if err == nil {
+			t.Fatalf("sync on %s was let through", topology)
+		}
+		if code, ok := exitCodeFromError(err); !ok || code != 1 {
+			t.Fatalf("sync on %s exit = %#v", topology, err)
+		}
 	}
 }
 
 func TestHistoryDirectOnlyRefusalContract(t *testing.T) {
+	// honoredOnManagedLocal are the paths whose routes run on managed-local
+	// (remoteSyncRefusal): refused, with the frozen prefix and code and
+	// reason design, on every other proxied shape, and let through there.
+	honoredOnManagedLocal := map[string]bool{
+		"dolt push": true, "dolt pull": true, "dolt remote add": true, "dolt remote list": true, "sync": true,
+	}
 	expected := map[string]struct{ code, message string }{
 		"branch":                 {"proxy.branch.unsupported", "branch is not supported in proxied-server mode"},
 		"conflicts":              {"proxy.conflicts.unsupported", "conflicts is not supported in proxied-server mode"},
@@ -77,16 +103,71 @@ func TestHistoryDirectOnlyRefusalContract(t *testing.T) {
 			cmd.AddCommand(child)
 			cmd = child
 		}
-		uowProvider = nil
-		jsonOutput = true
-		out := captureStdout(t, func() error { _ = validateProxyRegistryBeforeProvider(cmd, ProxyTopologyManagedLocal); return nil })
-		var got map[string]any
-		want := expected[path]
-		if err := json.Unmarshal([]byte(out), &got); err != nil || got["code"] != want.code || got["error"] != want.message || got["mutates"] != false {
-			t.Fatalf("%s refusal = %q (%v)", path, out, err)
+		for _, topology := range append([]ProxyTopology{ProxyTopologyManagedLocal}, refusingProxiedTopologies...) {
+			uowProvider = nil
+			jsonOutput = true
+			var gateErr error
+			out := captureStdout(t, func() error { gateErr = validateProxyRegistryBeforeProvider(cmd, topology); return nil })
+			if topology == ProxyTopologyManagedLocal && honoredOnManagedLocal[path] {
+				if gateErr != nil || out != "" {
+					t.Fatalf("%s on managed-local refused: %v %q", path, gateErr, out)
+				}
+				continue
+			}
+			var got map[string]any
+			want := expected[path]
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("%s on %s refusal = %q (%v)", path, topology, out, err)
+			}
+			msg, _ := got["error"].(string)
+			exact := !honoredOnManagedLocal[path]
+			if got["code"] != want.code || got["mutates"] != false ||
+				(exact && msg != want.message) || (!exact && !strings.HasPrefix(msg, want.message+" against a Dolt server bd does not own")) {
+				t.Fatalf("%s on %s refusal = %q", path, topology, out)
+			}
+			if !exact && got["reason"] != string(ProxyReasonDesign) {
+				t.Fatalf("%s on %s reason = %v, want design", path, topology, got["reason"])
+			}
+			if uowProvider != nil {
+				t.Fatal("refusal initialized provider")
+			}
 		}
-		if uowProvider != nil {
-			t.Fatal("refusal initialized provider")
+	}
+}
+
+// TestRemoteSyncRowsAgreeWithPullRunsHere keeps two statements of one policy
+// in step. The capability rows of the remote-sync family say where `bd dolt
+// pull` and `bd dolt push` run; the migrate gate's guidance says it too,
+// through schema.RemoteMigrateGateError.PullRunsHere, which uow sets for a
+// proxied open of bd's own managed local server (the backend
+// proxy.BackendLocalServer, which resolveProxiedTopology reports as
+// managed-local; never for a team-server open) and whose PullRefusedHere
+// sends the operator elsewhere. A row honored on another topology would
+// leave that guidance saying the pull is refused where it runs, and the
+// reverse would send the operator to a refused command.
+func TestRemoteSyncRowsAgreeWithPullRunsHere(t *testing.T) {
+	pullRunsHere := func(topology ProxyTopology) bool { return topology == ProxyTopologyManagedLocal }
+	for _, path := range remoteSyncFamilyPaths {
+		row, ok := LookupCapabilityRow(path, "")
+		if !ok {
+			t.Fatalf("%q has no registry row", path)
+		}
+		var honored []ProxyTopology
+		for _, topology := range allProxiedTopologies {
+			if row.ruleFor(topology).Outcome == ProxyOutcomeHonored {
+				honored = append(honored, topology)
+			}
+			gateErr := &schema.RemoteMigrateGateError{Proxied: true, PullRunsHere: pullRunsHere(topology)}
+			if isHonored := row.ruleFor(topology).Outcome == ProxyOutcomeHonored; isHonored == gateErr.PullRefusedHere() {
+				t.Errorf("%q on %s: honored=%v, but the gate's guidance says the pull is refused there: %v",
+					path, topology, isHonored, gateErr.PullRefusedHere())
+			}
+		}
+		if len(honored) != 1 || honored[0] != ProxyTopologyManagedLocal {
+			t.Errorf("%q is honored on %v, want exactly managed-local", path, honored)
+		}
+		if got := row.ruleFor(ProxyTopologyExternalTCP); got.Code == "" || got.Reason != ProxyReasonDesign {
+			t.Errorf("%q off managed-local: code %q reason %q, want a frozen code and reason design", path, got.Code, got.Reason)
 		}
 	}
 }

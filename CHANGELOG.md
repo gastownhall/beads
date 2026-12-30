@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Proxied-server workspaces whose Dolt server bd manages locally now sync
+  with their Dolt remote** (see **Changed**). What a script or an orchestrator
+  must know:
+  - `dolt.auto-push` (opt-in, off by default) now runs on these workspaces
+    when it is set; 1.5.0 ignored it there. It never runs on an external or
+    team-server workspace.
+  - `bd dolt pull --strategy` is still refused in proxied-server mode. A pull
+    that stops on a conflict the auto-resolver declines rolls back and prints
+    the steps that resolve it with the `dolt` CLI after `bd dolt stop`.
+  - A proxied pull never adopts a remote that another clone migrated. It
+    refuses, changing nothing, to merge a remote whose schema is newer than the
+    local database's, and names the manual adopt route.
+  - External and team-server proxied workspaces keep refusing these commands
+    with the same codes (`proxy.dolt_push.unsupported`,
+    `proxy.dolt_pull.unsupported`, `proxy.dolt_remote.unsupported`,
+    `proxy.sync.unsupported`); the refusal's `reason` is now `design`, not
+    `unimplemented`.
+
 ### Security
 
 - **Settings in `.beads/http_target.json` can no longer weaken the http
@@ -1359,6 +1379,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bd dolt push`, `bd dolt pull`, `bd dolt remote add|list` and `bd sync`
+  work on a proxied-server workspace whose Dolt server bd manages locally**
+  (Gas City's default;
+  [#7913](https://github.com/gastownhall/beads/issues/7913)). 1.5.0 refused
+  them there, which left `bd sql "CALL DOLT_PULL(...)"` as the only way to
+  sync, skipping the conflict check and the `is_blocked` recompute. They now
+  run through the workspace's own Dolt server with the direct route's
+  behavior: the pre-push and pre-pull commits, a fetch, merge and settle in one
+  SQL transaction (a declined conflict rolls back, so no other client sees a
+  half-settled merge), the conflict check, the post-merge `is_blocked`
+  recompute, the check that the pull landed, and `bd sync`'s push-race retry,
+  exit codes and JSON. `dolt.auto-push` works there too. A pull never takes a
+  schema migration from the remote: its open lets the data-behind stop
+  through, as on the direct route, and the migrate-gate stops on these
+  workspaces name that pull and, for a migrated remote, the manual adopt route.
+  The transfer runs in the server process, with the environment of the bd
+  command that started it; a failed transfer prints a note saying so (run
+  `bd dolt stop`, then re-run from a shell that has the credentials; under Gas
+  City, use agent- or file-based credentials, since secret-like variables are
+  stripped). External and team-server proxied workspaces keep refusing these
+  commands, now as a design decision. No command, flag or usage string
+  changes. Gas City maintainer sign-off: behavior change for `bd dolt push`
+  and `bd init` on managed-local proxied workspaces; gc 1.6.0 doesn't call them.
+
 - **`bd connect` tries BDP only when v0 is missing, not when it fails.**
   With `--protocol auto` (now a value you can give; it is still the
   default), bd tries v0 first and tries BDP discovery only when v0 answers
@@ -2117,6 +2161,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **`bd bootstrap` sets up a clone of a proxied-server workspace in its
+  proxied root.** On 1.5.0 it cloned into `.beads/embeddeddolt`, where no
+  proxied open looks, wrote `sync.remote` into the tracked `config.yaml`, and
+  the next command refused the workspace as empty. On a workspace whose Dolt
+  server bd manages locally it now clones into `<proxied root>/<database>`
+  (`.beads/dolt/<database>` by default) with the `dolt` binary that server
+  runs, sets the managed Dolt root password on the new root as
+  `bd init --proxied-server` does, leaves a git-tracked `config.yaml` and
+  `metadata.json` unchanged, and refuses a clone whose project id differs from
+  `metadata.json`'s. It never uses `.beads/embeddeddolt` there (a 1.5.0
+  leftover gets a note and is left alone). Its restore, issues.jsonl import and
+  fresh-init actions, which have no proxied route, refuse at plan time with the
+  commands that work there (`bd init --proxied-server`, then
+  `bd backup restore --force <dir>` or `bd import <file>`). On an external or
+  team-server proxied workspace it refuses.
+
+- **`bd init --proxied-server` checks the remote before it creates a
+  database.** On 1.5.0 it never probed or cloned a remote: with `--remote` (or
+  a git origin) that already had Dolt history it created an unrelated history
+  and wired it to that remote, so the first push failed with "no common
+  ancestor". On a workspace whose Dolt server bd manages locally it now goes
+  through the same remote-safety check as direct init (ADR-0002): a remote with
+  Dolt history is cloned and its project identity adopted, adopting a git
+  origin needs consent (`--yes`, a prompt, or `--no-adopt` to decline), and an
+  empty remote gets a fresh database with `origin` wired, so the first
+  `bd dolt push` publishes it (a git remote with no branches at all is
+  refused: push an initial commit to it first). External and team-server
+  workspaces keep their handling.
+
+- **`bd init --proxied-server --reinit-local` works on a workspace whose Dolt
+  server bd manages locally**
+  ([#6312](https://github.com/gastownhall/beads/issues/6312)). On 1.5.0 it
+  refused over an existing database whatever `--destroy-token` or `--force`
+  said. It now has its ADR-0002 meaning: a remote with Dolt history still
+  refuses without `--discard-remote` (exit 10), and a database with issues
+  needs the typed confirmation on a TTY (exit 11 when declined) or the
+  `--destroy-token` (exit 12 without it), also when the issues cannot be
+  counted. bd then stops the proxy and moves the old database to
+  `<root>/.reinit/<database>-<unix time>`, never deleting it. On an external or
+  team-server workspace it is still refused, and the message now says why.
 
 - **The remote-migrate stop for a clone behind its remote names a pull that
   runs under `dolt.local-only`

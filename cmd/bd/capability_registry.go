@@ -76,9 +76,13 @@ const (
 // issue or bead ID instead once one is filed for it.
 // S3 has no entry: it landed, and its rows carry Reason=design rather than a
 // tracking item.
+//
+// S4 (dolt commit/push/pull/remote) and S5 (bd sync) have none either: they
+// landed for managed-local, and their rows carry Reason=design elsewhere
+// (remoteSyncRefusal). The one S4 row still refused, `dolt remote
+// reset-data`, has no proxied route yet and is tracked as trackResetData.
 const (
-	trackVersionCtl  = "proxied-parity S4 (dolt commit/push/pull/remote)"
-	trackSync        = "proxied-parity S5 (bd sync)"
+	trackResetData   = "dolt remote reset-data: no proxied route (proxied-parity S4 routed push, pull and remote add/list/remove only)"
 	trackDegradation = "proxied-parity S6 (doctor, config show, degradations)"
 	trackLongTail    = "proxied-parity S7 (long-tail policy pass)"
 	// Versioned history (gastownhall/beads#6132) is not a proxied-parity slice:
@@ -258,13 +262,45 @@ func backupRefusal(path string) capabilityRow {
 		honoredOn(ProxyTopologyManagedLocal)
 }
 
+// remoteSyncRefusal builds one row of the Dolt remote-sync family (`dolt
+// push`, `dolt pull`, `dolt remote add|list` and `sync`): honored where bd
+// owns the Dolt server, refused by design everywhere else, which is
+// backupRefusal's policy for the same reason (gastownhall/beads#7913). The
+// codes stay the frozen ones consumers have keyed on since 1.3.0, and the
+// message keeps the frozen "<path> is not supported in proxied-server mode"
+// prefix, with the reason appended.
+//
+// The reason is about the server, not the transport. A push, a fetch and a
+// clone run in the Dolt server's process, with that process's environment and
+// credentials, and `CALL DOLT_REMOTE('add', ...)` registers the remote in the
+// served database's repo state, where it is global to every client of that
+// database. On managed-local the server is bd's own and 1:1 with the
+// workspace, so that is this workspace's environment and this workspace's
+// remotes. On an external server both belong to its operator, and a
+// team-server's database belongs to beads-team-server.
+//
+// TestRemoteSyncRowsAgreeWithPullRunsHere keeps the honored set equal to the
+// topology on which the migrate gate's guidance says the pull runs
+// (schema.RemoteMigrateGateError.PullRunsHere, set for managed-local opens).
+func remoteSyncRefusal(path, code string) capabilityRow {
+	return refusedPath(path, code, ProxyReasonDesign, "").
+		withMessage(path + " is not supported in proxied-server mode against a Dolt server bd does not own: " +
+			"the transfer runs in that server with its credentials, and its remotes are global to every client " +
+			"of the database (on a team-server workspace, beads-team-server owns the database)").
+		honoredOn(ProxyTopologyManagedLocal).
+		withHistory(HistoryProxySupported)
+}
+
 // backupRemoteSchemeTracking records the one part of the backup refusal that is
 // a question rather than a verdict, so refusing the family off-host does not
 // silently foreclose it. A remote-scheme destination (DoltHub, aws://, gs://)
 // needs no filesystem bd can see — the server pushes it over the network from
 // its own environment, which is exactly the credential story S4 has to settle
-// for `dolt push` on these same topologies. Whether a per-client backup remote
-// on a shared server is ever acceptable is the open part; the plumbing is not.
+// for `dolt push` on these same topologies. S4 answered that for managed-local
+// only (remoteSyncRefusal): there the server's environment is the one bd
+// started it with, and the failure note says so. Whether a per-client backup
+// remote on a server bd does not own is ever acceptable is still the open
+// part; the plumbing is not.
 //
 // Note also that the DoltHub story is already half-built in DIRECT mode:
 // `bd backup init https://…` and `bd backup sync` work, but
@@ -359,28 +395,24 @@ var proxyCapabilityRegistry = []capabilityRow{
 	refusedPath("repo sync", "proxy.repo.unsupported", ProxyReasonDesign, ""),
 
 	// --- dolt version-control verbs -----------------------------------------
-	// CALL DOLT_PUSH/DOLT_PULL are SQL procedures and the generic repository
-	// that wraps them is already written; these need a use case and a route,
-	// not proxy work. `dolt remote remove` is already routed, which is the
-	// precedent — and `dolt commit` has now followed it: GH#4995 supplied the
-	// use case (it is the flush point dolt.auto-commit=batch/off defers to) and
-	// runDoltCommitProxiedServer supplied the route, so its row moved to the
-	// routed-history block below.
-	refusedPath("dolt push", "proxy.dolt_push.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
+	// CALL DOLT_PUSH/DOLT_FETCH/DOLT_MERGE/DOLT_REMOTE are SQL procedures, so
+	// these needed a use case and a route, not proxy work: the routes are
+	// dolt_vc_proxied_server.go (S4, S5). `dolt remote remove` and `dolt
+	// commit` were the precedents and sit in the routed-history block below.
+	//
+	// Like the backup family, they are honored where bd owns the Dolt server
+	// and refused by design everywhere else (remoteSyncRefusal): the transfer
+	// runs in the server with its credentials, and the remotes are global to
+	// every client of the database. `dolt remote reset-data` has no proxied
+	// route yet and stays refused as unimplemented everywhere.
+	remoteSyncRefusal("dolt push", "proxy.dolt_push.unsupported"),
+	remoteSyncRefusal("dolt pull", "proxy.dolt_pull.unsupported"),
+	remoteSyncRefusal("dolt remote", "proxy.dolt_remote.unsupported").asParentGroup(),
+	remoteSyncRefusal("dolt remote add", "proxy.dolt_remote.unsupported"),
+	remoteSyncRefusal("dolt remote list", "proxy.dolt_remote.unsupported"),
+	refusedPath("dolt remote reset-data", "proxy.dolt_remote.unsupported", ProxyReasonUnimplemented, trackResetData).
 		withHistory(HistoryDirectOnly),
-	refusedPath("dolt pull", "proxy.dolt_pull.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
-		withHistory(HistoryDirectOnly),
-	refusedPath("dolt remote", "proxy.dolt_remote.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
-		withHistory(HistoryDirectOnly).
-		asParentGroup(),
-	refusedPath("dolt remote add", "proxy.dolt_remote.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
-		withHistory(HistoryDirectOnly),
-	refusedPath("dolt remote list", "proxy.dolt_remote.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
-		withHistory(HistoryDirectOnly),
-	refusedPath("dolt remote reset-data", "proxy.dolt_remote.unsupported", ProxyReasonUnimplemented, trackVersionCtl).
-		withHistory(HistoryDirectOnly),
-	refusedPath("sync", "proxy.sync.unsupported", ProxyReasonUnimplemented, trackSync).
-		withHistory(HistoryDirectOnly),
+	remoteSyncRefusal("sync", "proxy.sync.unsupported"),
 
 	// --- migration and workspace surgery ------------------------------------
 	// Storage-format and workspace surgery against a store other clients may be

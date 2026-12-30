@@ -19,6 +19,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -74,6 +75,14 @@ type doltSQLProvider struct {
 	// proxied-server mode, so the commands the proxied front door refuses are
 	// off the table for its operator; see providerOptions.proxiedServerMode.
 	proxiedServerMode bool
+	// pullRunsHere: a proxied-server open of bd's own managed local server,
+	// whose workspace runs `bd dolt pull` and `bd dolt push` itself
+	// (schema.RemoteMigrateGateError.PullRunsHere). Set by openAndInitSchema
+	// from providerOptions.managedLocalBackend.
+	pullRunsHere bool
+	// remoteSyncOpen and refreshRemote: see providerOptions.remoteSyncOpen.
+	remoteSyncOpen bool
+	refreshRemote  string
 	// eventsJournalEnabled activates the durable events journal for THIS
 	// provider instance only. See SetEventsJournalEnabled.
 	eventsJournalEnabled atomic.Bool
@@ -233,13 +242,40 @@ type providerOptions struct {
 	// which this provider cannot infer: it is the single funnel for the
 	// proxied CLI and for `bd serve`'s own provider on a SERVER-mode
 	// workspace, and both front a Dolt sql-server through the same dbproxy.
-	// The distinction matters to exactly one thing — which commands the front
-	// door refuses. In proxied mode `bd dolt pull` is rejected before it opens
-	// anything (proxy.dolt_pull.unsupported), so the #6575 data-behind stop
-	// has to name where that pull can be run; on a server-mode workspace the
-	// same command works, and saying otherwise would be the same class of
-	// wrong guidance in the other direction.
+	// The distinction matters to the guidance the migration gate's refusals
+	// print, which depends on what the front door runs. A proxied front door
+	// refuses the bare `bd migrate schema` (#6656). An external or
+	// team-server one also refuses `bd dolt pull` and `bd dolt push` before
+	// they open anything (proxy.dolt_pull.unsupported), so the #6575
+	// data-behind stop has to name where that pull can be run; a
+	// managed-local one runs them (managedLocalBackend). On a server-mode
+	// workspace all of them work, and saying otherwise would be the same
+	// class of wrong guidance in the other direction.
 	proxiedServerMode bool
+	// managedLocalBackend records that the provider fronts bd's own managed
+	// local server (NewDoltServerUOWProvider with proxy.BackendLocalServer),
+	// not an external one. The constructor sets it; it is not an option a
+	// caller can pass. Together with proxiedServerMode it marks a
+	// managed-local proxied-server workspace, whose gate refusals carry
+	// schema.RemoteMigrateGateError.PullRunsHere.
+	managedLocalBackend bool
+	// remoteSyncOpen opens for `bd dolt pull` on a proxied-server workspace
+	// (cmd/bd's isRemoteSyncCommand), the provider-side counterpart of
+	// dolt.Config.RemoteSyncOpen. It changes exactly one thing: when the
+	// migration gate refuses with the #6575 data-behind stop, whose remedy
+	// is that pull, the open warns and attaches to the database at its
+	// current schema instead of failing. Every other refusal still fails
+	// the open.
+	remoteSyncOpen bool
+	// refreshRemote, set only with remoteSyncOpen, names the remote the
+	// gate's adopter fetches before the smart gate reads its cached ref
+	// (gastownhall/beads#8974's Refresh), so the stop a proxied pull prints
+	// reflects the remote as it is now. cmd/bd passes "origin" only for a
+	// pull of the default remote with remote sync enabled
+	// (remoteSyncAdopts); empty means no fetch. Unlike the server store's
+	// RemoteSyncAdopt it never arms the fast-forward: a proxied pull does
+	// not adopt a migrated remote.
+	refreshRemote string
 	// rotateServerLog lets the proxy start rotate the server log
 	// (proxy.OpenOpts.RotateLogFile). Only the caller knows whether bd owns
 	// that file: bd sets it for its default server.log, never for a log path
@@ -290,6 +326,17 @@ func OpensForBeadWrites(opts ...ProviderOption) bool {
 // depends on it, and only the proxied CLI open may set it.
 func WithProxiedServerMode() ProviderOption {
 	return func(o *providerOptions) { o.proxiedServerMode = true }
+}
+
+// WithRemoteSyncOpen opens the provider for `bd dolt pull`; see
+// providerOptions.remoteSyncOpen and providerOptions.refreshRemote. A
+// non-empty refreshRemote also fetches that remote's branch once before the
+// migration gate routes.
+func WithRemoteSyncOpen(refreshRemote string) ProviderOption {
+	return func(o *providerOptions) {
+		o.remoteSyncOpen = true
+		o.refreshRemote = refreshRemote
+	}
 }
 
 // WithAdvisory sends the one-time account audit of a managed server whose
@@ -491,9 +538,57 @@ func (p *doltSQLProvider) initSchema(ctx context.Context, database string) error
 	// One preparer per initSchema call carries the sticky fresh-bootstrap state
 	// (created/heal) across every backoff attempt; see bootstrapPreparer.
 	preparer := &bootstrapPreparer{provider: p, database: database}
+	// One refresh per initSchema call too: the fetch runs at most once per
+	// open, and a retry sees the first attempt's outcome.
+	refresh := remoteSyncRefresh(p.remoteSyncOpen, p.refreshRemote)
 	return backoff.Retry(func() error {
-		return p.initSchemaAttempt(ctx, database, preparer)
+		return p.initSchemaAttempt(ctx, database, preparer, refresh)
 	}, backoff.WithContext(bo, ctx))
+}
+
+// gateRefresh is a schema.FastForwardAdopter.Refresh.
+type gateRefresh = func(ctx context.Context, db schema.DBConn, remote string) error
+
+// remoteSyncRefresh returns the one-shot Refresh for the migration gate's
+// adopter on a remote-sync open that names refreshRemote, or nil. It fetches
+// the remote's branch over the gate's own connection with
+// `CALL DOLT_FETCH(remote, <active branch>)`, adding '--user' from
+// DOLT_REMOTE_USER as the server store does for the default remote, and
+// returns the first call's result to every later one. A free function, like
+// readThroughRefusedMigration, so the provider's method set (the capability
+// surface the notifying wrapper's parity test enumerates) does not grow a
+// startup helper.
+func remoteSyncRefresh(remoteSyncOpen bool, refreshRemote string) gateRefresh {
+	if !remoteSyncOpen || refreshRemote == "" {
+		return nil
+	}
+	var refreshed bool
+	var refreshErr error
+	return func(ctx context.Context, db schema.DBConn, remote string) error {
+		if !refreshed {
+			refreshed = true
+			refreshErr = fetchRemoteActiveBranch(ctx, db, remote)
+		}
+		return refreshErr
+	}
+}
+
+// fetchRemoteActiveBranch fetches remote's copy of the session's active
+// branch, refreshing its remote-tracking ref and nothing else. The error is
+// redacted: it can carry the remote URL, credentials included.
+func fetchRemoteActiveBranch(ctx context.Context, db schema.DBConn, remote string) error {
+	branch, err := versioncontrolops.CurrentBranch(ctx, db)
+	if err != nil {
+		return err
+	}
+	query, args := "CALL DOLT_FETCH(?, ?)", []any{remote, branch}
+	if user := os.Getenv("DOLT_REMOTE_USER"); user != "" {
+		query, args = "CALL DOLT_FETCH('--user', ?, ?, ?)", []any{user, remote, branch}
+	}
+	if err := schema.DrainCall(ctx, db, query, args...); err != nil {
+		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
+	}
+	return nil
 }
 
 // initSchemaAttempt runs a single backoff attempt of initSchema. It pins a
@@ -511,7 +606,7 @@ func (p *doltSQLProvider) initSchema(ctx context.Context, database string) error
 // driver.ErrBadConn, so the attempt reports exactly that through conn.Raw.
 // A successful attempt keeps its session: initialization must not force a
 // fresh connection on every open.
-func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer) (err error) {
+func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer, refresh gateRefresh) (err error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
 		if isSerializationError(err) {
@@ -573,10 +668,13 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 			// The proxied form decides identically; it only words the warning
 			// forced consent prints for the proxied front door (bd-5hl9dg).
 			gate := schema.CheckSharedStoreMigrateGate
-			if p.proxiedServerMode {
+			switch {
+			case p.pullRunsHere:
+				gate = schema.CheckManagedLocalSharedStoreMigrateGate
+			case p.proxiedServerMode:
 				gate = schema.CheckProxiedSharedStoreMigrateGate
 			}
-			if err := gate(ctx, c, "", nil, dataBehindAdopter(p.readOnly)); err != nil {
+			if err := gate(ctx, c, p.refreshRemote, nil, dataBehindAdopter(p.readOnly, refresh)); err != nil {
 				return err
 			}
 			driftAsked = true
@@ -585,15 +683,20 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) {
 			// The gate reads the database, never the workspace, so it cannot
-			// know which commands this operator's front door will refuse. Only
-			// a proxied-server-mode workspace refuses `bd dolt pull`, and this
-			// provider also serves `bd serve` on a server-mode workspace,
-			// where that pull works — so the flag is the caller's, not a
-			// property of being behind a proxy (gastownhall/beads#6575
-			// follow-up).
+			// know which commands this operator's front door will refuse. A
+			// proxied-server-mode workspace refuses the bare `bd migrate
+			// schema`, and an external or team-server one `bd dolt pull` and
+			// `bd dolt push` too, while this provider also serves `bd serve`
+			// on a server-mode workspace, where all of them work — so the
+			// flags are the caller's, not a property of being behind a proxy
+			// (gastownhall/beads#6575 follow-up).
 			gateErr.Proxied = p.proxiedServerMode
+			gateErr.PullRunsHere = p.pullRunsHere
 			if p.readOnly {
 				return readThroughRefusedMigration(ctx, conn, database, gateErr)
+			}
+			if p.remoteSyncOpen && gateErr.IsDataBehind() {
+				return attachForRemoteSync(ctx, conn, database, gateErr)
 			}
 			// Explicit, though classifyInitSchemaError would reach the same
 			// verdict: a refusal must never be retried, because the retry
@@ -666,17 +769,42 @@ func checkProxiedForwardDrift(ctx context.Context, conn *sql.Conn) error {
 // client of this server, which is exactly what the shared gate refuses to do
 // unattended (#5920), and CheckSharedStoreMigrateGate suppresses it on a
 // shared store regardless.
-func dataBehindAdopter(readOnly bool) *schema.FastForwardAdopter {
+//
+// refresh is the #8974 Refresh of a remote-sync open (remoteSyncRefresh), or
+// nil. It only fetches, so the stop a proxied `bd dolt pull` prints matches
+// the remote as it is now; ExplicitPull stays false and FastForward nil, so
+// that pull still never adopts a migrated remote.
+func dataBehindAdopter(readOnly bool, refresh gateRefresh) *schema.FastForwardAdopter {
 	return &schema.FastForwardAdopter{
 		AheadBehind: func(ctx context.Context, db schema.DBConn, ref string) (int, int, error) {
 			return versioncontrolops.LocalAheadBehind(ctx, db, ref)
 		},
+		Refresh: refresh,
 		// No FastForward is wired above, so canAutoFastForward is already
 		// false and this flag changes nothing today. Set anyway so the
 		// adopter's safety invariant ("ReadOnly means cannot write here")
 		// does not come to depend on that coincidence.
 		ReadOnly: readOnly,
 	}
+}
+
+// attachForRemoteSync lets `bd dolt pull`'s open (providerOptions.remoteSyncOpen)
+// continue past the #6575 data-behind stop, whose remedy is that pull: warn
+// with the server store's text (schema.RemoteMigrateGateError.RemoteSyncOpenWarning),
+// attach at the current schema without migrating, and carry on. Unlike
+// readThroughRefusedMigration it does not check that this binary's reads can
+// query the current schema: this is a write command whose whole purpose is to
+// bring in the commits the stop is waiting on, and its fetch and merge do not
+// read the projection. A free function for the same reason that one is.
+func attachForRemoteSync(ctx context.Context, conn *sql.Conn, database string, gateErr *schema.RemoteMigrateGateError) error {
+	if err := db.NewDDLSQLRepository(conn).UseDatabase(ctx, database); err != nil {
+		if isSerializationError(err) {
+			return fmt.Errorf("uow: switching to database: %w", err)
+		}
+		return backoff.Permanent(gateErr)
+	}
+	fmt.Fprint(os.Stderr, gateErr.RemoteSyncOpenWarning())
+	return nil
 }
 
 // readThroughRefusedMigration serves a read command from a database the
@@ -796,10 +924,12 @@ func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
 // designated migrator. That migrate route is the forced verb on every
 // topology (gastownhall/beads#8975): with a remote configured the bare
 // `bd migrate schema` consent is never read (schema.SharedConsentCommandForced).
-// On a proxied workspace the front door also refuses `bd dolt push`
-// (gastownhall/beads#6656), so there the library clients of the proxy's
-// backend are stopped around the migration, and the push runs from a
-// workspace with direct access to the database.
+// On a proxied workspace the library clients of the proxy's backend are
+// stopped around the migration (gastownhall/beads#6656). An external or
+// team-server front door also refuses `bd dolt push`, so there the push runs
+// from a workspace with direct access to the database. A managed-local one
+// (PullRunsHere) runs the push, and its pull does not adopt, so there the
+// adopt route is the manual one (schema.ManagedLocalAdoptRoute).
 func bluntReadThroughRemedy(gateErr *schema.RemoteMigrateGateError) string {
 	if !gateErr.Proxied {
 		return "" +
@@ -808,6 +938,19 @@ func bluntReadThroughRemedy(gateErr *schema.RemoteMigrateGateError) string {
 			"  Otherwise, and only as the single designated migrator, once every client\n" +
 			"  of this server is upgraded: run '" + schema.SharedConsentCommandForced + "', then publish\n" +
 			"  the result with 'bd dolt push'.\n"
+	}
+	if gateErr.PullRunsHere {
+		return "" +
+			"  Writes are blocked until the schema is reconciled. If another clone has\n" +
+			"  already migrated and pushed, adopt its database instead of migrating here:\n" +
+			"  this workspace's 'bd dolt pull' does not take a schema migration, so with\n" +
+			"  nothing unpushed, stop every client of this workspace, run 'bd dolt stop',\n" +
+			"  run 'dolt pull origin main' in the database's directory under the root\n" +
+			"  'bd dolt status' prints, then run a bd command.\n" +
+			"  Otherwise, and only as the single designated migrator, once every client\n" +
+			"  of this server is upgraded: stop every library client connected to this\n" +
+			"  proxy's backend, run '" + schema.SharedConsentCommandForced + "', restart them, and push\n" +
+			"  with 'bd dolt push'.\n"
 	}
 	return "" +
 		"  Writes are blocked until the schema is reconciled. If another clone has\n" +
@@ -1329,6 +1472,12 @@ func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, b
 			preview:           opts.preview,
 			readOnly:          opts.readOnly,
 			proxiedServerMode: opts.proxiedServerMode,
+			// Team-server opens never run the migration gate; leave it
+			// clear there so no refusal claims a pull a team server does
+			// not run.
+			pullRunsHere:   opts.proxiedServerMode && opts.managedLocalBackend && !teamServer,
+			remoteSyncOpen: opts.remoteSyncOpen,
+			refreshRemote:  opts.refreshRemote,
 		}
 	}
 	// handOut gives the provider its resolver and arms it. It runs only once

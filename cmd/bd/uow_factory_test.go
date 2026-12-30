@@ -30,10 +30,11 @@ import (
 // that writes beads — which is what the CLI wiring is responsible for.
 func TestRootProviderOptions(t *testing.T) {
 	for _, tt := range []struct {
-		name                         string
-		preview, readOnly, reconcile bool
-		want                         int
-		wantWritesBeads              bool
+		name                                     string
+		preview, readOnly, reconcile, remoteSync bool
+		refresh                                  string
+		want                                     int
+		wantWritesBeads                          bool
 	}{
 		{name: "ordinary write open", want: 0, wantWritesBeads: true},
 		{name: "preview", preview: true, want: 1},
@@ -44,19 +45,25 @@ func TestRootProviderOptions(t *testing.T) {
 		// Preview is the stronger posture and must win: it neither creates nor
 		// migrates, while read-only opens normally.
 		{name: "preview wins over read-only", preview: true, readOnly: true, want: 1},
+		// bd dolt pull: the remote-sync open (uow.WithRemoteSyncOpen), with
+		// or without the #8974 refresh of the default remote. It writes
+		// beads (the merge and the is_blocked recompute land in issues).
+		{name: "remote sync", remoteSync: true, want: 1, wantWritesBeads: true},
+		{name: "remote sync refreshing origin", remoteSync: true, refresh: "origin", want: 1, wantWritesBeads: true},
+		{name: "preview wins over remote sync", preview: true, remoteSync: true, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			opts := rootProviderOptions(tt.preview, tt.readOnly, tt.reconcile)
+			opts := rootProviderOptions(tt.preview, tt.readOnly, tt.reconcile, tt.remoteSync, tt.refresh)
 			if len(opts) != tt.want {
-				t.Fatalf("rootProviderOptions(%t, %t, %t) len = %d, want %d", tt.preview, tt.readOnly, tt.reconcile, len(opts), tt.want)
+				t.Fatalf("rootProviderOptions(%t, %t, %t, %t, %q) len = %d, want %d", tt.preview, tt.readOnly, tt.reconcile, tt.remoteSync, tt.refresh, len(opts), tt.want)
 			}
 			for i, o := range opts {
 				if o == nil {
-					t.Fatalf("rootProviderOptions(%t, %t, %t)[%d] is nil", tt.preview, tt.readOnly, tt.reconcile, i)
+					t.Fatalf("rootProviderOptions(%t, %t, %t, %t, %q)[%d] is nil", tt.preview, tt.readOnly, tt.reconcile, tt.remoteSync, tt.refresh, i)
 				}
 			}
 			if got := uow.OpensForBeadWrites(opts...); got != tt.wantWritesBeads {
-				t.Fatalf("uow.OpensForBeadWrites(rootProviderOptions(%t, %t, %t)...) = %t, want %t", tt.preview, tt.readOnly, tt.reconcile, got, tt.wantWritesBeads)
+				t.Fatalf("uow.OpensForBeadWrites(rootProviderOptions(%t, %t, %t, %t, %q)...) = %t, want %t", tt.preview, tt.readOnly, tt.reconcile, tt.remoteSync, tt.refresh, got, tt.wantWritesBeads)
 			}
 		})
 	}
