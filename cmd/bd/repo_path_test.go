@@ -575,3 +575,171 @@ func TestRepoPathRemovalRejectsBeforeDeleting(t *testing.T) {
 		})
 	}
 }
+
+// newRepoPathLinkedWorkspace builds root/real/a and root/real/b as workspaces
+// and root/link as a symlink to root/real, so one directory has two cwd
+// spellings. Callers skip when the symlink cannot be made.
+func newRepoPathLinkedWorkspace(t *testing.T) (w repoPathWorkspace, real, link string) {
+	t.Helper()
+	w = newRepoPathWorkspace(t)
+	real = filepath.Join(w.root, "real")
+	link = filepath.Join(w.root, "link")
+	for _, dir := range []string{
+		filepath.Join(real, "a", ".beads"),
+		filepath.Join(real, "b", ".beads"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	return w, real, link
+}
+
+// TestRepoPathMatchesAcrossCwdSpellings pins that remove and the add refusal
+// match a configured repository by the directory it names: a relative add
+// stores the lexical absolute path of the cwd it ran in, and the same
+// directory reached through a symlink, or not, must still match.
+func TestRepoPathMatchesAcrossCwdSpellings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("not shown on Windows: no lane runs this package there, and a symlink needs a privilege")
+	}
+	for _, tc := range []struct {
+		name         string
+		addFrom      func(real, link string) string
+		laterFrom    func(real, link string) string
+		storedPrefix func(real, link string) string
+	}{
+		{
+			name:         "added through the link, matched from the real path",
+			addFrom:      func(_, link string) string { return filepath.Join(link, "a") },
+			laterFrom:    func(real, _ string) string { return filepath.Join(real, "a") },
+			storedPrefix: func(_, link string) string { return filepath.Join(link, "b") },
+		},
+		{
+			name:         "added through the real path, matched from the link",
+			addFrom:      func(real, _ string) string { return filepath.Join(real, "a") },
+			laterFrom:    func(_, link string) string { return filepath.Join(link, "a") },
+			storedPrefix: func(real, _ string) string { return filepath.Join(real, "b") },
+		},
+	} {
+		t.Run(tc.name+"/remove", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			t.Chdir(tc.addFrom(real, link))
+			if _, err := runRepoAdd(t, "../b"); err != nil {
+				t.Fatalf("repo add ../b: %v", err)
+			}
+			stored := tc.storedPrefix(real, link)
+			if got := w.additional(t); len(got) != 1 || got[0] != stored {
+				t.Fatalf("repos.additional = %q, want [%q]", got, stored)
+			}
+
+			t.Chdir(tc.laterFrom(real, link))
+			if _, err := runRepoRemove(t, "../b"); err != nil {
+				t.Fatalf("repo remove ../b from the other spelling: %v", err)
+			}
+			if len(fake.deleted) != 1 || fake.deleted[0] != stored {
+				t.Fatalf("deleted source repos %q, want [%q]", fake.deleted, stored)
+			}
+			if got := w.additional(t); len(got) != 0 {
+				t.Fatalf("repos.additional after remove = %q, want empty", got)
+			}
+		})
+		t.Run(tc.name+"/add refusal", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			t.Chdir(tc.addFrom(real, link))
+			if _, err := runRepoAdd(t, "../b"); err != nil {
+				t.Fatalf("first add ../b: %v", err)
+			}
+			stored := tc.storedPrefix(real, link)
+
+			t.Chdir(tc.laterFrom(real, link))
+			var err error
+			stderr := captureStderr(t, func() {
+				err = repoAddCmd.RunE(repoAddCmd, []string{"../b"})
+			})
+			if err == nil || !strings.Contains(stderr, "repository already configured: "+stored) {
+				t.Fatalf("second add ../b: err %v, stderr %q; want already configured: %s", err, stderr, stored)
+			}
+			if got := w.additional(t); len(got) != 1 || got[0] != stored {
+				t.Fatalf("repos.additional = %q, want only [%q]", got, stored)
+			}
+		})
+	}
+}
+
+// TestRepoPathRelativeLegacyEntryMatchesByExactSpellingOnly pins that a
+// relative entry names no directory without the cwd of the add that stored
+// it: from the cwd where ../other would resolve to root/other, neither the
+// absolute path of root/other nor another relative spelling of it matches.
+func TestRepoPathRelativeLegacyEntryMatchesByExactSpellingOnly(t *testing.T) {
+	w := newRepoPathWorkspace(t)
+	fake := installRepoRemoveStore(t)
+	w.writeAdditional(t, "../other")
+	t.Chdir(w.primary)
+
+	for _, arg := range []string{w.other, "nested/../../other"} {
+		if _, err := runRepoRemove(t, arg); err == nil {
+			t.Fatalf("repo remove %s matched the legacy relative entry ../other, want repository not found", arg)
+		}
+	}
+	if len(fake.deleted) != 0 {
+		t.Fatalf("deleted source repos %q, want none", fake.deleted)
+	}
+	if got := w.additional(t); len(got) != 1 || got[0] != "../other" {
+		t.Fatalf("repos.additional = %q, want the legacy entry kept", got)
+	}
+}
+
+// TestRepoPathTildeEntryMatchesItsDirectory pins that a ~ entry and the
+// absolute path of the directory it names are one repository, in both
+// directions, and that remove deletes by the stored spelling.
+func TestRepoPathTildeEntryMatchesItsDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stored func(w repoPathWorkspace) string
+		arg    func(w repoPathWorkspace) string
+	}{
+		{
+			name:   "a ~ entry, the absolute argument",
+			stored: func(repoPathWorkspace) string { return "~/other" },
+			arg:    func(w repoPathWorkspace) string { return w.other },
+		},
+		{
+			name:   "an absolute entry, the ~ argument",
+			stored: func(w repoPathWorkspace) string { return w.other },
+			arg:    func(repoPathWorkspace) string { return "~/other" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRepoPathWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			// os.UserHomeDir reads USERPROFILE on Windows and HOME elsewhere.
+			t.Setenv("HOME", w.root)
+			t.Setenv("USERPROFILE", w.root)
+			stored := tc.stored(w)
+			w.writeAdditional(t, stored)
+			t.Chdir(w.primary)
+
+			var err error
+			stderr := captureStderr(t, func() {
+				err = repoAddCmd.RunE(repoAddCmd, []string{tc.arg(w)})
+			})
+			if err == nil || !strings.Contains(stderr, "repository already configured: "+stored) {
+				t.Fatalf("repo add %s: err %v, stderr %q; want already configured: %s", tc.arg(w), err, stderr, stored)
+			}
+			if _, err := runRepoRemove(t, tc.arg(w)); err != nil {
+				t.Fatalf("repo remove %s: %v", tc.arg(w), err)
+			}
+			if len(fake.deleted) != 1 || fake.deleted[0] != stored {
+				t.Fatalf("deleted source repos %q, want [%q]", fake.deleted, stored)
+			}
+			if got := w.additional(t); len(got) != 0 {
+				t.Fatalf("repos.additional after remove = %q, want empty", got)
+			}
+		})
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -44,6 +45,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/doltremote"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/gittraceenv"
@@ -462,6 +464,19 @@ type Config struct {
 	// commands that can clear the refused precondition. Honored in embedded
 	// (openRemoteSync) and server mode alike.
 	RemoteSyncOpen bool
+
+	// RemoteSyncAdopt marks the one remote-sync open that may also adopt a
+	// remote another clone already migrated (gastownhall/beads#8974): before
+	// the migrate gate routes, the open fetches the default remote's branch
+	// (the fetch half of the pull, fetchTransport), and on a shared store the
+	// gate may then run its loss-free fast-forward to that remote
+	// (schema.FastForwardAdopter.ExplicitPull). cmd/bd sets it only for
+	// `bd dolt pull` of the default remote with remote sync enabled: never
+	// under dolt.local-only, whose pull must not touch the remote at all, and
+	// never for a pull of another remote, since consent to take that
+	// remote's history says nothing about this one. Honored only together
+	// with RemoteSyncOpen, in embedded (openRemoteSyncAdopt) and server mode.
+	RemoteSyncAdopt bool
 
 	// Server connection options
 	ServerSocket   string // Unix domain socket path (overrides Host/Port when set)
@@ -2274,6 +2289,62 @@ func checkOpenSchemaDrift(ctx context.Context, db *sql.DB, cfg *Config) error {
 	return err
 }
 
+// serverModeRootPasswordHint adds a hint to a server-mode open that failed
+// with MySQL error 1045 for root on the server bd runs, when the server's
+// data directory holds a root_password: proxied-server mode set that password
+// on the root account, and the workspace left proxied-server mode without the
+// migration that clears it (by hand, or with an older bd). Server and
+// shared-server mode do not present the password in this release, and bd
+// never sends it here; the hint names the file and the migrations that
+// return the workspace to proxied-server mode, which uses the password, and
+// from there clear it, and the manual way back for a password bd did not
+// set. In shared-server mode, whose start takes a password bd set back off,
+// the hint says to restart, and the manual way back. For any other error, or
+// with no such file, err is returned unchanged.
+func serverModeRootPasswordHint(cfg *Config, err error) error {
+	if err == nil || cfg == nil || !cfg.ServerMode || cfg.Gateway || cfg.ProxiedServer {
+		return err
+	}
+	if cfg.ServerUser != "" && cfg.ServerUser != "root" {
+		return err
+	}
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) || me.Number != 1045 {
+		return err
+	}
+	if !configfile.BdRunsServerAt(cfg.ServerHost) || cfg.ServerSocket != "" {
+		return err
+	}
+	if cfg.Path == "" {
+		return err
+	}
+	pwPath := filepath.Join(cfg.Path, doltserver.RootPasswordFileName)
+	if _, statErr := os.Lstat(pwPath); statErr != nil {
+		return err
+	}
+	if doltserver.IsSharedServerMode() {
+		// Shared-server mode serves its data with no root password in this
+		// release and takes a password bd set there back off at its next
+		// start; a root that still has one was given it some other way.
+		return fmt.Errorf("%w\n\n"+
+			"The shared server's root account has a password, and %s is present. "+
+			"Shared-server mode does not use a root password in this release, and bd does not send it. "+
+			"Restart the shared server (bd dolt stop, then any bd command): bd takes a password it set itself back off at start. "+
+			"If root is still refused, the password was not set by bd: stop the server, move aside the privileges file its config names "+
+			"(.doltcfg/privileges.db in the shared data directory by default), which drops every SQL account but root, and remove %s.",
+			err, pwPath, pwPath)
+	}
+	return fmt.Errorf("%w\n\n"+
+		"The root account of this Dolt server has a password, and %s is present: proxied-server mode may have set it, "+
+		"and this workspace may have left proxied-server mode without the migration that clears it. "+
+		"Server mode does not use that password in this release, and bd does not send it. "+
+		"Stop the server (bd dolt stop) and run 'bd migrate from-server-to-proxied-server' to return to proxied-server mode, which uses it; "+
+		"to leave proxied-server mode again, then run 'bd migrate from-proxied-server-to-server', which clears the password and removes the file. "+
+		"If proxied-server mode refuses the file, bd did not set it: stop the server, move aside the privileges file its config names "+
+		"(.doltcfg/privileges.db by default), which drops every SQL account but root, and remove %s.",
+		err, pwPath, pwPath)
+}
+
 // newServerMode creates a DoltStore connected to a running dolt sql-server.
 // This path is pure Go and does not require CGO.
 func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
@@ -2526,7 +2597,7 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	// Server mode: connect via MySQL protocol to dolt sql-server
 	db, connStr, dbFacts, err := openServerConnection(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, serverModeRootPasswordHint(cfg, err)
 	}
 
 	// Close the pool on any failure path below; cleared once ownership passes to the caller.
@@ -2546,6 +2617,7 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	if beadsDir == "" && cfg.Path != "" {
 		beadsDir = filepath.Dir(cfg.Path) // cfg.Path is .beads/dolt → parent is .beads/
 	}
+	warnIfManagedServerUnconfined(ctx, db, cfg, beadsDir, os.Stderr)
 
 	store := &DoltStore{
 		db:                     db,
@@ -3286,6 +3358,28 @@ func requireServerDoltVersion(ctx context.Context, q doltversion.RowQuerier, cfg
 	})
 }
 
+// warnIfManagedServerUnconfined warns on w, once per process, when the server
+// this open reached is the one bd manages for the workspace (the state-file
+// proof doltserver.ManagesLiveServerOnPort gives) and it does not confine SQL
+// file access: an older bd started it without secure_file_priv, and it keeps
+// running that way until it restarts. A server bd does not manage is its
+// operator's to configure, and is not checked. It never fails the open.
+func warnIfManagedServerUnconfined(ctx context.Context, db *sql.DB, cfg *Config, beadsDir string, w io.Writer) {
+	if beadsDir == "" || cfg.Gateway || cfg.ProxiedServer || cfg.ServerTLS || cfg.ServerSocket != "" ||
+		!configfile.BdRunsServerAt(cfg.ServerHost) {
+		return
+	}
+	serverDir := doltserver.ResolveServerDirForTarget(beadsDir)
+	if !doltserver.ManagesLiveServerOnPort(serverDir, cfg.ServerPort) {
+		return
+	}
+	mode := doltsecure.ServerMode
+	if doltserver.IsSharedServerModeForDir(beadsDir) {
+		mode = doltsecure.SharedServerMode
+	}
+	doltsecure.WarnIfUnconfined(ctx, db, w, mode, serverDir)
+}
+
 // openServerConnection connects to (and if needed creates) the target database
 // on a dolt sql-server via MySQL protocol. See serverConnFacts for what the
 // returned facts mean and why they are not a single bool.
@@ -3824,6 +3918,12 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 	// has actually advanced; any execution failure (dirty working set raced
 	// in, non-fast-forward, concurrent writer) falls back to the plain
 	// destructive adopt directive instead of forcing the write.
+	//
+	// fastForwarded records that the gate moved HEAD to the remote's
+	// migrated history. That changes the schema under any connection pooled
+	// before this open, exactly as a migration does, so it asks for the same
+	// pool rebuild below even when nothing is left for MigrateUp.
+	fastForwarded := false
 	adopt := &schema.FastForwardAdopter{
 		IsStrictAncestor: func(ctx context.Context, db schema.DBConn, ref string) (bool, error) {
 			return versioncontrolops.LocalIsStrictAncestorOf(ctx, db, ref)
@@ -3839,7 +3939,11 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 			return versioncontrolops.WorkingSetClean(ctx, db)
 		},
 		FastForward: func(ctx context.Context, db schema.DBConn, ref string) error {
-			return versioncontrolops.FastForwardAdopt(ctx, db, ref)
+			if err := versioncontrolops.FastForwardAdopt(ctx, db, ref); err != nil {
+				return err
+			}
+			fastForwarded = true
+			return nil
 		},
 		// s.initSchema is only ever invoked from the writable-open path (the
 		// caller guards it on !cfg.ReadOnly), so this is always false in
@@ -3847,6 +3951,32 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		// invariant (ReadOnly means "cannot write here") does not silently
 		// depend on that external guard alone.
 		ReadOnly: s.readOnly,
+	}
+	// gastownhall/beads#8974: `bd dolt pull`'s own open adopts a remote
+	// another clone already migrated. Without this it read the cached
+	// remote-tracking ref its pull had not refreshed yet, so a clone whose
+	// last fetch predated the migrator's push looked level with the remote
+	// and the open refused, before the pull that would have adopted the
+	// migration could run; and with that ref fetched by hand, a shared
+	// store still refused the fast-forward the pull asks for. Refresh fetches
+	// that ref first, along the pull's own route (fetchTransport), and
+	// ExplicitPull lets the shared gate execute the fast-forward on this one
+	// command. Both live on the adopter, and only an open marked
+	// RemoteSyncAdopt (a pull of the default remote with remote sync
+	// enabled) arms them, so no other open, and no dolt.local-only pull,
+	// changes. The fetch runs once per open even though the gate is retried
+	// below, and a retry sees the first attempt's outcome.
+	if s.cfg != nil && s.cfg.RemoteSyncOpen && s.cfg.RemoteSyncAdopt {
+		adopt.ExplicitPull = true
+		var refreshed bool
+		var refreshErr error
+		adopt.Refresh = func(ctx context.Context, _ schema.DBConn, remote string) error {
+			if !refreshed {
+				refreshed = true
+				refreshErr = s.fetchTransport(ctx, remote)
+			}
+			return refreshErr
+		}
 	}
 	// #5920: on a database served to OTHER workspaces' bd clients, migrating
 	// promotes the schema for all of them at once, so this open must not do it
@@ -3861,6 +3991,16 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		return schema.CheckSharedStoreMigrateGate(ctx, db, s.remote, s.hasPersistedCLIRemote, adopt)
 	}
 	applied, err := initSchemaOnDBWithRetryAndGateBootstrapHeal(ctx, migDB, gate, bootstrapHeal, s.serverEndpoint)
+	// gastownhall/beads#8974: a pull whose pre-gate fetch failed can pass the
+	// gate on its last fetch (the first-mover arm of a bd-owned server) and
+	// be refused by the migration-consent check instead of adopting. This
+	// refusal is all the operator sees, so it says the fetch failed.
+	adopt.AnnotateConsentRefusal(err)
+	if fastForwarded && applied == 0 {
+		// The caller rebuilds the pool only for a migrating open; a
+		// fast-forward to migrated history is one (see fastForwarded).
+		applied = 1
+	}
 	return applied, err
 }
 
@@ -4976,13 +5116,13 @@ func (s *DoltStore) ensureMatchingCLIRemote(remote, expectedURL, expectedRef str
 		return fmt.Errorf("remote %q has an empty SQL URL", remote)
 	}
 	if cliDir == "" {
-		return fmt.Errorf("remote %q (%s) requires CLI routing but no CLI directory is configured", remote, expectedURL)
+		return fmt.Errorf("remote %q (%s) requires CLI routing but no CLI directory is configured", remote, doltremote.Redact(expectedURL))
 	}
 	if err := doltutil.EnsureCLIRemote(cliDir, remote, expectedURL, expectedRef); err != nil {
-		return fmt.Errorf("materialize CLI remote %q (%s) in %s: %w", remote, expectedURL, cliDir, err)
+		return fmt.Errorf("materialize CLI remote %q (%s) in %s: %w", remote, doltremote.Redact(expectedURL), cliDir, err)
 	}
 	if !s.hasMatchingCLIRemote(remote, expectedURL, expectedRef) {
-		return fmt.Errorf("materialized CLI remote %q in %s, but its URL or git data ref does not match SQL (%s on %s)", remote, cliDir, expectedURL, storage.EffectiveGitDataRef(expectedRef))
+		return fmt.Errorf("materialized CLI remote %q in %s, but its URL or git data ref does not match SQL (%s on %s)", remote, cliDir, doltremote.Redact(expectedURL), storage.EffectiveGitDataRef(expectedRef))
 	}
 	return nil
 }
@@ -5088,7 +5228,7 @@ func (s *DoltStore) prepareCLIRouteForGitProtocol(ctx context.Context, remote st
 			continue
 		}
 		if !doltutil.IsGitProtocolURL(r.URL) {
-			return false, fmt.Errorf("remote %q (%s) is persisted on disk but not yet visible to this sql-server (GH#2118 cold start); retry shortly, or restart the dolt sql-server if it persists", remote, remedy.PrintedValue(r.URL))
+			return false, fmt.Errorf("remote %q (%s) is persisted on disk but not yet visible to this sql-server (GH#2118 cold start); retry shortly, or restart the dolt sql-server if it persists", remote, remedy.PrintedValue(doltremote.Redact(r.URL)))
 		}
 		if r.Ref != "" {
 			// The proxied CLI refuses remote parameters, so a ref remote is
@@ -5102,10 +5242,10 @@ func (s *DoltStore) prepareCLIRouteForGitProtocol(ctx context.Context, remote st
 			// acts on: a $( ) or a backtick in a persisted URL is not live on
 			// the line a user copies the remedy from.
 			if s.localActiveDatabaseDir == "" || s.localActiveDatabaseDir != s.CLIDir() {
-				return false, fmt.Errorf("remote %s (%s on %s) is persisted on disk but not visible to this sql-server (GH#2118 cold start), and this bd does not own the server's data directory; re-add it on that server %s", remedy.EscapedValue(remote), remedy.EscapedValue(r.URL), remedy.EscapedValue(r.Ref), coldStartReaddRemedy(runtime.GOOS, remote, r.URL, r.Ref))
+				return false, fmt.Errorf("remote %s (%s on %s) is persisted on disk but not visible to this sql-server (GH#2118 cold start), and this bd does not own the server's data directory; re-add it on that server %s", remedy.EscapedValue(remote), remedy.EscapedValue(doltremote.Redact(r.URL)), remedy.EscapedValue(r.Ref), coldStartReaddRemedy(runtime.GOOS, remote, doltremote.Redact(r.URL), r.Ref))
 			}
 			if err := versioncontrolops.AddRemote(ctx, s.db, remote, r.URL, r.Ref); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
-				return false, fmt.Errorf("remote %q (%s on %s) is persisted on disk but not visible to this sql-server (GH#2118 cold start), and re-adding it over SQL failed: %w", remote, remedy.PrintedValue(r.URL), remedy.PrintedValue(r.Ref), err)
+				return false, fmt.Errorf("remote %q (%s on %s) is persisted on disk but not visible to this sql-server (GH#2118 cold start), and re-adding it over SQL failed: %w", remote, remedy.PrintedValue(doltremote.Redact(r.URL)), remedy.PrintedValue(r.Ref), doltremote.RedactError(err))
 			}
 		}
 		if err := s.ensureMatchingCLIRemote(remote, r.URL, r.Ref); err != nil {
@@ -6083,6 +6223,50 @@ func (s *DoltStore) pullTransportReporting(ctx context.Context, remote string) (
 		return nil
 	})
 	return report, err
+}
+
+// fetchTransport fetches remote's s.branch into the tracking ref
+// <remote>/<s.branch> along the route pullTransportReporting takes for the
+// same remote — the git-protocol, credential and cloud-auth CLI routes, then
+// the SQL route, with --user for Hosted Dolt — and merges nothing. It is the
+// fetch half of the pull, run by `bd dolt pull`'s own open before the migrate
+// gate routes (gastownhall/beads#8974). A refresh that reached the remote any
+// other way could fail where the pull would succeed, leaving the gate to
+// decide from a stale ref, or present credentials the pull would not.
+// Errors are redacted, as the pull's are: DOLT_FETCH's errors quote the
+// stored remote URL, credentials included.
+func (s *DoltStore) fetchTransport(ctx context.Context, remote string) error {
+	creds := s.credentialsForRemote(remote)
+	for _, route := range []func() (bool, error){
+		func() (bool, error) { return s.prepareCLIRouteForGitProtocol(ctx, remote) },
+		func() (bool, error) { return s.prepareCLIRouteForCredentials(ctx, remote, creds) },
+		func() (bool, error) { return s.prepareCLIRouteForCloudAuth(ctx, remote) },
+	} {
+		useCLI, err := route()
+		if err != nil {
+			return err
+		}
+		if useCLI {
+			return s.doltCLIFetchBranch(ctx, "dolt fetch", remote, creds)
+		}
+	}
+	user := ""
+	var envCreds *remoteCredentials
+	if s.remoteUser != "" && remote == s.remote {
+		user, envCreds = s.remoteUser, creds
+	}
+	db, err := s.openLongTimeoutConn()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return withRemoteOperationEnv(envCreds, s.isS3Remote(ctx, remote), func() error {
+		query, args := sqlFetchCall(user, remote, s.branch)
+		if err := schema.DrainCall(ctx, db, query, args...); err != nil {
+			return fmt.Errorf("fetch from %s/%s: %w", remote, s.branch, doltremote.RedactError(err))
+		}
+		return nil
+	})
 }
 
 // openLongTimeoutConn opens a dedicated single-connection *sql.DB to this store's

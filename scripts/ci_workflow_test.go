@@ -255,11 +255,12 @@ func TestReleaseTargetCrossCompilationMatrixMatchesGoreleaser(t *testing.T) {
 }
 
 type goreleaserBuild struct {
-	ID     string   `yaml:"id"`
-	GOOS   []string `yaml:"goos"`
-	GOARCH []string `yaml:"goarch"`
-	Env    []string `yaml:"env"`
-	Tags   []string `yaml:"tags"`
+	ID      string   `yaml:"id"`
+	GOOS    []string `yaml:"goos"`
+	GOARCH  []string `yaml:"goarch"`
+	GOAMD64 []string `yaml:"goamd64"`
+	Env     []string `yaml:"env"`
+	Tags    []string `yaml:"tags"`
 	// Hooks decodes the string form, the only one .goreleaser.yml uses: a
 	// switch to the object form fails the parse instead of reading as no hooks.
 	Hooks struct {
@@ -342,6 +343,51 @@ func TestGoreleaserAndroidArm64BuildsWithNDKCGO(t *testing.T) {
 	// netgo would drop the cgo resolver Go needs on Android (golang/go#10714).
 	if !reflect.DeepEqual(build.Tags, []string{"gms_pure_go"}) {
 		t.Errorf("%s tags = %q, want exactly [gms_pure_go]", build.ID, build.Tags)
+	}
+	if !reflect.DeepEqual(build.Hooks.Post, wantHooks) {
+		t.Errorf("%s post hooks = %q, want %q", build.ID, build.Hooks.Post, wantHooks)
+	}
+}
+
+// TestGoreleaserLinuxAmd64BuildsForBaselineX8664 pins #8779: the 1.4.0
+// linux_amd64 release, built on ubuntu-latest once that became Ubuntu 26.04,
+// linked the amd64v3 variant's crt1.o (an x86-64-v3 ISA note, so glibc
+// refuses to start bd on older CPUs) and compiled its cgo C code for
+// x86-64-v3, while GOAMD64 stayed v1. The goreleaser job builds bd-linux-amd64
+// with the runner's own gcc, so it stays on a pinned baseline image, the
+// build stays at GOAMD64 v1, and the post hooks run verify-amd64-isa.sh,
+// which fails the release if v3 code or the ISA note leaks back in.
+func TestGoreleaserLinuxAmd64BuildsForBaselineX8664(t *testing.T) {
+	job := readCIWorkflow(t, "release.yml").job(t, "goreleaser")
+	if job.RunsOn != "ubuntu-24.04" {
+		t.Errorf("release.yml goreleaser runs-on = %q, want ubuntu-24.04 (not ubuntu-latest: the ubuntu-26.04 image's amd64v3 gcc and crt1.o build an x86-64-v3 bd, #8779)", job.RunsOn)
+	}
+
+	wantHooks := []string{
+		`./scripts/verify-cgo.sh "{{ .Path }}"`,
+		`./scripts/verify-amd64-isa.sh "{{ .Path }}"`,
+	}
+	var amd64 []goreleaserBuild
+	for _, build := range readGoreleaserBuilds(t) {
+		if contains(build.GOOS, "linux") && contains(build.GOARCH, "amd64") {
+			amd64 = append(amd64, build)
+		}
+	}
+	if len(amd64) != 1 {
+		t.Fatalf(".goreleaser.yml has %d linux/amd64 builds, want exactly one (bd-linux-amd64)", len(amd64))
+	}
+	build := amd64[0]
+	if build.ID != "bd-linux-amd64" || !reflect.DeepEqual(build.GOOS, []string{"linux"}) || !reflect.DeepEqual(build.GOARCH, []string{"amd64"}) {
+		t.Fatalf(".goreleaser.yml linux/amd64 build is %s for %q/%q, want bd-linux-amd64 for [linux]/[amd64]", build.ID, build.GOOS, build.GOARCH)
+	}
+	// goreleaser's default goamd64 is [v1]; anything else ships a v2+ Go build.
+	if len(build.GOAMD64) != 0 && !reflect.DeepEqual(build.GOAMD64, []string{"v1"}) {
+		t.Errorf("%s goamd64 = %q, want unset or [v1]", build.ID, build.GOAMD64)
+	}
+	for _, entry := range build.Env {
+		if strings.HasPrefix(entry, "GOAMD64=") && entry != "GOAMD64=v1" {
+			t.Errorf("%s env sets %s, want GOAMD64 v1", build.ID, entry)
+		}
 	}
 	if !reflect.DeepEqual(build.Hooks.Post, wantHooks) {
 		t.Errorf("%s post hooks = %q, want %q", build.ID, build.Hooks.Post, wantHooks)
@@ -6672,6 +6718,56 @@ func TestDoltImagePullWorkflowsUseRetryHelper(t *testing.T) {
 		if strings.Contains(text, "docker pull "+doltSQLServerImage) {
 			t.Errorf("%s still pulls the Dolt image without retries", name)
 		}
+	}
+}
+
+// TestPRPreflightPlatformsRunsTheOSKeychainTests: bd's named-remote login
+// stores run natively on both preflight legs, macOS and Windows, whose
+// keychains no Linux lane reaches. The step is required on every leg, shares
+// the restored build cache, and runs the script that owns the test list and
+// opts in to the round trip through the OS keychain. What the script does
+// with macOS's keychains around that round trip is pinned by running it
+// against a stub security(1) (TestOSKeychainScriptUsesAThrowawayMacOSKeychain).
+func TestPRPreflightPlatformsRunsTheOSKeychainTests(t *testing.T) {
+	const (
+		jobName  = "pr-preflight-platforms"
+		stepName = "Exercise the OS keychain and the login file store"
+	)
+	workflow := readCIWorkflow(t, "pr.yml")
+	job := workflow.job(t, jobName)
+	if job.If != ciScopePlatformsIf || job.ContinueOnError {
+		t.Fatalf("%s is bypassable: if=%q continue-on-error=%v", jobName, job.If, job.ContinueOnError)
+	}
+	if got := matrixIncludeHosts(job.Strategy.Matrix.Include); !equalStrings(got, []string{"macos-latest", "windows-latest"}) {
+		t.Fatalf("%s matrix os = %v, want the macOS and Windows hosts", jobName, got)
+	}
+	step := job.step(t, stepName)
+	if step.If != "" || step.Shell != "bash" || step.Env["GOCACHE"] != goBuildCachePath("non-race") ||
+		(step.ContinueOnError != nil && step.ContinueOnError != false) {
+		t.Fatalf("OS keychain step is conditional, optional, or misses the restored cache: %+v", step)
+	}
+	assertStepRunsExactly(t, job, stepName, `bash scripts/ci/test-os-keychain.sh "$RUNNER_OS"`)
+	assertStepsBefore(t, job, []string{"Set up Go", "Restore non-race Go build cache"}, []string{stepName})
+	script, err := os.ReadFile(filepath.Join(sourceRepoRoot(t), "scripts", "ci", "test-os-keychain.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"export BD_TEST_REAL_KEYCHAIN=1", "real=TestRealKeychainRoundTrip", "expect PASS \"$real\""} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("scripts/ci/test-os-keychain.sh lost %q", want)
+		}
+	}
+}
+
+// TestMacOSReleaseArchivesShipThirdPartyLicenses: the macOS archives are
+// packaged by hand in release.yml, not by goreleaser, and macOS is the only
+// platform that compiles go-keyring's keyring_darwin.go (Apache-2.0) and its
+// shellescape (MIT). Their notices are in THIRD_PARTY_LICENSES, which those
+// archives must carry like every other.
+func TestMacOSReleaseArchivesShipThirdPartyLicenses(t *testing.T) {
+	step := readCIWorkflow(t, "release.yml").job(t, "goreleaser-macos").step(t, "Package archives")
+	if !strings.Contains(step.Run, `cp LICENSE THIRD_PARTY_LICENSES README.md CHANGELOG.md "$staging/"`) {
+		t.Errorf("the macOS release archives do not copy THIRD_PARTY_LICENSES:\n%s", step.Run)
 	}
 }
 
