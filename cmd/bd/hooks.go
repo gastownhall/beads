@@ -510,9 +510,12 @@ func hookSectionBounds(content string, begin, end int) (int, int, bool) {
 	if !ok || !strings.HasPrefix(header, hookSectionBeginPrefix+" v") || !strings.HasSuffix(header, " ---") {
 		return 0, 0, false
 	}
-	// Leave multiple BEGIN lines to the existing recursive marker cleanup.
-	if strings.Contains(content[begin:], "\n"+hookSectionBeginPrefix) {
-		return 0, 0, false
+	// Leave multiple BEGIN lines, indented or not, to the existing recursive
+	// marker cleanup. BEGIN text later in a command line is the user's.
+	for _, line := range strings.Split(rest, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), hookSectionBeginPrefix) {
+			return 0, 0, false
+		}
 	}
 	for _, name := range managedHookNames {
 		if suffix, found := strings.CutPrefix(rest, generateHookBody(name)); found {

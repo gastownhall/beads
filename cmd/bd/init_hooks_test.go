@@ -498,6 +498,17 @@ func TestHookSectionMissingEndPreservesUserCommands(t *testing.T) {
 					}
 				})
 			}
+			t.Run("indented second BEGIN", func(t *testing.T) {
+				for _, indent := range []string{"  ", "\t"} {
+					got := injectHookSection(before+"\n"+damaged+indent+damaged, section)
+					if !strings.HasPrefix(got, before) || !strings.HasSuffix(got, "\n"+section) ||
+						strings.Count(got, generateHookBody(name)) != 1 ||
+						strings.Count(got, hookSectionBeginPrefix) != 1 ||
+						strings.Count(got, hookSectionEndPrefix) != 1 {
+						t.Errorf("indent %q: repair did not leave one section:\n%s", indent, got)
+					}
+				}
+			})
 		})
 	}
 }
