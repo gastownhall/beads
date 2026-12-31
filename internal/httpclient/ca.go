@@ -307,9 +307,15 @@ func resolveCAFile(target Target) (resolvedCA, error) {
 	// documented way to replace one. Any other disagreement is refused.
 	if sidecarErr == nil && sidecarCA.configured() && !sameCAFile(sidecarCA.path, envPath) {
 		if _, vetErr := readCAFile(sidecarCA.path, sidecarCA); vetErr == nil || sidecarCA.sidecarDir == "" {
+			// A target LoadTarget did not read (a bd named remote, an
+			// embedder's in-code CAFile) has its own ca_file, no sidecar.
+			source := "its sidecar ca_file"
+			if sidecarCA.sidecarDir == "" {
+				source = "its own ca_file"
+			}
 			return resolvedCA{}, fmt.Errorf(
-				"%s (%s=...) names %q for %s, but its sidecar ca_file names %q for the same target; remove one so the CA used here is unambiguous",
-				CAFileEnv, pattern, envPath, target, sidecarCA.path)
+				"%s (%s=...) names %q for %s, but %s names %q for the same target; remove one so the CA used here is unambiguous",
+				CAFileEnv, pattern, envPath, target, source, sidecarCA.path)
 		}
 	}
 	return resolvedCA{path: envPath, label: CAFileEnv}, nil

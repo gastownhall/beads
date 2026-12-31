@@ -87,7 +87,8 @@ const sidecarGoldenEveryMember = `{
   "expect_project_id": "proj-1",
   "api": "v0",
   "ca_file": "//certs.example/beads/serve-ca.pem",
-  "previous_backend": "dolt"
+  "previous_backend": "dolt",
+  "protocol_preference": "auto"
 }`
 
 // sidecarMembersV0NeverWrites declares, each with its reason, the targetFile
@@ -98,7 +99,7 @@ const sidecarGoldenEveryMember = `{
 // or here when none does.
 var sidecarMembersV0NeverWrites = map[string]string{
 	"allow_plaintext": "written by older bds only: it is parsed so their sidecars load, but grants nothing and is never written, since a file in the workspace must not waive the plaintext guard (TestLoadTargetIgnoresSidecarAllowPlaintext)",
-	"protocol":        "written only for a bdp connection: SaveTarget writes v0 as an absent member, so a v0 sidecar's bytes are unchanged (TestTargetProtocolRoundTrips)",
+	"protocol":        "written only for a bdp connection: SaveTarget writes v0 as an absent member, independent of protocol_preference (TestTargetProtocolRoundTrips)",
 	"v0_not_offered":  "written only for a bdp connection to a service offering no v0 operations (TestTargetProtocolRoundTrips)",
 }
 
@@ -185,12 +186,22 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 }`,
 		},
 		{
+			name:   "forced_v0",
+			target: Target{BaseURL: mustParseURL(t, "https://bd.example.com"), ProtocolPreference: "v0"},
+			want: `{
+  "url": "https://bd.example.com",
+  "api": "v0",
+  "protocol_preference": "v0"
+}`,
+		},
+		{
 			name: "every_member",
 			target: Target{
-				BaseURL:         mustParseURL(t, "https://bd.example.com:8443/team-a"),
-				ExpectProjectID: "proj-1",
-				CAFile:          sidecarGoldenCAFile,
-				PreviousBackend: "dolt",
+				ProtocolPreference: "auto",
+				BaseURL:            mustParseURL(t, "https://bd.example.com:8443/team-a"),
+				ExpectProjectID:    "proj-1",
+				CAFile:             sidecarGoldenCAFile,
+				PreviousBackend:    "dolt",
 			},
 			want: sidecarGoldenEveryMember,
 		},
@@ -203,6 +214,10 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 			got, err := os.ReadFile(TargetPath(dir))
 			if err != nil {
 				t.Fatalf("reading the sidecar: %v", err)
+			}
+			loaded, err := LoadTarget(dir)
+			if err != nil || loaded.ProtocolPreference != tc.target.ProtocolPreference {
+				t.Fatalf("LoadTarget preference = %q, %v, want %q", loaded.ProtocolPreference, err, tc.target.ProtocolPreference)
 			}
 			if string(got) != tc.want {
 				t.Errorf("SaveTarget wrote a v0 %s other than the frozen one.\n--- want ---\n%s\n--- got ---\n%s\n"+
@@ -498,5 +513,31 @@ func TestSaveTargetOmitsPreviousBackendAndAllowInsecureCredentialWhenUnset(t *te
 	}
 	if strings.Contains(string(raw), "allow_plaintext") {
 		t.Errorf("sidecar carries allow_plaintext with no grant: %s", raw)
+	}
+}
+
+func TestLoadTargetDoesNotEchoAnUnparseableURLWithUserinfo(t *testing.T) {
+	const canary = "canary-target-userinfo"
+	for _, raw := range []string{"https://alice:" + canary + "%zz@bd.example.com", "https://alice:" + canary + "@bd.example.com:99x"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(TargetPath(dir), []byte(`{"url":"`+raw+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadTarget(dir)
+		if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), TargetFileName) {
+			t.Errorf("LoadTarget(%q) err = %v", raw, err)
+		}
+	}
+}
+
+func TestLoadTargetRefusesAnOpaqueURLWithoutRepeatingIt(t *testing.T) {
+	const canary = "canary-opaque-userinfo"
+	dir := t.TempDir()
+	if err := os.WriteFile(TargetPath(dir), []byte(`{"url":"https:alice:`+canary+`@bd.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadTarget(dir)
+	if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "names no host") {
+		t.Errorf("err = %v", err)
 	}
 }

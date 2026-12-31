@@ -35,6 +35,8 @@ var (
 	dbProxyChildExternalKeepAlive  time.Duration
 	dbProxyChildStopEpoch          string
 	dbProxyChildRotateLogPath      bool
+	dbProxyChildOwnerPID           int
+	dbProxyChildOwnerBirth         string
 )
 
 var dbProxyChildCmd = &cobra.Command{
@@ -53,9 +55,17 @@ not intended to be invoked directly by users.`,
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		// A server that runs until it is stopped: give it every P the
+		// runtime would, not the CLI bound main keeps (see
+		// releaseServerProcs).
+		releaseServerProcs()
+
 		backend := proxy.Backend(dbProxyChildBackend)
 		if err := backend.Validate(); err != nil {
 			return err
+		}
+		if (dbProxyChildOwnerPID > 0) != (dbProxyChildOwnerBirth != "") {
+			return fmt.Errorf("--owner-pid and --owner-birth must be given together")
 		}
 
 		external := configfile.ExternalDoltConfig{
@@ -124,6 +134,7 @@ func dbProxyChildProxyOpts(srv server.DatabaseServer) proxy.ProxyOpts {
 		// PersistentPreRun is a no-op, so --verbose never reaches it.
 		TraceConnections: debug.Enabled(),
 		ServerLogPath:    dbProxyChildServerLogPath(),
+		Owner:            proxy.ProxyOwner{PID: dbProxyChildOwnerPID, Birth: dbProxyChildOwnerBirth},
 	}
 }
 
@@ -173,6 +184,8 @@ func init() {
 	dbProxyChildCmd.Flags().StringVar(&dbProxyChildExternalSocketPath, "external-socket-path", "", "external backend: absolute path to a unix domain socket (overrides host/port)")
 	dbProxyChildCmd.Flags().DurationVar(&dbProxyChildExternalKeepAlive, "external-keep-alive", 0, "external backend: TCP keepalive period (default 30s)")
 	dbProxyChildCmd.Flags().StringVar(&dbProxyChildStopEpoch, "stop-epoch", "", "stop epoch the parent observed at spawn; the proxy aborts before publishing if it advances")
+	dbProxyChildCmd.Flags().IntVar(&dbProxyChildOwnerPID, "owner-pid", 0, "process the proxy stays up for, whatever its idleness, while it lives (with --owner-birth)")
+	dbProxyChildCmd.Flags().StringVar(&dbProxyChildOwnerBirth, "owner-birth", "", "procid birth token of --owner-pid, so a recycled PID does not hold the proxy")
 	_ = dbProxyChildCmd.MarkFlagRequired("root")
 	_ = dbProxyChildCmd.MarkFlagRequired("port")
 	_ = dbProxyChildCmd.MarkFlagRequired("backend")

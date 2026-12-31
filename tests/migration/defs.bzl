@@ -4,14 +4,25 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/bazel:bd_releases.bzl", "LINUX_AMD64")
 load("//tools/bazel:dolt.bzl", "hermetic_bin")
 
+# The server-Dolt corpus host: lib/versions.sh's DOLT_TEST_RUNTIME_VERSION,
+# deliberately older than DOLT_VERSION.
 _DOLT_RUNTIME_LABEL = "@dolt_test_runtime_linux_amd64//:dolt"
 
-def historical_upgrade_tests(corpus, dolt_runtime, helpers, source_tag, source_tag_bin, tags):
+# The wisp-plane lanes' read-only oracle: the hermetic Dolt
+# (tools/bazel/dolt.bzl's DOLT_VERSION), new enough to read the store every
+# wisp-plane source writes. The server host's 2.1.8 cannot read a store a
+# 1.4.x binary created (GH#8965).
+_DOLT_ORACLE_LABEL = "@dolt_linux_amd64//:dolt"
+
+def historical_upgrade_tests(corpus, dolt_runtime, server_dolt, helpers, source_tag, source_tag_bin, tags):
     """Declares historical_upgrade_<release>_test and its release directory per corpus release.
 
     Args:
       corpus: every release the corpus upgrades from.
-      dolt_runtime: the releases whose lanes need the external Dolt runtime.
+      dolt_runtime: the releases whose lanes need an external Dolt.
+      server_dolt: those of them whose lane hosts a server-Dolt fixture, and so
+        gets the pinned runtime as DOLT_BIN. Every other one runs a wisp-plane
+        lane and gets the hermetic Dolt as DOLT_ORACLE_BIN.
       helpers: releases every lane may run besides its own (bridges).
       source_tag: the release built from source (no @bd_releases entry).
       source_tag_bin: the label of that source build.
@@ -34,9 +45,12 @@ def historical_upgrade_tests(corpus, dolt_runtime, helpers, source_tag, source_t
             "CANDIDATE_BIN": "$(rootpath //cmd/bd:bd_for_tests)",
             "HISTORICAL_RELEASE_DIR": "{}/releases_{}".format(native.package_name(), suffix),
         }
-        if v in dolt_runtime:
+        if v in server_dolt:
             data.append(_DOLT_RUNTIME_LABEL)
             env["DOLT_BIN"] = "$(rootpath {})".format(_DOLT_RUNTIME_LABEL)
+        elif v in dolt_runtime:
+            data.append(_DOLT_ORACLE_LABEL)
+            env["DOLT_ORACLE_BIN"] = "$(rootpath {})".format(_DOLT_ORACLE_LABEL)
         if v == source_tag:
             data.append(source_tag_bin)
             env["SOURCE_TAG_SQLITE_BIN"] = "$(rootpath {})".format(source_tag_bin)

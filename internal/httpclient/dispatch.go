@@ -60,6 +60,12 @@ func (s *Store) dispatch(ctx context.Context, req wire.Request, out any) error {
 	// since forgetMemory is a mutation the wire happens to spell as one. The v0
 	// wire carries no idempotency key a server could deduplicate a resend by,
 	// so a write turned away by a 429 is not resent either.
+	//
+	// The one answer a write IS sent again after is the hosted gateway's
+	// refusal of a request it never sent on (wire.ProblemError.NotForwarded):
+	// nothing reached the server, so the resend is the write's first
+	// delivery. The wire client's Do makes that resend itself, for every
+	// write it sends, so it is not repeated here.
 	if !req.Replayable() {
 		return send()
 	}
