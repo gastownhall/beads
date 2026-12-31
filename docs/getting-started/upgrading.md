@@ -211,6 +211,18 @@ until you consent.
   that runs `bd serve`, with the step for its setup above. A 1.5 `bd serve`
   refuses to start on a database with 0075 pending.
 
+**"auto-applying" on a clone with a Dolt remote.** On an embedded clone that
+was level with its remote at its last fetch, a command such as `bd list` first
+prints `Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration`
+and then refuses with the consent message
+([#8837](https://github.com/gastownhall/beads/issues/8837)). Nothing was
+applied. On the designated migrator, run `bd migrate schema`, then
+`bd dolt push`. On every other clone, do not run the `bd migrate schema` that
+the refusal suggests: the clone may only look level because it has not fetched
+the migrator's push. Once the migrator has pushed, run `bd dolt pull` there
+instead. It fast-forwards a clone that has no work of its own; for one that
+does, see [Remote-backed databases](#remote-backed-databases-and-multiple-clones).
+
 **One-way.** [Back up first](#back-up-first-with-the-binary-you-have-now),
 with the bd you have now. After the migration, bd 1.4.x refuses the database
 with `schema version mismatch: database is at v75, binary knows up to v74`, so
@@ -275,181 +287,6 @@ once, before its server first starts, can still replace each other's password.
 The [1.5.1 upgrade notes](https://github.com/gastownhall/beads/blob/v1.5.1/CHANGELOG.md#upgrade-notes)
 say where each participant's key lives, and how to recover a workspace that is
 already locked out.
-
-### Upgrading from 1.4.x to 1.5
-
-Beads 1.4.0, 1.4.1 and 1.4.2 all use schema v74, and 1.5 uses v75. Every 1.4.x
-database therefore has one migration pending: 0075, followed by the
-clone-local migration 0032. Neither adds or changes a table or column. 0075
-records that the database owes a full recompute of its `is_blocked` flags (the
-repair described in
-[Repair blocked flags after migrating](#repair-blocked-flags-after-migrating)),
-and 0032 runs it.
-
-bd 1.5 does not apply the migration until you consent. Until then it refuses
-the database. In embedded mode it refuses read commands too, and prints:
-
-```
-This database is at schema v74; this bd release uses schema v75.
-bd no longer upgrades a database automatically (see the release notes).
-
-  To upgrade this database (one-way; older bd releases cannot read it):
-      bd migrate schema
-
-  To keep the current schema, keep using the bd release that created it.
-
-  Scripted/CI consent: BD_ALLOW_MIGRATE=1 bd <command>
-```
-
-[Back up with 1.4.x](#back-up-first-with-the-binary-you-have-now), install
-1.5, then consent once per database with the step for your setup.
-
-**Embedded (the default) or server mode:**
-
-```bash
-bd migrate schema
-```
-
-On a shared server, upgrade every client first, then run it once from one
-workspace (add `--global` for the shared global database). A server-mode
-database that also has a Dolt remote is migrated from exactly one machine:
-run `bd migrate schema` there first, because in server mode a read command
-such as `bd list` does not show the remote-migrate gate's stops. If it prints
-an adopt, pull-first or forked-schema stop, follow that stop instead of
-forcing. If it refuses and names `--force` for the designated migrator, as it
-does on a shared server, run `bd migrate schema --force`. Then publish with
-`bd dolt push` (see [Shared servers](#shared-servers)).
-
-**Proxied-server workspace** (Gas City's default). bd 1.5 refuses the bare
-command there with `migrate schema is not supported in proxied-server mode
-without --force`: migrating "promotes the schema underneath every library
-client connected to this proxy's backend, and the proxy does not track
-them."
-
-1. Stop every client of the workspace (for a Gas City city, `gc stop`).
-2. If the database has a Dolt remote, run `bd list` first. If it prints a
-   stop (adopt, pull first, or forked schema), follow it instead of forcing.
-3. In the workspace (with a Dolt remote, on one clone of that remote only), run:
-
-   ```bash
-   bd migrate schema --force
-   ```
-
-4. Restart the clients (for a Gas City city, `gc start`).
-5. If the database has a Dolt remote, publish with `bd dolt push` from a
-   workspace with direct access to the database: the proxied workspace
-   refuses it.
-
-**Team server or gateway server.** The server owns the schema, and bd never
-migrates it. The server's operator upgrades the database (`bts migrate` for a
-team server); there is no client-side step. bd 1.5 refuses a team server's
-v74 database until `bts migrate` runs, with no override, and bd 1.4.x refuses
-it afterwards, so upgrade the clients together with the server.
-
-**`bd connect` workspaces.** These reach a `bd serve` over HTTP and have no
-local database. Consent happens in the workspace of the host that runs
-`bd serve`, with the step for its setup above. A 1.5 `bd serve` refuses to
-start on a database with 0075 pending.
-
-Bare `bd migrate` is not consent: while 0075 is pending it is refused, and
-the database stays at v74. `--force` on `bd migrate`
-or `bd migrate schema` also consents. For scripts and CI, where nobody can
-answer, `BD_ALLOW_MIGRATE=1` on a command consents without either.
-`BD_ALLOW_REMOTE_MIGRATE=1` is accepted as an alias, and it is the one of the
-two that the shared-server and remote-migrate gates accept. Like `--force`,
-it skips the remote-migrate gate's stops (adopt, pull first, forked schema),
-and in a proxied-server workspace it consents for any command, without the
-reminder to stop the clients. Use it on one clone or job only; in a
-proxied-server workspace use `bd migrate schema --force`.
-
-#### Remote-backed databases
-
-Consent on one clone only, the designated migrator, and publish with
-`bd dolt push`. Before the migrator migrates, every other clone uses 1.4.x
-to commit and push its local work, such as the commit `bd init --remote`
-makes, and the migrator pulls it with 1.4.x, so each of those clones can later
-fast-forward to the migrated database with `bd dolt pull`. Instead of
-consenting, every other clone then takes the migrated database, as in
-[Remote-backed databases and multiple clones](#remote-backed-databases-and-multiple-clones):
-`bd dolt pull` with 1.4.x, then install 1.5 straight away. The pull brings
-schema v75 and the repaired flags, so nothing is pending and that clone needs
-no consent. On its first open under 1.5 it recomputes only its own wisps,
-which never replicate. In a proxied-server workspace the push and pull run on
-the server host. If the remote-migrate gate stops the designated migrator's
-`bd migrate schema` instead, follow the options it prints.
-
-If an embedded clone already runs 1.5 when the migrated database reaches the
-remote, bd fast-forwards it to that database by itself when its last fetch
-already saw it and nothing local would be lost, and directs you to adopt it
-when something would be. If the clone's last fetch came before the
-migrator's push, it still looks level with its remote: it prints the line
-below and refuses with the consent message. Do not consent on that clone. Run
-`bd dolt pull` there instead. In embedded and server mode alike, the 1.5 pull
-fetches first and, when the clone has no unpushed commits and no uncommitted
-changes, fast-forwards it to the migrated database. A clone with commits or
-changes of its own stops with the adopt message, and the pull moves nothing.
-A clone set up with `bd init --remote` is one, unless it pushed the `bd init`
-commit that command makes before the migration: once the migrated database is
-on the remote, 1.5 refuses that push and the 1.4.x push is rejected as a
-non-fast-forward. On a clone that stops this way, run `bd dolt pull` with
-1.4.x, then use 1.5 again. If that message names `bd bootstrap`, take the same
-1.4.x pull: `bd bootstrap` does not replace an existing database.
-Without a 1.4.x binary, follow
-[upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
-
-On an embedded clone that is level with its remote, a command other than
-`bd migrate schema` can print this line and then refuse with the consent
-message above
-([#8837](https://github.com/gastownhall/beads/issues/8837)). So can a write
-on a server-mode clone whose server bd started for that workspace alone.
-Shared and proxied stores never print it:
-
-```
-Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration to a remote-backed database (v74, remote at same version — safe first-mover, concurrent migrators converge; #4516). Run `bd dolt push` after.
-```
-
-Nothing was applied, despite the first line. On the designated migrator, run
-`bd migrate schema`, then `bd dolt push`.
-
-#### The is_blocked recompute
-
-The recompute runs in the command that applies 0075, right after it. On a
-terminal, `bd migrate schema` prints a progress line for each migration,
-`Applying migration 0075: repair_is_blocked_after_0059…` and then the same
-line for 0032, and ends with `✓ Schema already at v75`. On a database that
-holds at least one issue, it prints
-`Recomputing is_blocked for every issue and wisp` between the two progress
-lines, followed by `flipped N is_blocked flag(s)`. On a database with no
-issues, those lines do not appear: bd recomputes only this clone's wisps, and
-prints a line only if it changes a flag.
-
-The recompute checks every issue and wisp against the dependency graph, so on
-a large database this one command takes noticeably longer than the ones after
-it. Rows keep their `updated_at`. bd commits `issues`, `dependencies` and
-`metadata` together in one commit whose message starts
-`schema: repair is_blocked flags left by 0059`. The recompute writes no
-mutation journal rows, so a consumer that reads readiness only from the
-journal must refresh its snapshot. If the command is interrupted, the next
-command that migrates the database (in embedded mode, any command) finishes
-the recompute without asking for consent again. (Interrupted before 0075 was
-recorded, the database still needs consent.)
-
-#### Upgrade every bd that shares the database
-
-After the migration, bd 1.4.x refuses the database:
-
-```
-schema version mismatch: database is at v75, binary knows up to v74 (1 migration ahead)
-```
-
-So every bd that opens a shared database moves to 1.5 together: each machine
-and clone, any long-running `bd serve`, and Gas City. The override
-`BD_IGNORE_SCHEMA_SKEW=1` (or `bd --ignore-schema-skew <command>`) lets a
-1.4.x bd open it anyway. For this release that is safe, because 0075 changes
-no schema, but treat it as a bridge until that bd is upgraded.
-
-**Gas City.** Upgrade Gas City to 1.6.0 first, then run the bd command it
-names for each scope.
 
 ### Upgrading to 1.3.0
 
