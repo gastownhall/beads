@@ -8,10 +8,10 @@
     "type": "info"
   },
   "logo": {
-    "light": "/images/logo.svg",
-    "dark": "/images/logo.svg"
+    "light": "/images/logo-light.svg",
+    "dark": "/images/logo-dark.svg"
   },
-  "favicon": "/images/favicon.svg",
+  "favicon": "/images/favicon.png",
   "navbar": {
     "links": [
       {
@@ -27,9 +27,28 @@
     ]
   },
   "colors": {
-    "primary": "#2e8555",
-    "light": "#3cad6e",
-    "dark": "#29784c"
+    "primary": "#7f5d28",
+    "light": "#cfa548",
+    "dark": "#7f5d28"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Space Grotesk",
+      "weight": 700
+    },
+    "body": {
+      "family": "Saira",
+      "weight": 400
+    }
+  },
+  "background": {
+    "color": {
+      "light": "#f5f7fb",
+      "dark": "#0a1422"
+    }
+  },
+  "styling": {
+    "codeblocks": "dark"
   },
   "redirects": [
     {
