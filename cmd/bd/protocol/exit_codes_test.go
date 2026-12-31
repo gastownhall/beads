@@ -92,12 +92,12 @@ func TestProtocol_CloseNonexistentExitsNonZero(t *testing.T) {
 	}
 }
 
-// undeferPerIDFailureExitCode is bd undefer's exit code TODAY when an id fails
-// and the command keeps going (an id that is not deferred). Native fix C1
-// (bdp-cli-conflict-20261107-fixes-c-exit-flags) makes it 1; until that
-// ruling it is a pin, and the PR that lands C1 changes this line. The message
-// half is TestProtocol_UndeferNonDeferredReportsStatus's (lifecycle_test.go).
-const undeferPerIDFailureExitCode = 0
+// undeferPerIDFailureExitCode is bd undefer's exit code when an id fails and
+// the command keeps going (an id that is not deferred). Native fix C1
+// (bdp-cli-conflict-20261107-fixes-c-exit-flags, #7972, #8919) made it 1. The
+// message half is TestProtocol_UndeferNonDeferredReportsStatus's
+// (lifecycle_test.go).
+const undeferPerIDFailureExitCode = 1
 
 // TestProtocol_UndeferPerIDFailureExitCode pins bd undefer's exit code on the
 // direct route when one id is not deferred, alone and beside an id that does

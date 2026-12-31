@@ -10,18 +10,16 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/proxiedopen"
-	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
 // openProxiedServerUOWProviderFn is a seam for the create-policy wiring test
-// (proxied_create_policy_test.go), which swaps it to capture which posture and
-// uow.ProviderOption set each proxied call site passes without connecting to a
-// server. Production code points it at proxiedopen.Open.
-var openProxiedServerUOWProviderFn = func(ctx context.Context, beadsDir, databaseOverride string, identity identityPosture, fresh freshStorePosture, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, identity, fresh, opts))
-}
+// (proxied_create_policy_test.go), which swaps it to capture the
+// proxiedopen.Options (posture and uow.ProviderOption set) each proxied call
+// site passes without connecting to a server. Production code points it at
+// proxiedopen.Open.
+var openProxiedServerUOWProviderFn = proxiedopen.Open
 
 // resolveAndProbeDolt is proxiedopen.ResolveAndProbeDolt with the CLI's
 // advisory gate: quiet, or --json, suppresses the unverifiable-version
@@ -85,7 +83,7 @@ func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption
 // command's own RunE runs, and the create policy (uow.WithCreateIfMissing;
 // only bd init opens with create enabled).
 func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return openProxiedServerUOWProviderFn(ctx, beadsDir, databaseOverride, assertWorkspaceIdentity, refuseFreshStore, opts...)
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, assertWorkspaceIdentity, refuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderAdopting skips that assertion. Two callers
@@ -114,7 +112,7 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 // that exists to stop a workspace writing into another project's database. Add
 // a third entry here, with its reason, or use newProxiedServerUOWProvider.
 func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return openProxiedServerUOWProviderFn(ctx, beadsDir, databaseOverride, adoptWorkspaceIdentity, refuseFreshStore, opts...)
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, adoptWorkspaceIdentity, refuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderInitializing is `bd init --proxied-server`'s
@@ -127,7 +125,7 @@ func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, database
 // a new caller here is a new way to mint an empty database under a
 // workspace's proxied-server metadata — name its reason.
 func newProxiedServerUOWProviderInitializing(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return openProxiedServerUOWProviderFn(ctx, beadsDir, databaseOverride, adoptWorkspaceIdentity, allowFreshStore, opts...)
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, adoptWorkspaceIdentity, allowFreshStore, opts))
 }
 
 // cliProxiedOptions is the CLI's proxiedopen.Options: the posture its caller
@@ -335,28 +333,42 @@ func resolveServerModeUOWTopologyWithTransportResolver(ctx context.Context, bead
 	return sqlServerUOWTopology{
 		Database: database,
 		External: external,
-		// The proxy this topology builds must outlive every quiet period the
-		// process it serves can have, so it gets no idle timeout at all.
+		// The proxy this topology builds is serve's own: it stays up for as
+		// long as this serve lives, and goes once serve does
+		// (gastownhall/beads#8985).
 		//
-		// The 30s default does not suit this proxy. The only client it will
+		// An idle timeout alone does not suit it. The only client it will
 		// ever have is bd serve, whose pool releases its last connection after
 		// ConnMaxIdleTime (20s, servePoolLimits) of no requests; a finite-idle
-		// proxy then sees zero clients and exits with its OS-assigned port.
-		// The provider recovers from that (#7295): every new physical
-		// connection rediscovers the proxy, spawning a replacement on a
-		// possibly different port. But each quiet period would then cost the
-		// next request a proxy and backend restart, so this topology keeps one
-		// proxy for its whole life instead.
+		// proxy then sees zero clients and exits. The provider recovers from
+		// that (#7295), since every new physical connection rediscovers the
+		// proxy and spawns a replacement, but each quiet period would cost the
+		// next request a proxy restart. Holding the proxy for the opener
+		// (ProxyHeldByOpener) keeps one proxy for serve's whole life instead.
 		//
-		// The tradeoff is a child that outlives serve, and it is deliberate: a
-		// never-idle proxy is already a supported configuration
-		// (`bd init --proxied-server --proxied-server-idle-timeout 0`), it is
-		// reused rather than duplicated by the next serve, and reaping it here
-		// would be worse — the endpoint API reports neither whether this
-		// process spawned the proxy nor whether another serve has since adopted
-		// it, so a shutdown reap could take the database out from under a
-		// concurrent serve. `bd dolt stop` does not reap it in these modes.
-		ProxyIdle:    proxy.IdleTimeoutNever,
-		RootPassword: conn.ServerPassword,
+		// It used to get no idle timeout at all, which kept it alive after
+		// serve too: the child is setsid-detached, so it survived serve's
+		// SIGTERM or SIGKILL, and every serve on a host left one behind. Now
+		// it carries serve's process identity and holds only while serve
+		// verifies alive. Once serve is gone, by any exit, the proxy idles out
+		// serveProxyIdleTimeout after its last connection closes.
+		//
+		// serve does not stop the proxy itself on shutdown. The endpoint API
+		// reports neither whether this process spawned the proxy nor whether
+		// another serve has since adopted it, so a stop could take the
+		// database out from under a concurrent serve. A serve that adopted
+		// this proxy keeps it up through its open connections; once it is
+		// idle the proxy exits, and its next connection spawns one that it
+		// holds itself.
+		ProxyIdle:         serveProxyIdleTimeout,
+		ProxyHeldByOpener: true,
+		RootPassword:      conn.ServerPassword,
 	}, nil
 }
+
+// serveProxyIdleTimeout is how long `bd serve`'s server-mode proxy stays up
+// after its last connection closes once serve itself is gone (see
+// resolveServerModeUOWTopologyWithTransportResolver). It only has to cover a
+// connection still closing, or another serve's request that is about to
+// arrive; while serve lives, the hold, not this timeout, keeps the proxy up.
+const serveProxyIdleTimeout = 5 * time.Second

@@ -599,24 +599,35 @@ func countLiveIssues(ctx context.Context, s storage.DoltStorage, ids []string) (
 // Two kinds of failure prove it: a refusal the client raised before the dial
 // (a capability the server does not advertise, a request the client already
 // knows is invalid), and bd serve's own coded refusal: a 4xx, decided inside
-// a transaction that rolled back, or busy, a request it never ran or stopped
-// retrying. Nothing else does. A transport error, a timeout or an answer with
-// no code (a gateway's 502, 503 or 504) can come after the server committed,
+// a transaction that rolled back; busy, a request it never ran or stopped
+// retrying; or a 501 that carries a problem code, an operation its backend
+// cannot do at all, refused before anything was written. Nothing else does. A
+// transport error, a timeout or an answer with no code (a 501, 502, 503 or 504
+// from something in front of the server) can come after the server committed,
 // or before a commit still on its way; a server fault (internal) can follow a
 // commit; and db_unavailable is also bd serve's answer to a connection lost
 // during the COMMIT.
 func remoteWriteRefused(err error) bool {
+	var problem *wire.ProblemError
+	answered := errors.As(err, &problem)
 	var unsupported *issueops.ErrUnsupported
 	if errors.As(err, &unsupported) {
-		return true
+		// Not answered: the client refused before the dial. Answered: a 501,
+		// which counts only when the server's own problem code says so.
+		return !answered || problem.Code != ""
 	}
-	var problem *wire.ProblemError
-	if !errors.As(err, &problem) {
+	if !answered {
 		return errors.Is(err, issueops.ErrValidation)
 	}
 	switch {
 	case problem.Code == "":
 		return false
+	case problem.NotForwarded() && problem.Server == "":
+		// A hosted gateway's refusal of a request it never sent on: nothing
+		// reached the server (wire.ProblemError.NotForwarded). Only on the v0
+		// wire: over BDP the marker proves nothing, so the wire does not
+		// resend on it there either (wire.Client.Do).
+		return true
 	case problem.Status < http.StatusInternalServerError:
 		return true
 	default:

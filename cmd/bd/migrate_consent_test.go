@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -156,6 +158,53 @@ func TestHandleMigrateConsentJSON_GlobalRetarget(t *testing.T) {
 	}
 	if strings.Contains(raw, `"`+schema.SharedConsentCommand+`"`) {
 		t.Errorf("--global payload still names the project-scoped %q:\n%s", schema.SharedConsentCommand, raw)
+	}
+}
+
+// TestHandleMigrateConsentJSON_RefreshError: a `bd dolt pull` whose own fetch
+// failed can be refused by the migration-consent check rather than by the
+// remote-migrate gate (gastownhall/beads#8974). The --json block reports the
+// failure as a field of its own block, as the gate's does
+// (remote_migrate_gate.refresh_error), and only when there is one.
+func TestHandleMigrateConsentJSON_RefreshError(t *testing.T) {
+	orig := globalFlag
+	globalFlag = false
+	t.Cleanup(func() { globalFlag = orig })
+
+	const failure = "could not fetch origin: remote unreachable"
+	parsed, _ := renderMigrateConsentJSON(t, &schema.MigrateConsentError{
+		CurrentVersion: 65, LatestVersion: 69, Pending: 4, RefreshError: failure,
+	})
+	failed := parsed["migrate_consent"].(map[string]interface{})
+	if got := failed["refresh_error"]; got != failure {
+		t.Errorf("migrate_consent.refresh_error = %v, want %q", got, failure)
+	}
+
+	// A fetch skipped for a federation peer is reported in the same field,
+	// in its own words, and adds nothing else to the block.
+	const skipped = "did not fetch origin: origin is a federation peer with stored credentials, which bd cannot use before the database is open"
+	parsed, _ = renderMigrateConsentJSON(t, &schema.MigrateConsentError{
+		CurrentVersion: 65, LatestVersion: 69, Pending: 4, RefreshError: skipped, RefreshSkippedPeer: "origin",
+	})
+	skip := parsed["migrate_consent"].(map[string]interface{})
+	if got := skip["refresh_error"]; got != skipped {
+		t.Errorf("migrate_consent.refresh_error = %v for a skipped fetch, want %q", got, skipped)
+	}
+	keys := func(m map[string]interface{}) []string {
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return ks
+	}
+	if got, want := keys(skip), keys(failed); !slices.Equal(got, want) {
+		t.Errorf("migrate_consent keys for a skipped fetch = %v, want those of a failed one, %v", got, want)
+	}
+
+	parsed, _ = renderMigrateConsentJSON(t, &schema.MigrateConsentError{CurrentVersion: 65, LatestVersion: 69, Pending: 4})
+	if got, ok := parsed["migrate_consent"].(map[string]interface{})["refresh_error"]; ok {
+		t.Errorf("migrate_consent.refresh_error = %v on a refusal with no fetch failure; want it absent", got)
 	}
 }
 

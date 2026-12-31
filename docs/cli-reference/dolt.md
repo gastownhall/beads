@@ -135,6 +135,34 @@ bd dolt commit [flags]
   -m, --message string   Commit message (default: auto-generated)
 ```
 
+## bd dolt drop-database
+
+Drop one named database from the Dolt server this workspace uses.
+
+Deleting a workspace's .beads directory does not drop its database on a
+shared Dolt server; this command does, for one database you name.
+
+DROP DATABASE only marks the database as dropped: it stays recoverable with
+CALL DOLT_UNDROP('&lt;name&gt;') until the server's dropped databases are purged.
+This command never purges. 'bd dolt clean-databases --purge-dropped' reclaims
+the disk, for every dropped database on the server at once.
+
+Asks for confirmation; pass --yes in scripts and agents.
+
+Examples:
+  bd dolt drop-database old_project          # prompts for confirmation
+  bd dolt drop-database old_project --yes    # no prompt
+
+```
+bd dolt drop-database <name> [flags]
+```
+
+**Flags:**
+
+```
+  -y, --yes   Skip the confirmation prompt (required in non-interactive use)
+```
+
 ## bd dolt killall
 
 Find and kill orphan dolt sql-server processes not tracked by the
@@ -158,7 +186,10 @@ Pull commits from the configured Dolt remote into the local database.
 
 Requires a Dolt remote to be configured in the database directory.
 For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-variables for authentication.
+variables for authentication. In server mode the pull runs in the Dolt server's
+process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+starts and restart it.
 
 Name a remote to pull from it instead of the default: 'bd dolt pull &lt;remote&gt;'
 or 'bd dolt pull --remote &lt;remote&gt;'. The remote must already exist (see
@@ -190,7 +221,10 @@ remote configured, bd can adopt one derived from git origin — only with
 consent: interactively, or via --yes; --no-adopt or BD_NO_REMOTE_ADOPT=1
 disables adoption entirely.
 For Hosted Dolt, set DOLT_REMOTE_USER and DOLT_REMOTE_PASSWORD environment
-variables for authentication.
+variables for authentication. In server mode the push runs in the Dolt server's
+process, which reads DOLT_REMOTE_PASSWORD and cloud credentials (AWS_*,
+GOOGLE_*, ...) from its own environment, not bd's: set them where the server
+starts and restart it.
 
 Use --force to overwrite remote changes (e.g., when the remote has
 uncommitted changes in its working set).
@@ -307,6 +341,32 @@ bd dolt remote reset-data <name> [flags]
 
 ```
   -y, --yes   Skip the confirmation prompt (required in non-interactive use)
+```
+
+## bd dolt secure-root
+
+Give the Dolt root account of an existing proxied-server workspace a password.
+
+bd sets a root password on the Dolt server of a proxied-server workspace it
+creates. A workspace an older bd created keeps its passwordless root account,
+so older bd keeps working on it: any local user who can reach the server's
+loopback port can connect to it as root. This command opts such a workspace
+in. It stops the workspace's server if it is running, creates a random
+password in root_password in the server root (mode 0600), and sets it on the
+root account in the server's privileges file, with the server stopped. The
+next bd command starts the server again. Running it again changes nothing.
+
+Run it only once every bd that uses the workspace, and Gas City if it runs
+it, is 1.4.1 or later (Gas City 1.5.2 or later): older bd cannot open the
+workspace after that. The way back is printed when it finishes.
+
+It applies to proxied-server workspaces whose server bd runs, with a server
+root of their own. It refuses embedded, server and shared-server mode, a
+proxied workspace with an external Dolt server, and a proxied workspace whose
+root is the shared server's data directory.
+
+```
+bd dolt secure-root [flags]
 ```
 
 ## bd dolt set

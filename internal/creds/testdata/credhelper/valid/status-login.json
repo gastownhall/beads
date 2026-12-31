@@ -1,0 +1,8 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "Status",
+  "resource": "https://api.example.com/beads/api/v0/projects/p_123",
+  "provider": {"id": "com.example.sso", "name": "Example SSO"},
+  "subject": "user@example.com",
+  "expirationTimestamp": "2026-12-18T05:00:00Z"
+}

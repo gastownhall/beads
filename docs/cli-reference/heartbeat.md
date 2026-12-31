@@ -25,12 +25,24 @@ and committed, once. Leases are only enforceable on the node that granted them;
 cross-machine claim visibility rides the issue's status and assignee, which do
 commit.
 
+A heartbeat sets the expiry to now plus the lease length it is given: --ttl, or
+the default without it. The length is per call, so a worker that claimed with
+--ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
+lease back to the default.
+
 Examples:
   bd heartbeat bd-123
   bd hb bd-123
+  bd heartbeat --ttl 2h bd-123
 
 ```
 bd heartbeat <id> [flags]
 ```
 
 **Aliases:** hb
+
+**Flags:**
+
+```
+      --ttl duration   The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend
+```

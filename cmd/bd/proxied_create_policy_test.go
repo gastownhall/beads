@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
@@ -40,12 +41,12 @@ func interceptProxiedOpens(t *testing.T) *[]capturedProxiedOpen {
 	t.Helper()
 	var captured []capturedProxiedOpen
 	orig := openProxiedServerUOWProviderFn
-	openProxiedServerUOWProviderFn = func(ctx context.Context, beadsDir, databaseOverride string, posture identityPosture, stores freshStorePosture, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
+	openProxiedServerUOWProviderFn = func(_ context.Context, _ string, o proxiedopen.Options) (uow.UnitOfWorkProvider, error) {
 		captured = append(captured, capturedProxiedOpen{
-			databaseOverride: databaseOverride,
-			posture:          posture,
-			stores:           stores,
-			opts:             opts,
+			databaseOverride: o.DatabaseOverride,
+			posture:          o.Identity,
+			stores:           o.FreshStore,
+			opts:             o.ProviderOptions,
 		})
 		return nil, errProxiedPolicySentinel
 	}

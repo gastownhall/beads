@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,7 +199,14 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 	// managed-local store (every other open refuses an empty root), and it is
 	// the one open whose uow layer may create the database (#2189): every
 	// other proxied call site opens with create disabled.
-	initUOWProvider, err := newProxiedServerUOWProviderInitializing(ctx, beadsDir, "", uow.WithCreateIfMissing(true))
+	// init's own --quiet also silences the open's advisories (the account
+	// audit is kept for a later command that shows them).
+	initOpts := cliProxiedOptions("", proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore,
+		[]uow.ProviderOption{uow.WithCreateIfMissing(true)})
+	if in.quiet {
+		initOpts.Advisory = nil
+	}
+	initUOWProvider, err := openProxiedServerUOWProviderFn(ctx, beadsDir, initOpts)
 	if err != nil {
 		return fmt.Errorf("failed to open uow provider: %v", err)
 	}
