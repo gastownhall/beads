@@ -1,11 +1,14 @@
-# Embedding over a proxied-server workspace: observed behaviour at 1.3.1
+# Embedding over a proxied-server workspace
 
-Last reviewed: 2026-09-23
+Last reviewed: 2026-12-30
 
-Read at: `e1e1158dd` (`v1.3.1-rc.1-2-ge1e1158dd`). Because this document
-describes observed behaviour rather than a contract, a stale marker makes it
-wrong, not merely old. Re-read it against the sources below before trusting it
-against a later build.
+Read at: `e1e1158dd` (`v1.3.1-rc.1-2-ge1e1158dd`). A passage that names a
+later release describes that release and was read at the change that made it;
+§8 and those release markers were last checked against `main` at
+`5cd567119205`, whose code is v1.5.1's apart from its version strings. Because
+this document describes observed behaviour rather than a contract, a stale
+marker makes it wrong, not merely old. Re-read it against the sources below
+before trusting it against a later build.
 
 §8 is the exception: it was rewritten when `OpenBestAvailable` gained its
 proxied-server arm (GH#8323) and describes that later behaviour, not 1.3.1's.
@@ -16,7 +19,8 @@ at the module root.
 
 Freshness source: `internal/storage/dbproxy/pidfile/pidfile.go`,
 `internal/storage/dbproxy/proxy/` (`endpoint.go`, `server.go`, `shutdown.go`,
-`read_status.go`, `backend.go`), `internal/storage/dbproxy/server/doltserver.go`,
+`read_status.go`, `backend.go`, `data_auth.go`, `upstream_error.go`),
+`internal/storage/dbproxy/server/doltserver.go`,
 `internal/configfile/proxied_server_client_info.go`,
 `internal/configfile/configfile.go` (the storage-mode predicates),
 `internal/doltserver/physical_root.go`,
@@ -30,9 +34,11 @@ Freshness source: `internal/storage/dbproxy/pidfile/pidfile.go`,
 `cmd/bd/db_proxy_child.go`, `cmd/bd/dolt.go`,
 `cmd/bd/dolt_proxied_lifecycle.go`, `cmd/bd/migrate.go`, `cmd/bd/main.go`,
 `cmd/bd/proxied_server.go`, `cmd/bd/proxy_capability.go`,
+`cmd/bd/capability_registry.go`,
 `cmd/bd/remote_migrate_gate.go`, `cmd/bd/store_factory.go`,
 `cmd/bd/uow_factory.go`, `internal/proxiedopen/`,
-`internal/storage/uowstore/`, `beads.go`, `beads_cgo.go`, `beads_nocgo.go`.
+`internal/storage/uowstore/`, `internal/storage/issueops/create.go`,
+`beads.go`, `beads_cgo.go`, `beads_nocgo.go`.
 
 ## What this document is, and is not
 
@@ -40,20 +46,19 @@ An embedder — an external tool that links bd's Go packages, or one that runs
 beside `bd` against the same workspace — ends up leaning on surfaces bd never
 published: a PID file's field names, a child process's argv, the shape of a
 `--json` payload, whether a Go symbol is exported. This document writes those
-down as **observed behaviour at 1.3.1**, so that an embedder can build against
-what the code actually does instead of guessing.
+down as **observed behaviour at the commits the header names**, so that an
+embedder can build against what the code actually does instead of guessing.
 
 It is not a compatibility contract. Nothing here is a published interface with a
 deprecation policy behind it. Every surface below is an implementation detail
 that bd's own code reaches through, and each one may change in any release,
-including a patch release. Five of the eleven are moving in 1.3.1 itself and say
-so in place: §7 and §10 have landed and are described in their new shape, §6
-has landed since (after 1.3.4, gastownhall/beads#6656) and is given as
-before/after, and §5 and §11 are decided for 1.3.1 but had not landed at the
-commit above, so each is given as before/after with the current behaviour marked
-as current. Read
-this as a snapshot with the commit it was taken at, and re-read it against the
-source before an upgrade.
+including a patch release. Most of the eleven have changed since the commit
+above: §7, §10 and §11's exit handling in 1.3.1, §1, §2, §3 and §5 in 1.4.0,
+§3 again in 1.4.1 (the backend's root password), and §2, §4 and §6 in 1.5.0.
+Each change is described in its shipped shape and names the release that made
+it. §11's backend-probing adoption has not shipped as of 1.5.1. Read this as a
+snapshot with the commits it was taken at, and re-read it against the source
+before an upgrade.
 
 Two things follow for anyone building on this:
 
@@ -65,8 +70,9 @@ Two things follow for anyone building on this:
   unexpected `schema` number, a new argv flag — treat these as "this bd is not
   the one I was written against", not as a default to paper over.
 
-Everything below was checked by reading the source at `e1e1158dd`. Where a claim
-would need a running proxy to confirm end to end, it says so.
+Everything below was checked by reading the source at the commit the header
+names for it. Where a claim would need a running proxy to confirm end to end, it
+says so.
 
 ## The topology being described
 
@@ -85,7 +91,8 @@ The control files in that root, as enumerated by `proxy.ControlFilePaths`:
 | `proxy.pid` | the proxy | the published endpoint record (§1) |
 | `proxy.lock` | the proxy | held for the proxy's whole lifetime |
 | `proxy.log` | the proxy | proxy trace log |
-| `proxy.secret` | the proxy | 64 hex chars authenticating the control port |
+| `proxy.log.1` | the spawning parent, or the proxy | the previous `proxy.log`, kept by log rotation since 1.4.0 (one generation) |
+| `proxy.secret` | the proxy | 64 hex chars authenticating the control port and, since 1.4.0, every data-port connection's `BDPROXY1` exchange; rotated on every proxy start |
 | `proxy.spawn` | the spawning parent | in-progress-start marker |
 | `proxy.stop-epoch` | `bd dolt stop` | monotonic token that dooms in-flight starts |
 | `proxy-child.pid` | the proxy | the `dolt sql-server` record |
@@ -113,17 +120,24 @@ records. JSON keys, in declaration order:
   "kind": "db-proxy",
   "birth": "…",
   "root_id": "…",
-  "control_port": 41277
+  "control_port": 41277,
+  "control_proto": 1
 }
 ```
 
 `pid` and `port` are always present. Every other field carries `omitempty`, so a
 zero value is absent from the file rather than written as `0` or `""`.
 
-- `port` is the **data port** — the loopback MySQL-protocol endpoint bd clients
-  connect to.
+- `port` is the **data port** — the loopback endpoint bd clients connect to. It
+  carries the MySQL protocol, after the `BDPROXY1` exchange that opens every
+  connection since 1.4.0 (§3).
 - `control_port` is a separate loopback listener that answers an authenticated
   identity challenge using the secret in `proxy.secret`. It is not a data port.
+- `control_proto` (since 1.4.0) is `1` (`pidfile.ControlProtoIdentMAC`) when
+  the proxy answers the request-MAC identity challenge. A `proxy.pid` without
+  it was written by a proxy from before that challenge (bd 1.3.x and earlier);
+  bd's discovery treats such a proxy as pre-upgrade when it also refuses the
+  challenge (`isPreMACIdentRefusal`; §8).
 - `kind` is `"db-proxy"` in `proxy.pid` and `"dolt-backend"` in
   `proxy-child.pid` (`pidfile.KindProxy` / `pidfile.KindDoltBackend`).
 - `schema` is `2` today (`pidfile.SchemaV2`). `PidFile.ValidateV2` accepts
@@ -140,8 +154,9 @@ expected one, or an empty `birth`.
 `proxy.pid` is not the same as knowing a proxy is live on it. Before bd adopts a
 record (`proxy.readAndDial`) it also verifies `birth` against the live PID,
 completes the authenticated challenge on `control_port` and cross-checks every
-field of the reply against the file and the workspace, and TCP-probes the data
-port. A record left behind by a killed proxy passes a naive parse and points at
+field of the reply against the file and the workspace. Since 1.4.0 it does not
+probe the data port: the authenticated identity reply is the liveness proof
+(§11). A record left behind by a killed proxy passes a naive parse and points at
 a port that may since have been recycled by an unrelated process. If you read
 this file at all, verify liveness yourself before connecting — or use `bd dolt
 status --json` (§10), which performs that whole check for you.
@@ -161,8 +176,11 @@ bd db-proxy-child --root <abs proxied root> --port <n> --idle-timeout <dur> --ba
 Then, each only when its value is non-empty:
 
 ```
---config <path>  --logpath <path>  --dolt-bin <path>  --database <name>
+--config <path>  --logpath <path> [--rotate-logpath]  --dolt-bin <path>  --database <name>
 ```
+
+`--rotate-logpath` (since 1.4.0, #8037) follows `--logpath` when bd owns the
+log, so the running proxy bounds it too; bd 1.3.x rejects the flag (§8).
 
 And, only when `--backend` is `external` — and then, like the group above, each
 only when its own value is set (non-empty string, non-zero number or duration):
@@ -180,8 +198,9 @@ port, and refuses a host without a port, so a socket topology carries only
 absence is a default rather than a gap — the child's flag help documents 30s —
 so read a missing one as "unset", not as "off".
 
-Last, only when the opener holds the proxy (`OpenOpts.HeldByOpener`; in bd,
-only `bd serve`'s server-mode topology, never a proxied workspace):
+Last, since 1.5.0 and only when the opener holds the proxy
+(`OpenOpts.HeldByOpener`; in bd, only `bd serve`'s server-mode topology, never
+a proxied workspace):
 
 ```
 --owner-pid <pid>  --owner-birth <procid token>
@@ -208,21 +227,35 @@ Notes on three values an embedder is likely to read:
   the watcher in §4. This is the third of three different encodings of the same
   setting — see §5 before writing one.
 
-## 3. A loopback root / no-password client on the data port
+## 3. Plain MySQL clients on the data port
 
 Two separate facts combine here, and they live in different files.
 
 **The proxy does not parse what it carries.** `proxyServer.handleConn` in
-`internal/storage/dbproxy/proxy/server.go` dials the backend once per accepted
-client connection and then runs two `io.Copy` goroutines, client→backend and
-backend→client, in an errgroup. There is no MySQL protocol awareness, no
-connection pooling and no multiplexing: the proxy is a byte pump, and *N* client
-connections become *N* backend connections. When either direction finishes, or
-the proxy's context is cancelled, both sides are closed.
+`internal/storage/dbproxy/proxy/server.go` dials the backend once per
+authenticated client connection (per accepted one at 1.3.x) and then runs two
+`io.Copy` goroutines, client→backend and backend→client, in an errgroup. There
+is no MySQL protocol awareness, no connection pooling and no multiplexing:
+after the `BDPROXY1` exchange that opens every data-port connection since 1.4.0
+(see below), the proxy is a byte pump, and *N* client connections become *N*
+backend connections. When either direction finishes, or the proxy's context is
+cancelled, both sides are closed. One exception since 1.4.0: when an external
+upstream is not serving (nothing accepts the dial, or the upstream closes
+before its greeting), the proxy writes a MySQL ERR packet to the client itself
+(`writeUpstreamOutage` and `UpstreamOutagePacket` in `upstream_error.go`;
+external backends only).
 
 **The managed-local backend authenticates as `root` with a stored password**
-(except on the shared server's data directory; see Scope below).
-The first time a managed `dolt sql-server` is started for a workspace,
+on a server root bd manages a password for (`server.ManagesRootPassword`):
+one created by bd 1.4.1 or later (`bd init --proxied-server`, or the first
+start on a root no server has run on), one secured with `bd dolt secure-root`,
+or one a 1.4.1 release candidate secured. An existing workspace whose server an
+older bd created without a password keeps that passwordless root, so every
+older bd keeps working on it, until `bd dolt secure-root` opts it in. bd takes
+a password off a root of the workspace's own only when a migration out of
+proxied-server mode asks it to. The shared server's data directory gets none,
+and a password a bd set there by mistake is taken back off (see Scope below).
+For a root bd manages a password for,
 `server.EnsureRootPassword` (`internal/storage/dbproxy/server/rootpassword.go`)
 writes a random 256-bit password, hex-encoded, to `root_password` in the server
 root (`.beads/dolt/` by default), mode `0600`, through a private temp file
@@ -237,8 +270,22 @@ line that verifies, so a `root_password` bd did not create in this directory
 root account's password. It is moved aside (`root_password.unbound-<time>`) and
 a new password is created, unless the server's privileges file already gives
 root that password (a restored, copied or moved root), when it is kept,
-re-bound, and bd says so. A bd that cannot read or create the key does not open
-the workspace. A bound `root_password`
+re-bound, and bd says so. The key is per HOME, so bd processes that open one
+workspace under different HOMEs (a supervisor and its agents, say) each find
+the file bound to another key and re-bind it in turn. Since 1.5.1 a re-bind or
+move-aside happens only while bd holds `root_password.lock` beside the file,
+decided on one read of it, and never writes an empty password
+(`ensureBoundLocked` in `internal/managedroot/binding.go`). bd 1.4.1 through
+1.5.0, and programs built with those beads versions, take no such lock and can
+still replace the password while a 1.5.1 bd uses the workspace: until every one
+of them is on 1.5.1, give them all one key (one HOME, or copies of one
+`root-binding.key`, as the
+[1.5.1 upgrade notes](https://github.com/gastownhall/beads/blob/v1.5.1/CHANGELOG.md#upgrade-notes)
+describe). Even on 1.5.1, two HOMEs that open a brand-new workspace at once,
+before its server first starts, can still replace each other's password: run
+the first bd command (or `bd init`) under one HOME before other HOMEs use it,
+or share the key. A bd that cannot read or create the key does not open the
+workspace. A bound `root_password`
 that is a symlink or not a regular file, malformed, or (on unix) readable or
 writable by group or others is refused, never presented; the one exception is
 a file the user owns on a filesystem that keeps no modes (where `chmod 600`
@@ -267,7 +314,7 @@ retry, so a steady-state open costs no extra session. `DoltServer`'s
 shutdown-GC connection uses the password too. A workspace migrated back to
 server mode (`bd migrate from-proxied-server-to-server`) or to the shared
 server (`bd migrate from-proxied-server-to-shared-server`) does NOT keep the
-password in this release: before it switches `dolt_mode`, the reverse
+password as of 1.5.1: before it switches `dolt_mode`, the reverse
 migration takes the password off every root account that holds it (an
 offline, in-process edit (`privfile.ClearRoot`) of the privileges file the
 proxied server's config names, with the
@@ -305,20 +352,30 @@ supplied, so "ready" here means only that something is listening. That is worth
 knowing in both directions: it is why the probes cannot be cited as evidence of
 the auth posture, and it is the same shallowness §11 turns on.
 
-**What an embedder can observe.** On a managed-local proxied workspace, a
-MySQL client reaches the same database bd does as `root` only with the password
-in the server root's `root_password` file, whether it connects to the
-`dolt sql-server` directly (`127.0.0.1:<port from proxy-child.pid>`) or through
-the proxy's data port (`proxy.pid`, which first requires the data-port
-handshake under `proxy.secret`, `internal/storage/dbproxy/proxy/data_auth.go`):
-the proxy passes the MySQL handshake through untouched, so the backend's
-authentication decides. An embedder that can read the workspace's files can
-read that file; a local user who cannot does not learn the password from a
-login attempt, because the account uses `mysql_native_password`, a
-challenge-response method that never sends the password itself.
+**What an embedder can observe.** Since 1.4.0 the data port accepts only bd:
+every connection opens with a `BDPROXY1` exchange keyed by the owner-only
+`proxy.secret` (#7884; `internal/storage/dbproxy/proxy/data_auth.go`), which no
+MySQL client speaks and no exported dialer offers. A plain client gets no
+session: the proxy sends it nothing, dials no backend for it and closes it once
+its 5 s wait for the exchange runs out, and the Go MySQL driver reports
+"invalid connection" (observed). An embedder reaches the workspace's live
+database through `OpenBestAvailable` (§8); `bd sql` runs ad-hoc SQL. Up to bd
+1.3.x a plain client on the data port reached the backend, because the proxy
+passed the handshake through untouched. Past the exchange the proxy still
+passes the MySQL handshake through, so the backend's own authentication
+decides. On a root bd manages a password for, a MySQL client that connects to
+the `dolt sql-server` directly (`127.0.0.1:<port from proxy-child.pid>`) gets in
+as `root` only with the password in the server root's `root_password` file,
+and is otherwise refused with `Error 1045 (28000)`; on a passwordless root an
+older bd left, anyone who reaches that port is `root` (both observed). An embedder that can read the
+workspace's files can read that file; a local user who cannot does not learn
+the password from a login attempt, because the account uses
+`mysql_native_password`, a challenge-response method that never sends the
+password itself.
 
-**Scope (1.4.1).** Only proxied-server mode gives the managed Dolt server's
-root account a password. Server and shared-server mode do NOT in this release:
+**Scope (1.4.1 through 1.5.1).** Only proxied-server mode gives the managed
+Dolt server's root account a password. Server and shared-server mode do NOT as
+of 1.5.1:
 their root account stays as Dolt created it (passwordless by default), and
 `bd migrate from-proxied-server-to-server` (and the shared reverse migration)
 clears the password proxied mode set and removes `root_password` before the
@@ -331,7 +388,7 @@ from there `bd migrate from-proxied-server-to-server`, which clears it). A
 proxied-server workspace migrated from shared-server mode
 (`bd migrate from-shared-server-to-proxied-server`) runs its server over the
 shared server's data directory, which shared-server mode also serves without a
-root password, so this release gives that root no managed password either
+root password, so bd gives that root no managed password either
 (`server.SecuresRootPassword`, keyed on `doltserver.IsSharedDoltRoot` and on
 the `.bd_shared_root` record shared-server mode, the shared-root proxy child
 and the shared migration write from the user's own environment, a MAC under
@@ -375,7 +432,7 @@ The protections apply ONLY to a password this process read from the file.
 An embedder that opens the workspace through `beads.Open*` gets all of this
 with no API of its own: those opens go through `internal/proxiedopen` to the
 same unit-of-work provider. There is no exported helper for reading the
-password or protecting a DSN in this release. A managed password supplied
+password or protecting a DSN as of 1.5.1. A managed password supplied
 any other way — `BEADS_DOLT_PASSWORD`, a credentials-file entry, an
 embedder's own environment — is never used for the managed-local topology
 (the provider refuses a password that differs from the file), and a tool
@@ -388,10 +445,12 @@ Three qualifications worth carrying:
 - It holds for the managed-local topology, whose server bd starts. The
   external topology (where credentials come from `ExternalDoltConfig` and the
   password from that config's environment variable) does not behave this way.
-- The loopback bind is not the access control. Anything that can open a TCP
-  connection to the backend's port on the host can try to log in; the root
-  password is what refuses it, so whoever can read `root_password` (the
-  workspace's owner, and the host's root) is `root` on the database.
+- The loopback bind is not the access control on a root bd manages a password
+  for. Anything that can open a TCP connection to the backend's port on the
+  host can try to log in; the root password is what refuses it, so whoever can
+  read `root_password` (the workspace's owner, and the host's root) is `root`
+  on the database. On a passwordless root an older bd left, the loopback bind
+  is still the whole access control, as it was at 1.3.x.
 - The **control** port in the same record is not open in this sense: it requires
   the `proxy.secret` value.
 
@@ -402,13 +461,17 @@ Three qualifications worth carrying:
 when `idleTimeout <= 0` — that is the "never" case. Otherwise it ticks every
 `idleTimeout/4`, with a 1s floor, and exits on a tick that sees no open
 authenticated connection when `timeout` has elapsed since the last activity.
-`handleConn` records activity when a connection completes the BDPROXY1
-exchange and again when it ends, so a connection that opens and closes between
-two ticks still restarts the idle clock, and one held open keeps the proxy up.
-A connection that never authenticates does not count, even while it is open.
-The idle clock starts when the watcher starts.
+Since 1.5.0 (#8159) `handleConn` records activity when a connection completes
+the BDPROXY1 exchange and again when it ends, so a connection that opens and
+closes between two ticks still restarts the idle clock, and one held open keeps
+the proxy up; bd 1.4.x armed the timer on the first tick that saw no open
+connection, and a connection that came and went between two ticks did not
+reset it. A connection that never authenticates does not count, even while it
+is open (since 1.4.0; at 1.3.x an accepted TCP connection counted even if it
+never sent a byte). The idle clock starts when the watcher starts.
 
-**A held proxy does not idle out while its owner lives** (gastownhall/beads#8985).
+**A held proxy does not idle out while its owner lives** (since 1.5.0,
+gastownhall/beads#8985).
 A child started with `--owner-pid` and `--owner-birth` skips expiry on every
 tick where `procid.Verify` confirms that process and the root's `proxy.pid`
 still names the child. Once the owner is gone (exited, or its PID recycled) or
@@ -429,11 +492,11 @@ Two consequences an embedder should plan for:
   up to about one tick longer than the configured timeout, and longer if the
   watcher is scheduled late.
 
-**After idle exit, a provider rediscovers the proxy — releases after 1.3.4.**
+**After idle exit, a provider rediscovers the proxy — since 1.4.0.**
 Through 1.3.4 a unit-of-work provider's pool pins the proxy address it was
 constructed with, so once its connections drain and the proxy exits, every
 later new connection dials the retired port (or whatever now listens there).
-On main, `internal/storage/uow/endpoint_rediscovery.go` runs
+Since 1.4.0, `internal/storage/uow/endpoint_rediscovery.go` runs
 `proxy.GetCreateDatabaseProxyServerEndpoint` again, with the constructor's
 `OpenOpts`, before each new physical connection of both
 `NewDoltServerUOWProvider` and `NewExternalDoltServerUOWProvider`. That adopts
@@ -442,9 +505,9 @@ replacement, whose port may differ. Only the address changes: database,
 credentials, TLS and timeouts stay as constructed. Bootstrap and reused pooled
 connections do not rediscover; overlapping new connections share one lookup,
 and nothing is cached between them. A failed lookup fails that connection
-with `uow: rediscover proxy endpoint: <cause>`, marked
-`uow.ErrEndpointUnavailable` with the cause still matchable, and never falls
-back to the old address; `bd serve` answers such a request 503
+with `uow: rediscover proxy endpoint: <cause>` and never falls back to the old
+address. Since 1.5.0 that error is marked `uow.ErrEndpointUnavailable` with the
+cause still matchable, and `bd serve` answers such a request 503
 `db_unavailable` with `Retry-After`.
 
 Cancellation is the tradeoff to plan for. A caller whose context ends stops
@@ -477,7 +540,7 @@ If `Shutdown` refuses because a record's identity cannot be verified,
 `bd dolt stop --force` escalates to `proxy.ForceStopUnverified`; the refusal is
 recognisable with `proxy.CanForceStopUnverified`.
 
-## 5. The sidecar's `idle_timeout` — changing in 1.3.1
+## 5. The sidecar's `idle_timeout`
 
 One setting has three encodings, and they disagree about what `0` means. Getting
 this wrong is how a workspace ends up with a proxy that never exits, or one that
@@ -495,13 +558,12 @@ to `proxy.IdleTimeoutNever` before storing it.
 `configfile.ProxiedServerClientInfo`:
 
 The full key set is `root_path`, `config_path`, `log_path`, `port`,
-`idle_timeout`, `external` — and **every one of them carries `omitempty`**, so a
-realistic managed-local sidecar with an OS-assigned port and an explicit 45s
-timeout is just:
+`idle_timeout`, `external`. Every key but `idle_timeout` carries `omitempty`. A
+default `bd init --proxied-server` writes no sidecar at all; with
+`--proxied-server-idle-timeout 45s` the sidecar is just:
 
 ```json
 {
-  "root_path": "/abs/path/.beads/dolt",
   "idle_timeout": 45000000000
 }
 ```
@@ -513,8 +575,11 @@ what bd uses to join them.
 
 `idle_timeout` is a Go `time.Duration` with no custom marshaller, so it is **an
 integer number of nanoseconds**, not a duration string: 45s is `45000000000`,
-30s is `30000000000`, never is `-1`. Combined with `omitempty`, that means a
-value of `0` is written as *no key at all*.
+30s is `30000000000`, never is `-1`. bd does not write `0`: since 1.4.0 it
+saves the effective value, so the default is written as `30000000000`
+(`SaveProxiedServerClientInfo` in
+`internal/configfile/proxied_server_client_info.go`). bd 1.3.x left the key out
+for the default, and bd 1.4.0 and later read a sidecar without it as 30s.
 
 **(c) The effective value.** `NewDoltServerUOWProvider`
 (`internal/storage/uow/doltserver_provider.go`) applies
@@ -525,33 +590,26 @@ The external provider does the same. So, at the sidecar layer:
 | sidecar `idle_timeout` | effective |
 |---|---|
 | key absent | 30s |
-| `0` (cannot occur — `omitempty` drops it) | 30s |
+| `0` (bd does not write it) | 30s |
 | negative, e.g. `-1` | never |
 | positive | as written |
 
-**What is changing in 1.3.1.** Writing the *effective* `idle_timeout`
-explicitly, rather than letting `omitempty` drop it and relying on the
-provider-side default, is approved for 1.3.1. It had not landed at
-`e1e1158dd`, and there is no tracking issue for it at the time of writing.
-
-Before (observed at this commit): a workspace on the default timeout has **no**
-`idle_timeout` key in its sidecar, and "default" is therefore indistinguishable
-from "unset" to any reader. That also makes the effective value invisible in
-`bd dolt status --json`, which only emits `idle_timeout` when the sidecar value
-is `> 0` (§10) — so both "default 30s" and "never" render as an absent key.
-
-After: the key is expected to be present with the effective value. An embedder
-should read an absent key as "ask this bd, do not assume", not as "no timeout".
+**Changed in 1.4.0.** bd writes the effective `idle_timeout` instead of
+letting `omitempty` drop it, and reads a sidecar without the key as 30s;
+`bd dolt status --json` shows `"30s"` for such a sidecar. Status leaves the key
+out when the timeout is never, and when the workspace has no sidecar, which is
+the default managed-local case and also runs at 30s (§10). An embedder should
+read an absent status key as "ask this bd, do not assume", not as "no timeout".
 
 ## 6. `bd migrate schema` on a proxied workspace — refused unless `--force`
 
-**Before (through 1.3.4):** the verb was permitted. On a served database
+**Before (through 1.4.x):** the verb was permitted. On a served database
 with no remote it migrated, and with a remote configured it reached the store
 open, where the §7 gate refused the migration because the verb's own consent is
 not read on that arm. Nothing told the operator that library clients connected
 to the same backend were about to have their schema changed under them.
 
-**After (gastownhall/beads#6656):** the bare verb is a typed refusal at the front door, before the
+**Since 1.5.0 (gastownhall/beads#6656):** the bare verb is a typed refusal at the front door, before the
 provider is built, so nothing is opened and nothing migrates:
 
 ```json
@@ -610,10 +668,10 @@ Warning: before forcing schema migration, close co-resident library clients; res
   If this database has a Dolt remote, --force also confirms you are its single designated migrator, so the remote-migrate gate's adopt and pull-first checks do not run.
 ```
 
-The warning is generic on purpose. The proxy is a byte pump (§3) and does not
-track who is connected, so there is no truthful list of clients to print. stdout
-still carries only the command's report, so a `--json` caller can parse it as
-before.
+The warning is generic on purpose. The proxy relays each authenticated
+connection (§3) and does not track who holds one, so there is no truthful list
+of clients to print. stdout still carries only the command's report, so a
+`--json` caller can parse it as before.
 
 On a team-server workspace the team server owns the schema, so the forced verb
 only verifies it. The refusal stands there too, with the same code and reason,
@@ -709,29 +767,33 @@ shared gate inherits it rather than adding it.
 stop's only input is an ancestry fact the *caller* injects: `localDataBehind`
 (`internal/storage/schema/smart_remote_migrate_gate.go`) reads
 `FastForwardAdopter.AheadBehind`, and reports "not behind" whenever the adopter
-is nil or wires neither callback. Its own comment names "the shared unit-of-work
-provider's injection site" as exactly that case, where "routing stays exactly as
-it was before this check existed". At this commit there are two production
-callers of `CheckSharedStoreMigrateGate`:
+is nil or wires neither callback, where, as its own comment puts it, "routing
+stays exactly as it was before this check existed". The same comment notes that
+"the shared unit-of-work provider's injection site wires AheadBehind only". There
+are two production callers of the shared gate:
 
 - `internal/storage/dolt`'s store open — the **server-mode** open — wires
   `AheadBehind` (added expressly for #6575), so the stop is live there.
-- `internal/storage/uow/dolt_sql_provider.go` passes `nil`, and per
-  `cmd/bd/uow_factory.go` that funnel is "the proxied CLI path AND `bd serve`'s
-  own provider". A **proxied** workspace therefore reaches the shared gate with
-  no ancestry fact at all.
+- `internal/storage/uow/dolt_sql_provider.go`, the funnel for the proxied CLI
+  path and `bd serve`'s own provider (`OpenTopology` in
+  `internal/proxiedopen/open.go`), passed `nil` at `e1e1158dd`, so a
+  **proxied** workspace reached the shared gate with no ancestry fact at all.
+  Since 1.3.1 it passes `dataBehindAdopter(p.readOnly)`, which wires
+  `AheadBehind`, and marks the error proxied, so the stop is live there too. In
+  proxied-server mode it calls `CheckProxiedSharedStoreMigrateGate`, which
+  decides identically and only words the warning forced consent prints for
+  that workspace.
 
-So do not expect this refusal on a proxied workspace. A proxied, remote-backed
-clone that is data-behind at schema parity reads as level, the smart gate routes
-to `smartAutoMigrate`, and the shared arm then returns the ordinary
-`fallbackReasonSharedStore` refusal — the one whose framing ("the gate would
-have resolved and was overruled") the data-behind comment says is *not* true of
-this state. Embedded mode reaches the stop by a different route: it calls
+At `e1e1158dd` a proxied, remote-backed clone that was data-behind at schema
+parity therefore read as level, the smart gate routed to `smartAutoMigrate`, and
+the shared arm returned the ordinary `fallbackReasonSharedStore` refusal — the
+one whose framing ("the gate would have resolved and was overruled") the
+data-behind comment says is *not* true of this state. Since 1.3.1 that clone
+gets the data-behind refusal, with proxied-specific remedy text (below).
+Embedded mode reaches the stop by a different route: it calls
 `CheckRemoteMigrateGateWithAdopt` with a fully-wired adopter
 (`internal/storage/embeddeddolt/store.go`), which is why the `OpenForRemoteSync`
-carve-out below has anything to carve. That the proxied injection site reads no
-ancestry is base behaviour at this commit — #6575's protection is absent on the
-path this section is about — and it is not this document's to fix.
+carve-out below has anything to carve.
 
 Where the stop *is* live, it fires when schema parity with the cached remote ref
 holds but this clone's local HEAD is **missing commits the cached ref has**
@@ -782,22 +844,23 @@ refusal that prescribed the command.
 
 Two observations worth carrying, neither of them this document's to fix:
 
-- On a **proxied** workspace the pull is still the precondition, the workspace
-  still refuses the verb, and the gate never names it.
-  `proxyMaintenanceRefusals` in `cmd/bd/proxy_capability.go` holds
-  `"dolt pull"` with code `proxy.dolt_pull.unsupported`, so the one command a
-  data-behind clone needs is declined by that same workspace. And because the
-  proxied call site wires no ancestry adopter (above), the gate does not
-  prescribe it there either: the operator gets the shared-store refusal, with no
-  mention of the data they are missing. That is the worse of the two shapes — a
-  named remedy you must route around is at least diagnosable. An embedder that
-  surfaces gate remedies to users should expect to detect the data-behind state
-  itself on this path, and to pull outside proxied mode to clear it.
-- The shared store's second option names `SharedConsentCommand`
-  (`bd migrate schema`), whose own declaration scopes it to "a shared database
-  that has **no** remote". Do not read that option as a confirmed unlock for the
-  remote-backed shared case; treat the pull as the part of the remedy this
-  document vouches for.
+- On a **proxied** workspace the pull is still the precondition, and the
+  workspace still refuses the verb: the capability registry declares
+  `refusedPath("dolt pull", "proxy.dolt_pull.unsupported", ...)`
+  (`cmd/bd/capability_registry.go`), so the one command a data-behind clone
+  needs is declined by that same workspace. Since 1.3.1 the gate says so: on a
+  proxied workspace its first option is `pull-first-on-server-host`, which
+  says to run the pull on the machine that hosts the database, from a
+  workspace with direct access to it, and then retry here. An embedder that
+  surfaces gate remedies to users should pass that location on, not just the
+  command.
+- The shared store's second option, `migrate-shared-after-pulling`, names
+  `SharedConsentCommandForced` (`bd migrate schema --force`), because this stop
+  is always remote-backed and the bare verb's consent is read only with no
+  remote. Unlike the pull, it is runnable from a proxied workspace (the front
+  door refuses only the bare verb, §6), so run it only after the pull has
+  completed, every co-resident bd client is upgraded, and the library clients
+  of the proxy's backend are stopped.
 
 ## 8. `OpenBestAvailable` on a proxied-server workspace
 
@@ -819,13 +882,16 @@ One open keeps the server arm: an environment that forces server mode
 to dial in `BEADS_DOLT_SERVER_PORT` (a positive port, parsed as the server
 store parses it). That open dials the named port as a plain MySQL client, as
 it did before this arm existed (`routesThroughProxy` in `beads.go`; the
-named-port exemption #8476 approved). Gas City's proxied-native lane opens
-that way against bd 1.3.x proxies, whose data port still answers a plain
-MySQL client, and its environment also pins what the proxied arm would ignore:
-no auto-start, the commit author and the pool bound. Without a named port,
-forced server mode would dial a port bd resolves itself, never the proxy's
-data port, so that open takes the proxied arm. The legacy `BEADS_DOLT_PORT`
-does not count as a named port.
+named-port exemption proposed in #8476). The named port must be a plain Dolt
+server's: the data port of a proxy that bd 1.4 or later started accepts only
+bd, so naming it fails ("invalid connection", §3); a pre-1.4 proxy's data port
+still answers a plain client until a newer bd replaces that proxy. The server
+arm never presents `root_password` either, so a backend whose root has one
+refuses that open (§3). An embedder that opens this way usually also pins in
+its environment what the proxied arm would ignore: no auto-start, the commit
+author and the pool bound. Without a named port, forced server mode would dial
+a port bd resolves itself, never the proxy's data port, so that open takes the
+proxied arm. The legacy `BEADS_DOLT_PORT` does not count as a named port.
 
 Before this arm existed, a proxied workspace fell through to the embedded arm
 (cgo), which created and migrated a second, unrelated database at
@@ -836,37 +902,66 @@ embedded-requires-CGO error (pure). Neither happens now: the open creates no
 **What the open does.** It goes through `internal/proxiedopen`, the same
 construction the bd CLI uses, with a root bd command's posture:
 
-- The workspace's project identity is asserted, and a managed-local root that
-  holds no Dolt database is refused rather than initialized.
+- On a team-server workspace (`dolt_team_server` in `metadata.json`) the
+  workspace's project identity is asserted against the shared database. Other
+  proxied-server workspaces are not checked: bd checks one only for a
+  `--database` or `--db` that names a database other than the configured one,
+  which the library never passes (`ResolveProxiedTopology` in
+  `internal/proxiedopen/topology.go`). A managed-local root that holds no Dolt
+  database is refused rather than initialized.
 - A bd proxy already running for the server root is adopted. With none, one is
   started from the `bd` found on `PATH`, so an embedder's open may spawn
   `bd db-proxy-child` from its own `PATH`. With no `bd` on `PATH` the open
   fails with `beads.ErrProxyUnavailable` (match with `errors.Is`); it creates
   no embedded store, starts no proxy, and leaves any stale proxy record and
   orphaned backend alone. It may still create the server root directory and
-  write the proxied sql-server config. The library never starts the proxy
-  from the host executable, because the host is not bd.
+  write the proxied sql-server config. An open refused later, for example by
+  a schema gate, can leave a proxy it started running until the proxy's idle
+  exit (observed: about 37 s at the default 30 s timeout). The library never
+  starts the proxy from the host executable, because the host is not bd.
 - A proxy started by a bd older than 1.4 (before the authenticated control
   handshake) cannot answer the library, and the library does not stop it:
   every older bd on the workspace shares that proxy, and the `bd` on `PATH`
-  may be too old to replace it. The open fails at once with
+  may be too old to replace it. The open fails with
   `beads.ErrProxyUnavailable` and leaves the proxy, its record and its
   backend alone. Upgrading the `bd` on `PATH` and running a bd command in the
-  workspace replaces the old proxy, as does waiting for its idle exit. The
-  bd CLI itself stops such a proxy and starts its own.
+  workspace replaces the old proxy, as does waiting for its idle exit. A
+  workspace an older bd still uses is usually still at its 1.3.x schema: bd
+  then refuses writes with the shared-server gate and reads with a schema
+  version mismatch, and the library refuses the open with
+  `beads.RemoteMigrateGateError`, until `bd migrate schema --force` (one-way),
+  run in the workspace with its library clients stopped, migrates it; the
+  workspace refuses the bare verb (§6). If the database has a Dolt remote, run
+  a read command such as `bd list` first and follow any adopt, pull-first or
+  forked-schema stop it prints instead of forcing, and force on one clone of
+  that remote only. The bd CLI itself stops such a proxy and starts its own.
 - A managed-local workspace (no external upstream in the sidecar) probes the
   `dolt` binary before it looks for a proxy, so it needs `dolt` on `PATH`
-  even to adopt a running proxy. Without it the open fails with the dolt
-  resolution error, not `ErrProxyUnavailable`.
+  (or named by `BEADS_DOLT_BIN`) even to adopt a running proxy, and that
+  `dolt` must be 2.6.0 or newer. Without it, or with an older one, the open
+  fails with the dolt resolution or minimum-version error, not
+  `ErrProxyUnavailable`.
 - A `bd` on `PATH` that is a different build from the one that owns the
-  workspace can reject a newer child flag. The open then retries until its
-  deadline and fails with an untyped "proxy child exited" error.
-- The events journal and versioned history are activated under the same
-  workspace switches as the CLI's. A later `SetEventsJournalEnabled` call wins.
+  workspace can reject a newer child flag (bd 1.3.x rejects
+  `--rotate-logpath`). The open then retries until its deadline, about 15 s,
+  and fails with an untyped error that names the failed spawn, "proxy child
+  exited before publishing its OS-assigned port (see <server log>)"; the
+  child's "unknown flag" error is in that log, `.beads/dolt/server.log` by
+  default.
+- The events journal is activated under the same workspace switches as the
+  CLI's. Versioned history follows only the store's own
+  `versioned-history.enabled` row: `BD_VERSIONED_HISTORY_ENABLED` and
+  `config.yaml`, which turn it on for bd, do not reach the library. A later
+  `SetEventsJournalEnabled` call wins.
 - Schema refusals surface as the exported `beads.SchemaSkewError`,
   `beads.RemoteMigrateGateError` and `beads.MigrateConsentError` (match with
-  `errors.As`). `AllowSharedSchemaMigration` applies to this arm as it does to
-  the server arm.
+  `errors.As`). `AllowSharedSchemaMigration` clears only the shared-database
+  gate (`RemoteMigrateGateError`), and only on a database with no Dolt remote;
+  the consent gate (`MigrateConsentError`) also needs `BD_ALLOW_MIGRATE=1`.
+  `BD_ALLOW_REMOTE_MIGRATE=1` alone clears both, with or without a remote. From
+  bd, `bd migrate schema --force`, run in the workspace with its library
+  clients stopped, clears both (with a Dolt remote, on one clone of that remote
+  only); the workspace refuses the bare verb (§6).
 
 The returned `Storage` (`internal/storage/uowstore`) runs each call as one
 unit of work over the proxy. Its `Close` releases this handle's connections and
@@ -892,8 +987,8 @@ the IDs, and is never retried.
 **Method coverage.** The store serves the issue, label, dependency, comment,
 config, local-metadata, ready-work, blocked, statistics and claim methods, the
 role accessors, and `RunInTransaction`. A `RunInTransaction` callback runs
-exactly once. A setup failure before the callback can be retried, but the
-callback is never replayed. The other `Storage` methods return a typed
+at most once and is never replayed. A setup failure before the callback can
+be retried. The other `Storage` methods return a typed
 `beads.ErrUnsupported` with backend `"proxied-server"` rather than a silent
 default. They include the event and provenance reads, the `Iter*` streams,
 merge slots and slot state, `GetDependencies`/`GetDependents` and
@@ -924,16 +1019,17 @@ Divergences an embedder may notice:
     out of list order.
   - Two identical create-time comments collapse onto one row but are each
     journaled. An explicit comment ID that is already stored fails with a
-    duplicate-key error, where `DoltStore` skips it.
+    duplicate-key error, where `DoltStore` keeps the stored comment when this
+    issue holds it and refuses, naming the owner, when another issue does.
   - On such a re-create, an existing dependency edge of a different type fails
     with a type-conflict error. One of the same type with changed metadata or
     thread is rewritten, where `DoltStore` leaves it untouched.
 - Dependencies on an external reference are not resolved through routes.
 - Dolt commits carry no `--author`: they are attributed to the proxy's SQL
   user, where `DoltStore` takes the author from `GIT_AUTHOR_NAME` and
-  `GIT_AUTHOR_EMAIL` or the bd config. An embedder that needs its own author
-  on each commit keeps using the server arm until the proxied arm carries
-  one.
+  `GIT_AUTHOR_EMAIL`, defaulting to `beads <beads@local>`. An embedder that
+  needs its own author on each commit keeps using the server arm until the
+  proxied arm carries one.
 - `ErrCircuitOpen` (§9) is never produced on this arm. The circuit breaker
   belongs to the direct server store.
 - `UnderlyingDB()` and `DB()` return the proxy's connection pool as raw-SQL
@@ -946,15 +1042,30 @@ Divergences an embedder may notice:
 proxied workspace onto the server arm by forcing server mode and naming the
 port (`BEADS_DOLT_SERVER_MODE=1` with `BEADS_DOLT_SERVER_PORT`) keeps that
 route. Forcing server mode without naming a port now takes the proxied arm.
-An embedder that moves to the proxied arm should keep any read-only fence on
-proxied handles until it runs a beads release that carries the create
-contract, the failed-create ID reset and the quiet dependency writes
-described above, and should check the commit-author divergence.
+Since 1.4.0 the proxied arm carries the create contract, the failed-create ID
+reset and the quiet dependency writes described above; an embedder that moves
+to it should check the commit-author divergence first.
 
-**The other public opens are unchanged.** `Open`, `OpenFromConfig` and
-`OpenGated` still construct the direct server store. On a proxied workspace
-they dial the configured server around the proxy instead of through it.
-Embedders should use `OpenBestAvailable` there.
+**The other public opens are unchanged, and do not go through the proxy.**
+`Open`, `OpenFromConfig` and `OpenGated` still construct the direct server
+store, which on a proxied workspace dials the proxy's backend (its
+`dolt sql-server`) directly and never presents `root_password`. `Open` also
+does not read the database name from `metadata.json`, and falls back to
+`beads`. On a root bd manages a password for (§3), the backend refuses all
+three with `Error 1045 (28000): Access denied for user 'root'`. On a
+passwordless root an older bd left, they connect: `Open` creates an empty
+`beads` database on the backend, and `OpenFromConfig` and `OpenGated` open the
+workspace's database, but the proxy does not count those connections and can
+idle out under them, stopping the backend. With no proxy running,
+`OpenFromConfig` and `OpenGated` start a standalone `dolt sql-server` on the
+workspace's data directory, even when the backend then refuses the open
+(`Open` fails instead). That server outlives the program and blocks every bd
+command until it is killed: the proxy child cannot start Dolt on a data
+directory another `dolt` holds, so bd fails with "proxy child exited before
+publishing its OS-assigned port", and `bd dolt stop` reports success without
+stopping it. `BEADS_DOLT_AUTO_START=0` makes them fail instead. All of this
+was observed on `main` at `5cd567119205`, except the idle-out, which is read
+from the code. Embedders should use `OpenBestAvailable` there.
 
 **`SetEventsJournalEnabled`.** The method is not on the `Storage` interface.
 `beads.Storage` aliases `internal/beads.Storage`, which aliases
@@ -1028,7 +1139,8 @@ The proxied payload is `proxiedDoltStatus` in
 
 The full key set is `mode`, `root`, `running`, `proxy_pid`, `proxy_port`,
 `backend_managed`, `backend_running`, `backend_pid`, `backend_port`,
-`backend_endpoint`, `idle_timeout`. Five are always present: `mode`, `root`,
+`backend_endpoint`, `idle_timeout`, plus the `schema_version` that bd adds to
+its `--json` output. Six are always present: `schema_version`, `mode`, `root`,
 `running`, `backend_managed` and `backend_running`. None of the three `bool`s
 carries `omitempty` — for a bool, `false` is the answer rather than the absence
 of one, and `backend_running: false` in the external example below is that rule
@@ -1041,6 +1153,7 @@ explicit positive timeout:
 
 ```json
 {
+  "schema_version": 1,
   "mode": "proxied-server",
   "root": "/abs/path/.beads/dolt",
   "running": true,
@@ -1058,6 +1171,7 @@ The same workspace on an external topology, where bd supervises no dolt:
 
 ```json
 {
+  "schema_version": 1,
   "mode": "proxied-server",
   "root": "/abs/path/.beads/dolt",
   "running": true,
@@ -1071,9 +1185,12 @@ The same workspace on an external topology, where bd supervises no dolt:
 
 Reading the fields:
 
-- **`running` describes the proxy**, not the dolt server: the endpoint every bd
-  command connects through. It is usually true where the old payload was always
-  false.
+- **`running` says the workspace is serving**: the proxy, the endpoint every
+  bd command connects through, is live and, when bd manages the backend, so is
+  its dolt server (`proxiedStatusServing`, since 1.3.1). A proxy left in front
+  of a managed backend that is gone reports `running: false` with its
+  `proxy_pid` and `proxy_port`. It is usually true where the old payload was
+  always false.
 - **`backend_managed` is `false` on an external proxied topology**, where the
   dolt server is not bd's process to report on and `backend_endpoint` names it
   instead (`host:port`, or `unix:<path>` for a socket). On that topology
@@ -1081,57 +1198,43 @@ Reading the fields:
   backend is down" from "bd never had a backend to report" is exactly what the
   flag is for.
 - **`idle_timeout` here is a duration *string*** (`"45s"`), unlike the sidecar's
-  nanosecond integer in §5 — and it is emitted only when the sidecar's value is
-  `> 0`. Both "default 30s" and "never" therefore render as an absent key today,
-  which is why neither example above could show the default. That is the
-  observation §5's 1.3.1 change is about.
+  nanosecond integer in §5 — and it is emitted only when the timeout is `> 0`.
+  It is absent when the timeout is never, and on a workspace with no sidecar,
+  which a default `bd init --proxied-server` leaves (its proxy runs at the 30s
+  default). A sidecar without the key, as bd 1.3.x wrote for the default,
+  reports `"30s"` (§5).
 
 The command has no lifecycle side effects, which is why polling it beats parsing
 `proxy.pid`: `proxy.ReadStatus` reads the two records and verifies the recorded
 processes without starting, stopping or adopting anything. A record that fails
 any check reports nothing rather than a PID a caller might act on.
 
-## 11. A clean backend exit — changing in 1.3.1
+## 11. A clean backend exit
 
-**Observed at this commit: the proxy does not notice.** `DoltServer.Start`
-(`internal/storage/dbproxy/server/doltserver.go`) feeds `cmd.Wait()` into an
-`errgroup.WithContext`, and an errgroup cancels its context only on a **non-nil**
-return. A `dolt sql-server` that stops cleanly returns 0 — its ordinary
-shutdown path, not a crash — so:
+**Up to 1.3.1-rc.1 the proxy did not notice** a `dolt sql-server` child that
+stopped cleanly (dolt exits 0 on SIGTERM). `DoltServer.Start` fed `cmd.Wait()`
+into an errgroup, which cancels only on a non-nil return. So the proxy kept its
+records and listener, and it closed each client after the backend dial failed,
+until `bd dolt stop`. This is #6651, reproduced 3/3 against v1.3.0. The trigger
+is a signal to the dolt child alone, such as a per-PID supervisor stop or
+`kill <dolt pid>`.
 
-- the group context is never cancelled;
-- `DoltServer.Running` returns `egCtx.Err() == nil`, which stays true;
-- the proxy's 100ms backend health tick (`proxy/server.go`) never fires.
+**Since 1.3.1 the proxy exits** (#6937). The supervising goroutine reports any
+`cmd.Wait()` return as a backend exit (`errBackendExited` in
+`internal/storage/dbproxy/server/doltserver.go`), so `DoltServer.Running` turns
+false and the proxy's 100ms backend health tick (`proxy/server.go`) stops the
+proxy, which removes `proxy.pid`. Observed on `main` at `5cd567119205`: after a
+SIGTERM to the dolt child alone the proxy was gone within 0.3 s, and
+`bd dolt status --json` reported `running: false` and `backend_running: false`.
+The next bd command started a new proxy and backend.
 
-The proxy therefore keeps `proxy.pid`, `proxy.lock`, its control port and its
-listener, and goes on accepting clients — closing each one after the backend
-dial in `handleConn` fails. Adoption does not catch it either: `readAndDial`
-verifies the proxy's identity and TCP-probes the *proxy*, never the backend, so
-an adopting client succeeds and then fails its first query. The workspace stays
-wedged until `bd dolt stop`.
-
-This is #6651, which reports it reproduced 3/3 against v1.3.0. The trigger is a
-signal delivered to the dolt child *alone* — a per-PID supervisor stop, or
-`kill <dolt pid>`. A `kill -9` of the child and a cgroup-wide SIGTERM are not
-affected; the latter signals the proxy too.
-
-**What an embedder can observe.** Reading the code, this state is visible in
-`bd dolt status --json` (§10) as `running: true` with `backend_running: false` —
-`readBackendRecord` verifies the recorded backend PID's birth token, which a
-departed process fails — while a liveness check that only adopts the proxy
-reports healthy. That asymmetry is what makes §10 the better probe of the two.
-*Not verified by running:* this document was written without starting a proxy,
-so the `status` output in that specific wedged state is inferred from the source
-rather than observed.
-
-**What is changing in 1.3.1.** Two fixes are approved under #6651: treating
-**any** `cmd.Wait()` return as a backend exit, rather than relying on errgroup's
-nil-means-keep-going semantics, and making adoption **probe the backend** rather
-than only the proxy. Neither had landed at `e1e1158dd`. After they land, a clean
-backend exit is expected to tear the proxy down like any other backend loss, and
-adoption is expected to decline a proxy whose backend is gone — so an embedder
-should not build recovery logic that depends on the zombie persisting, nor on
-adoption succeeding while the backend is absent.
+Adoption does not probe the backend: `readAndDial` takes the proxy's
+authenticated identity reply on its control port as the liveness proof
+(`proxy/endpoint.go`). So until the health tick fires, an adopting client can
+succeed and then fail its first query; since 1.4.1 `handleConn` refuses such a
+connection itself once its backend dial finds the backend gone. #6651 also
+asked for backend-probing adoption, which has not shipped as of 1.5.1. (This
+window is read from the code, not run.)
 
 ---
 
@@ -1139,11 +1242,11 @@ adoption succeeding while the backend is absent.
 
 Not all eleven carry the same risk, and it is worth saying which is which.
 
-**Most likely to move, and already in motion:** §11 (clean-backend-exit handling
-and backend-probing adoption) and §5 (the sidecar starts writing its effective
-`idle_timeout`). Both are decided for 1.3.1 and described above as before/after.
-§6 has landed (`bd migrate schema` is refused unless `--force`); what is still
-open there is the forced payload's missing `applied` count.
+**Already moved:** §5 (since 1.4.0 the sidecar writes its effective
+`idle_timeout`), §6 (since 1.5.0 a proxied workspace refuses `bd migrate schema`
+unless `--force`) and §11's exit handling (since 1.3.1 a clean backend exit
+stops the proxy). **Not shipped as of 1.5.1:** §11's backend-probing adoption.
+§6's forced payload still reports no `applied` count.
 
 **Likely to move:** §2, the `db-proxy-child` argv. It is a hidden internal
 command whose flags exist to serve the parent that spawns it, and flags have
@@ -1157,10 +1260,10 @@ that can disappear without a compile error anywhere.
 
 **Less likely to move, for a reason:** §9's two error sentinels, because
 `errors.Is` on them is the only way a caller can tell those two conditions
-apart. §10's payload, because it was *just* reshaped deliberately. §3's loopback
-byte-pump behaviour, because the proxy's whole design is to not understand the
-protocol — though the credentials half of §3 is a property of a generated config
-file, which is a much softer thing than the byte-pump half.
+apart. §10's payload, because it was reshaped deliberately in 1.3.1. §3 has
+already moved twice: since 1.4.0 the data port requires the `BDPROXY1`
+exchange, and since 1.4.1 a new workspace's backend has a root password. Past
+the exchange the proxy is still a byte pump, by design.
 
 **A caveat on that ranking.** It is a reading of the direction of current work,
 not a schedule and not a promise. A surface in the third group can still change
@@ -1169,14 +1272,22 @@ checking.
 
 ## Not verified by running
 
-This document was written by reading the source at `e1e1158dd`. No proxy was
-started and no test suite was run while writing it. The claims that would need a
-live proxy to confirm end to end, and are therefore inferred from the code:
+Sections other than §8 were first written by reading the source at
+`e1e1158dd`, with no proxy started and no test suite run. A passage that names
+a later release was read at the change that made it, and §8 and the release
+markers were checked against `main` at `5cd567119205`. The claims marked
+observed were run there, against a proxied-server workspace that build created
+and one an older bd created, whose root has no password. §8 is also backed by
+tests (see the top of this document). The claims that would need a live proxy
+to confirm end to end, and are therefore inferred from the code:
 
-- The exact `bd dolt status --json` output in the §11 wedged state
-  (`running: true` with `backend_running: false`).
-- The observed idle-exit latency in §4 being longer than the configured timeout
-  by up to roughly two watcher ticks.
+- That a proxy a bd older than 1.4 started makes the library fail with
+  `ErrProxyUnavailable` (§8), and that a bd 1.3.x first on `PATH` fails the
+  open as §8 describes. The spawn error §8 quotes was observed for a proxy child
+  that exited for another reason.
+- That `OpenFromConfig` and `OpenGated` break when the proxy idles out under
+  them (§8).
+- The adoption window in §11.
 
 Everything else — field names, JSON keys and their types, argv and flag
 spellings, exported Go symbols, default values, and which code path decides
