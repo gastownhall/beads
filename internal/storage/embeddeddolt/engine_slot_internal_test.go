@@ -20,8 +20,8 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
-// engineCounter wraps OpenSQL as a store's engine opener and counts the
-// engines it opens and the ones still open.
+// engineCounter wraps a store's engine opener and counts the engines it
+// opens and the ones still open.
 type engineCounter struct {
 	opens  atomic.Int64
 	closes atomic.Int64
@@ -29,9 +29,12 @@ type engineCounter struct {
 
 func (c *engineCounter) live() int64 { return c.opens.Load() - c.closes.Load() }
 
-func (c *engineCounter) opener() sqlOpener {
+// wrap returns base, counting the engines it opens and closes. A test wraps
+// the opener the store was built with (ro.engine.open for a read-only store),
+// so counting never swaps in a different opener.
+func (c *engineCounter) wrap(base sqlOpener) sqlOpener {
 	return func(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
-		db, cleanup, err := OpenSQL(ctx, dir, database, branch)
+		db, cleanup, err := base(ctx, dir, database, branch)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -58,7 +61,7 @@ func newCountedEngineStore(t *testing.T, database string) (*EmbeddedDoltStore, *
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	counter := &engineCounter{}
-	store.engine.open = counter.opener()
+	store.engine.open = counter.wrap(OpenSQL)
 	// Tests that count opens must not race the idle expiry.
 	store.engine.idle = time.Hour
 	if err := store.SetConfig(ctx, "issue_prefix", "en"); err != nil {
@@ -654,7 +657,7 @@ func TestEmbeddedEngineClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		counter := &engineCounter{}
-		first.engine.open = counter.opener()
+		first.engine.open = counter.wrap(OpenSQL)
 		first.engine.idle = time.Hour
 		if err := first.SetConfig(ctx, "issue_prefix", "ec"); err != nil {
 			t.Fatal(err)
@@ -697,7 +700,7 @@ func TestEmbeddedEngineClose(t *testing.T) {
 				t.Fatalf("%s open: %v", name, err)
 			}
 			roCounter := &engineCounter{}
-			ro.engine.open = roCounter.opener()
+			ro.engine.open = roCounter.wrap(ro.engine.open)
 			ro.engine.idle = time.Hour
 			if _, err := ro.GetIssue(ctx, "ec-1"); err != nil {
 				t.Fatalf("%s read: %v", name, err)
