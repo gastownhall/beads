@@ -167,11 +167,35 @@ func TestEnsureDoltRemoteFailedReplacementKeepsExisting(t *testing.T) {
 
 	t.Run("rejected_url_removes_nothing", func(t *testing.T) {
 		st := &rejectingRemoteStore{addErr: func(_, _ string) error { return addErr }}
-		if err := run(st); !errors.Is(err, addErr) {
+		err := run(st)
+		if !errors.Is(err, addErr) {
 			t.Fatalf("err = %v, want the add error", err)
 		}
-		if want := []string{"list"}; !reflect.DeepEqual(st.calls, want) {
+		// The second listing checks for a probe the failed add left behind.
+		if want := []string{"list", "list"}; !reflect.DeepEqual(st.calls, want) {
 			t.Fatalf("calls = %v, want %v (nothing removed)", st.calls, want)
+		}
+		if strings.Contains(err.Error(), "bd-url-probe-") {
+			t.Fatalf("err = %v names a probe that was never registered", err)
+		}
+	})
+
+	t.Run("failed_probe_add_left_behind_names_cleanup", func(t *testing.T) {
+		// A sql-server whose write fails after it registered the name.
+		st := &rejectingRemoteStore{}
+		st.addErr = func(name, url string) error {
+			if strings.HasPrefix(name, "bd-url-probe-") {
+				st.remotes = append(st.remotes, storage.RemoteInfo{Name: name, URL: url})
+				return addErr
+			}
+			return nil
+		}
+		err := run(st)
+		if !errors.Is(err, addErr) || !regexp.MustCompile("bd dolt remote remove bd-url-probe-[0-9]+`.*restart the Dolt server").MatchString(err.Error()) {
+			t.Fatalf("err = %v, want the add error, the cleanup command and the restart", err)
+		}
+		if got := findDoltRemote(st.remotes, "backup"); !reflect.DeepEqual(got, old) {
+			t.Fatalf("backup = %+v, want %+v", got, old)
 		}
 	})
 
@@ -215,7 +239,7 @@ func TestEnsureDoltRemoteFailedReplacementKeepsExisting(t *testing.T) {
 		removeErr := errors.New("remove refused")
 		st := &rejectingRemoteStore{removeErr: func(string) error { return removeErr }}
 		err := run(st)
-		if !errors.Is(err, removeErr) || !regexp.MustCompile("bd dolt remote remove bd-url-probe-[0-9]+`").MatchString(err.Error()) {
+		if !errors.Is(err, removeErr) || !regexp.MustCompile("bd dolt remote remove bd-url-probe-[0-9]+`.*restart the Dolt server").MatchString(err.Error()) {
 			t.Fatalf("err = %v, want the remove error and the cleanup command", err)
 		}
 		if got := findDoltRemote(st.remotes, "backup"); !reflect.DeepEqual(got, old) {
