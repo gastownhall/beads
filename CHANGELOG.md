@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd gate discover` treats a `metadata.repo` that names the current
+  repository as local** (GH#5690). Any `metadata.repo` made a gate
+  cross-repo: commit and branch matching and the local branch filter were
+  dropped, and a gate without a workflow name hint was skipped. The command
+  now asks `gh repo view`, once and only if a gate has `metadata.repo`, and
+  compares the answer with the selector, ignoring case. A selector without a
+  host is read as `GH_HOST`, else `github.com`. A match is queried as the
+  `HOST/OWNER/REPO` that `gh repo view` returned. A different repository or
+  host, or a failed lookup, is still treated as cross-repo. A gate that names
+  the current repository and has a workflow name hint is now queried with the
+  local branch and without `--workflow`, so its run has to be among the newest
+  `--limit` runs of that branch; use `--branch` or a larger `--limit` if not.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

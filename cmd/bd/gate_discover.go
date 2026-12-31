@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -120,9 +122,8 @@ func runGateDiscover(cmd *cobra.Command, args []string) error {
 	// queried FROM that repository, never against a same-named workflow run
 	// from the current repo. matchGatesToRuns groups gates by their
 	// validated repo and issues one query per distinct repo.
-	matches := matchGatesToRuns(gates, maxAge, func(repo, workflowHint string) ([]GHWorkflowRun, error) {
-		return queryGitHubRunsInRepo(branchFilterForRepo(branchFilter, repo, userSpecifiedBranch), limit, repo, workflowHint)
-	})
+	matches := discoverGateRunMatches(gates, maxAge, branchFilter, userSpecifiedBranch, limit,
+		func() (string, error) { return currentGitHubRepo(runGHCommand) }, queryGitHubRunsInRepo)
 
 	// Step 3/4: report matches (and, outside dry-run, persist them)
 	// matchCount counts the gates whose run ID was recorded (or, under
@@ -238,6 +239,80 @@ func gateDiscoveryQueryFailures(matches []gateDiscoveryMatch) map[string]error {
 	return failures
 }
 
+// discoverGateRunMatches matches gates against runs queried from each gate's
+// repository. A metadata.repo that names the current repository takes the
+// local branch filter and heuristics, and is queried with --repo as the
+// HOST/OWNER/REPO lookupRepo returned. lookupRepo is called at most once, and
+// only if a gate has a metadata.repo.
+func discoverGateRunMatches(
+	gates []*types.Issue, maxAge time.Duration, localBranchFilter string, userSpecifiedBranch bool, limit int,
+	lookupRepo func() (string, error),
+	queryRuns func(branch string, limit int, repo, workflow string) ([]GHWorkflowRun, error),
+) []gateDiscoveryMatch {
+	currentRepo := currentRepoMatcher(lookupRepo)
+	return matchGatesToRuns(gates, maxAge, currentRepo, func(repo, workflowHint string) ([]GHWorkflowRun, error) {
+		filterRepo := repo
+		if currentRepo(repo) != "" {
+			filterRepo = ""
+		}
+		return queryRuns(branchFilterForRepo(localBranchFilter, filterRepo, userSpecifiedBranch), limit, repo, workflowHint)
+	})
+}
+
+// currentGitHubRepo returns the HOST/OWNER/REPO that gh resolves for the
+// current checkout.
+func currentGitHubRepo(runGH ghCommandRunner) (string, error) {
+	output, stderr, err := runGH("repo", "view", "--json", "url")
+	if err != nil {
+		return "", fmt.Errorf("gh repo view: %w: %s", err, stderr)
+	}
+	var view struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(output, &view); err != nil {
+		return "", fmt.Errorf("parse gh output: %w", err)
+	}
+	parsed, err := url.Parse(view.URL)
+	if err != nil {
+		return "", fmt.Errorf("parse repository URL: %w", err)
+	}
+	selector := parsed.Host + parsed.Path
+	if strings.Count(selector, "/") != 2 {
+		return "", fmt.Errorf("unexpected repository URL %q", view.URL)
+	}
+	return validateGitHubRepo(selector)
+}
+
+// currentRepoMatcher returns the HOST/OWNER/REPO lookupRepo returns if a
+// metadata.repo selector names it, ignoring case, and "" otherwise. A selector
+// without a host is read as GH_HOST, else github.com. A failed lookup matches
+// nothing, which keeps the foreign-repository safeguards.
+func currentRepoMatcher(lookupRepo func() (string, error)) func(repo string) string {
+	current := sync.OnceValue(func() string {
+		selector, err := lookupRepo()
+		if err != nil {
+			return ""
+		}
+		return selector
+	})
+	return func(repo string) string {
+		if repo == "" {
+			return ""
+		}
+		if strings.Count(repo, "/") == 1 {
+			host := os.Getenv("GH_HOST")
+			if host == "" {
+				host = "github.com"
+			}
+			repo = host + "/" + repo
+		}
+		if resolved := current(); strings.EqualFold(repo, resolved) {
+			return resolved
+		}
+		return ""
+	}
+}
+
 // branchFilterForRepo returns the branch filter to use when querying a gate's
 // repo. It always applies the branch filter to the current repo (repo ==
 // ""). For a foreign repo it drops an auto-detected local branch - a
@@ -264,6 +339,10 @@ func branchFilterForRepo(localBranchFilter, repo string, userSpecified bool) str
 // repo's runs of a same-named workflow, which would otherwise persist the
 // wrong await_id permanently (the persisted ID pins the gate).
 //
+// A gate is foreign only if it has a metadata.repo that currentRepo does not
+// recognize. Selectors it does recognize are all grouped, and queried, as the
+// one value it returns.
+//
 // queryRuns receives a workflowHint - the gate's AwaitID workflow name hint,
 // non-empty only for a foreign (cross-repo) query - so it can narrow the
 // `gh run list` call with --workflow. Without that narrowing, a busy foreign
@@ -271,7 +350,7 @@ func branchFilterForRepo(localBranchFilter, repo string, userSpecified bool) str
 // the specific workflow a gate is waiting on. The current repo's query is
 // never narrowed this way (workflowHint is always "" for it), matching
 // pre-existing `bd gate discover` behavior for local gates.
-func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, queryRuns func(repo, workflowHint string) ([]GHWorkflowRun, error)) []gateDiscoveryMatch {
+func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, currentRepo func(repo string) string, queryRuns func(repo, workflowHint string) ([]GHWorkflowRun, error)) []gateDiscoveryMatch {
 	runsByKey := make(map[string][]GHWorkflowRun)
 	queryErrByKey := make(map[string]error)
 	results := make([]gateDiscoveryMatch, 0, len(gates))
@@ -284,6 +363,11 @@ func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, queryRuns func
 		}
 
 		foreign := repo != ""
+		if foreign {
+			if current := currentRepo(repo); current != "" {
+				repo, foreign = current, false
+			}
+		}
 		hint := getWorkflowNameHint(gate)
 
 		// Cross-repo discovery requires a workflow hint. With local-commit/
@@ -321,9 +405,9 @@ func matchGatesToRuns(gates []*types.Issue, maxAge time.Duration, queryRuns func
 		}
 
 		// A gate's local-commit/local-branch heuristics only make sense
-		// against the current repo's runs; a foreign repo (repo != "") never
-		// shares a commit SHA or branch name with the local checkout, so
-		// those heuristics are neutralized for it (see matchGateToRun).
+		// against the current repo's runs; a foreign repo never shares a
+		// commit SHA or branch name with the local checkout, so those
+		// heuristics are neutralized for it (see matchGateToRun).
 		results = append(results, gateDiscoveryMatch{gate: gate, run: matchGateToRun(gate, runs, maxAge, foreign)})
 	}
 
