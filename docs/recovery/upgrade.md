@@ -63,14 +63,15 @@ the pre-upgrade backup **before** reinstalling the old binary.
 
 - For a cold copy, put the saved `.beads/` back in place while nothing is using it.
 - For an embedded or bd-managed database saved with `bd backup sync`,
-  use 1.4.0 or 1.4.1 to run `bd backup restore --force <path>`. This
+  use the bd you upgraded to, before reinstalling the old one, to run
+  `bd backup restore --force <path>`. This
   overwrites the database. Confirm the destination and backup path first.
 - Restore shared or external databases on the server.
 
 A remote that already received the migration also holds the new schema.
 Coordinate recovery across all clones before syncing again.
 
-An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
+An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 or later created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 and later do not set a password on an existing workspace by themselves.
 
 ## Pre-upgrade audit events on adopting clones
 
