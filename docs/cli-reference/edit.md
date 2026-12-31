@@ -7,7 +7,7 @@ description: "Edit an issue field in $EDITOR"
 
 Generated from `bd help --doc edit`.
 
-Edit an issue field using your configured $EDITOR.
+Edit an issue field using your configured &#36;EDITOR.
 
 By default, edits the description. Use flags to edit other fields.
 

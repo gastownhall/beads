@@ -235,7 +235,7 @@ Exit status: 0 on success; 1 when the server cannot be resolved, no
 credential is configured for it, a rung fails, or a safety rule refuses.
 
 Examples:
-  curl -H "Authorization: Bearer $(bd auth token https://bd.example.com)" ...
+  curl -H "Authorization: Bearer &#36;(bd auth token https://bd.example.com)" ...
   bd auth token --force                       # look at it, on a terminal
 
 ```

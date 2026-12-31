@@ -37,10 +37,10 @@ Config options:
 	  (1) .beads/PRIME.md relative to the current directory (the -C target
 	      when -C is set);
 	  (2) PRIME.md in the .beads directory bd resolves for this workspace
-	      (honors $BEADS_DIR, which -C overrides; a redirected .beads is
+	      (honors &#36;BEADS_DIR, which -C overrides; a redirected .beads is
 	      followed);
 	  (3) the global PRIME.md in bd's user config dir:
-	      ~/.config/beads/ on Linux and macOS ($XDG_CONFIG_HOME/beads/ if set),
+	      ~/.config/beads/ on Linux and macOS (&#36;XDG_CONFIG_HOME/beads/ if set),
 	      %AppData%\beads\ on Windows.
 	- Persistent memories (from bd remember) are still appended so memory
 	  injection keeps working under a custom template.
