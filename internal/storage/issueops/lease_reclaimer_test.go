@@ -130,9 +130,9 @@ func TestExecuteReclaimInTxDryRunOnlyReads(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery("SELECT l.issue_id").
-		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "granted_node"}).
-			AddRow("bd-1", "worker-a", "node-a").
-			AddRow("bd-2", "", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "holder", "granted_node"}).
+			AddRow("bd-1", "worker-a", "worker-a", "node-a").
+			AddRow("bd-2", "", "", ""))
 	mock.ExpectQuery("GROUP BY COALESCE").
 		WillReturnRows(sqlmock.NewRows([]string{"granted_node", "count"}))
 
@@ -163,7 +163,7 @@ func TestExecuteReclaimInTxDryRunWithNothingStaleAnswersAnEmptySlice(t *testing.
 	defer db.Close()
 
 	mock.ExpectQuery("SELECT l.issue_id").
-		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "granted_node"}))
+		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "holder", "granted_node"}))
 
 	result, err := ExecuteReclaimInTx(WithNodeID(context.Background(), ""), db, publicops.ReclaimRequest{Actor: "reaper", DryRun: true})
 	if err != nil {
@@ -175,4 +175,131 @@ func TestExecuteReclaimInTxDryRunWithNothingStaleAnswersAnEmptySlice(t *testing.
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestReclaimExpiredLeasesSkipsOrphanedLeaseForDifferentAssignee pins the
+// regression in #9058: when an expired lease row's holder does not match the
+// issue's current assignee under actorMatches (e.g. a losing clone kept its
+// local lease after a merge settled the issue on another worker), neither a
+// real reclaim nor a dry run may reclaim or preview the issue.
+func TestReclaimExpiredLeasesSkipsOrphanedLeaseForDifferentAssignee(t *testing.T) {
+	cases := []struct {
+		name     string
+		assignee string
+		holder   string
+	}{
+		{name: "different worker", assignee: "bob", holder: "alice"},
+		{name: "unassigned issue with stale holder", assignee: "", holder: "alice"},
+		{name: "rig-qualified vs dotted alias", assignee: "gastown__mayor", holder: "gastown--mayor"},
+	}
+
+	for _, tc := range cases {
+		for _, dryRun := range []bool{false, true} {
+			mode := "reclaim"
+			if dryRun {
+				mode = "dry-run"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				if err != nil {
+					t.Fatalf("sqlmock.New: %v", err)
+				}
+				defer db.Close()
+
+				// The mock expects ONLY the snapshot SELECT (no DELETE on leases,
+				// no UPDATE on issues, no event/journal/version writes).
+				mock.ExpectQuery(`SELECT l.issue_id, COALESCE\(i.assignee, ''\), COALESCE\(l.holder, ''\), COALESCE\(l.granted_node, ''\)`).
+					WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "holder", "granted_node"}).
+						AddRow("bd-1", tc.assignee, tc.holder, ""))
+
+				ctx := WithNodeID(context.Background(), "")
+				if dryRun {
+					res, err := ExecuteReclaimInTx(ctx, db, publicops.ReclaimRequest{Actor: "reaper", DryRun: true})
+					if err != nil {
+						t.Fatalf("ExecuteReclaimInTx dry-run: %v", err)
+					}
+					if len(res.Reclaimed) != 0 {
+						t.Fatalf("dry-run Reclaimed = %+v, want empty", res.Reclaimed)
+					}
+				} else {
+					reclaimed, err := ReclaimExpiredLeasesInTx(ctx, db, time.Now().UTC(), types.ReclaimFilter{}, "reaper")
+					if err != nil {
+						t.Fatalf("ReclaimExpiredLeasesInTx: %v", err)
+					}
+					if len(reclaimed) != 0 {
+						t.Fatalf("Reclaimed = %+v, want empty", reclaimed)
+					}
+				}
+				if err := mock.ExpectationsWereMet(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+// TestReclaimExpiredLeasesCrossSpellingAndAssigneeFence pins two invariants:
+//  1. A lease whose holder is another spelling of the current assignee under
+//     actorMatches (ga-wzl83 / ga-v2k49) remains eligible for reclaim.
+//  2. The per-row DELETE fences on the scanned leases.holder and the per-row
+//     UPDATE fences on the scanned issues.assignee, so a concurrent takeover
+//     between the snapshot SELECT and UPDATE cannot be clobbered.
+func TestReclaimExpiredLeasesCrossSpellingAndAssigneeFence(t *testing.T) {
+	t.Run("dry-run includes cross-spelling holder", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`SELECT l.issue_id, COALESCE\(i.assignee, ''\), COALESCE\(l.holder, ''\), COALESCE\(l.granted_node, ''\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "holder", "granted_node"}).
+				AddRow("bd-1", "gastown.mayor", "gastown__mayor", ""))
+
+		res, err := ExecuteReclaimInTx(WithNodeID(context.Background(), ""), db, publicops.ReclaimRequest{Actor: "reaper", DryRun: true})
+		if err != nil {
+			t.Fatalf("ExecuteReclaimInTx dry-run: %v", err)
+		}
+		if len(res.Reclaimed) != 1 || res.Reclaimed[0].ID != "bd-1" || res.Reclaimed[0].PreviousOwner != "gastown.mayor" {
+			t.Fatalf("dry-run Reclaimed = %+v, want [{ID:bd-1 PreviousOwner:gastown.mayor}]", res.Reclaimed)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("per-row writes fence on exact holder and assignee", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		cutoff := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+		mock.ExpectQuery(`SELECT l.issue_id, COALESCE\(i.assignee, ''\), COALESCE\(l.holder, ''\), COALESCE\(l.granted_node, ''\)`).
+			WithArgs(cutoff).
+			WillReturnRows(sqlmock.NewRows([]string{"issue_id", "assignee", "holder", "granted_node"}).
+				AddRow("bd-1", "gastown.mayor", "gastown__mayor", ""))
+		// DELETE must fence on the scanned leases.holder ("gastown__mayor").
+		mock.ExpectExec(`DELETE FROM leases WHERE issue_id = \? AND holder = \? AND lease_expires_at < \?`).
+			WithArgs("bd-1", "gastown__mayor", cutoff).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// UPDATE must fence on the scanned issues.assignee ("gastown.mayor").
+		// Returning 0 rows simulates a concurrent reassignment before UPDATE:
+		// no event, journal, or version row may be written.
+		mock.ExpectExec(`UPDATE issues\s+SET status = 'open', assignee = NULL, started_at = NULL,\s+updated_at = \?, row_lock = \?\s+WHERE id = \? AND status = 'in_progress' AND COALESCE\(assignee, ''\) = \?`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "bd-1", "gastown.mayor").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		reclaimed, err := ReclaimExpiredLeasesInTx(WithNodeID(context.Background(), ""), db, cutoff, types.ReclaimFilter{}, "reaper")
+		if err != nil {
+			t.Fatalf("ReclaimExpiredLeasesInTx: %v", err)
+		}
+		if len(reclaimed) != 0 {
+			t.Fatalf("Reclaimed = %+v, want empty when concurrent reassignment won", reclaimed)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

@@ -997,7 +997,7 @@ func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 	args := append([]any{cutoff}, replicaArgs...)
 	args = append(args, scopeArgs...)
 	rows, err := tx.QueryContext(ctx, `
-		SELECT l.issue_id, COALESCE(i.assignee, ''), COALESCE(l.granted_node, '') FROM leases l
+		SELECT l.issue_id, COALESCE(i.assignee, ''), COALESCE(l.holder, ''), COALESCE(l.granted_node, '') FROM leases l
 		JOIN issues i ON i.id = l.issue_id
 		WHERE i.status = 'in_progress'
 		  AND l.lease_expires_at < ?
@@ -1006,19 +1006,27 @@ func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 		return nil, fmt.Errorf("scan for stale leases: %w", err)
 	}
 	var stale []types.ReclaimedLease
-	// Provenance of each snapshot row, parallel to stale, for the
-	// --any-replica audit line below. Kept beside the slice rather than on
-	// types.ReclaimedLease: it is a reclaim-time diagnostic, not part of the
-	// recovery record every backend returns to callers.
+	// Provenance and scanned lease holder of each snapshot row, parallel to
+	// stale: granted_node feeds the --any-replica audit line below, and holder
+	// fences the per-row DELETE so a concurrent takeover cannot be clobbered.
 	staleNodes := map[string]string{}
+	staleHolders := map[string]string{}
 	for rows.Next() {
 		var r types.ReclaimedLease
-		var grantedNode string
-		if err := rows.Scan(&r.ID, &r.PreviousOwner, &grantedNode); err != nil {
+		var holder, grantedNode string
+		if err := rows.Scan(&r.ID, &r.PreviousOwner, &holder, &grantedNode); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan stale lease row: %w", err)
 		}
+		// Skip orphaned leases whose holder is not the issue's current assignee
+		// (e.g. a losing clone kept its local lease row after a merge settled
+		// the claim on another worker). Judged under actorMatches so spelling
+		// variants of the same identity (ga-wzl83) remain reclaimable.
+		if !actorMatches(holder, r.PreviousOwner) {
+			continue
+		}
 		staleNodes[r.ID] = grantedNode
+		staleHolders[r.ID] = holder
 		stale = append(stale, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -1053,9 +1061,9 @@ func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 		// cannot be clobbered: heartbeat and reclaim contend on this same lease
 		// row, so one of a racing pair is forced to retry, and a winning
 		// rescuer's pushed-out expiry makes this DELETE match nothing.
-		delArgs := append([]any{r.ID, cutoff}, replicaArgs...)
+		delArgs := append([]any{r.ID, staleHolders[r.ID], cutoff}, replicaArgs...)
 		res, err := tx.ExecContext(ctx, `
-			DELETE FROM leases WHERE issue_id = ? AND lease_expires_at < ?
+			DELETE FROM leases WHERE issue_id = ? AND holder = ? AND lease_expires_at < ?
 		`+replicaSQL, delArgs...)
 		if err != nil {
 			return nil, fmt.Errorf("reclaim %s: %w", r.ID, err)
@@ -1065,19 +1073,19 @@ func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 			return nil, fmt.Errorf("reclaim %s rows affected: %w", r.ID, err)
 		}
 		if n == 0 {
-			continue // rescued by a concurrent heartbeat — leave it be
+			continue // rescued by a concurrent heartbeat or takeover — leave it be
 		}
-		// Revert the issue itself. status is re-checked so a row that stopped
-		// being in_progress under us (closed) is left alone; row_lock makes a
-		// concurrent close/update conflict at commit time rather than
-		// cell-merge with this write.
+		// Revert the issue itself. status and assignee are re-checked so a row
+		// that stopped being in_progress or was reassigned under us is left
+		// alone; row_lock makes a concurrent close/update conflict at commit
+		// time rather than cell-merge with this write.
 		newLock := freshRowLock()
 		res, err = tx.ExecContext(ctx, `
 			UPDATE issues
 			SET status = 'open', assignee = NULL, started_at = NULL,
 			    updated_at = ?, row_lock = ?
-			WHERE id = ? AND status = 'in_progress'
-		`, time.Now().UTC(), newLock, r.ID)
+			WHERE id = ? AND status = 'in_progress' AND COALESCE(assignee, '') = ?
+		`, time.Now().UTC(), newLock, r.ID, r.PreviousOwner)
 		if err != nil {
 			return nil, fmt.Errorf("reclaim %s: %w", r.ID, err)
 		}
