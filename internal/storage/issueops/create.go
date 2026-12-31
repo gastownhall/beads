@@ -939,7 +939,9 @@ func checkCrossTableIDCollisionCached(ctx context.Context, tx DBTX, id, issueTab
 // same-second updates — the local row must win the tie (an incoming row with
 // an empty notes field must not wipe local notes), but its aux data
 // (labels/comments/deps, which never bump updated_at) still merges
-// additively (bd-hj85c).
+// additively (bd-hj85c). The one exception is an import
+// (opts.RewriteSchedulingFields), where a tie fills scheduling fields the
+// stored row has empty (FillTiedImportRow, GH#8891).
 //
 //nolint:gosec // G201: table is a hardcoded constant
 func InsertIssueIfNew(ctx context.Context, tx DBTX, issueTable string, issue *types.Issue, opts storage.BatchCreateOptions) (isNew bool, staleRejected bool, err error) {
@@ -982,7 +984,11 @@ func insertIssueIfNewCached(ctx context.Context, tx DBTX, issueTable string, iss
 			return false, true, nil
 		}
 	}
-	if err := insertIssueIntoTable(ctx, tx, issueTable, issue, opts); err != nil {
+	write := insertIssueIntoTable
+	if opts.RewriteSchedulingFields && existingCount > 0 {
+		write = upsertImportRow
+	}
+	if err := write(ctx, tx, issueTable, issue, opts); err != nil {
 		return false, false, fmt.Errorf("failed to insert issue %s: %w", issue.ID, err)
 	}
 	cache.markInserted(issueTable, issue.ID)

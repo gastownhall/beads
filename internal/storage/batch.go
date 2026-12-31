@@ -30,10 +30,13 @@ type BatchCreateOptions struct {
 	// leave it false.
 	RejectStaleUpserts bool
 	// RewriteSchedulingFields makes the issue-row UPSERT also rewrite due_at,
-	// defer_until, spec_id and pinned on an existing issue (GH#8891), so an
-	// incoming row without one of them clears it. Only the JSONL import sets
-	// it. Every other batch write, `bd repo sync` among them, leaves it false
-	// and keeps the stored values.
+	// defer_until, spec_id and pinned on an existing issue (GH#8891). A
+	// non-empty incoming value is written. An empty one clears the stored value
+	// only when types.Issue.ImportKeys says the row carried that key; otherwise
+	// the stored value stays. Under RejectStaleUpserts an equal-timestamp row
+	// also fills the ones the stored row has empty, and changes nothing else.
+	// Only the JSONL import sets it. Every other batch write, `bd repo sync`
+	// among them, leaves it false and keeps the stored values.
 	RewriteSchedulingFields bool
 	// SkipDependencyValidationErrors skips dependency validation failures that
 	// legacy imports tolerated: typed refusals of an edge (a cycle, a

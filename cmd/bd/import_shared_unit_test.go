@@ -523,8 +523,9 @@ func TestImportRowChangeSummarySchedulingFields(t *testing.T) {
 		mutate     func(*types.Issue)
 	}{
 		{"due_at", "due_at", func(i *types.Issue) { i.DueAt = &later }},
-		{"defer_until", "defer_until", func(i *types.Issue) { i.DeferUntil = nil }},
-		{"spec_id", "spec_id", func(i *types.Issue) { i.SpecID = "" }},
+		{"defer_until", "defer_until", func(i *types.Issue) { i.DeferUntil, i.ImportKeys.DeferUntil = nil, true }},
+		{"spec_id", "spec_id", func(i *types.Issue) { i.SpecID, i.ImportKeys.SpecID = "", true }},
+		{"absent keys are kept", "", func(i *types.Issue) { i.DueAt, i.DeferUntil, i.SpecID = nil, nil, "" }},
 		{"pinned", "pinned", func(i *types.Issue) { i.Pinned = true }},
 		{"source_system is kept", "", func(i *types.Issue) { i.SourceSystem = "sys-b" }},
 	} {
@@ -556,6 +557,82 @@ func TestImportRowChangeSummarySchedulingFields(t *testing.T) {
 	incoming.DeferUntil = &offset
 	if got := importRowChangeSummary(&base, &incoming); got != "" {
 		t.Errorf("importRowChangeSummary(same instant, other zone) = %q, want empty", got)
+	}
+}
+
+// GH#8891: only an equal-timestamp row that can fill an empty scheduling field
+// is an update, and it is reported as kept local too when it still differs.
+func TestFilterStaleImportIssuesReportsTieFills(t *testing.T) {
+	at := time.Date(2026, 8, 31, 14, 0, 0, 0, time.UTC)
+	due, otherDue := at.Add(24*time.Hour), at.Add(48*time.Hour)
+	row := func(id string, mutate func(*types.Issue)) *types.Issue {
+		issue := &types.Issue{ID: id, Title: "t", UpdatedAt: at}
+		mutate(issue)
+		return issue
+	}
+	none := func(*types.Issue) {}
+	store := &fakeImportIssueLookupStore{issues: []*types.Issue{
+		row("bd-fill", none),
+		row("bd-both", none),
+		row("bd-conflict", func(i *types.Issue) { i.DueAt = &due }),
+		row("bd-clear", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
+		row("bd-keyless", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
+	}}
+
+	_, stale, plan, err := filterStaleImportIssues(context.Background(), store, []*types.Issue{
+		row("bd-fill", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
+		row("bd-both", func(i *types.Issue) { i.SpecID, i.Title = "spec-a", "edited" }),
+		row("bd-conflict", func(i *types.Issue) { i.DueAt = &otherDue }),
+		row("bd-clear", func(i *types.Issue) { i.ImportKeys = types.ImportKeys{DueAt: true, Pinned: true} }),
+		row("bd-keyless", none),
+	})
+	if err != nil {
+		t.Fatalf("filterStaleImportIssues: %v", err)
+	}
+	if len(stale) != 0 {
+		t.Errorf("stale = %v, want none", stale)
+	}
+	if want := []ImportChange{{ID: "bd-fill", Changes: "due_at, pinned"}, {ID: "bd-both", Changes: "spec_id"}}; !slices.Equal(plan.Updates, want) {
+		t.Errorf("Updates = %+v, want %+v", plan.Updates, want)
+	}
+	if want := []string{"bd-both", "bd-conflict", "bd-clear"}; !slices.Equal(plan.TieKeptLocal, want) {
+		t.Errorf("TieKeptLocal = %v, want %v", plan.TieKeptLocal, want)
+	}
+}
+
+// GH#8891: both JSONL readers must tell an explicit empty value from a missing
+// key, because only the first one clears.
+func TestImportParsersRecordSchedulingKeys(t *testing.T) {
+	const lines = `{"id":"bd-none","title":"t"}
+{"id":"bd-empty","title":"t","due_at":null,"defer_until":null,"spec_id":"","pinned":false}
+{"id":"bd-some","title":"t","due_at":"2027-03-01T00:00:00Z","pinned":true}
+`
+	want := []types.ImportKeys{
+		{},
+		{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true},
+		{DueAt: true, Pinned: true},
+	}
+	path := filepath.Join(t.TempDir(), "issues.jsonl")
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromFile, _, err := parseJSONLFile(path)
+	if err != nil {
+		t.Fatalf("parseJSONLFile: %v", err)
+	}
+	fromRecords, _, err := parseImportRecords(strings.NewReader(lines))
+	if err != nil {
+		t.Fatalf("parseImportRecords: %v", err)
+	}
+	for name, issues := range map[string][]*types.Issue{"parseJSONLFile": fromFile, "parseImportRecords": fromRecords} {
+		if len(issues) != len(want) {
+			t.Fatalf("%s returned %d issues, want %d", name, len(issues), len(want))
+		}
+		for i, issue := range issues {
+			if issue.ImportKeys != want[i] {
+				t.Errorf("%s: %s ImportKeys = %+v, want %+v", name, issue.ID, issue.ImportKeys, want[i])
+			}
+		}
 	}
 }
 

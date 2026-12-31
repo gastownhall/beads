@@ -364,13 +364,25 @@ func schedulingStateOf(issue types.Issue) importSchedulingState {
 }
 
 // checkImportSchedulingFields drives one issue through newer, equal, older,
-// clearing and fractional-second rows (GH#8891). The direct and proxied tests
-// share it so the two modes are held to the same rows and the same report.
-// importJSON runs `bd import --json [flags] <path>` and returns stdout; show
-// reads the issue back.
-func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path string, flags ...string) []byte, show func() types.Issue) {
+// clearing, keyless and fractional-second rows and a real export (GH#8891).
+// The direct and proxied tests share it so the two modes are held to the same
+// rows and the same report. run runs bd with args and returns stdout.
+//
+// Rows come in two shapes: apply writes what bd 1.5.1 and earlier export, where
+// an empty field has no key, and applyExplicit what this bd exports, where
+// all four keys are always there.
+func checkImportSchedulingFields(t *testing.T, id string, run func(args ...string) []byte) {
 	t.Helper()
-	t0 := time.Now().UTC().Truncate(time.Second)
+	show := func() types.Issue {
+		t.Helper()
+		var shown []types.Issue
+		if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
+			t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
+		}
+		return shown[0]
+	}
+	// Every row below is in the past, so the real bd update at the end is newer.
+	t0 := time.Now().UTC().Truncate(time.Second).Add(-24 * time.Hour)
 	day := func(d int) *time.Time {
 		v := time.Date(2027, 3, d, 0, 0, 0, 0, time.UTC)
 		return &v
@@ -382,16 +394,34 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 		TieKeptLocalIDs []string       `json:"tie_kept_local_ids"`
 		StaleSkippedIDs []string       `json:"stale_skipped_ids"`
 	}
-	apply := func(row types.Issue, flags ...string) report {
+	importLine := func(line []byte, flags ...string) report {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "row.jsonl")
-		writeJSONLFile(t, path, []types.Issue{row})
-		out := importJSON(path, flags...)
+		if err := os.WriteFile(path, append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := run(append(append([]string{"import", "--json"}, flags...), path)...)
 		var got report
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatalf("unmarshal import report: %v\n%s", err, out)
 		}
 		return got
+	}
+	marshal := func(v any) []byte {
+		t.Helper()
+		line, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return line
+	}
+	apply := func(row types.Issue, flags ...string) report {
+		t.Helper()
+		return importLine(marshal(row), flags...)
+	}
+	applyExplicit := func(row types.Issue, flags ...string) report {
+		t.Helper()
+		return importLine(marshal(exportIssueRecord{RecordType: "issue", IssueWithCounts: &types.IssueWithCounts{Issue: &row}}), flags...)
 	}
 	expect := func(step string, want importSchedulingState) {
 		t.Helper()
@@ -444,10 +474,11 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	// source_system differs from the stored "sys-a" in every row from here on
 	// and must never be written or reported.
 	other := row
-	other.DueAt, other.DeferUntil, other.SpecID, other.Pinned, other.SourceSystem = day(20), day(21), "spec-b", true, "sys-b"
+	other.DueAt, other.DeferUntil, other.SpecID, other.SourceSystem = day(20), day(21), "spec-b", "sys-b"
 	expectTie("equal timestamp", apply(other))
 	expect("equal timestamp", dueOnly)
 
+	other.Pinned = true
 	older := other
 	older.UpdatedAt = t0
 	stale := apply(older)
@@ -467,7 +498,12 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	cleared.DueAt, cleared.DeferUntil, cleared.SpecID, cleared.Pinned, cleared.SourceSystem = nil, nil, "", false, ""
 	cleared.CreatedBy, cleared.CreatedAt = "someone-else@example.com", t0.Add(-time.Hour)
 	cleared.UpdatedAt = t0.Add(3 * time.Hour)
-	expectChanges("newer clearing row", apply(cleared), all)
+	expectNoChange("newer row without the keys", apply(cleared))
+	expect("newer row without the keys", allWritten)
+	cleared.UpdatedAt = t0.Add(3*time.Hour + time.Minute)
+	expectChanges("dry run of newer clearing row", applyExplicit(cleared, "--dry-run"), all)
+	expect("dry run of newer clearing row writes nothing", allWritten)
+	expectChanges("newer clearing row", applyExplicit(cleared), all)
 	empty := importSchedulingState{SourceSystem: "sys-a"}
 	expect("newer clearing row", empty)
 
@@ -507,14 +543,84 @@ func checkImportSchedulingFields(t *testing.T, id string, importJSON func(path s
 	expectTie("equal timestamp, fractional due_at", apply(tiedFraction))
 	expect("equal timestamp, fractional due_at", stored)
 
-	// --allow-stale writes an older row, clears absent keys and still keeps
-	// source_system. It skips classification, so only its dry run names fields.
+	// --allow-stale writes an older row, clears only the keys it carries and
+	// still keeps source_system. It skips classification, so only its dry run
+	// names fields.
 	restore := cleared
 	restore.UpdatedAt = t0
-	expectChanges("dry run of --allow-stale", apply(restore, "--allow-stale", "--dry-run"), "due_at, defer_until")
+	expectChanges("dry run of --allow-stale", applyExplicit(restore, "--allow-stale", "--dry-run"), "due_at, defer_until")
 	expect("dry run of --allow-stale writes nothing", stored)
 	apply(restore, "--allow-stale")
+	expect("--allow-stale older row without the keys", stored)
+	applyExplicit(restore, "--allow-stale")
 	expect("--allow-stale older clearing row", empty)
+
+	// The store now looks like one where an older bd took this row's updated_at
+	// and dropped its values. The same row again, with the values, fills them
+	// in; a repeat has nothing left to do.
+	owner := restore
+	owner.DueAt, owner.DeferUntil, owner.SpecID, owner.Pinned = day(5), day(6), "spec-owner", true
+	owned := schedulingStateOf(owner)
+	owned.SourceSystem = "sys-a"
+	expectChanges("dry run of tie fill", apply(owner, "--dry-run"), all)
+	expect("dry run of tie fill writes nothing", empty)
+	expectChanges("tie fill", apply(owner), all)
+	expect("tie fill", owned)
+	if got := show().UpdatedAt; !got.Equal(t0) {
+		t.Errorf("tie fill moved updated_at to %s, want %s", got, t0)
+	}
+	expectNoChange("repeated tie fill", apply(owner))
+	expectNoChange("tie without the keys", apply(restore))
+	expectTie("tie with explicit empty values", applyExplicit(restore))
+	expect("a tie never clears", owned)
+
+	// A tie that can fill one field and conflicts in others fills that one,
+	// keeps the rest and reports both.
+	partial := owner
+	partial.DueAt, partial.UpdatedAt = nil, t0.Add(time.Hour)
+	expectChanges("newer row clears due_at only", applyExplicit(partial), "due_at")
+	conflict := partial
+	conflict.Title, conflict.DueAt, conflict.SpecID, conflict.Pinned = "edited elsewhere", day(7), "spec-other", false
+	got := applyExplicit(conflict)
+	expectChanges("tie fills one field", got, "due_at")
+	if len(got.TieKeptLocalIDs) != 1 || got.TieKeptLocalIDs[0] != id {
+		t.Errorf("tie fills one field: tie_kept_local_ids = %v, want [%s]", got.TieKeptLocalIDs, id)
+	}
+	owned.DueAt = schedulingStateOf(types.Issue{DueAt: day(7)}).DueAt
+	expect("tie fills one field", owned)
+	if title := show().Title; title != "scheduling fields" {
+		t.Errorf("tie fill rewrote title to %q", title)
+	}
+
+	// Real exports carry the clear: every line has the four keys, and importing
+	// the later one over the values it cleared clears them.
+	exported := func() []byte {
+		t.Helper()
+		for _, line := range strings.Split(string(run("export")), "\n") {
+			var rec map[string]json.RawMessage
+			if json.Unmarshal([]byte(line), &rec) != nil || string(rec["id"]) != `"`+id+`"` {
+				continue
+			}
+			for _, key := range []string{"due_at", "defer_until", "spec_id", "pinned"} {
+				if _, ok := rec[key]; !ok {
+					t.Errorf("bd export line has no %s key: %s", key, line)
+				}
+			}
+			return []byte(line)
+		}
+		t.Fatalf("bd export has no line for %s", id)
+		return nil
+	}
+	before := exported()
+	run("update", id, "--due", "", "--spec-id", "")
+	after := exported()
+	bothCleared := owned
+	bothCleared.DueAt, bothCleared.SpecID = "", ""
+	expect("bd update cleared due_at and spec_id", bothCleared)
+	importLine(before, "--allow-stale")
+	expect("--allow-stale restores the earlier export", owned)
+	expectChanges("import of the export that cleared them", importLine(after), "due_at, spec_id")
+	expect("import of the export that cleared them", bothCleared)
 
 	// The creation record is not the import's to rewrite.
 	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) {
@@ -544,18 +650,7 @@ func TestEmbeddedImportRewritesSchedulingFields(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	checkImportSchedulingFields(t, id,
-		func(path string, flags ...string) []byte {
-			return run(append(append([]string{"import", "--json"}, flags...), path)...)
-		},
-		func() types.Issue {
-			t.Helper()
-			var shown []types.Issue
-			if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
-				t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
-			}
-			return shown[0]
-		})
+	checkImportSchedulingFields(t, id, run)
 }
 
 // GH#8891: only an import rewrites the scheduling fields. `bd repo sync` writes

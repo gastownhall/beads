@@ -204,6 +204,87 @@ func TestImporterUOW(t *testing.T) {
 		}
 	})
 
+	// GH#8891, for a caller that builds rows itself: without ImportKeys an empty
+	// scheduling field keeps the stored one, with it the field clears, and an
+	// equal updated_at only fills. Each step checks the stored columns, the
+	// unmoved updated_at and that content_hash describes the stored row, on both
+	// planes and with the row twice in one batch.
+	t.Run("SchedulingFieldsFollowKeysAndTies", func(t *testing.T) {
+		at := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+		due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+		for table, id := range map[string]string{"issues": "imp-sched", "wisps": "imp-sched-w"} {
+			row := func(updated time.Time, mutate func(*types.Issue)) *types.Issue {
+				issue := &types.Issue{
+					ID: id, Title: "Scheduled", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2,
+					Ephemeral: table == "wisps", CreatedAt: at, UpdatedAt: updated,
+				}
+				mutate(issue)
+				return issue
+			}
+			empty := func(*types.Issue) {}
+			full := func(i *types.Issue) { i.DueAt, i.DeferUntil, i.SpecID, i.Pinned = &due, &due, "spec-a", true }
+			step := func(name string, updated time.Time, want func(*types.Issue), rows ...*types.Issue) {
+				t.Helper()
+				if _, err := imp.ImportBatch(ctx, publicops.ImportBatchRequest{Actor: "importer-test", Issues: rows, Source: "sched.jsonl"}); err != nil {
+					t.Fatalf("%s %s: %v", table, name, err)
+				}
+				expected := row(updated, want)
+				dates := 0
+				if expected.DueAt != nil {
+					dates = 1
+				}
+				if got := queryInt(t, "SELECT COUNT(*) FROM "+table+" WHERE id = ? AND (due_at IS NOT NULL) = ? AND (defer_until IS NOT NULL) = ? AND spec_id = ? AND pinned = ?",
+					id, dates, dates, expected.SpecID, expected.Pinned); got != 1 {
+					t.Errorf("%s %s: stored scheduling fields are not due/defer set=%d spec=%q pinned=%t", table, name, dates, expected.SpecID, expected.Pinned)
+				}
+				if got := queryString(t, "SELECT content_hash FROM "+table+" WHERE id = ?", id); got != expected.ComputeContentHash() {
+					t.Errorf("%s %s: content_hash does not describe the stored row", table, name)
+				}
+				if got := queryInt(t, "SELECT COUNT(*) FROM "+table+" WHERE id = ? AND updated_at = ?", id, updated); got != 1 {
+					t.Errorf("%s %s: updated_at is not %s", table, name, updated)
+				}
+			}
+			explicit := func(i *types.Issue) {
+				i.ImportKeys = types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}
+			}
+			hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
+
+			step("seed", hour(0), full, row(hour(0), full))
+			step("newer row without keys keeps", hour(1), full, row(hour(1), empty))
+			step("newer row with keys clears", hour(2), empty, row(hour(2), explicit))
+			step("equal row fills", hour(2), full, row(hour(2), full))
+			step("equal row never clears", hour(2), full, row(hour(2), explicit))
+			step("a repeated id in one batch fills from its second row", hour(3), full, row(hour(3), explicit), row(hour(3), full))
+		}
+
+		// Both rows are full now. One batch with a new row, a row without the
+		// keys and a row with them: each follows its own keys.
+		later := at.Add(4 * time.Hour)
+		mixed := func(id string, ephemeral bool) *types.Issue {
+			return &types.Issue{
+				ID: id, Title: "Scheduled", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2,
+				Ephemeral: ephemeral, CreatedAt: at, UpdatedAt: later,
+			}
+		}
+		created, keyless, cleared := mixed("imp-sched-new", false), mixed("imp-sched", false), mixed("imp-sched-w", true)
+		created.Pinned = true
+		cleared.ImportKeys = types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}
+		if _, err := imp.ImportBatch(ctx, publicops.ImportBatchRequest{
+			Actor: "importer-test", Issues: []*types.Issue{created, keyless, cleared}, Source: "mixed.jsonl",
+		}); err != nil {
+			t.Fatalf("mixed batch: %v", err)
+		}
+		if got := queryInt(t, "SELECT COUNT(*) FROM issues WHERE id IN ('imp-sched-new', 'imp-sched') AND pinned = 1 AND updated_at = ?", later); got != 2 {
+			t.Errorf("mixed batch: %d of the new and keyless rows are pinned, want 2", got)
+		}
+		if got := queryInt(t, "SELECT COUNT(*) FROM issues WHERE id = 'imp-sched' AND due_at IS NOT NULL AND defer_until IS NOT NULL AND spec_id = 'spec-a'"); got != 1 {
+			t.Error("mixed batch: the row without the keys lost a stored value")
+		}
+		if got := queryInt(t, "SELECT COUNT(*) FROM wisps WHERE id = 'imp-sched-w' AND due_at IS NULL AND defer_until IS NULL AND spec_id = '' AND pinned = 0"); got != 1 {
+			t.Error("mixed batch: the row with explicit empty keys kept a stored value")
+		}
+	})
+
 	t.Run("StaleGuardRejectsInsideTheTransactionUnlessAllowed", func(t *testing.T) {
 		old := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 		staleRow := func() *types.Issue {

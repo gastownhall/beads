@@ -85,6 +85,7 @@ var roleIgnoredCreateIssueMembers = map[string]string{
 	"IDPrefix":          "routing override: id generation is the server's",
 	"PrefixOverride":    "routing override: id generation is the server's",
 	"WispPlaneOverride": "routing override: import's explicit plane marker",
+	"ImportKeys":        "import plumbing: which keys a JSONL row carried",
 	"IsLitePartial":     "hydration flag: describes a READ, not a create",
 }
 

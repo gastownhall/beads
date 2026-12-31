@@ -65,7 +65,8 @@ legacy "wisp" boolean is accepted as an alias for "ephemeral".
 By default a row only rewrites an existing local issue when its
 updated_at is strictly newer. Older rows are skipped (reported as
 stale_skipped_ids) and rows with the same updated_at keep every local
-column — updated_at has second granularity, so a timestamp tie can be
+column, apart from the fill described below — updated_at has second
+granularity, so a timestamp tie can be
 two distinct same-second updates, and the local row wins the tie
 (reported as tie_kept_local_ids; the row's labels/comments/dependencies
 still merge). The guard is also enforced inside the upsert itself, so a
@@ -75,6 +76,16 @@ with a field-level summary (updated_issues), so local state changed by
 an import is visible. To deliberately restore an older snapshot, pass
 --allow-stale, which imports every row even when it overwrites newer
 local state.
+
+Import replaces a row's other columns whole, but due_at, defer_until,
+spec_id and pinned follow the keys the row carries. An empty value (null,
+"" or false) clears the stored one; a row without the key keeps it.
+'bd export' always writes these four keys; bd 1.5.1 and earlier left out
+empty ones and dropped the values when importing onto an existing issue.
+So a row with the same updated_at also fills any of the four that is
+empty locally, and lists it in updated_issues: importing the owner's file
+again restores dropped values if the issue was not edited since. The fill
+never overwrites or clears a value.
 
 The staleness guard is import's ONLY overwrite guard: the per-field
 fences that bd update enforces (notes overwrite, live-claim reassign,
@@ -282,9 +293,10 @@ func runImportFromReader(ctx context.Context, r io.Reader, source string) error 
 // parseImportRecords scans one JSONL stream into issue rows and memory
 // records — the `bd import` / `bd import -` parse loop, shared by the classic
 // and proxied modes. Same record vocabulary as parseJSONLFile (the bootstrap
-// reader): the optional _schema header and tombstones are skipped, and the
+// reader): the optional _schema header and tombstones are skipped, the
 // "wisp_plane" boolean is honored as the explicit wisps-plane marker (and
-// the legacy "wisp" alias for "ephemeral") via applyImportWispPlane.
+// the legacy "wisp" alias for "ephemeral") via applyImportWispPlane, and the
+// scheduling keys the record carried are noted via applyImportKeys.
 func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 64*1024*1024)
@@ -337,6 +349,7 @@ func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 			continue
 		}
 		applyImportWispPlane(peek, &issue)
+		applyImportKeys(peek, &issue)
 		issue.SetDefaults()
 		issues = append(issues, &issue)
 	}

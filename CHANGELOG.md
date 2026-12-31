@@ -12,19 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bd import` rewrites `due_at`, `defer_until`, `spec_id` and `pinned` on an
   existing issue** ([#8891](https://github.com/gastownhall/beads/issues/8891)).
   A newer row moved `updated_at` but kept the stored values of these four and
-  did not report them. The import upsert now writes them and `updated_issues`
-  names them; a row with the stored `updated_at` is still kept local and is
-  listed in `tie_kept_local_ids`. As with `assignee`, a strictly newer or
-  `--allow-stale` row without one of these keys now clears the stored value,
-  because `bd export` omits empty ones. Only the JSONL import does this, which
-  `bd init --from-jsonl` and `bd bootstrap` share; `bd repo sync` and other
-  batch writes keep the stored four, as before.
-  `source_system` is still never rewritten on an existing issue, so the identity
-  a tracker pull recorded survives an import. A row an earlier version applied
-  only in part is not repaired by importing it again, since its `updated_at` now
-  ties; `bd import --allow-stale --dry-run` shows what `--allow-stale` would
-  rewrite, and that flag overwrites every row in the file, so import only the
-  affected rows.
+  did not report them. The import now writes them and `updated_issues` names
+  them. `bd init --from-jsonl` and `bd bootstrap` share this; `bd repo sync` and
+  other batch writes keep the stored four, as before. `source_system` is still
+  never rewritten on an existing issue, so the identity a tracker pull recorded
+  survives an import.
+  - `bd export` and auto-export now always write the four keys, as `null`,
+    `null`, `""` and `false` when empty. An import clears a stored value only
+    when the row carries the key; a row without it, such as one from an older
+    bd, keeps the value. A tracked `issues.jsonl` changes once on most lines as
+    they are rewritten.
+  - A row with the stored `updated_at` still never overwrites or clears
+    anything, but it now fills any of the four that is empty locally and lists
+    it in `updated_issues`. Importing the owner's file again therefore restores
+    values an older bd dropped, for issues not edited since. It can also bring
+    back a value cleared in the same second as that row's update.
+  - **Upgrading:** bd 1.5.1 and earlier drop these values when they import onto
+    an existing issue. After upgrading such a store, import the owner's latest
+    file before you export from it. Otherwise it exports the lost values as
+    empty, and a newer row then clears them in the other stores too. Values lost
+    on an issue that was edited afterwards are not restored; set them again. A
+    store still on an older bd can also send back a previous value with a newer
+    `updated_at`, which an import applies and lists in `updated_issues`.
 
 ## [1.5.1] - 2026-12-30
 

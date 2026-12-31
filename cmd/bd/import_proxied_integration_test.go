@@ -549,18 +549,7 @@ func TestProxiedServerImport(t *testing.T) {
 			return []byte(stdout)
 		}
 
-		checkImportSchedulingFields(t, id,
-			func(path string, flags ...string) []byte {
-				return run(append(append([]string{"import", "--json"}, flags...), path)...)
-			},
-			func() types.Issue {
-				t.Helper()
-				var shown []types.Issue
-				if err := json.Unmarshal(run("show", id, "--json"), &shown); err != nil || len(shown) != 1 {
-					t.Fatalf("unmarshal bd show %s: %v (%d issues)", id, err, len(shown))
-				}
-				return shown[0]
-			})
+		checkImportSchedulingFields(t, id, run)
 	})
 
 	t.Run("import_is_the_sanctioned_upsert_door", func(t *testing.T) {

@@ -324,8 +324,8 @@ empty or false:
 - `dedup_skipped` (number, optional): Issues skipped by `--dedup` title match
 - `memories` (number, optional): Memory records imported
 - `ids` (string[], optional): IDs of created issues
-- `updated_issues` (object[], optional): Per-issue summary of what an update changed
-- `tie_kept_local_ids` (string[], optional): Equal-`updated_at` rows where local state won
+- `updated_issues` (object[], optional): Per-issue summary of what an update changed. In releases after 1.5.1 this includes an equal-`updated_at` row that filled an empty `due_at`, `defer_until`, `spec_id` or `pinned`
+- `tie_kept_local_ids` (string[], optional): Equal-`updated_at` rows where local state won. A row that filled one field and differs in another is in both lists
 - `stale_skipped_ids` (string[], optional): Rows older than the local issue, skipped
 - `skipped_dependencies` (string[], optional): Dependency edges whose target id was absent
 - `dry_run` (boolean, optional): Present (`true`) only when `--dry-run` was active
@@ -343,6 +343,14 @@ readers skip.
 Issue records carry `dependency_count` and `dependent_count` with the
 `bd list --json` meaning: outgoing and incoming `blocks` edges, summed over
 both dependency planes, not every edge type.
+
+In releases after 1.5.1, issue records always carry `due_at`, `defer_until`,
+`spec_id` and `pinned`, as `null`, `null`, `""` and `false` when empty. Other
+optional fields are omitted when empty. On an existing issue, `bd import`
+clears one of these four only when its key is present; a record without the
+key keeps the stored value. Release 1.5.1 and earlier omit the empty ones, so
+a missing key can mean cleared, dropped or never set. Other `--json` output
+still omits them when empty.
 
 Issue records carry an optional `wisp_plane` boolean: the explicit
 wisps-plane marker. Export stamps it on rows that live in the wisps table

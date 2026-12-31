@@ -3,8 +3,10 @@ package issueops
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/steveyegge/beads/internal/config"
@@ -492,5 +494,90 @@ func TestIssueUpsertAssignmentsSchedulingFields(t *testing.T) {
 				t.Errorf("stale=%t import=%t: source_system must not be rewritten by an upsert: %s", stale, imp, sql)
 			}
 		}
+	}
+}
+
+// GH#8891: when an import row wins, an empty scheduling field clears the stored
+// one only if the row carried its key, and content_hash describes the result.
+func TestResolveImportRow(t *testing.T) {
+	due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	later := due.Add(time.Hour)
+	stored := types.Issue{ID: "bd-1", Title: "old", DueAt: &due, DeferUntil: &due, SpecID: "spec-a", Pinned: true}
+	stored.ContentHash = stored.ComputeContentHash()
+	incoming := func(mutate func(*types.Issue)) types.Issue {
+		row := types.Issue{ID: "bd-1", Title: "new"}
+		mutate(&row)
+		row.ContentHash = row.ComputeContentHash()
+		return row
+	}
+	for _, tc := range []struct {
+		name       string
+		row        types.Issue
+		due, until *time.Time
+		spec       string
+		pinned     bool
+	}{
+		{"no keys keeps all", incoming(func(*types.Issue) {}), &due, &due, "spec-a", true},
+		{"all keys clears all", incoming(func(i *types.Issue) {
+			i.ImportKeys = types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}
+		}), nil, nil, "", false},
+		{"one key clears one", incoming(func(i *types.Issue) { i.ImportKeys.SpecID = true }), &due, &due, "", true},
+		{"values need no key", incoming(func(i *types.Issue) { i.DueAt, i.SpecID = &later, "spec-b" }), &later, &due, "spec-b", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, storedBefore := tc.row, stored
+			got := ResolveImportRow(&stored, &tc.row)
+			if got.DueAt != tc.due || got.DeferUntil != tc.until || got.SpecID != tc.spec || got.Pinned != tc.pinned {
+				t.Errorf("got due %v defer %v spec %q pinned %t", got.DueAt, got.DeferUntil, got.SpecID, got.Pinned)
+			}
+			if got.Title != "new" {
+				t.Errorf("title = %q, want the incoming one", got.Title)
+			}
+			if want := got.ComputeContentHash(); got.ContentHash != want {
+				t.Errorf("content hash = %s, want %s", got.ContentHash, want)
+			}
+			if tc.row.SpecID != before.SpecID || tc.row.Pinned != before.Pinned || tc.row.DueAt != before.DueAt ||
+				tc.row.ContentHash != before.ContentHash || stored.ContentHash != storedBefore.ContentHash {
+				t.Error("an argument was modified; a retried transaction would see the change")
+			}
+		})
+	}
+}
+
+// GH#8891: an equal-timestamp row only fills what the stored row has empty. A
+// stored false or empty value may be a deliberate clear; the fill still
+// happens, and is named, because the stored row cannot tell the two apart.
+func TestFillTiedImportRow(t *testing.T) {
+	due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	later := due.Add(time.Hour)
+	full := types.Issue{ID: "bd-1", Title: "theirs", DueAt: &later, DeferUntil: &later, SpecID: "spec-b", Pinned: true}
+	explicitEmpty := types.Issue{ID: "bd-1", ImportKeys: types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}}
+	for _, tc := range []struct {
+		name             string
+		stored, incoming types.Issue
+		filled           []string
+		due              *time.Time
+		spec             string
+	}{
+		{"empty row is filled", types.Issue{ID: "bd-1", Title: "ours"}, full, []string{"due_at", "defer_until", "spec_id", "pinned"}, &later, "spec-b"},
+		{"set fields are kept", types.Issue{ID: "bd-1", Title: "ours", DueAt: &due, SpecID: "spec-a"}, full, []string{"defer_until", "pinned"}, &due, "spec-a"},
+		{"nothing is cleared", types.Issue{ID: "bd-1", Title: "ours", DueAt: &due, SpecID: "spec-a"}, explicitEmpty, nil, &due, "spec-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.stored.ContentHash = tc.stored.ComputeContentHash()
+			got, filled := FillTiedImportRow(&tc.stored, &tc.incoming)
+			if !slices.Equal(filled, tc.filled) {
+				t.Errorf("filled = %v, want %v", filled, tc.filled)
+			}
+			if got.DueAt != tc.due || got.SpecID != tc.spec || got.Title != "ours" {
+				t.Errorf("got due %v spec %q title %q", got.DueAt, got.SpecID, got.Title)
+			}
+			if want := got.ComputeContentHash(); got.ContentHash != want {
+				t.Errorf("content hash = %s, want %s", got.ContentHash, want)
+			}
+			if _, again := FillTiedImportRow(got, &tc.incoming); len(again) != 0 {
+				t.Errorf("a second fill filled %v, want nothing", again)
+			}
+		})
 	}
 }

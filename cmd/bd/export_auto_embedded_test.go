@@ -26,6 +26,31 @@ func jsonlHasIssueID(t *testing.T, path, id string) bool {
 	return false
 }
 
+// assertJSONLCarriesSchedulingKeys checks every issue line of an auto-exported
+// file for the four keys an import needs to see before it clears one (GH#8891).
+func assertJSONLCarriesSchedulingKeys(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issues int
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.Contains(line, `"_type":"issue"`) {
+			continue
+		}
+		issues++
+		for _, key := range []string{"due_at", "defer_until", "spec_id", "pinned"} {
+			if !strings.Contains(line, `"`+key+`":`) {
+				t.Errorf("auto-exported line has no %s key: %s", key, line)
+			}
+		}
+	}
+	if issues == 0 {
+		t.Errorf("%s has no issue lines:\n%s", path, data)
+	}
+}
+
 // TestEmbeddedAutoExportFirstCreateAfterOptIn walks the opt-in recipe the
 // configuration docs give (`export.auto` then `export.git-add`) on a fresh
 // embedded workspace, then creates one issue inside the default 60s
@@ -56,6 +81,7 @@ func TestEmbeddedAutoExportFirstCreateAfterOptIn(t *testing.T) {
 		data, _ := os.ReadFile(exportPath)
 		t.Fatalf("issues.jsonl does not list %s after the first create:\n%s", id, data)
 	}
+	assertJSONLCarriesSchedulingKeys(t, exportPath)
 }
 
 // TestEmbeddedAutoExportUncommittedWriteReachesJSONL pins GH#6955's second
@@ -106,6 +132,7 @@ func TestEmbeddedAutoExportUncommittedWriteReachesJSONL(t *testing.T) {
 			if !jsonlHasIssueID(t, exportPath, baseline) {
 				t.Fatalf("issues.jsonl lost the baseline %s", baseline)
 			}
+			assertJSONLCarriesSchedulingKeys(t, exportPath)
 		})
 	}
 }
