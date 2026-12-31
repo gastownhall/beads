@@ -211,6 +211,18 @@ until you consent.
   that runs `bd serve`, with the step for its setup above. A 1.5 `bd serve`
   refuses to start on a database with 0075 pending.
 
+**"auto-applying" on a clone with a Dolt remote.** On an embedded clone that
+was level with its remote at its last fetch, a command such as `bd list` first
+prints `Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration`
+and then refuses with the consent message
+([#8837](https://github.com/gastownhall/beads/issues/8837)). Nothing was
+applied. On the designated migrator, run `bd migrate schema`, then
+`bd dolt push`. On every other clone, do not run the `bd migrate schema` that
+the refusal suggests: the clone may only look level because it has not fetched
+the migrator's push. Once the migrator has pushed, run `bd dolt pull` there
+instead. It fast-forwards a clone that has no work of its own; for one that
+does, see [Remote-backed databases](#remote-backed-databases-and-multiple-clones).
+
 **One-way.** [Back up first](#back-up-first-with-the-binary-you-have-now),
 with the bd you have now. After the migration, bd 1.4.x refuses the database
 with `schema version mismatch: database is at v75, binary knows up to v74`, so
