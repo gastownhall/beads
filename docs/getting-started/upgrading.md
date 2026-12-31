@@ -6,12 +6,12 @@ description: Upgrade the bd binary, refresh git hooks, run schema migrations, an
 How to upgrade bd and keep your projects in sync.
 
 <Warning>
-**Beads 1.4.1 migrations are one-way.** Before installing, stop agents, `bd serve` and other writers. Unset `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE` wherever `bd` runs. Either set to `1` can grant consent to the first command. [Back up with your current binary](#back-up-first-with-the-binary-you-have-now). Even reads and exports can fail until you migrate.
+**Beads 1.5 migrations are one-way.** Before installing, stop agents, `bd serve` and other writers. Unset `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE` wherever `bd` runs. Either set to `1` can grant consent to the first command. [Back up with your current binary](#back-up-first-with-the-binary-you-have-now). Even reads and exports can fail until you migrate.
 
 Running `bd migrate schema` grants consent without a prompt. Agents should stop at a refusal and show the operator the options. To go back, [restore the backup](#recovery-after-upgrade).
 </Warning>
 
-If you use Gas City, follow its [1.5.2 upgrade guide](https://github.com/gastownhall/gascity/releases/tag/v1.5.2) first. Gas City 1.5.1 and earlier can't use the migrated database.
+If you use Gas City, upgrade it to [Gas City 1.6.0](https://github.com/gastownhall/gascity/releases/tag/v1.6.0) or later first, then run the bd command it names for each scope. Earlier Gas City releases can't use a database bd 1.5 migrated.
 
 ## Checking for Updates
 
@@ -38,12 +38,14 @@ For [shared or proxied servers](#shared-servers) or [older storage layouts](#cro
    `bd dolt push`
 2. [Back up](#back-up-first-with-the-binary-you-have-now) **with that same current binary** outside `.beads/` on each machine.
 3. Upgrade using the command that matches your install method.
-4. Run `bd migrate schema` once per database. With a remote, only the designated migrator runs it, then publishes with `bd dolt push`.
+4. Run `bd migrate schema` once per database, or the form bd's refusal names, such as `bd migrate schema --force` on a proxied-server workspace (see [Database Migrations](#database-migrations)). With a remote, only the designated migrator runs it, then publishes with `bd dolt push`.
 5. [Verify the upgrade](#after-upgrading).
 
 Other clones must not migrate independently. After the migrator pushes, each
 other clone runs `bd dolt pull` with its current binary, then installs the new
-one. If a clone already has the new binary, follow [upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
+one. A clone that already has the new binary runs `bd dolt pull` with it when
+it has no unpushed commits and no uncommitted changes; otherwise follow
+[upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
 
 ## Upgrading
 
@@ -58,7 +60,7 @@ Use the command that matches your install method.
 | go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
-| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.4.1](#from-source) |
+| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.5.1](#from-source) |
 
 ### Quick install script (macOS/Linux/FreeBSD)
 
@@ -105,7 +107,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 ```bash
 cd beads
 git fetch --tags
-git switch --detach v1.4.1
+git switch --detach v1.5.1
 make build
 sudo mv bd /usr/local/bin/
 ```
@@ -124,20 +126,19 @@ bd hooks install
 # 3. Check for any outdated hooks
 bd info  # Shows warnings if hooks are outdated
 
-# 4. Check for blocked issues after migration
-bd recompute-blocked
+# 4. Check ready work after migration
 bd ready
 ```
 
-See [Repair blocked flags](#repair-blocked-flags-after-migrating) if you previously upgraded from 1.2.x. In server mode, run `bd migrate` once if `bd doctor` still reports a 1.3.x version marker.
+The 1.5 migration recomputes the blocked flags; see [Repair blocked flags](#repair-blocked-flags-after-migrating). In server mode, run `bd migrate` once if `bd doctor` still reports an older bd's version marker.
 
 **Why update hooks?** Git hooks are versioned with bd. Outdated hooks may miss export refresh, legacy fallback, or safety fixes.
 
 ## Database Migrations
 
-Beads 1.4.0 and 1.4.1 move schema v66 (1.3.x) or v53 (1.2.2 and 1.1.x) to v74.
+Beads 1.5 moves schema v74 (1.4.x) to v75, and an older database (v66 from 1.3.x, or v53 from 1.2.2 and 1.1.x) through v74 to v75.
 
-Coming from 1.4.0 or a 1.4.1 release candidate, 1.4.1 adds no migration: replace the binary, then stop each Dolt server an older bd started, once (`bd dolt stop`; the next command starts a proxied server again, and in server and shared-server mode run `bd dolt start`), so it restarts with its private `secure_file_priv` directory.
+Coming from 1.4.0, a 1.4.1 release candidate or older, also stop each Dolt server an older bd started, once (`bd dolt stop`; the next command starts a proxied server again, and in server and shared-server mode run `bd dolt start`), so it restarts with its private `secure_file_priv` directory.
 
 Check for pending migrations:
 
@@ -149,13 +150,143 @@ bd migrate --inspect --json
 bd migrate --dry-run
 ```
 
+A proxied-server workspace refuses both (`proxy.migrate.unsupported`). There,
+a read command such as `bd list` prints the pending migration in its refusal.
+
 After backing up, the designated operator can consent with:
 
 ```bash
 bd migrate schema
 ```
 
-The migration can finish while the database opens. Even on the first run, you may see `✓ Schema already at v74`.
+or with the form bd's refusal names, as *Upgrading to 1.5* below describes.
+
+The migration can finish while the database opens. Even on the first run, you
+may see `✓ Schema already at v75`. In proxied-server mode the command reports
+`✓ Schema reconciled during provider open (proxied-server mode); schema now at v75`.
+
+### Upgrading to 1.5
+
+Every 1.4.x database has migration 0075 pending, followed by the clone-local
+migration 0032. They change no table or column: together they recompute every
+`is_blocked` flag (see [Repair blocked flags](#repair-blocked-flags-after-migrating)).
+bd 1.5 applies them only with your consent, once per database. Bare
+`bd migrate` does not consent. 1.5.1 adds no migration, so moving from 1.5.0
+is a binary swap.
+
+**Reads and writes before consent.** Until the database is migrated, bd 1.5
+refuses writes. In embedded mode it refuses reads too, with
+`This database is at schema v74; this bd release uses schema v75.` In server
+and proxied-server mode a read command carries on while the database has every
+column this bd reads, which a 1.4.x database does; in proxied-server mode each
+read also prints the refusal as a warning. Coming from 1.3.x or older it does
+not, and every read, export and backup fails with `schema version mismatch`
+until you consent.
+
+**The consent bd asks for.** Run the form the refusal names:
+
+- **Embedded mode, or a server-mode database no other client shares:**
+  `bd migrate schema`.
+- **A shared server with no Dolt remote:** upgrade every client of the
+  server first, then run `bd migrate schema` once, from one workspace already
+  set up against it (`--global` for the shared global database). See
+  [Shared servers](#shared-servers).
+- **A database with a Dolt remote** (embedded or server mode): only the
+  designated migrator consents. Run `bd migrate schema` there first, and
+  follow any adopt, pull-first or forked-schema stop it prints instead of
+  forcing. Where it names `--force` for the designated migrator, as on a
+  shared server, run `bd migrate schema --force`. Then publish with
+  `bd dolt push`. Every other clone takes the migrated database by pulling;
+  see [Remote-backed databases](#remote-backed-databases-and-multiple-clones).
+- **A proxied-server workspace** (Gas City's default) refuses the bare
+  `bd migrate schema`. Stop every client of the workspace. If the database
+  has a Dolt remote, run `bd list` first and follow any stop it prints
+  instead of forcing. Then run `bd migrate schema --force` and restart the
+  clients. A proxied-server workspace refuses `bd dolt push` and
+  `bd dolt pull`, so those run where the database lives, on its server host.
+- **A team or gateway server** has no client-side step: the server's operator
+  migrates the database, and bd never does. bd 1.5 refuses a team server's v74
+  database until then, so upgrade the clients together with the server.
+- **A `bd connect` workspace** has no local database: consent on the host
+  that runs `bd serve`, with the step for its setup above. A 1.5 `bd serve`
+  refuses to start on a database with 0075 pending.
+
+**"auto-applying" on a clone with a Dolt remote.** On an embedded clone that
+was level with its remote at its last fetch, a command such as `bd list` first
+prints `Smart gate (BD_SMART_GATE): auto-applying 1 pending deterministic schema migration`
+and then refuses with the consent message
+([#8837](https://github.com/gastownhall/beads/issues/8837)). Nothing was
+applied. On the designated migrator, run `bd migrate schema`, then
+`bd dolt push`. On every other clone, do not run the `bd migrate schema` that
+the refusal suggests: the clone may only look level because it has not fetched
+the migrator's push. Once the migrator has pushed, run `bd dolt pull` there
+instead. It fast-forwards a clone that has no work of its own; for one that
+does, see [Remote-backed databases](#remote-backed-databases-and-multiple-clones).
+
+**One-way.** [Back up first](#back-up-first-with-the-binary-you-have-now),
+with the bd you have now. After the migration, bd 1.4.x refuses the database
+with `schema version mismatch: database is at v75, binary knows up to v74`, so
+upgrade every bd that shares it together: each machine and clone, any
+long-running `bd serve` (restart it) and Gas City.
+`BD_IGNORE_SCHEMA_SKEW=1` (or `bd --ignore-schema-skew <command>`) lets a 1.4.x
+bd open it anyway. 0075 changes no schema, so that is safe for this upgrade,
+but treat it as a bridge until that bd is upgraded.
+
+**Dolt 2.6.0 or newer**, as since 1.4.0. Outside embedded mode, bd refuses a
+`dolt sql-server`, or a `dolt` binary on `PATH`, older than 2.6.0 (`bd doctor`
+is exempt). Upgrade such a server and restart it before you migrate.
+
+**What the migration looks like.** The recompute runs in the command that
+applies 0075, right after it. On a terminal, a database that holds at least
+one issue prints `Recomputing is_blocked for every issue and wisp` and then
+`flipped N is_blocked flag(s)` on stderr. It checks every issue and wisp
+against the dependency graph, so on a large database this one command takes
+noticeably longer. bd commits `issues`, `dependencies` and `metadata` together
+in one commit whose message starts `schema: repair is_blocked flags left by 0059`.
+The recompute writes no mutation journal rows, so a consumer that reads
+readiness only from the journal must refresh its snapshot. If the command is
+interrupted, the next command that migrates the database finishes the
+recompute without asking for consent again.
+
+**Gas City:** bd 1.5 needs Gas City 1.6.0 or later, which links the beads 1.5
+library and admits bd 1.5.x. Gas City 1.5.2 and 1.5.3 refuse bd 1.5, and
+earlier Gas City releases can't use a database bd 1.5 migrated. Upgrade Gas City
+first, then every bd that uses the city's stores, together. Gas City never
+migrates an existing database: `gc start` names the bd command for each one.
+Its own steps are in the Gas City
+[1.6.0 upgrade notes](https://github.com/gastownhall/gascity/blob/v1.6.0/CHANGELOG.md#upgrading-notes).
+
+#### Root password on proxied-server workspaces
+
+bd 1.4.1 and later give a new proxied-server workspace a Dolt root password,
+kept in `.beads/dolt/root_password` (mode 0600; do not commit it). An existing
+workspace keeps its passwordless root until `bd dolt secure-root` opts it in:
+bd never adds a password to an existing workspace by itself. bd binds that file
+under a key kept for the HOME it runs with (`~/.beads/private/root-binding.key`
+by default), so bd processes that open one workspace under different HOMEs,
+such as an orchestrator's supervisor and its agents, re-bind it in turn.
+bd 1.5.1 fixes a race in that re-binding: two re-binds at once could lose the
+password, after which every bd command on the workspace failed with "the
+server refuses root both with the password stored in root_password and with an
+empty one". Only workspaces whose root has such a password are affected; a
+passwordless root is not.
+
+**Upgrade every bd that opens a shared store together, to 1.5.1.** bd 1.4.1
+through 1.5.0, and programs built with those beads versions (Gas City 1.6.0
+builds in beads 1.5.0 and opens stores in process), do not take 1.5.1's lock
+and can still replace the password while a 1.5.1 bd uses the store. Until every
+one of them is on 1.5.1, they must share one `root-binding.key`: run them under
+the same HOME, or copy one participant's key to every place that holds a key,
+as a copy owned by the same user (not a symlink) with mode 0600, in its
+`private` directory, which must be mode 0700. bd refuses a symlinked key and
+replaces a key with a looser mode by a new one, which undoes the copy.
+
+Even on 1.5.1, run the first bd command on a new workspace (or `bd init`) under
+one HOME before other HOMEs use it: two HOMEs that open a brand-new workspace at
+once, before its server first starts, can still replace each other's password.
+The [1.5.1 upgrade notes](https://github.com/gastownhall/beads/blob/v1.5.1/CHANGELOG.md#upgrade-notes)
+say where each participant's key lives, and how to recover a workspace that is
+already locked out.
 
 ### Upgrading to 1.3.0
 
@@ -166,9 +297,9 @@ between the two.
 
 #### Back up first, with the binary you have now
 
-For 1.4.1, sync first, then copy the whole `.beads/` directory while no process is using it. Use a fresh location outside the project, for example `cp -R .beads ../beads-before-1.4` in a Unix shell. Back up shared or external Dolt databases on the server with `dolt backup`.
+For 1.5, sync first, then copy the whole `.beads/` directory while no process is using it. Use a fresh location outside the project, for example `cp -R .beads ../beads-before-1.5` in a Unix shell. Back up shared or external Dolt databases on the server with `dolt backup`.
 
-The automatic backup under `.beads/backup/` can be overwritten after migration. A JSONL export omits history and audit events. For a remote-backed store, **also** export local-only work such as wisps on each clone with `bd export --all -o ../pre-migrate.jsonl`. Use a different destination for each clone. Do this before installing 1.4.1.
+The automatic backup under `.beads/backup/` can be overwritten after migration. A JSONL export omits history and audit events. For a remote-backed store, **also** export local-only work such as wisps on each clone with `bd export --all -o ../pre-migrate.jsonl`. Use a different destination for each clone. Do this before installing 1.5.
 
 For a Dolt-native snapshot that keeps history and config, configure a
 destination and sync it. Bare `bd backup` takes no backup — it is a command
@@ -212,10 +343,11 @@ not, which drops them out of `bd ready` without any error, or leave a blocked
 issue ready ([#7037](https://github.com/gastownhall/beads/issues/7037)). It
 happens on a Dolt server older than 2.4.0, and the embedded engine of `bd`
 releases that link Dolt older than 2.4.0 (every release through v1.3.x) is
-likely affected too. Upgrading bd does not fix these rows by itself, because
-0059 never runs again.
+likely affected too. Beads 1.5's migration repairs them: migration 0075 and
+the clone-local migration 0032 that follows it recompute every flag. Before
+1.5, upgrading bd did not fix these rows, because 0059 never runs again.
 
-**Beads 1.4.0 and 1.4.1 require the same manual repair as v1.3.4 or earlier.**
+**On Beads 1.4.0 through 1.4.2, as on v1.3.4 or earlier, repair the flags by hand.**
 Run `bd recompute-blocked --json` once in each
 database, and in each clone with wisps. It recomputes every flag from the
 dependency graph and commits the result, so it is safe on any database and
@@ -237,25 +369,28 @@ migration's partial changes.
 
 #### Upgrade every client that shares a store, together
 
-Upgrade all clients before resuming work. bd 1.3.x can still write to a
-migrated database through a proxied-server workspace, except one with a
-server root of its own whose Dolt root account has a password: a workspace
-bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with
-`bd dolt secure-root`. There every older
-bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x
-first with `timeout waiting for proxy` while a 1.4.x proxy runs. bd 1.4.1
-leaves an existing workspace's passwordless root as it is; secure it with
-`bd dolt secure-root` once every client is 1.4.1 or later (and Gas City, if it
-runs the workspace, is 1.5.2 or later). Check for a second binary earlier in your
-`PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
-`bd --readonly serve` is now refused outright, so a server scripted with that
-flag will not come back up until you drop it.
+Upgrade all clients before resuming work. After a 1.5 migration, bd 1.4.x
+refuses the database. bd 1.3.x can still write to a migrated database through
+a proxied-server workspace, except one with a server root of its own whose Dolt
+root account has a password: a workspace bd 1.4.1 or later created, one a
+1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`. There
+every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with
+`Error 1045 (28000)`, and bd 1.3.x first with `timeout waiting for proxy` while
+a proxy from bd 1.4 or later runs. bd 1.4.1 and later leave an existing
+workspace's passwordless root as it is; secure it with `bd dolt secure-root`
+once every client is 1.4.1 or later (with bd 1.5, Gas City 1.6.0 or later), and
+keep every bd that opens it on one key until all of them are on 1.5.1 (see
+[Root password on proxied-server workspaces](#root-password-on-proxied-server-workspaces)).
+Check for a second binary earlier in your `PATH` with `which -a bd`, and
+restart any long-running `bd serve` — noting that `bd --readonly serve` is now
+refused outright, so a server scripted with that flag will not come back up
+until you drop it.
 
 If the store is a shared `dolt sql-server` rather than a local one, follow
-[Shared servers](#shared-servers) below: 1.3.0 will not migrate it without
+[Shared servers](#shared-servers) below: bd will not migrate it without
 explicit consent, precisely so the fleet upgrade can come first.
 
-To go back after a 1.4.1 migration, [restore your pre-upgrade backup](#recovery-after-upgrade).
+To go back after a 1.5 migration, [restore your pre-upgrade backup](#recovery-after-upgrade).
 
 If `bd upgrade review` reports no previous version after a 1.3.x upgrade,
 run `bd info --whats-new` after migration.
@@ -424,8 +559,12 @@ with, run `bd federation status --peer origin`, which with bd 1.3 or later
 fetches it with the stored credentials, then pull again with the new binary.
 The pull also cannot fast-forward
 to a remote that a different bd release migrated; install the migrator's
-release and pull again. Otherwise the clone has work of its own, and adopting
-the migrated database means re-cloning it. Releases before
+release and pull again. Otherwise the clone has work of its own. As the
+refusal says, save a copy with the bd release the clone was upgraded from, then
+run `bd dolt pull` with that release, which merges the migrated database with
+the clone's own work; bd 1.5 then opens the result. In proxied-server mode that
+pull runs on the server host, and under `dolt.local-only` with
+`BD_DOLT_LOCAL_ONLY=false`. Re-cloning, below, is the other way. Releases before
 1.5 do not fetch before the gate decides, so there a clone that already runs
 the new binary usually needs the same recipe. `bd bootstrap` never replaces
 an existing database — run against one, it prints `Database already exists`
@@ -459,7 +598,7 @@ common ancestor`, the schema has already forked — follow the recovery playbook
 <Note>
 `bd doctor` includes a migration-content-skew check that flags a forked
 schema against the cached remote ref — a useful post-upgrade verification.
-In 1.4.0 and 1.4.1, full diagnostics require server mode.
+As of 1.5.1, full diagnostics require server mode.
 </Note>
 
 ### Pre-upgrade audit events on adopting clones
@@ -635,7 +774,7 @@ bd migrate schema --force        # then, from the proxied workspace; restart the
 ```
 
 Nothing in the proxied workspace enforces that order. It refuses the bare
-`bd migrate` verb (on `main`, also the bare `bd migrate schema`) but not
+`bd migrate` verb (since 1.5, also the bare `bd migrate schema`) but not
 `bd migrate schema --force`, and
 `BD_ALLOW_REMOTE_MIGRATE=1` grants the same consent to any command. Both are
 honored before this stop is reached, so the stop never sees them: run either
@@ -671,16 +810,17 @@ bd doctor
 A 1.3.1 client could still read some 1.2.x servers ([#7285](https://github.com/gastownhall/beads/issues/7285)).
 Between steps 1 and 2, an upgraded client's writes are refused with the gate's
 guidance. Its reads keep working only while the old schema has every column
-the new `bd` reads. Coming from bd 1.3.x or older to 1.4, every issue read
-fails with `schema version mismatch` until step 2: 1.4 reads `arrival_seq`
+the new `bd` reads. Coming from 1.4.x to 1.5 they do: 0075 adds no column.
+Coming from bd 1.3.x or older to 1.4 or later, every issue read fails with
+`schema version mismatch` until step 2: 1.4 and later read `arrival_seq`
 (migration 0073), which the old schema lacks, and `BD_IGNORE_SCHEMA_SKEW=1`
 does not help. Back up with the old `bd` first, since `bd export` and
 `bd backup` are refused too. Nothing is silently promoted, so there is no
 deadline, but plan steps 1-3 as one sitting.
 
 That includes a server still at v53 or older (1.1.x, or 1.2.2, the
-re-release of the 1.1 line): 1.4 refuses its reads at open with the same
-`schema version mismatch` (bd 1.3 failed them later, with
+re-release of the 1.1 line): 1.4 and later refuse its reads at open with the
+same `schema version mismatch` (bd 1.3 failed them later, with
 `table not found: leases`;
 [#6929](https://github.com/gastownhall/beads/issues/6929)).
 
@@ -704,14 +844,14 @@ stops, so run a read command such as `bd list` first: if it prints one of
 those stops, follow it instead of forcing.
 
 <Warning>
-Migrating is one-way for the fleet. A 1.3.4 proxied client can still read
-and write a migrated database, except in a proxied-server workspace with a
-server root of its own whose Dolt root account has a password (one bd 1.4.1
-created, one a 1.4.1-rc.2 binary opened, or one secured with
-`bd dolt secure-root`): there every older bd
-(1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with `Error 1045 (28000)`, and bd 1.3.x first
-with `timeout waiting for proxy` while a 1.4.x proxy runs. Stop all clients
-first and verify step 1.
+Migrating is one-way for the fleet: after a 1.5 migration, bd 1.4.x refuses
+the database. A 1.3.4 proxied client can still read and write a migrated
+database, except in a proxied-server workspace with a server root of its own
+whose Dolt root account has a password (one bd 1.4.1 or later created, one a
+1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`): there
+every older bd (1.4.1-rc.1, 1.4.0, 1.3.x and earlier) fails with
+`Error 1045 (28000)`, and bd 1.3.x first with `timeout waiting for proxy` while
+a proxy from bd 1.4 or later runs. Stop all clients first and verify step 1.
 </Warning>
 
 A new client **joining** a server whose schema is behind is refused before its
@@ -719,12 +859,11 @@ workspace is written, so there is nothing to run `bd migrate schema` from
 there. Do step 2 from a client that is already set up.
 
 The same rules apply in **proxied-server mode**, which is a shared server
-reached through a local proxy. Three differences worth knowing in 1.4.0 and
-1.4.1, and a fourth on `main`:
+reached through a local proxy. Four differences worth knowing:
 
-- on `main`, step 2 is `bd migrate schema --force`. The bare
-  `bd migrate schema` is refused there (`proxy.migrate.unsupported`; 1.4.0
-  and 1.4.1 do not refuse it), and `BD_ALLOW_REMOTE_MIGRATE=1` does
+- step 2 is `bd migrate schema --force`. Since 1.5 the bare
+  `bd migrate schema` is refused there (`proxy.migrate.unsupported`; 1.4.x
+  does not refuse it), and `BD_ALLOW_REMOTE_MIGRATE=1` does
   not get past that refusal: in this mode opening the store applies the
   migration, which changes the schema underneath every library client
   connected to the proxy's backend, and the proxy does not track those
@@ -733,9 +872,9 @@ reached through a local proxy. Three differences worth knowing in 1.4.0 and
   designated-migrator consent described above. Because the bare command is
   refused, it is not a CI check here;
 - read commands print the refusal as a warning and keep serving the current
-  schema only while it has every column this `bd` reads. Coming from bd 1.3.x
-  or older it does not, and they fail with `schema version mismatch` until
-  step 2, as in server mode;
+  schema only while it has every column this `bd` reads. Coming from 1.4.x to
+  1.5 it does. Coming from bd 1.3.x or older it does not, and they fail with
+  `schema version mismatch` until step 2, as in server mode;
 - `bd serve` refuses to start against a database with pending migrations,
   because a daemon has no operator to consent for it. Reconcile the schema
   first with step 2, then start the daemon.
@@ -761,7 +900,7 @@ server selection is not overridden by a stale `.beads/embeddeddolt/` repository.
 | Explicit server metadata plus `.beads/dolt/` and a witness that is present but unreadable | Normal current server-mode upgrade, with a warning |
 | Explicit server metadata without `.beads/dolt/`, and a missing, malformed, or non-historical witness | Normal current server-mode compatibility path |
 | `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a missing, pre-v1, or unreadable witness | Explicit legacy Dolt export/import, except for the configured shared-server compatibility path described below |
-| `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | May open an empty embedded database in 1.4.0 and 1.4.1: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
+| `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | Refused since 1.5, unless `.beads/embeddeddolt/` already exists; 1.4.x may open an empty embedded database: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
 | An empty `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a witness whose major version is 1 or newer | Direct current-era upgrade |
 | One `.beads/*.db` file, such as `beads.db` or `vc.db` | Sealed SQLite bridge |
 
@@ -844,8 +983,11 @@ flow for an admitted server workspace.
 A `.beads/dolt/` written by bd 1.0 or newer belongs to a Dolt sql-server: bd
 puts data there only for a server workspace. When nothing selects that server
 for a run, opening the workspace embedded would start an empty database in
-`.beads/embeddeddolt/` beside the root and report no issues. Beads 1.4.0
-and 1.4.1 can do this. Stop writes and preserve both directories.
+`.beads/embeddeddolt/` beside the root and report no issues. Beads 1.4.x can
+do this. Beads 1.5 refuses such a workspace instead, with
+`Dolt data root .beads/dolt without a server selection`, and changes nothing,
+unless `.beads/embeddeddolt/` already exists, which it opens as before. Stop
+writes and preserve both directories.
 
 Pick the remedy that matches how the workspace was used:
 
@@ -946,12 +1088,12 @@ bd migrate schema
 
 ### Recovery after upgrade
 
-[Restore the pre-upgrade backup](/recovery/upgrade#restore-a-backup) before reinstalling the old binary. Stop all clients and preserve the migrated database separately. For a backup made with `bd backup sync` on an embedded or bd-managed database, verify the path and destination before overwriting the database with 1.4.0 or 1.4.1:
+[Restore the pre-upgrade backup](/recovery/upgrade#restore-a-backup) before reinstalling the old binary. Stop all clients and preserve the migrated database separately. For a backup made with `bd backup sync` on an embedded or bd-managed database, verify the path and destination before overwriting the database with the bd you upgraded to:
 
 ```bash
 bd backup restore --force ../beads-backup
 ```
 
-An older bd cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 does not set a password on an existing workspace by itself.
+A bd older than 1.4.1 cannot open a proxied-server workspace whose Dolt root account has a password (one bd 1.4.1 or later created, one a 1.4.1-rc.2 binary opened, or one secured with `bd dolt secure-root`) until you remove it; follow *Going back to an older bd* in the [CHANGELOG](https://github.com/gastownhall/beads/blob/v1.4.1/CHANGELOG.md). bd 1.4.1 and later do not set a password on an existing workspace by themselves.
 
 A Dolt remote may already contain the migrated schema. Coordinate recovery across clones before syncing.
