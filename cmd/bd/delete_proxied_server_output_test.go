@@ -108,6 +108,12 @@ func TestOutputDeleteProxiedPreviewExactContracts(t *testing.T) {
 			"would_orphan":         float64(0),
 			"would_delete_ids":     nil,
 			"would_orphan_ids":     nil,
+			// The keys the direct route answers with (GH#5562).
+			"preview":                   true,
+			"issue_ids":                 []any{"bd-target"},
+			"would_remove_dependencies": float64(4),
+			"would_remove_labels":       float64(2),
+			"would_remove_events":       float64(5),
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("preview JSON: got %#v, want %#v", got, want)
@@ -345,6 +351,142 @@ func TestRenderDeleteProxiedResultExactContracts(t *testing.T) {
 			t.Errorf("deleted: got %#v, want the requested ids %#v", got["deleted"], want)
 		}
 	})
+}
+
+// TestDeletePreviewJSONSharedContract feeds one synthetic preview to both
+// output boundaries (GH#5562). Every key the direct route answers with must be
+// in the proxied route's answer with the same value, so a consumer can read a
+// preview without knowing the storage mode.
+func TestDeletePreviewJSONSharedContract(t *testing.T) {
+	const marker = "DELETE_PREVIEW_PAYLOAD_MARKER"
+	issues := map[string]*types.Issue{
+		"bd-target": {ID: "bd-target", Title: marker, Description: marker, Notes: marker},
+	}
+	ids := []string{"bd-target"}
+	refusal := &issueops.DependentsOutsideRequestError{IssueID: "bd-target", Dependents: []string{"bd-dependent"}}
+
+	// --json wins over --quiet on both routes.
+	oldQuiet := quietFlag
+	quietFlag = true
+	t.Cleanup(func() { quietFlag = oldQuiet })
+
+	cases := []struct {
+		name    string
+		cascade bool
+		dryRun  bool
+		res     issueops.DeleteResult
+		blocked *issueops.DependentsOutsideRequestError
+		want    map[string]any
+	}{
+		{
+			name:    "cascade names the closure",
+			cascade: true,
+			dryRun:  true,
+			res: issueops.DeleteResult{
+				Deleted: 2, Dependencies: 3, Labels: 4, Events: 5,
+				DeletedIDs: []string{"bd-target", "bd-target.1"},
+				Orphaned:   []string{"bd-related"},
+			},
+			want: map[string]any{
+				"schema_version":            float64(1),
+				"preview":                   true,
+				"dry_run":                   true,
+				"issue_ids":                 []any{"bd-target"},
+				"cascade":                   true,
+				"would_delete":              float64(2),
+				"would_remove_dependencies": float64(3),
+				"would_remove_labels":       float64(4),
+				"would_remove_events":       float64(5),
+				"would_orphan":              float64(1),
+				"would_delete_ids":          []any{"bd-target", "bd-target.1"},
+				"would_orphan_ids":          []any{"bd-related"},
+			},
+		},
+		{
+			name: "unconfirmed run with zero counts and no ids",
+			want: map[string]any{
+				"schema_version":            float64(1),
+				"preview":                   true,
+				"dry_run":                   false,
+				"issue_ids":                 []any{"bd-target"},
+				"cascade":                   false,
+				"would_delete":              float64(0),
+				"would_remove_dependencies": float64(0),
+				"would_remove_labels":       float64(0),
+				"would_remove_events":       float64(0),
+				"would_orphan":              float64(0),
+				"would_delete_ids":          nil,
+				"would_orphan_ids":          nil,
+			},
+		},
+		{
+			name:    "refusal carries the error and no new counts",
+			dryRun:  true,
+			res:     issueops.DeleteResult{Orphaned: []string{"bd-dependent"}},
+			blocked: refusal,
+			want: map[string]any{
+				"schema_version": float64(1),
+				"preview":        true,
+				"dry_run":        true,
+				"issue_ids":      []any{"bd-target"},
+				"cascade":        false,
+				"error":          refusal.Error(),
+			},
+		},
+	}
+
+	decode := func(t *testing.T, out string) map[string]any {
+		t.Helper()
+		if strings.Contains(out, marker) {
+			t.Fatalf("JSON preview leaked issue payload: %s", out)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("parse preview JSON: %v\nraw: %s", err, out)
+		}
+		return got
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The direct route passes no result beside a refusal.
+			var directResult *issueops.DeleteResult
+			var depError error
+			if tc.blocked == nil {
+				directResult = &tc.res
+			} else {
+				depError = tc.blocked
+			}
+			direct := decode(t, captureStdout(t, func() error {
+				return outputDeletionPreview(ids, issues, tc.cascade, tc.dryRun, directResult, depError, true)
+			}))
+			if !reflect.DeepEqual(direct, tc.want) {
+				t.Errorf("direct preview: got %#v, want %#v", direct, tc.want)
+			}
+
+			in := &deleteInput{ids: ids, cascade: tc.cascade, dryRun: tc.dryRun, jsonOutput: true, quiet: true}
+			proxied := decode(t, captureStdout(t, func() error {
+				return outputDeleteProxiedPreview(in, deletePreviewResult{
+					preview: domain.DeletePreview{Issues: issues, ConnectedIssues: issues},
+					res:     tc.res,
+					blocked: tc.blocked,
+				})
+			}))
+			for key, want := range tc.want {
+				got, ok := proxied[key]
+				if !ok || !reflect.DeepEqual(got, want) {
+					t.Errorf("proxied preview %s: got %#v (present %t), want %#v", key, got, ok, want)
+				}
+			}
+			if tc.blocked != nil {
+				for _, key := range []string{"would_remove_dependencies", "would_remove_labels", "would_remove_events"} {
+					if _, ok := proxied[key]; ok {
+						t.Errorf("proxied refusal must not add %s: %#v", key, proxied)
+					}
+				}
+			}
+		})
+	}
 }
 
 // TestDeleteAndCleanupHelpNameTheContainmentCascade pins the words a user reads

@@ -218,25 +218,26 @@ func runDeleteProxiedPreviewTx(ctx context.Context, in *deleteInput, enumerate [
 // JSON takes precedence over quiet, but neither mode may serialize issue payloads.
 func outputDeleteProxiedPreview(in *deleteInput, result deletePreviewResult) error {
 	if in.jsonOutput {
-		payload := map[string]any{
-			"would_delete":         result.res.Deleted,
-			"dependencies_removed": result.res.Dependencies,
-			"labels_removed":       result.res.Labels,
-			"events_removed":       result.res.Events,
-			"ids":                  in.ids,
-			"not_found":            result.preview.NotFound,
-			"connected":            sortedKeys(result.preview.ConnectedIssues),
-			"dry_run":              in.dryRun,
-			"cascade":              in.cascade,
-			"would_orphan":         len(result.res.Orphaned),
-			// The ids beside the counts, named as the deletion will report
-			// them (deleted_ids, orphaned_issues) (GH#6301).
-			"would_delete_ids": result.res.DeletedIDs,
-			"would_orphan_ids": result.res.Orphaned,
-		}
+		var counted *issueops.DeleteResult
+		var refusal error
 		if result.blocked != nil {
-			payload["error"] = result.blocked.Error()
+			refusal = result.blocked
+		} else {
+			counted = &result.res
 		}
+		payload := deletePreviewJSON(in.ids, in.cascade, in.dryRun, counted, refusal)
+		// The keys this route answered with before GH#5562, kept with their
+		// values, on a refusal too.
+		payload["would_delete"] = result.res.Deleted
+		payload["dependencies_removed"] = result.res.Dependencies
+		payload["labels_removed"] = result.res.Labels
+		payload["events_removed"] = result.res.Events
+		payload["ids"] = in.ids
+		payload["not_found"] = result.preview.NotFound
+		payload["connected"] = sortedKeys(result.preview.ConnectedIssues)
+		payload["would_orphan"] = len(result.res.Orphaned)
+		payload["would_delete_ids"] = result.res.DeletedIDs
+		payload["would_orphan_ids"] = result.res.Orphaned
 		return outputJSON(payload)
 	}
 	if in.quiet {
