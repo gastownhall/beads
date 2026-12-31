@@ -2072,6 +2072,13 @@ func registerPersistedDoltRemote(ctx context.Context, st doltRemoteAddStore, per
 	return nil
 }
 
+// doltProbeLeftoverHint tells the user how to clear a temporary remote that
+// ensureDoltRemote may have left behind. Until it is removed, `bd federation
+// sync` treats it as a peer.
+func doltProbeLeftoverHint(probe string) string {
+	return fmt.Sprintf("temporary remote %s may be left behind; clear it with `bd dolt remote remove %s`, and if that reports remote not found, restart the Dolt server and run it again", probe, probe)
+}
+
 func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url string, confirm doltRemoteOverwriteConfirmer) (doltRemoteAddResult, error) {
 	remotes, err := st.ListRemotes(ctx)
 	if err != nil {
@@ -2112,6 +2119,22 @@ func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url stri
 	if !confirm("SQL server", name, existingURL, url) {
 		return doltRemoteAddResult{Canceled: true}, nil
 	}
+	// Dolt cannot change a remote's URL in place, so have it accept the new URL
+	// under a temporary name before the existing remote is removed.
+	probe := fmt.Sprintf("bd-url-probe-%d", time.Now().UnixNano())
+	if err := st.AddRemote(ctx, probe, url); err != nil {
+		// A sql-server can fail the add after registering the name (a failed
+		// write to repo_state.json), leaving a probe that it lists but cannot
+		// remove until it restarts (dolthub/dolt#13108). Name the cleanup only
+		// when the probe may be there, so a refused URL keeps its plain error.
+		if after, listErr := st.ListRemotes(ctx); listErr != nil || findDoltRemoteURL(after, probe) != "" {
+			return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w (%s)", name, err, doltProbeLeftoverHint(probe))
+		}
+		return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w", name, err)
+	}
+	if err := st.RemoveRemote(context.WithoutCancel(ctx), probe); err != nil {
+		return doltRemoteAddResult{}, fmt.Errorf("remove temporary remote %s (%s): %w", probe, doltProbeLeftoverHint(probe), err)
+	}
 	if err := st.RemoveRemote(ctx, name); err != nil {
 		// A remote known only from disk may not be removable through a
 		// cold-started server that doesn't see it yet; the confirmed add
@@ -2121,6 +2144,11 @@ func ensureDoltRemote(ctx context.Context, st doltRemoteAddStore, name, url stri
 		}
 	}
 	if err := st.AddRemote(ctx, name, url); err != nil {
+		if old := findDoltRemote(remotes, name); old.URL != "" {
+			if restoreErr := st.AddRemoteWithRef(context.WithoutCancel(ctx), old.Name, old.URL, old.Ref); restoreErr != nil {
+				return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w (the previous remote at %s was removed and could not be restored: %w)", name, err, doltremote.Redact(old.URL), doltremote.RedactError(restoreErr))
+			}
+		}
 		return doltRemoteAddResult{}, fmt.Errorf("add remote %s: %w", name, err)
 	}
 	return doltRemoteAddResult{}, nil
