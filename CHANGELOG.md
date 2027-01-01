@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd prune` and `bd purge` no longer delete the state events of a bead
+  that is still live.** `bd set-state` records each change as a closed `event`
+  bead under the bead it changed, and its help calls that event the source of
+  truth and the label a cache. The live-dependent protection read only the
+  edges that point at a candidate, and an event points at its subject, so a
+  sweep took the events of an open bead as soon as its filters matched them
+  and left the label with no record behind it. Both commands now hold every
+  closed bead of type `event` whose parent is live, or is a closed bead the
+  same protection holds for a live dependent, and count it in
+  `live_dependent_skipped`. A bead whose state changes often therefore keeps
+  all of its events until it is closed. The events of a closed bead that is
+  not held that way are swept as before, even when the bead stays for another
+  reason (pinned, cited, newer than the cutoff), and so is a closed child
+  that is not an event. The check reads the edges of the event candidates
+  only, so a sweep with no event among its candidates reads nothing more.
+  A `bd serve` with the change advertises the capability
+  `issues.sweep.liveParentEvents`. A server that advertises
+  `issues.sweep.liveDependents` without it accepts the request and deletes
+  those events, so the client refuses `bd prune` and `bd purge` against such
+  a server before the request is sent: upgrade the server first.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

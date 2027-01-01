@@ -132,6 +132,19 @@ type SweepRequest struct {
 	// so a sweep never deletes the root, container or gate of work that is
 	// still in progress.
 	//
+	// It also skips the EVENT BEADS of a live row: every closed row of type
+	// event whose parent-child parent is live. `bd set-state` writes one under
+	// the bead whose state it changed, as that bead's state record; a create
+	// with --type event and --parent writes the same shape, and is held the
+	// same way. The edge runs from the event to its parent, so no edge points
+	// at the event; the sweep reads the event's own parent-child edge
+	// instead. A parent the rule above holds counts as live here, so a closed
+	// epic kept for its open child keeps its events. An event whose parent is
+	// closed and not held that way is swept like any other closed row, even
+	// when the parent stays for another reason (pinned, cited in text, outside
+	// the sweep's filters), and a closed child that is not an event is not
+	// held. Events held this way are counted in Skipped.LiveDependent.
+	//
 	// WHICH EDGES are SweepLiveDependentEdgeTypes: parent-child, tracks and
 	// blocks, from either plane's dependency table. Other edge types (related,
 	// discovered-from, ...) are links rather than structure and do not protect.
@@ -264,8 +277,9 @@ type SweepSkips struct {
 	// 0 when that field is false; a caller that reads a 0 without having asked
 	// for the protection has learned nothing about whether rows are cited.
 	Referenced int
-	// LiveDependent counts candidates skipped by ProtectLiveDependents, under
-	// the same always-0-when-not-asked rule as Referenced.
+	// LiveDependent counts candidates skipped by ProtectLiveDependents, the
+	// state events of live rows among them, under the same
+	// always-0-when-not-asked rule as Referenced.
 	LiveDependent int
 	// NotClosed, UnknownClosedAt and ClosedAtOrAfterCutoff count candidates
 	// the tier's own query returned and the sweep rechecked and rejected: a

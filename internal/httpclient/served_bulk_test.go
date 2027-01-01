@@ -162,6 +162,10 @@ func TestServedSweeperProtectsLiveDependentsAcrossPlanes(t *testing.T) {
 	conformance.RunSweeperProtectsLiveDependentsAcrossPlanes(t, t.Context(), newServedSweeperFixture(t, "hs17"))
 }
 
+func TestServedSweeperProtectsStateEventsOfLiveSubjects(t *testing.T) {
+	conformance.RunSweeperProtectsStateEventsOfLiveSubjects(t, t.Context(), newServedSweeperFixture(t, "hs43"))
+}
+
 func TestServedSweeperLimitTakesTheOldestClosedFirst(t *testing.T) {
 	conformance.RunSweeperLimitTakesTheOldestClosedFirst(t, t.Context(), newServedSweeperFixture(t, "hs18"))
 }

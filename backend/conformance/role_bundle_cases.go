@@ -783,6 +783,7 @@ var roleContractCases = []roleContract{
 		RunSweeperProtectsLiveDependents,
 		RunSweeperProtectsTransitiveLiveDependents,
 		RunSweeperProtectsLiveDependentsAcrossPlanes,
+		RunSweeperProtectsStateEventsOfLiveSubjects,
 		RunSweeperLimitTakesTheOldestClosedFirst,
 	),
 

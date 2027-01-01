@@ -63,6 +63,9 @@ Deletes: issues, dependencies, labels, events, and comments for matching beads.
 Skips: pinned beads, and closed beads a live bead still depends on through a
 parent-child, tracks or blocks edge (a closed molecule root whose step is open,
 a closed bead a live convoy tracks). Live means any status that is not done.
+A closed bead of type event is skipped as well while its parent is live or is
+skipped this way: ` + "`bd set-state`" + ` writes one under a bead for each state
+change, as that bead's state record.
 Without --retain-ids it also skips beads whose type the workspace's
 types.retained setting names (their ids are idempotency keys); --json reports
 them as retention_required.

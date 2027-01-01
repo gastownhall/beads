@@ -33,7 +33,11 @@ retired label across the rig).
 Also skips closed beads a live bead still depends on through a parent-child,
 tracks or blocks edge: a closed epic whose child is still open, a closed bead
 a live convoy tracks, a closed blocker of a live bead. Live means any status
-that is not done. When any are held back, --json reports the count as
+that is not done. A closed bead of type event is kept too while its parent is
+live or is held this way: ` + "`bd set-state`" + ` writes one under a bead for each
+state change, as that bead's state record. A bead whose state changes often
+keeps every one of them until it is closed. When any are held back, --json
+reports the count as
 live_dependent_skipped. --ignore-references does not turn this off; to remove
 such a bead on purpose use ` + "`bd delete`" + `.
 

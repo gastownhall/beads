@@ -50,6 +50,9 @@ func TestSweeperContract(t *testing.T) {
 	t.Run("ProtectsLiveDependentsAcrossPlanes", func(t *testing.T) {
 		conformance.RunSweeperProtectsLiveDependentsAcrossPlanes(t, ctx, fixture)
 	})
+	t.Run("ProtectsStateEventsOfLiveSubjects", func(t *testing.T) {
+		conformance.RunSweeperProtectsStateEventsOfLiveSubjects(t, ctx, fixture)
+	})
 	t.Run("LimitTakesTheOldestClosedFirst", func(t *testing.T) {
 		conformance.RunSweeperLimitTakesTheOldestClosedFirst(t, ctx, fixture)
 	})
@@ -107,6 +110,7 @@ func newUOWSweeperFixtureOnProvider(t *testing.T, provider UnitOfWorkProvider, p
 		Sweeper:       sweeper,
 		CreateIssue:   kit.CreateIssue,
 		CreateWisp:    kit.CreateWisp,
+		SetConfig:     kit.SetConfig,
 		QueryScalar:   kit.QueryScalar,
 		CountHistory:  kit.CountHistory,
 		CommitPending: uowCommitPending(provider),

@@ -81,6 +81,12 @@ type SweeperFixture struct {
 	// can cite a candidate from a wisp's comment without knowing how that
 	// backend reaches wisp_comments.
 	AddComment func(ctx context.Context, issueID, author, text string) error
+	// SetConfig writes one workspace config key. The state-event case uses it
+	// to define a custom active status, so a subject in that status is seeded
+	// and the read of the custom statuses is pinned. A nil hook means the
+	// backend's kit cannot write config, and the case then leaves that one
+	// subject out and says so in its log.
+	SetConfig func(ctx context.Context, key, value string) error
 	// Exec runs a raw seeding script, the same hook shape the cycle-detector
 	// kit uses. The tier-boundary case needs it to manufacture the LEGACY
 	// typed-wisp row (issues plane, wisp_type set, ephemeral 0) that no
@@ -840,6 +846,157 @@ func RunSweeperProtectsLiveDependentsAcrossPlanes(t *testing.T, ctx context.Cont
 	sweeperAssertWispRows(t, ctx, fixture, 3, parent, tracked, blocker)
 	sweeperAssertWispRows(t, ctx, fixture, 0, loose)
 	sweeperAssertIssueRows(t, ctx, fixture, 3, child, convoy, waiter)
+}
+
+// RunSweeperProtectsStateEventsOfLiveSubjects pins the half of
+// issueops.SweepRequest.ProtectLiveDependents that reads a candidate's OWN
+// edge: the closed `event` row `bd set-state` writes under a bead is that
+// bead's state record, and a sweep holds it for as long as the bead is live.
+// Nothing points at the event — it points at its subject — so the read of
+// incoming edges the other cases pin cannot see it.
+//
+// A closed subject the sweep holds for its own live dependent counts as live
+// here: a closed parent kept for an open child keeps its events too.
+//
+// What is NOT held is pinned beside it, so the protection cannot widen
+// unnoticed: the event of a closed subject, an event with no subject, an event
+// that only cites a live row through a non-structural edge, and a closed child
+// of a live row that is not an event.
+//
+// The same rows are seeded in the issues plane and asked of the durable tier,
+// because an event there keeps its edge in the other dependency table, and a
+// backend that reads the two tables separately needs both reads pinned. Each
+// tier also holds an event whose subject is in the other plane. Where the
+// fixture can write config, one more subject sits in a custom active status,
+// which is live only to a sweep that read the workspace's statuses; the key
+// stays set afterwards, as the row in that status does.
+func RunSweeperProtectsStateEventsOfLiveSubjects(t *testing.T, ctx context.Context, fixture SweeperFixture) {
+	t.Helper()
+	if fixture.AddDependencies == nil {
+		t.Skip("fixture has no AddDependencies hook; cannot wire the edges this case needs")
+	}
+	live := func(name string, status types.Status, ephemeral bool) string {
+		issue := sweeperIssue(fixture, "subj", name, ephemeral)
+		issue.Status = status
+		issue.ClosedAt = nil
+		return sweeperSeed(t, ctx, fixture, issue, nil)
+	}
+	closedIn := func(name string, issueType types.IssueType, ephemeral bool) string {
+		issue := sweeperIssue(fixture, "subj", name, ephemeral)
+		issue.IssueType = issueType
+		return sweeperSeed(t, ctx, fixture, issue, nil)
+	}
+	closed := func(name string, issueType types.IssueType) string {
+		return closedIn(name, issueType, true)
+	}
+
+	openSubject := live("subject-open", types.StatusOpen, true)
+	openEvent := closed("event-of-open", types.TypeEvent)
+	// A live subject in the OTHER plane from its event: the subject's status
+	// is read from both planes, whichever one the event is in.
+	durableSubject := live("subject-durable", types.StatusInProgress, false)
+	durableEvent := closed("event-of-durable", types.TypeEvent)
+	doneSubject := closed("subject-done", types.TypeTask)
+	doneEvent := closed("event-of-done", types.TypeEvent)
+	looseEvent := closed("event-loose", types.TypeEvent)
+	relatedEvent := closed("event-related", types.TypeEvent)
+	closedChild := closed("child-task", types.TypeTask)
+	// A closed subject the first half of the protection holds, for its open
+	// child: its event stays with it.
+	heldSubject := closed("subject-held", types.TypeTask)
+	heldEvent := closed("event-of-held", types.TypeEvent)
+	openChild := live("child-open", types.StatusOpen, true)
+	// The issues plane, for the durable tier. The second event is the other
+	// cross-plane pair: bd set-state once wrote every event to the durable
+	// table, so a wisp's events can sit there.
+	pruneEvent := closedIn("prune-event-of-durable", types.TypeEvent, false)
+	pruneEventOfWisp := closedIn("prune-event-of-open", types.TypeEvent, false)
+	pruneDoneSubject := closedIn("prune-subject-done", types.TypeTask, false)
+	pruneDoneEvent := closedIn("prune-event-of-done", types.TypeEvent, false)
+	pruneChild := closedIn("prune-child-task", types.TypeTask, false)
+
+	edges := []publicops.DependencyEdge{
+		{IssueID: openEvent, DependsOnID: openSubject, Type: publicops.DepParentChild},
+		{IssueID: durableEvent, DependsOnID: durableSubject, Type: publicops.DepParentChild},
+		{IssueID: doneEvent, DependsOnID: doneSubject, Type: publicops.DepParentChild},
+		{IssueID: relatedEvent, DependsOnID: openSubject, Type: publicops.DepRelated},
+		{IssueID: closedChild, DependsOnID: openSubject, Type: publicops.DepParentChild},
+		{IssueID: heldEvent, DependsOnID: heldSubject, Type: publicops.DepParentChild},
+		{IssueID: openChild, DependsOnID: heldSubject, Type: publicops.DepParentChild},
+		{IssueID: pruneEvent, DependsOnID: durableSubject, Type: publicops.DepParentChild},
+		{IssueID: pruneEventOfWisp, DependsOnID: openSubject, Type: publicops.DepParentChild},
+		{IssueID: pruneDoneEvent, DependsOnID: pruneDoneSubject, Type: publicops.DepParentChild},
+		{IssueID: pruneChild, DependsOnID: durableSubject, Type: publicops.DepParentChild},
+	}
+	// A subject in a custom active status is live only to a sweep that read
+	// the workspace's statuses; to one that asked the built-in ones alone it
+	// matches nothing and its event is swept.
+	heldWisps := []string{openEvent, durableEvent, heldSubject, heldEvent}
+	if fixture.SetConfig != nil {
+		if err := fixture.SetConfig(ctx, "status.custom", "in_review:active"); err != nil {
+			t.Fatalf("defining the custom status: %v", err)
+		}
+		customSubject := live("subject-custom", types.Status("in_review"), true)
+		customEvent := closed("event-of-custom", types.TypeEvent)
+		edges = append(edges, publicops.DependencyEdge{IssueID: customEvent, DependsOnID: customSubject, Type: publicops.DepParentChild})
+		heldWisps = append(heldWisps, customEvent)
+	} else {
+		t.Log("fixture has no SetConfig hook; the subject in a custom status is not seeded")
+	}
+	held := len(heldWisps)
+
+	if err := fixture.AddDependencies(ctx, publicops.AddDependenciesRequest{Actor: "sweeper-seed", Edges: edges}); err != nil {
+		t.Fatalf("wiring dependencies: %v", err)
+	}
+
+	request := publicops.SweepRequest{
+		Tier:         publicops.SweepWispsPlane,
+		IDPattern:    sweeperPattern(fixture, "subj"),
+		ClosedBefore: &sweeperCutoff,
+	}
+	unprotected := sweeperSweep(t, ctx, fixture, sweeperAsDryRun(request))
+	if unprotected.Swept != 5+held || unprotected.Skipped.LiveDependent != 0 {
+		t.Fatalf("unprotected dry run: Swept = %d, LiveDependent = %d; want %d and 0 — "+
+			"the protection must be asked for", unprotected.Swept, unprotected.Skipped.LiveDependent, 5+held)
+	}
+
+	request.ProtectLiveDependents = true
+	preview := sweeperSweep(t, ctx, fixture, sweeperAsDryRun(request))
+	if preview.Swept != 5 || preview.Skipped.LiveDependent != held {
+		t.Fatalf("dry run: Swept = %d, LiveDependent = %d; want 5 and %d", preview.Swept, preview.Skipped.LiveDependent, held)
+	}
+	result := sweeperSweep(t, ctx, fixture, request)
+	if result.Skipped.LiveDependent != held {
+		t.Errorf("Skipped.LiveDependent = %d, want %d (one event for each live subject, "+
+			"and the closed subject with an open child and its event)", result.Skipped.LiveDependent, held)
+	}
+	if result.Swept != 5 {
+		t.Errorf("Swept = %d, want 5 (the closed subject and its event, the event with no subject, "+
+			"the event with only a related edge, and the closed task child)", result.Swept)
+	}
+	sweeperAssertWispRows(t, ctx, fixture, held, heldWisps...)
+	sweeperAssertWispRows(t, ctx, fixture, 0, doneSubject, doneEvent, looseEvent, relatedEvent, closedChild)
+	sweeperAssertWispRows(t, ctx, fixture, 2, openSubject, openChild)
+
+	// The durable tier: the same question about the rows in the issues plane.
+	durable := publicops.SweepRequest{
+		Tier:         publicops.SweepDurable,
+		IDPattern:    sweeperPattern(fixture, "subj"),
+		ClosedBefore: &sweeperCutoff,
+	}
+	unprotected = sweeperSweep(t, ctx, fixture, sweeperAsDryRun(durable))
+	if unprotected.Swept != 5 || unprotected.Skipped.LiveDependent != 0 {
+		t.Fatalf("durable tier, unprotected dry run: Swept = %d, LiveDependent = %d; want 5 and 0",
+			unprotected.Swept, unprotected.Skipped.LiveDependent)
+	}
+	durable.ProtectLiveDependents = true
+	result = sweeperSweep(t, ctx, fixture, durable)
+	if result.Swept != 3 || result.Skipped.LiveDependent != 2 {
+		t.Errorf("durable tier: Swept = %d, LiveDependent = %d; want 3 (the closed subject and its event, "+
+			"and the closed task child) and 2 (the events of the two live subjects)", result.Swept, result.Skipped.LiveDependent)
+	}
+	sweeperAssertIssueRows(t, ctx, fixture, 3, pruneEvent, pruneEventOfWisp, durableSubject)
+	sweeperAssertIssueRows(t, ctx, fixture, 0, pruneDoneSubject, pruneDoneEvent, pruneChild)
 }
 
 // RunSweeperLimitTakesTheOldestClosedFirst pins issueops.SweepRequest.Limit:
