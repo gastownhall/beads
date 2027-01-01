@@ -65,8 +65,7 @@ legacy "wisp" boolean is accepted as an alias for "ephemeral".
 By default a row only rewrites an existing local issue when its
 updated_at is strictly newer. Older rows are skipped (reported as
 stale_skipped_ids) and rows with the same updated_at keep every local
-column, apart from the fill described below — updated_at has second
-granularity, so a timestamp tie can be
+column — updated_at has second granularity, so a timestamp tie can be
 two distinct same-second updates, and the local row wins the tie
 (reported as tie_kept_local_ids; the row's labels/comments/dependencies
 still merge). The guard is also enforced inside the upsert itself, so a
@@ -82,10 +81,10 @@ spec_id and pinned follow the keys the row carries. An empty value (null,
 "" or false) clears the stored one; a row without the key keeps it.
 'bd export' always writes these four keys; bd 1.5.1 and earlier left out
 empty ones and dropped the values when importing onto an existing issue.
-So a row with the same updated_at also fills any of the four that is
-empty locally, and lists it in updated_issues: importing the owner's file
-again restores dropped values if the issue was not edited since. The fill
-never overwrites or clears a value.
+Importing the same file again does not bring those back: with the same
+updated_at the local row wins even where it is empty, because it may
+have been cleared on purpose. tie_kept_local_ids lists such rows;
+compare them with a known good copy, then set the lost values again.
 
 The staleness guard is import's ONLY overwrite guard: the per-field
 fences that bd update enforces (notes overwrite, live-claim reassign,

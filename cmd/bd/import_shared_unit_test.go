@@ -560,43 +560,61 @@ func TestImportRowChangeSummarySchedulingFields(t *testing.T) {
 	}
 }
 
-// GH#8891: only an equal-timestamp row that can fill an empty scheduling field
-// is an update, and it is reported as kept local too when it still differs.
-func TestFilterStaleImportIssuesReportsTieFills(t *testing.T) {
+// GH#8891: an equal-timestamp row never updates a scheduling field, even one
+// that is empty locally: each difference is reported as kept local, a missing
+// key is no difference, and the dry run says the same.
+func TestFilterStaleImportIssuesKeepsSchedulingFieldsOnTies(t *testing.T) {
 	at := time.Date(2026, 8, 31, 14, 0, 0, 0, time.UTC)
 	due, otherDue := at.Add(24*time.Hour), at.Add(48*time.Hour)
-	row := func(id string, mutate func(*types.Issue)) *types.Issue {
-		issue := &types.Issue{ID: id, Title: "t", UpdatedAt: at}
-		mutate(issue)
-		return issue
-	}
 	none := func(*types.Issue) {}
-	store := &fakeImportIssueLookupStore{issues: []*types.Issue{
-		row("bd-fill", none),
-		row("bd-both", none),
-		row("bd-conflict", func(i *types.Issue) { i.DueAt = &due }),
-		row("bd-clear", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
-		row("bd-keyless", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
-	}}
+	full := func(i *types.Issue) { i.DueAt, i.DeferUntil, i.SpecID, i.Pinned = &due, &due, "spec-a", true }
+	cases := []struct {
+		id              string
+		stored, arrives func(*types.Issue)
+		newer           bool
+	}{
+		{id: "bd-due", stored: none, arrives: func(i *types.Issue) { i.DueAt = &due }},
+		{id: "bd-defer", stored: none, arrives: func(i *types.Issue) { i.DeferUntil = &due }},
+		{id: "bd-spec", stored: none, arrives: func(i *types.Issue) { i.SpecID = "spec-a" }},
+		{id: "bd-unpinned", stored: none, arrives: func(i *types.Issue) { i.Pinned, i.ImportKeys.Pinned = true, true }},
+		{id: "bd-other", stored: full, arrives: func(i *types.Issue) { full(i); i.DueAt = &otherDue }},
+		{id: "bd-clear", stored: full, arrives: func(i *types.Issue) { full(i); i.Pinned, i.ImportKeys.Pinned = false, true }},
+		{id: "bd-keyless", stored: full, arrives: none},
+		{id: "bd-same", stored: full, arrives: full},
+		{id: "bd-newer", stored: none, arrives: full, newer: true},
+	}
+	store := &fakeImportIssueLookupStore{}
+	var incoming []*types.Issue
+	for _, tc := range cases {
+		local, row := &types.Issue{ID: tc.id, Title: "t", UpdatedAt: at}, &types.Issue{ID: tc.id, Title: "t", UpdatedAt: at}
+		tc.stored(local)
+		tc.arrives(row)
+		if tc.newer {
+			row.UpdatedAt = at.Add(time.Second)
+		}
+		store.issues, incoming = append(store.issues, local), append(incoming, row)
+	}
 
-	_, stale, plan, err := filterStaleImportIssues(context.Background(), store, []*types.Issue{
-		row("bd-fill", func(i *types.Issue) { i.DueAt, i.Pinned = &due, true }),
-		row("bd-both", func(i *types.Issue) { i.SpecID, i.Title = "spec-a", "edited" }),
-		row("bd-conflict", func(i *types.Issue) { i.DueAt = &otherDue }),
-		row("bd-clear", func(i *types.Issue) { i.ImportKeys = types.ImportKeys{DueAt: true, Pinned: true} }),
-		row("bd-keyless", none),
-	})
+	_, stale, plan, err := filterStaleImportIssues(context.Background(), store, incoming)
 	if err != nil {
 		t.Fatalf("filterStaleImportIssues: %v", err)
 	}
 	if len(stale) != 0 {
 		t.Errorf("stale = %v, want none", stale)
 	}
-	if want := []ImportChange{{ID: "bd-fill", Changes: "due_at, pinned"}, {ID: "bd-both", Changes: "spec_id"}}; !slices.Equal(plan.Updates, want) {
-		t.Errorf("Updates = %+v, want %+v", plan.Updates, want)
+	wantUpdates := []ImportChange{{ID: "bd-newer", Changes: "due_at, defer_until, spec_id, pinned"}}
+	wantTies := []string{"bd-due", "bd-defer", "bd-spec", "bd-unpinned", "bd-other", "bd-clear"}
+	if !slices.Equal(plan.Updates, wantUpdates) || !slices.Equal(plan.TieKeptLocal, wantTies) {
+		t.Errorf("Updates = %+v, TieKeptLocal = %v, want %+v and %v", plan.Updates, plan.TieKeptLocal, wantUpdates, wantTies)
 	}
-	if want := []string{"bd-both", "bd-conflict", "bd-clear"}; !slices.Equal(plan.TieKeptLocal, want) {
-		t.Errorf("TieKeptLocal = %v, want %v", plan.TieKeptLocal, want)
+
+	preview, err := classifyDryRunImport(context.Background(), store, incoming, false)
+	if err != nil {
+		t.Fatalf("classifyDryRunImport: %v", err)
+	}
+	if !slices.Equal(preview.UpdatedIssues, wantUpdates) || !slices.Equal(preview.TieKeptLocalIDs, wantTies) ||
+		preview.Updated != 1 || preview.Unchanged != len(cases)-1 {
+		t.Errorf("dry run = %+v, want %+v updated, %v kept local and %d unchanged", preview, wantUpdates, wantTies, len(cases)-1)
 	}
 }
 

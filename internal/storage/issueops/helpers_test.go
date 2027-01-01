@@ -3,7 +3,6 @@ package issueops
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -475,7 +474,8 @@ func TestTableRouting(t *testing.T) {
 
 // GH#8891: an import upsert that advances updated_at must carry these columns
 // with it, and updated_at must stay last so the stale guard compares the stored
-// value. Every other upsert keeps them, and source_system is written once.
+// value. Under the guard an equal timestamp keeps them, empty ones included.
+// Every other upsert keeps them, and source_system is written once.
 func TestIssueUpsertAssignmentsSchedulingFields(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		for _, imp := range []bool{false, true} {
@@ -485,6 +485,9 @@ func TestIssueUpsertAssignmentsSchedulingFields(t *testing.T) {
 				at := strings.Index(sql, col+" = ")
 				if imp && (at < 0 || at > updatedAt) {
 					t.Errorf("stale=%t import: %s assignment at %d, want present before updated_at at %d", stale, col, at, updatedAt)
+				}
+				if guarded := col + " = IF(VALUES(updated_at) > issues.updated_at, VALUES(" + col + "), issues." + col + ")"; imp && stale && !strings.Contains(sql, guarded) {
+					t.Errorf("import: %s is not guarded by a strictly newer updated_at: %s", col, sql)
 				}
 				if !imp && at >= 0 {
 					t.Errorf("stale=%t: %s must not be rewritten outside an import: %s", stale, col, sql)
@@ -539,44 +542,6 @@ func TestResolveImportRow(t *testing.T) {
 			if tc.row.SpecID != before.SpecID || tc.row.Pinned != before.Pinned || tc.row.DueAt != before.DueAt ||
 				tc.row.ContentHash != before.ContentHash || stored.ContentHash != storedBefore.ContentHash {
 				t.Error("an argument was modified; a retried transaction would see the change")
-			}
-		})
-	}
-}
-
-// GH#8891: an equal-timestamp row only fills what the stored row has empty. A
-// stored false or empty value may be a deliberate clear; the fill still
-// happens, and is named, because the stored row cannot tell the two apart.
-func TestFillTiedImportRow(t *testing.T) {
-	due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	later := due.Add(time.Hour)
-	full := types.Issue{ID: "bd-1", Title: "theirs", DueAt: &later, DeferUntil: &later, SpecID: "spec-b", Pinned: true}
-	explicitEmpty := types.Issue{ID: "bd-1", ImportKeys: types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}}
-	for _, tc := range []struct {
-		name             string
-		stored, incoming types.Issue
-		filled           []string
-		due              *time.Time
-		spec             string
-	}{
-		{"empty row is filled", types.Issue{ID: "bd-1", Title: "ours"}, full, []string{"due_at", "defer_until", "spec_id", "pinned"}, &later, "spec-b"},
-		{"set fields are kept", types.Issue{ID: "bd-1", Title: "ours", DueAt: &due, SpecID: "spec-a"}, full, []string{"defer_until", "pinned"}, &due, "spec-a"},
-		{"nothing is cleared", types.Issue{ID: "bd-1", Title: "ours", DueAt: &due, SpecID: "spec-a"}, explicitEmpty, nil, &due, "spec-a"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.stored.ContentHash = tc.stored.ComputeContentHash()
-			got, filled := FillTiedImportRow(&tc.stored, &tc.incoming)
-			if !slices.Equal(filled, tc.filled) {
-				t.Errorf("filled = %v, want %v", filled, tc.filled)
-			}
-			if got.DueAt != tc.due || got.SpecID != tc.spec || got.Title != "ours" {
-				t.Errorf("got due %v spec %q title %q", got.DueAt, got.SpecID, got.Title)
-			}
-			if want := got.ComputeContentHash(); got.ContentHash != want {
-				t.Errorf("content hash = %s, want %s", got.ContentHash, want)
-			}
-			if _, again := FillTiedImportRow(got, &tc.incoming); len(again) != 0 {
-				t.Errorf("a second fill filled %v, want nothing", again)
 			}
 		})
 	}

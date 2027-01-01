@@ -11,10 +11,8 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/debug"
@@ -148,76 +146,23 @@ func ResolveImportRow(stored, incoming *types.Issue) *types.Issue {
 	return &row
 }
 
-// FillTiedImportRow returns stored with each empty scheduling field filled from
-// a non-empty one on incoming, and the names of the columns it filled. It is
-// what an import applies when both rows have the same updated_at: a bd older
-// than GH#8891 advanced updated_at while dropping these values, and importing
-// the same file again must be able to put them back. It never overwrites a
-// value, never clears one and never touches another column.
-//
-// An empty stored value (false, for pinned) does not say whether it was dropped
-// or cleared, so a fill can undo a clear made in the same second as incoming's
-// update. The caller reports every fill, so that stays visible.
-func FillTiedImportRow(stored, incoming *types.Issue) (*types.Issue, []string) {
-	row := *stored
-	var filled []string
-	if row.DueAt == nil && incoming.DueAt != nil {
-		row.DueAt = incoming.DueAt
-		filled = append(filled, "due_at")
-	}
-	if row.DeferUntil == nil && incoming.DeferUntil != nil {
-		row.DeferUntil = incoming.DeferUntil
-		filled = append(filled, "defer_until")
-	}
-	if row.SpecID == "" && incoming.SpecID != "" {
-		row.SpecID = incoming.SpecID
-		filled = append(filled, "spec_id")
-	}
-	if !row.Pinned && incoming.Pinned {
-		row.Pinned = true
-		filled = append(filled, "pinned")
-	}
-	if row.SpecID != stored.SpecID || row.Pinned != stored.Pinned {
-		row.ContentHash = row.ComputeContentHash()
-	}
-	return &row, filled
-}
-
 // upsertImportRow writes an import row over the existing row with its id,
-// applying ResolveImportRow or, on an equal timestamp, FillTiedImportRow. The
-// caller has already rejected a row older than the stored one.
+// applying ResolveImportRow. The caller has already rejected a row older than
+// the stored one. Under opts.RejectStaleUpserts an equal-timestamp row changes
+// no column, the scheduling fields included: an empty stored value may be a
+// deliberate clear, and nothing on the row tells that from a dropped one.
 func upsertImportRow(ctx context.Context, tx DBTX, table string, issue *types.Issue, opts storage.BatchCreateOptions) error {
 	keys := issue.ImportKeys
 	mayKeep := (issue.DueAt == nil && !keys.DueAt) || (issue.DeferUntil == nil && !keys.DeferUntil) ||
 		(issue.SpecID == "" && !keys.SpecID) || (!issue.Pinned && !keys.Pinned)
-	mayFill := opts.RejectStaleUpserts &&
-		(issue.DueAt != nil || issue.DeferUntil != nil || issue.SpecID != "" || issue.Pinned)
-	if !mayKeep && !mayFill {
+	if !mayKeep {
 		return insertIssueIntoTable(ctx, tx, table, issue, opts)
 	}
 	stored, err := getIssueRowInTx(ctx, tx, table, issue.ID)
 	if err != nil {
 		return fmt.Errorf("read stored issue: %w", err)
 	}
-	// updated_at is DATETIME(0): compare the incoming one as it is stored.
-	if opts.RejectStaleUpserts && issue.UpdatedAt.Round(time.Second).Equal(stored.UpdatedAt) {
-		if row, filled := FillTiedImportRow(stored, issue); len(filled) > 0 {
-			return fillImportColumns(ctx, tx, table, row, filled)
-		}
-	}
 	return insertIssueIntoTable(ctx, tx, table, ResolveImportRow(stored, issue), opts)
-}
-
-// fillImportColumns writes only the filled columns of row, an existing issue,
-// with the content_hash and row_lock that go with them. updated_at is assigned
-// its own stored value because the column is ON UPDATE CURRENT_TIMESTAMP: a
-// fill restores a value that belongs to that timestamp and is not a new edit.
-func fillImportColumns(ctx context.Context, tx DBTX, table string, row *types.Issue, filled []string) error {
-	var assignments []string
-	for _, col := range append(slices.Clone(filled), "content_hash", "row_lock", "updated_at") {
-		assignments = append(assignments, fmt.Sprintf("%s = VALUES(%s)", col, col))
-	}
-	return executeIssueInsert(ctx, tx, table, row, "ON DUPLICATE KEY UPDATE\n\t\t\t"+strings.Join(assignments, ",\n\t\t\t"))
 }
 
 // InsertIssueIntoTable inserts an issue into the specified table ("issues" or "wisps"),

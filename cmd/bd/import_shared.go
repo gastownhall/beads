@@ -732,15 +732,12 @@ func (g importOrderGraph) cycleParticipant(start int, emitted []bool) int {
 // silently (bd-hj85c).
 type importChangePlan struct {
 	// Updates lists existing issues the batch will rewrite: incoming row
-	// strictly newer and row content differs, or an equal-timestamp row that
-	// fills an empty scheduling field (issueops.FillTiedImportRow), named with
-	// only the fields it fills.
+	// strictly newer and row content differs.
 	Updates []ImportChange
 	// TieKeptLocal lists incoming rows with the same updated_at as the
 	// local issue but different row content. The stale-guarded upsert keeps
-	// every filled stored column for these (second-granularity timestamp tie),
-	// while their aux data still merges. A tie that fills one field and
-	// differs in another is in both lists.
+	// every stored column for these (second-granularity timestamp tie),
+	// while their aux data still merges.
 	TieKeptLocal []string
 	// Unchanged lists incoming rows proven identical to the stored row —
 	// same updated_at, same columns, and every incoming label, comment and
@@ -864,20 +861,16 @@ func filterStaleImportIssues(ctx context.Context, store importIssueLookup, issue
 			skippedIDs = append(skippedIDs, issue.ID)
 			continue
 		}
-		if incomingAt.Equal(localAt) {
-			afterFill, filled := issueops.FillTiedImportRow(local, issue)
-			if len(filled) > 0 {
-				plan.Updates = append(plan.Updates, ImportChange{ID: issue.ID, Changes: strings.Join(filled, ", ")})
-			}
-			if importRowChangeSummary(afterFill, issue) != "" {
+		if summary := importRowChangeSummary(local, issue); summary != "" {
+			if incomingAt.Equal(localAt) {
 				plan.TieKeptLocal = append(plan.TieKeptLocal, issue.ID)
-			} else if len(filled) == 0 {
-				// Same second, same columns: a candidate for the resume fast
-				// path, decided below once the aux rows are loaded.
-				tieIdentical[len(filtered)] = struct{}{}
+			} else {
+				plan.Updates = append(plan.Updates, ImportChange{ID: issue.ID, Changes: summary})
 			}
-		} else if summary := importRowChangeSummary(local, issue); summary != "" {
-			plan.Updates = append(plan.Updates, ImportChange{ID: issue.ID, Changes: summary})
+		} else if incomingAt.Equal(localAt) {
+			// Same second, same columns: a candidate for the resume fast
+			// path, decided below once the aux rows are loaded.
+			tieIdentical[len(filtered)] = struct{}{}
 		}
 		filtered = append(filtered, issue)
 	}
@@ -1170,9 +1163,8 @@ func classifyDryRunImport(ctx context.Context, store importIssueLookup, issues [
 		}
 	}
 	// TieKeptLocal rows are not rewritten (the stale-guarded upsert keeps
-	// every filled stored column), so they belong in Unchanged, not Updated —
-	// they're still reported separately via TieKeptLocalIDs. A tie that filled
-	// an empty scheduling field is in plan.Updates and counts as Updated.
+	// every stored column), so they belong in Unchanged, not Updated —
+	// they're still reported separately via TieKeptLocalIDs.
 	created := plan.NewCount
 	updated := len(plan.Updates)
 	return &ImportResult{

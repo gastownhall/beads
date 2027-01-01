@@ -206,9 +206,9 @@ func TestImporterUOW(t *testing.T) {
 
 	// GH#8891, for a caller that builds rows itself: without ImportKeys an empty
 	// scheduling field keeps the stored one, with it the field clears, and an
-	// equal updated_at only fills. Each step checks the stored columns, the
-	// unmoved updated_at and that content_hash describes the stored row, on both
-	// planes and with the row twice in one batch.
+	// equal updated_at changes nothing, whether the stored fields are set or
+	// empty. Each step checks the stored columns, updated_at and that content_hash
+	// describes the stored row, on both planes and with the row twice in one batch.
 	t.Run("SchedulingFieldsFollowKeysAndTies", func(t *testing.T) {
 		at := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 		due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -252,14 +252,17 @@ func TestImporterUOW(t *testing.T) {
 			step("seed", hour(0), full, row(hour(0), full))
 			step("newer row without keys keeps", hour(1), full, row(hour(1), empty))
 			step("newer row with keys clears", hour(2), empty, row(hour(2), explicit))
-			step("equal row fills", hour(2), full, row(hour(2), full))
-			step("equal row never clears", hour(2), full, row(hour(2), explicit))
-			step("a repeated id in one batch fills from its second row", hour(3), full, row(hour(3), explicit), row(hour(3), full))
+			step("equal row does not bring cleared values back", hour(2), empty, row(hour(2), full))
+			step("newer row sets them", hour(3), full, row(hour(3), full))
+			step("equal row never clears", hour(3), full, row(hour(3), explicit))
+			step("equal row without keys keeps", hour(3), full, row(hour(3), empty))
+			step("a repeated id in one batch keeps its first row", hour(4), empty, row(hour(4), explicit), row(hour(4), full))
+			step("newer row sets them again", hour(5), full, row(hour(5), full))
 		}
 
 		// Both rows are full now. One batch with a new row, a row without the
 		// keys and a row with them: each follows its own keys.
-		later := at.Add(4 * time.Hour)
+		later := at.Add(6 * time.Hour)
 		mixed := func(id string, ephemeral bool) *types.Issue {
 			return &types.Issue{
 				ID: id, Title: "Scheduled", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2,
@@ -282,6 +285,21 @@ func TestImporterUOW(t *testing.T) {
 		}
 		if got := queryInt(t, "SELECT COUNT(*) FROM wisps WHERE id = 'imp-sched-w' AND due_at IS NULL AND defer_until IS NULL AND spec_id = '' AND pinned = 0"); got != 1 {
 			t.Error("mixed batch: the row with explicit empty keys kept a stored value")
+		}
+
+		// The values arrive again at the same second, beside a new row.
+		returned, another := mixed("imp-sched-w", true), mixed("imp-sched-new2", false)
+		returned.DueAt, returned.DeferUntil, returned.SpecID, returned.Pinned = &due, &due, "spec-a", true
+		if _, err := imp.ImportBatch(ctx, publicops.ImportBatchRequest{
+			Actor: "importer-test", Issues: []*types.Issue{another, returned}, Source: "returned.jsonl",
+		}); err != nil {
+			t.Fatalf("returned batch: %v", err)
+		}
+		if got := queryInt(t, "SELECT COUNT(*) FROM issues WHERE id = 'imp-sched-new2'"); got != 1 {
+			t.Error("returned batch: the new row was not written")
+		}
+		if got := queryInt(t, "SELECT COUNT(*) FROM wisps WHERE id = 'imp-sched-w' AND due_at IS NULL AND defer_until IS NULL AND spec_id = '' AND pinned = 0"); got != 1 {
+			t.Error("returned batch: an equal-timestamp row brought cleared values back")
 		}
 	})
 

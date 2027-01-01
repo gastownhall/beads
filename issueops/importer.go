@@ -18,8 +18,7 @@ type ImportBatchRequest struct {
 	// On an existing ID, an empty DueAt, DeferUntil, SpecID or Pinned keeps
 	// the stored value unless the row's ImportKeys marks that field as given;
 	// only then does it clear it. A row with the stored updated_at keeps every
-	// stored column, except that it fills these four where the stored row has
-	// them empty.
+	// stored column, these four included, even where the stored one is empty.
 	Issues []*Issue
 	// Memories are the memory records, in file order, imported alongside the
 	// issues in the same transaction. Keys are full config keys (the caller

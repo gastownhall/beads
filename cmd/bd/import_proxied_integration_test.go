@@ -549,7 +549,16 @@ func TestProxiedServerImport(t *testing.T) {
 			return []byte(stdout)
 		}
 
-		checkImportSchedulingFields(t, id, run)
+		storedHash := func() string {
+			t.Helper()
+			var hash string
+			if err := openProxiedDB(t, p).QueryRowContext(t.Context(), "SELECT content_hash FROM issues WHERE id = ?", id).Scan(&hash); err != nil {
+				t.Fatalf("read content_hash: %v", err)
+			}
+			return hash
+		}
+
+		checkImportSchedulingFields(t, id, run, storedHash)
 	})
 
 	t.Run("import_is_the_sanctioned_upsert_door", func(t *testing.T) {

@@ -34,7 +34,7 @@ type BatchCreateOptions struct {
 	// non-empty incoming value is written. An empty one clears the stored value
 	// only when types.Issue.ImportKeys says the row carried that key; otherwise
 	// the stored value stays. Under RejectStaleUpserts an equal-timestamp row
-	// also fills the ones the stored row has empty, and changes nothing else.
+	// keeps these stored values like every other column, empty ones included.
 	// Only the JSONL import sets it. Every other batch write, `bd repo sync`
 	// among them, leaves it false and keeps the stored values.
 	RewriteSchedulingFields bool

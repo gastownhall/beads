@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -366,12 +367,13 @@ func schedulingStateOf(issue types.Issue) importSchedulingState {
 // checkImportSchedulingFields drives one issue through newer, equal, older,
 // clearing, keyless and fractional-second rows and a real export (GH#8891).
 // The direct and proxied tests share it so the two modes are held to the same
-// rows and the same report. run runs bd with args and returns stdout.
+// rows and the same report. run runs bd with args and returns stdout;
+// storedHash reads the issue's content_hash column, which no command prints.
 //
 // Rows come in two shapes: apply writes what bd 1.5.1 and earlier export, where
 // an empty field has no key, and applyExplicit what this bd exports, where
 // all four keys are always there.
-func checkImportSchedulingFields(t *testing.T, id string, run func(args ...string) []byte) {
+func checkImportSchedulingFields(t *testing.T, id string, run func(args ...string) []byte, storedHash func() string) {
 	t.Helper()
 	show := func() types.Issue {
 		t.Helper()
@@ -444,8 +446,8 @@ func checkImportSchedulingFields(t *testing.T, id string, run func(args ...strin
 	}
 	expectTie := func(step string, got report) {
 		t.Helper()
-		if got.Updated != 0 || len(got.TieKeptLocalIDs) != 1 || got.TieKeptLocalIDs[0] != id {
-			t.Errorf("%s: report = %+v, want %s kept local", step, got, id)
+		if got.Updated != 0 || len(got.UpdatedIssues) != 0 || len(got.TieKeptLocalIDs) != 1 || got.TieKeptLocalIDs[0] != id {
+			t.Errorf("%s: report = %+v, want only %s kept local", step, got, id)
 		}
 	}
 
@@ -555,42 +557,55 @@ func checkImportSchedulingFields(t *testing.T, id string, run func(args ...strin
 	applyExplicit(restore, "--allow-stale")
 	expect("--allow-stale older clearing row", empty)
 
-	// The store now looks like one where an older bd took this row's updated_at
-	// and dropped its values. The same row again, with the values, fills them
-	// in; a repeat has nothing left to do.
+	// A store cannot tell a value an older bd dropped from one cleared on
+	// purpose, so a row with the stored updated_at changes nothing: not a value,
+	// not updated_at, not content_hash. The dry run, the import and a repeat all
+	// report the row as kept local and none reports an update.
+	tieKeepsLocal := func(step string, send func(types.Issue, ...string) report, tied types.Issue) {
+		t.Helper()
+		before, hash := show(), storedHash()
+		expectTie(step+", dry run", send(tied, "--dry-run"))
+		expectTie(step, send(tied))
+		expectTie(step+", repeated", send(tied))
+		after := show()
+		if got, want := schedulingStateOf(after), schedulingStateOf(before); got != want {
+			t.Errorf("%s: stored = %+v, want the local %+v", step, got, want)
+		}
+		if after.Title != before.Title || after.Notes != before.Notes || !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("%s: title %q, notes %q, updated_at %s; want %q, %q, %s", step,
+				after.Title, after.Notes, after.UpdatedAt, before.Title, before.Notes, before.UpdatedAt)
+		}
+		if got := storedHash(); got != hash {
+			t.Errorf("%s: content_hash = %s, want the unchanged %s", step, got, hash)
+		}
+	}
 	owner := restore
 	owner.DueAt, owner.DeferUntil, owner.SpecID, owner.Pinned = day(5), day(6), "spec-owner", true
+	owner.Notes, owner.UpdatedAt = "local notes", t0.Add(time.Hour)
 	owned := schedulingStateOf(owner)
 	owned.SourceSystem = "sys-a"
-	expectChanges("dry run of tie fill", apply(owner, "--dry-run"), all)
-	expect("dry run of tie fill writes nothing", empty)
-	expectChanges("tie fill", apply(owner), all)
-	expect("tie fill", owned)
-	if got := show().UpdatedAt; !got.Equal(t0) {
-		t.Errorf("tie fill moved updated_at to %s, want %s", got, t0)
-	}
-	expectNoChange("repeated tie fill", apply(owner))
-	expectNoChange("tie without the keys", apply(restore))
-	expectTie("tie with explicit empty values", applyExplicit(restore))
-	expect("a tie never clears", owned)
+	applyExplicit(owner)
+	expect("newer row sets all four", owned)
+	unset := owner
+	unset.DueAt, unset.DeferUntil, unset.SpecID, unset.Pinned = nil, nil, "", false
+	expectNoChange("tie without the keys", apply(unset))
+	tieKeepsLocal("tie with explicit empty values", applyExplicit, unset)
 
-	// A tie that can fill one field and conflicts in others fills that one,
-	// keeps the rest and reports both.
-	partial := owner
-	partial.DueAt, partial.UpdatedAt = nil, t0.Add(time.Hour)
-	expectChanges("newer row clears due_at only", applyExplicit(partial), "due_at")
-	conflict := partial
-	conflict.Title, conflict.DueAt, conflict.SpecID, conflict.Pinned = "edited elsewhere", day(7), "spec-other", false
-	got := applyExplicit(conflict)
-	expectChanges("tie fills one field", got, "due_at")
-	if len(got.TieKeptLocalIDs) != 1 || got.TieKeptLocalIDs[0] != id {
-		t.Errorf("tie fills one field: tie_kept_local_ids = %v, want [%s]", got.TieKeptLocalIDs, id)
-	}
-	owned.DueAt = schedulingStateOf(types.Issue{DueAt: day(7)}).DueAt
-	expect("tie fills one field", owned)
-	if title := show().Title; title != "scheduling fields" {
-		t.Errorf("tie fill rewrote title to %q", title)
-	}
+	// The clear and the unpin are deliberate; the older values come back at the
+	// same second, as an older and as a current bd would export them.
+	unset.UpdatedAt = t0.Add(2 * time.Hour)
+	expectChanges("newer row clears all four", applyExplicit(unset), all)
+	expect("newer row clears all four", empty)
+	returned := owner
+	returned.UpdatedAt = unset.UpdatedAt
+	tieKeepsLocal("tie with the cleared values", apply, returned)
+	returned.Title, returned.Notes = "edited elsewhere", ""
+	tieKeepsLocal("tie with the cleared values and other edits", applyExplicit, returned)
+	expect("ties after the clear", empty)
+
+	owner.UpdatedAt = t0.Add(3 * time.Hour)
+	expectChanges("newer row sets all four again", applyExplicit(owner), all)
+	expect("newer row sets all four again", owned)
 
 	// Real exports carry the clear: every line has the four keys, and importing
 	// the later one over the values it cleared clears them.
@@ -617,10 +632,39 @@ func checkImportSchedulingFields(t *testing.T, id string, run func(args ...strin
 	bothCleared := owned
 	bothCleared.DueAt, bothCleared.SpecID = "", ""
 	expect("bd update cleared due_at and spec_id", bothCleared)
+	returned = owner
+	returned.UpdatedAt = show().UpdatedAt
+	tieKeepsLocal("tie with the values bd update cleared", apply, returned)
 	importLine(before, "--allow-stale")
 	expect("--allow-stale restores the earlier export", owned)
 	expectChanges("import of the export that cleared them", importLine(after), "due_at, spec_id")
 	expect("import of the export that cleared them", bothCleared)
+
+	// The recovery the changelog gives for a store that lost the values and was
+	// edited since: bd update for three of them, then the issue's own exported
+	// line with the pin and a newer updated_at. Later edits survive both.
+	ownLine := func(changes map[string]any) []byte {
+		t.Helper()
+		var rec map[string]any
+		if err := json.Unmarshal(exported(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range changes {
+			rec[key] = value
+		}
+		rec["updated_at"] = show().UpdatedAt.Add(time.Second).Format(time.RFC3339)
+		return marshal(rec)
+	}
+	importLine(ownLine(map[string]any{"due_at": nil, "defer_until": nil, "spec_id": "", "pinned": false}))
+	expect("store that lost all four", empty)
+	run("update", id, "--title", "edited after the loss")
+	run("update", id, "--due", owner.DueAt.Format(time.RFC3339), "--defer", owner.DeferUntil.Format(time.RFC3339),
+		"--status", "open", "--spec-id", owner.SpecID)
+	expectChanges("pin restored from the issue's own line", importLine(ownLine(map[string]any{"pinned": true})), "pinned")
+	expect("recovered", owned)
+	if got := show(); got.Title != "edited after the loss" || got.Notes != owner.Notes || got.Status != types.StatusOpen {
+		t.Errorf("recovered: title %q, notes %q, status %s; want the later edit, %q and open", got.Title, got.Notes, got.Status, owner.Notes)
+	}
 
 	// The creation record is not the import's to rewrite.
 	if got := show(); got.CreatedBy != "creator@example.com" || !got.CreatedAt.Equal(t0) {
@@ -650,7 +694,22 @@ func TestEmbeddedImportRewritesSchedulingFields(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	checkImportSchedulingFields(t, id, run)
+	// Read in-process between commands, when no bd process holds the store.
+	storedHash := func() string {
+		t.Helper()
+		db, cleanup, err := embeddeddolt.OpenSQL(t.Context(), filepath.Join(dir, ".beads", "embeddeddolt"), "imsch", "main")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		defer cleanup()
+		var hash string
+		if err := db.QueryRowContext(t.Context(), "SELECT content_hash FROM issues WHERE id = ?", id).Scan(&hash); err != nil {
+			t.Fatalf("read content_hash: %v", err)
+		}
+		return hash
+	}
+
+	checkImportSchedulingFields(t, id, run, storedHash)
 }
 
 // GH#8891: only an import rewrites the scheduling fields. `bd repo sync` writes
