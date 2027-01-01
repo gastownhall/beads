@@ -3,6 +3,10 @@ title: Introduction
 description: Dependency-aware, Dolt-backed issue tracker built for AI coding agents that survive context loss
 ---
 
+> <img src="/images/favicon.png" alt="" width="56" height="56" noZoom />
+>
+> Beads is managed by Gas City, Inc. along with an amazing community. If you're interested in a hosted version of Beads to share with your team, check out [Beads Cloud](https://gascity.com).
+
 **Beads** (`bd`) is a Dolt-powered issue tracker designed for AI-supervised coding workflows.
 
 These docs are for the [Beads 1.5.1](https://github.com/gastownhall/beads/releases/tag/v1.5.1) release. [Back up before upgrading](/getting-started/upgrading). The migration is one-way, and 1.5.1 refuses a database from 1.4.x or earlier until you consent with `bd migrate schema`. The migration also recomputes the `is_blocked` flags that migration 0059 left wrong on older Dolt engines.
