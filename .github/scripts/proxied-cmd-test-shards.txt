@@ -175,6 +175,7 @@
 34 18 TestProxiedServerWispCreateRejectsEnumViolatingVar
 
 34 19 TestProxiedServerCreate
+34 19 TestProxiedServerIfRevisionCloseRestoresPerIDFences
 34 19 TestProxiedServerMolCurrent
 34 19 TestProxiedServerRootPasswordIgnoresEnvCredentials
 34 19 TestProxiedServerServeBatchClose
