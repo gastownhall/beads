@@ -2,6 +2,7 @@ package validation
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/types"
@@ -19,8 +20,7 @@ func ParsePriority(content string) int {
 		content = content[1:] // Strip the "P" prefix
 	}
 
-	var p int
-	if _, err := fmt.Sscanf(content, "%d", &p); err == nil && p >= 0 && p <= 4 {
+	if p, err := strconv.Atoi(content); err == nil && p >= 0 && p <= 4 {
 		return p
 	}
 	return -1 // Invalid
