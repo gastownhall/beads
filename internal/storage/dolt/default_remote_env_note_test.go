@@ -168,8 +168,9 @@ func expectDeclinedCLIPullConflicts(mock sqlmock.Sqlmock) {
 // conflicts: the fetch landed and the merge stopped.
 func expectConflictedCLIMerge(session sqlmock.Sqlmock) {
 	session.ExpectQuery("SELECT active_branch()").WillReturnRows(activeBranchRow("main"))
+	session.ExpectExec("SET @@dolt_allow_commit_conflicts = 1").WillReturnResult(sqlmock.NewResult(0, 0))
 	session.ExpectExec("SET @@dolt_force_transaction_commit = 1").WillReturnResult(sqlmock.NewResult(0, 0))
 	session.ExpectBegin()
 	session.ExpectQuery("CALL DOLT_MERGE(?)").WithArgs("origin/main").WillReturnRows(doltMergeRow(1))
-	session.ExpectCommit()
+	expectDeclinedSettle(session, "roadmaps")
 }
