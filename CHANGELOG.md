@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Where two `repos.additional` entries name one directory, `bd repo add` and
+  `bd repo remove` take the one spelled like the argument.** Both commands
+  match a configured repository by the directory it names (#8826). Where two
+  entries already name one directory, both commands take the one spelled the
+  way `bd repo add` would store the argument, not the first in the list. When
+  such a `bd repo remove` deletes issues, it also clears the cached file time
+  of the other entry, so the next `bd repo sync` hydrates them again under the
+  entry that stays and does not skip a file that has not changed. An entry
+  stored as a relative path is not matched this way. The help of `bd repo add`
+  now says that an absolute path names a directory on this machine: in a clone
+  without that directory `bd repo sync` skips the entry, exits 0 and says so
+  only with `--verbose`.
+
+- **`bd repo remove` clears the cached file time `bd repo sync` stored for
+  the entry it removes (#8973).** `bd repo sync` stores an entry's file time
+  under the directory the entry names, and reads `~name` as the `name`
+  directory of the home directory. `bd repo remove` read the same entry as
+  `~/ame`. So an entry written `~name` kept its time when it was removed,
+  and the sync after a second `bd repo add` skipped it. Removing `~b` beside
+  an entry `~` cleared the time of `~`, and the next sync imported that entry
+  whole, over local edits to its issues. And where `~link` and `~/b` named
+  one directory, removing `~/b` left the time of `~link`, so the next sync
+  skipped it. Sync and remove now take the key from one function, and the
+  store's own expansion of a `~` path agrees with it. Two spellings of one
+  absolute path, such as `~/b` and `~b`, share one time: removing one of
+  them keeps it when no issue was deleted, because the other holds the
+  issues.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
