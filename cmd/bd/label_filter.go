@@ -48,3 +48,18 @@ func rejectEmptyLabelPatterns(cmd *cobra.Command, glob, regex string) error {
 	}
 	return nil
 }
+
+// rejectEmptyIDFilter is rejectEmptyLabelFilter's twin for `bd migrate issues
+// --id`: pflag parses --id "" to an empty slice, and an empty id list means "no
+// id filter", which would select every issue in --from (the hazard of
+// GH#6636). The check reads cmd.Flags().Changed for the same reason, and runs
+// on the --id values alone, before --ids-file is merged in.
+func rejectEmptyIDFilter(cmd *cobra.Command, raw []string) error {
+	if !cmd.Flags().Changed("id") {
+		return nil
+	}
+	if len(utils.NormalizeLabels(raw)) == 0 {
+		return HandleErrorRespectJSON("--id was supplied but contains no usable issue id")
+	}
+	return nil
+}

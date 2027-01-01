@@ -81,13 +81,32 @@ Examples:
 		}
 		labels = utils.NormalizeLabels(labels)
 
+		// The same holds for --id: a supplied --id with no usable id must
+		// not read as "no id filter", which skips the ids restriction and
+		// selects every issue in --from, --ids-file or not.
+		if err := rejectEmptyIDFilter(cmd, ids); err != nil {
+			return err
+		}
+
+		// A supplied --ids-file that yields no id is refused the same way,
+		// with or without a usable --id: it too would leave the id filter
+		// empty or silently contribute nothing.
+		if cmd.Flags().Changed("ids-file") && idsFile == "" {
+			return HandleErrorRespectJSON("--ids-file was supplied but names no file")
+		}
 		if idsFile != "" {
 			fileIDs, err := loadIDsFromFile(idsFile)
 			if err != nil {
 				return HandleErrorRespectJSON("reading IDs file: %v", err)
 			}
+			if len(fileIDs) == 0 {
+				return HandleErrorRespectJSON("--ids-file %s contains no usable issue id", idsFile)
+			}
 			ids = append(ids, fileIDs...)
 		}
+		// utils.NormalizeLabels only trims, drops blanks and dedupes; ids are not
+		// treated as labels. Run after the merge so an id named twice is one id.
+		ids = utils.NormalizeLabels(ids)
 
 		if err := executeMigrateIssues(ctx, migrateIssuesParams{
 			from:           from,
