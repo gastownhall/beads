@@ -63,6 +63,10 @@ const (
 // its PortConflictPolicy lets it move off ports another process holds.
 const maxStartPortAttempts = 5
 
+// maxPortRedraws bounds how many times useRuntimePort asks pickFreePort for
+// a port that is neither inUse nor one this Start has already launched on.
+const maxPortRedraws = 32
+
 // RuntimeConfigFileName is the config Start writes in the root directory when
 // it runs the dolt sql-server on a different port than the operator config
 // names (see SetPortConflictPolicy). It is the operator config with only
@@ -139,6 +143,11 @@ type DoltServer struct {
 	// portPolicy, when set, lets Start recover from a listener port another
 	// process holds. See SetPortConflictPolicy.
 	portPolicy PortConflictPolicy
+	// launchedPorts is the set of ports this Start has already launched dolt
+	// on: the operator port and every runtime port accepted after it. A port
+	// reported in use is free again once its process exits, so useRuntimePort
+	// keeps its pick out of this set. nil outside a Start.
+	launchedPorts map[int]bool
 	// launchConfigPath is the --config the current attempt passes to dolt:
 	// configPath, or the runtime config when Start moved the port.
 	launchConfigPath string
@@ -575,7 +584,13 @@ func (s *DoltServer) startWithPortRecovery(ctx context.Context, lock *util.Lock)
 	// port that config names. Later conflicts are on ports Start picked
 	// itself, which are Start's to move again.
 	operatorPort := s.config.Port()
+	// Remember every port this Start launches on: a port whose dolt just
+	// exited as in use is free again for the next draw, so without this a
+	// retry could be handed back a port an earlier attempt already used.
+	s.launchedPorts = make(map[int]bool, maxStartPortAttempts)
+	defer func() { s.launchedPorts = nil }()
 	for attempt := 1; ; attempt++ {
+		s.launchedPorts[s.config.Port()] = true
 		keepLockOnPortConflict := s.portPolicy != nil && attempt < maxStartPortAttempts
 		err := s.startAttempt(ctx, attempt == 1, lock, keepLockOnPortConflict)
 		if err == nil || !errors.Is(err, ErrPortInUse) {
@@ -607,8 +622,9 @@ func portInUseRemedy(configPath string, port int) string {
 }
 
 // useRuntimePort writes RuntimeConfigFileName: the operator config with
-// listener.port moved to a fresh port (never inUse), and makes it the config
-// the next attempt launches with and the server dials.
+// listener.port moved to a fresh port (never inUse, and never one this Start
+// has already launched on), and makes it the config the next attempt launches
+// with and the server dials.
 func (s *DoltServer) useRuntimePort(inUse int) error {
 	// Parse the raw bytes, not YamlConfigFromFile's env-interpolated text:
 	// dolt interpolates the runtime file when it reads it, so placeholders
@@ -619,9 +635,17 @@ func (s *DoltServer) useRuntimePort(inUse int) error {
 		return fmt.Errorf("parse %s: %w", s.configPath, err)
 	}
 	port := inUse
-	for port == inUse {
-		if port, err = pickFreePort(); err != nil {
+	for draws := 0; ; draws++ {
+		if draws >= maxPortRedraws {
+			return fmt.Errorf("pick free port: no port this start has not already tried after %d draws", maxPortRedraws)
+		}
+		picked, err := pickFreePort()
+		if err != nil {
 			return fmt.Errorf("pick free port: %w", err)
+		}
+		if picked != inUse && !s.launchedPorts[picked] {
+			port = picked
+			break
 		}
 	}
 	rcfg := *yc
