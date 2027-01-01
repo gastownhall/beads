@@ -59,7 +59,7 @@ func TestSharedServerCfgNilHonorsSharedServer(t *testing.T) {
 		"BEADS_DOLT_AUTO_START=0",
 		"BEADS_DOLT_SERVER_PORT=" + strconv.Itoa(closedLoopbackPort(t)),
 		// Disable the metrics flusher: bd otherwise spawns a DETACHED
-		// `bd send-metrics` child that keeps writing $HOME/.beads/eventsData
+		// `bd send-metrics` child that keeps writing $HOME/.config/bd/eventsData
 		// after the parent exits. HOME here is a t.TempDir(), so that child
 		// races Go's automatic RemoveAll and the test fails its own cleanup with
 		// "unlinkat …: directory not empty" (matches the sibling shared-server

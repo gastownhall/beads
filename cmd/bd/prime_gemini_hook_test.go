@@ -489,7 +489,7 @@ func primeScenarioNoMemoriesMemoriesOnlyWins(t *testing.T, binPath, workDir stri
 // into its isolated HOME. That queue is the visible half of the real problem —
 // the other half is the DETACHED `bd send-metrics` child metrics.CloseAndFlush
 // spawns alongside it, which outlives its parent and keeps mutating
-// $HOME/.beads/eventsData while Go's t.TempDir cleanup is trying to delete the
+// $HOME/.config/bd/eventsData while Go's t.TempDir cleanup is trying to delete the
 // tree. The result was an intermittent, assertion-free
 // "TempDir RemoveAll cleanup: ... directory not empty" that reddened the whole
 // cmd/bd package (the TestPrime_HookJSON_* tests were the observed victims).
@@ -522,7 +522,7 @@ func primeScenarioNoTelemetryInIsolatedHome(t *testing.T, binPath, workDir strin
 		t.Fatalf("bd prime --hook-json: %v\nstdout: %s\nstderr: %s", err, outBuf.String(), errBuf.String())
 	}
 
-	eventsData := filepath.Join(home, ".beads", "eventsData")
+	eventsData := filepath.Join(home, ".config", "bd", "eventsData")
 	if _, err := os.Stat(eventsData); !os.IsNotExist(err) {
 		entries, _ := os.ReadDir(eventsData)
 		names := make([]string, 0, len(entries))
