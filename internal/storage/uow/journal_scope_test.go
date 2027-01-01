@@ -31,7 +31,7 @@ import (
 // this file was written against before shape probing existed.
 func expectCanonicalJournalShapeProbe(mock sqlmock.Sqlmock) {
 	expectJournalShapeProbe(mock,
-		"seq", "ts", "op", "issue_id", "actor", "issue_json", "dep_json", "comment_json")
+		"seq", "ts", "op", "issue_id", "actor", "model_id", "session_id", "issue_json", "dep_json", "comment_json")
 }
 
 // expectJournalShapeProbe arms the shape probe to report exactly columns.
@@ -166,7 +166,7 @@ func expectJournalSeqAllocation(mock sqlmock.Sqlmock) {
 // canonicalJournalInsert is the INSERT a table carrying every optional column
 // gets, and the one a store with no probed shape falls back to.
 var canonicalJournalInsert = regexp.QuoteMeta(
-	"INSERT INTO bd_events_journal (seq, ts, op, issue_id, actor, issue_json, dep_json, comment_json) VALUES")
+	"INSERT INTO bd_events_journal (seq, ts, op, issue_id, actor, model_id, session_id, issue_json, dep_json, comment_json) VALUES")
 
 // TestBeginTxWritesTheProbedJournalShape is the proxied-server counterpart of
 // the embedded TestAdaptiveInsert_GciShape: on a table that never gained actor

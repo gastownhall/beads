@@ -194,6 +194,12 @@ func cliCompatibleMigrationSQL(name, sqlText string) string {
 		// the wisp tables must use the frozen source text instead -- see
 		// cliSubstituteAssumesWispTables.
 		return cliMigration0073AddArrivalSeq
+	case "0076_add_events_journal_model_session.up.sql":
+		// Direct DDL for the same reason as 0066, whose prepared ALTER this
+		// file repeats for two more columns of the same table: the 2.2.x CLI
+		// no-ops a prepared ADD COLUMN, and a fresh bundle always has the
+		// table (0064) and always needs both columns.
+		return cliMigration0076AddEventsJournalModelSession
 	default:
 		return sqlText
 	}
@@ -285,6 +291,9 @@ ALTER TABLE wisps ADD COLUMN storage_class VARCHAR(16);`
 
 const cliMigration0065WidenWispCommentsText = `ALTER TABLE wisp_comments MODIFY COLUMN text LONGTEXT NOT NULL;`
 const cliMigration0066AddEventsJournalActor = `ALTER TABLE bd_events_journal ADD COLUMN actor VARCHAR(255) NOT NULL DEFAULT '';`
+
+const cliMigration0076AddEventsJournalModelSession = `ALTER TABLE bd_events_journal ADD COLUMN model_id VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE bd_events_journal ADD COLUMN session_id VARCHAR(255) NOT NULL DEFAULT '';`
 
 // cliMigration0067AddVersionedBeadsSchema is 0067 with its two guarded
 // PREPARE blocks replaced by the direct ALTERs they would run on a fresh

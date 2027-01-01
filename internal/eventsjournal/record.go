@@ -62,6 +62,16 @@ type Record struct {
 	// recorded actors. An absent actor is never user attribution; a consumer
 	// must read it as "system/unknown", not as a conflicting writer.
 	Actor string `json:"actor,omitempty"`
+	// ModelID is the model that performed the mutation, as the writing
+	// process declared it: the model identifier as its vendor spells it.
+	// Absent when the writer named none, and on rows written before the
+	// journal recorded it. An absent model is never a statement that no
+	// model was involved.
+	ModelID string `json:"model_id,omitempty"`
+	// SessionID is the harness session the mutating command ran in, as the
+	// writing process declared it. Absent under ModelID's conditions, and
+	// with the same meaning.
+	SessionID string `json:"session_id,omitempty"`
 	// Issue is the full issue state AFTER the mutation, and the literal JSON
 	// `null` on a delete — never absent. A delete has no surviving row, and a
 	// consumer must be able to tell that from a payload this server failed to
@@ -80,12 +90,14 @@ type Record struct {
 // NewRecord projects one stored row onto the published envelope.
 func NewRecord(row storage.EventsJournalRow) Record {
 	rec := Record{
-		Seq:     row.Seq,
-		TS:      row.TS,
-		Op:      row.Op,
-		IssueID: row.IssueID,
-		Actor:   row.Actor,
-		Issue:   json.RawMessage("null"),
+		Seq:       row.Seq,
+		TS:        row.TS,
+		Op:        row.Op,
+		IssueID:   row.IssueID,
+		Actor:     row.Actor,
+		ModelID:   row.ModelID,
+		SessionID: row.SessionID,
+		Issue:     json.RawMessage("null"),
 	}
 	if row.IssueJSON != "" {
 		rec.Issue = json.RawMessage(row.IssueJSON)

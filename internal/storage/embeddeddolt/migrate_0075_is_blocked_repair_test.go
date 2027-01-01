@@ -297,7 +297,9 @@ func TestEmbeddedMigration0075WispOnlyRepairWithoutKey(t *testing.T) {
 
 	t.Run("key-free store at main 75", func(t *testing.T) {
 		ctx := t.Context()
-		_, conn, closeConn := seedRewoundStore(t, ctx, 75, 31)
+		// Main is at the latest version, which is 75 or above: a main step
+		// still pending would commit on its own account and move HEAD.
+		_, conn, closeConn := seedRewoundStore(t, ctx, schema.LatestVersion(), 31)
 		defer closeConn()
 		insertRepairRows(t, ctx, conn, "issues", repairGraph)
 		insertCanonicalEdges(t, ctx, conn, "dependencies", "depends_on_issue_id", repairEdges)
@@ -388,8 +390,8 @@ func requirePullAdoptedCloneRepairsOnlyWisps(t *testing.T, ctx context.Context) 
 
 	withRawConn(t, cloneData, preflipDatabase, func(conn *sql.Conn) {
 		mustExecOn(t, ctx, conn, "CALL DOLT_PULL('origin')")
-		if got := scalarInt(t, ctx, conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"); got != 75 {
-			t.Fatalf("clone main cursor = %d after pull, want 75", got)
+		if got := scalarInt(t, ctx, conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"); got != schema.LatestVersion() {
+			t.Fatalf("clone main cursor = %d after pull, want the origin's %d", got, schema.LatestVersion())
 		}
 		if readIsBlocked(t, ctx, conn, "issues", "wd-related") {
 			t.Fatal("pull delivered an uncorrected flag: wd-related still blocked at origin HEAD")
@@ -1160,13 +1162,15 @@ func requireRepairedAndSettled(t *testing.T, ctx context.Context, conn *sql.Conn
 	requireFullRecomputeCorrectsNothing(t, ctx, conn)
 }
 
-// seedReceivedKeyStore is the received-obligation shape: main 75 with the
-// owed key committed at HEAD (a peer's 0075 step pulled before its repair
-// commit, or an origin that crashed after it) and this clone's ignored cursor
-// at ignoredAt, which at 32 or above leaves only the key to say work remains.
+// seedReceivedKeyStore is the received-obligation shape: main at the latest
+// version (75 or above, so no main step is pending and a read open is not
+// refused for one) with the owed key committed at HEAD (a peer's 0075 step
+// pulled before its repair commit, or an origin that crashed after it) and
+// this clone's ignored cursor at ignoredAt, which at the latest ignored
+// version leaves only the key to say work remains.
 func seedReceivedKeyStore(t *testing.T, ctx context.Context, ignoredAt int) (string, *sql.Conn, func()) {
 	t.Helper()
-	dataDir, conn, closeConn := seedRewoundStore(t, ctx, 75, ignoredAt)
+	dataDir, conn, closeConn := seedRewoundStore(t, ctx, schema.LatestVersion(), ignoredAt)
 	insertRepairRows(t, ctx, conn, "issues", repairGraph)
 	insertCanonicalEdges(t, ctx, conn, "dependencies", "depends_on_issue_id", repairEdges)
 	mustExecOn(t, ctx, conn, "INSERT INTO metadata (`key`, value) VALUES (?, 'full')", isBlockedRepairOwedKey)
@@ -1179,10 +1183,10 @@ func seedReceivedKeyStore(t *testing.T, ctx context.Context, ignoredAt int) (str
 var receivedKeyShape = refusalShape{
 	name: "received key",
 	seed: func(t *testing.T, ctx context.Context) (*sql.Conn, func()) {
-		_, conn, closeConn := seedReceivedKeyStore(t, ctx, 32)
+		_, conn, closeConn := seedReceivedKeyStore(t, ctx, schema.LatestIgnoredVersion())
 		return conn, closeConn
 	},
-	mainAt:    75,
+	mainAt:    schema.LatestVersion(),
 	keyAtHead: 1,
 }
 
@@ -1291,10 +1295,21 @@ func withIgnoredStep(t *testing.T, name, body string) func(fs.FS) fs.FS {
 	}
 }
 
-// syntheticIgnored0033 is a replay-safe later ignored step. Its probe row shows
-// each run; the table is clone-local (dolt_ignore's wisp_% pattern), like
-// every table the ignored series owns.
-const syntheticIgnored0033 = `-- Synthetic ignored 0033 (test only): replay-safe, its row shows each run.
+// ignoredStepsThrough lists the ignored versions from..to in order: the suffix
+// a re-armed 0032 replays is ignoredStepsThrough(32, <the ignored cursor>).
+func ignoredStepsThrough(from, to int) []int {
+	out := make([]int, 0, to-from+1)
+	for v := from; v <= to; v++ {
+		out = append(out, v)
+	}
+	return out
+}
+
+// syntheticIgnoredStep is a replay-safe ignored step the test numbers one
+// above the shipped series. Its probe row shows each run; the table is
+// clone-local (dolt_ignore's wisp_% pattern), like every table the ignored
+// series owns.
+const syntheticIgnoredStep = `-- Synthetic later ignored step (test only): replay-safe, its row shows each run.
 CREATE TABLE IF NOT EXISTS wisp_syn_replay_probe (id INT PRIMARY KEY);
 INSERT IGNORE INTO wisp_syn_replay_probe (id) VALUES (1);
 `
@@ -1312,7 +1327,7 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 
 	t.Run("received key with current cursors", func(t *testing.T) {
 		ctx := t.Context()
-		dataDir, conn, closeConn := seedReceivedKeyStore(t, ctx, 32)
+		dataDir, conn, closeConn := seedReceivedKeyStore(t, ctx, schema.LatestIgnoredVersion())
 		closed := false
 		defer func() {
 			if !closed {
@@ -1330,8 +1345,8 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 			t.Fatalf("MigrateUp over received debt (no consent, read open): %v", err)
 		}
 		requireRepairReported(t, reported)
-		if !slices.Equal(*applied, []int{32}) {
-			t.Errorf("pass applied steps %v, want [32] (the re-armed suffix)", *applied)
+		if want := ignoredStepsThrough(32, schema.LatestIgnoredVersion()); !slices.Equal(*applied, want) {
+			t.Errorf("pass applied steps %v, want %v (the re-armed suffix)", *applied, want)
 		}
 		if n := repairCommitCount(t, ctx, conn); n != 1 {
 			t.Errorf("repair commits = %d, want 1", n)
@@ -1354,8 +1369,11 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 
 	t.Run("received key replays a later ignored step", func(t *testing.T) {
 		ctx := t.Context()
-		t.Cleanup(schema.SetIgnoredMigrationFilesForTest(withIgnoredStep(t, "0033_synthetic_replay_probe.up.sql", syntheticIgnored0033)))
-		dataDir, conn, closeConn := seedReceivedKeyStore(t, ctx, 33)
+		// One above the shipped series, read before the synthetic file is added.
+		later := schema.LatestIgnoredVersion() + 1
+		t.Cleanup(schema.SetIgnoredMigrationFilesForTest(withIgnoredStep(t,
+			fmt.Sprintf("%04d_synthetic_replay_probe.up.sql", later), syntheticIgnoredStep)))
+		dataDir, conn, closeConn := seedReceivedKeyStore(t, ctx, later)
 		closed := false
 		defer func() {
 			if !closed {
@@ -1364,11 +1382,11 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 		}()
 		insertRepairRows(t, ctx, conn, "wisps", wispRepairGraph)
 		insertWispEdges(t, ctx, conn, wispRepairEdges)
-		if got := scalarInt(t, ctx, conn, "SELECT MAX(version) FROM ignored_schema_migrations"); got != 33 {
-			t.Fatalf("fixture: ignored cursor = %d, want 33", got)
+		if got := scalarInt(t, ctx, conn, "SELECT MAX(version) FROM ignored_schema_migrations"); got != later {
+			t.Fatalf("fixture: ignored cursor = %d, want %d", got, later)
 		}
 		cursors := snapshotCursorRows(t, ctx, conn)
-		// Clear the probe so only a replay of 0033 can restore it.
+		// Clear the probe so only a replay of the synthetic step can restore it.
 		mustExecOn(t, ctx, conn, "DELETE FROM wisp_syn_replay_probe")
 		withoutMigrateConsent(t)
 		applied := recordAppliedSteps(t)
@@ -1378,11 +1396,11 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 			t.Fatalf("MigrateUp over received debt with a later ignored step: %v", err)
 		}
 		requireRepairReported(t, reported)
-		if !slices.Equal(*applied, []int{32, 33}) {
-			t.Errorf("pass applied steps %v, want [32 33]", *applied)
+		if want := ignoredStepsThrough(32, later); !slices.Equal(*applied, want) {
+			t.Errorf("pass applied steps %v, want %v", *applied, want)
 		}
 		if n := scalarInt(t, ctx, conn, "SELECT COUNT(*) FROM wisp_syn_replay_probe"); n != 1 {
-			t.Errorf("0033's probe row count = %d after the replay, want 1", n)
+			t.Errorf("the synthetic step's probe row count = %d after the replay, want 1", n)
 		}
 		if n := repairCommitCount(t, ctx, conn); n != 1 {
 			t.Errorf("repair commits = %d, want 1", n)
@@ -1409,7 +1427,7 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 		// A fresh clone of the peer's lineage: no ignored cursor table and no
 		// wisp plane, so the re-arm has nothing to delete and the whole
 		// ignored series runs before 0032 repairs.
-		_, conn, closeConn := seedRewoundStore(t, ctx, 75, 32)
+		_, conn, closeConn := seedRewoundStore(t, ctx, schema.LatestVersion(), schema.LatestIgnoredVersion())
 		defer closeConn()
 		dropUntrackedTables(t, ctx, conn)
 		insertRepairRows(t, ctx, conn, "issues", repairGraph)
@@ -1434,7 +1452,8 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 	t.Run("received key over a low ignored floor", func(t *testing.T) {
 		ctx := t.Context()
 		// Ignored 14: the received key must not lift the floor to 31; the
-		// pass replays 15 through 31 (frozen 0015 included) before 0032.
+		// pass replays 15 through 31 (frozen 0015 included) before 0032, and
+		// then every step above it.
 		_, conn, closeConn := seedReceivedKeyStore(t, ctx, 14)
 		defer closeConn()
 		insertRepairRows(t, ctx, conn, "wisps", wispRepairGraph)
@@ -1446,10 +1465,7 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 			t.Fatalf("MigrateUp: %v", err)
 		}
 		requireRepairReported(t, reported)
-		want := make([]int, 0, 18)
-		for v := 15; v <= 32; v++ {
-			want = append(want, v)
-		}
+		want := ignoredStepsThrough(15, schema.LatestIgnoredVersion())
 		if !slices.Equal(*applied, want) {
 			t.Errorf("pass applied steps %v, want %v", *applied, want)
 		}
@@ -1463,7 +1479,7 @@ func TestEmbeddedMigration0075ResumesOwedRepair(t *testing.T) {
 
 	t.Run("working-set key is not owed", func(t *testing.T) {
 		ctx := t.Context()
-		_, conn, closeConn := seedRewoundStore(t, ctx, 75, 32)
+		_, conn, closeConn := seedRewoundStore(t, ctx, schema.LatestVersion(), schema.LatestIgnoredVersion())
 		defer closeConn()
 		insertRepairRows(t, ctx, conn, "issues", repairGraph)
 		insertCanonicalEdges(t, ctx, conn, "dependencies", "depends_on_issue_id", repairEdges)
@@ -1541,8 +1557,8 @@ func requireInterruptedRepairConverges(t *testing.T, window string) {
 	if got := scalarInt(t, ctx, conn, "SELECT @@SESSION.dolt_transaction_commit"); got != txCommit {
 		t.Errorf("@@dolt_transaction_commit = %d after the crashed pass, want %d restored", got, txCommit)
 	}
-	if got := scalarInt(t, ctx, conn, "SELECT MAX(version) FROM schema_migrations"); got != 75 {
-		t.Errorf("main cursor = %d after the crash, want 75 (0075 commits before 0032 runs)", got)
+	if got := scalarInt(t, ctx, conn, "SELECT MAX(version) FROM schema_migrations"); got != schema.LatestVersion() {
+		t.Errorf("main cursor = %d after the crash, want %d (the main series, 0075 in it, commits before ignored 0032 runs)", got, schema.LatestVersion())
 	}
 	if ignoredCursorHas(t, ctx, conn, 32) {
 		t.Error("ignored 0032 recorded despite the crash")

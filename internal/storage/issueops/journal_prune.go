@@ -254,16 +254,24 @@ func readEventsHeadInTx(ctx context.Context, tx DBTX) (int64, error) {
 
 // readEventsRowsInTx's column list is shape-adaptive (journal_shape.go, PR
 // A1): seq, ts, op and issue_id are always selected, and each optional column
-// is selected only when journalShapeFor(tx) says this store's table actually
-// has it. A column the probe did not find is simply never requested, so the
-// corresponding field on storage.EventsJournalRow reads as "" — never a scan
-// error — for a consumer on an old-lineage table.
+// is selected only when journalReadShapeFor says this store's table actually
+// has it: the shape the store scoped to tx, or the table's own answer when
+// the store scoped none (a read with the journal disabled). A column the
+// probe did not find is simply never requested, so the corresponding field on
+// storage.EventsJournalRow reads as "" — never a scan error — for a consumer
+// on an old-lineage table.
 func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([]storage.EventsJournalRow, error) {
-	shape := journalShapeFor(tx)
+	shape := journalReadShapeFor(ctx, tx)
 	// CAST(ts AS CHAR) normalizes the DATETIME to a stable string across drivers.
 	columns := []string{"seq", "CAST(ts AS CHAR)", "op", "issue_id"}
 	if shape.HasActor {
 		columns = append(columns, "actor")
+	}
+	if shape.HasModelID {
+		columns = append(columns, "model_id")
+	}
+	if shape.HasSessionID {
+		columns = append(columns, "session_id")
 	}
 	if shape.HasIssueJSON {
 		columns = append(columns, "issue_json")
@@ -290,6 +298,8 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 		var (
 			r         storage.EventsJournalRow
 			actor     sql.NullString
+			modelID   sql.NullString
+			sessionID sql.NullString
 			issueJS   sql.NullString
 			depJS     sql.NullString
 			commentJS sql.NullString
@@ -297,6 +307,12 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 		dest := []any{&r.Seq, &r.TS, &r.Op, &r.IssueID}
 		if shape.HasActor {
 			dest = append(dest, &actor)
+		}
+		if shape.HasModelID {
+			dest = append(dest, &modelID)
+		}
+		if shape.HasSessionID {
+			dest = append(dest, &sessionID)
 		}
 		if shape.HasIssueJSON {
 			dest = append(dest, &issueJS)
@@ -312,6 +328,8 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 		}
 		r.TS = normalizeEventsTimestamp(r.TS)
 		r.Actor = actor.String
+		r.ModelID = modelID.String
+		r.SessionID = sessionID.String
 		r.IssueJSON = issueJS.String
 		r.DepJSON = depJS.String
 		r.CommentJSON = commentJS.String

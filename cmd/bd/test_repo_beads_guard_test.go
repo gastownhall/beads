@@ -129,6 +129,9 @@ func testMainInner(m *testing.M) int {
 	for _, name := range sessionEnvVars {
 		_ = os.Unsetenv(name)
 	}
+	// The same holds for the model a harness names: the events journal
+	// records it on every row an in-process command writes.
+	_ = os.Unsetenv(modelEnvVar)
 	// An orchestrator's session can set BD_NO_PERSONAL_REMOTES for every bd it
 	// starts; the remote-selection tests here would then all see ambient
 	// selection off. A test that wants it sets it.

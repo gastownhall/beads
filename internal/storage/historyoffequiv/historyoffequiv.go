@@ -218,6 +218,24 @@ var schemaAdditions = []schemaAddition{{
 		"schema_migrations":         {"75"},
 		"ignored_schema_migrations": {"32"},
 	},
+}, {
+	By: "the events journal's model_id and session_id (migration 0076)",
+	Columns: map[string][]string{
+		// Migration 0076 and ignored/0033. Unlike the columns above these are
+		// NOT NULL DEFAULT '', as actor is, so a journal row would hold ''
+		// in them and fail rule 1. They are listed because the scenario's
+		// workspace does not journal: bd_events_journal has no row in any
+		// leg's golden, and the rule holds over no rows. A scenario that
+		// turns the journal on re-records every leg and drops this entry's
+		// columns.
+		"bd_events_journal": {"model_id", "session_id"},
+	},
+	// 0076 on the main series, and ignored/0033 (its twin for a fresh
+	// clone) on the dolt_ignored series.
+	Migrations: map[string][]string{
+		"schema_migrations":         {"76"},
+		"ignored_schema_migrations": {"33"},
+	},
 }}
 
 // runWindow widens the span of the run on each side to bound the wall-clock

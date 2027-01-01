@@ -27,12 +27,20 @@ import "context"
 // delete) and the dep_remove and derived rows it causes, a post-commit
 // blocked recheck settling writes by different actors, and rows written
 // before the column existed.
+//
+// ModelID and SessionID name the model and the harness session behind the
+// mutation, as the writing process declared them. ModelID is the model
+// identifier as its vendor spells it. Either is empty when the writer named
+// none, and on every row written before the columns existed; an empty value
+// never says that no model or no session was involved.
 type Row struct {
 	Seq         int64
 	TS          string
 	Op          string
 	IssueID     string
 	Actor       string
+	ModelID     string
+	SessionID   string
 	IssueJSON   string
 	DepJSON     string
 	CommentJSON string

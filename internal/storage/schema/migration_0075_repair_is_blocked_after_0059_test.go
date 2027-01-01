@@ -10,26 +10,31 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// TestLatestVersionIncludesMigration0075 pins the main slot the is_blocked
-// repair marker claims (gastownhall/beads#7037), directly above the id
+// TestLatestVersionIncludesMigration0075 (pinning LatestVersion() == 75) and
+// TestLatestIgnoredVersionIncludesMigration0032 (pinning
+// LatestIgnoredVersion() == 32) are superseded by
+// TestLatestVersionIncludesMigration0076
+// (migration_0076_add_events_journal_model_session_test.go) now that 0076 and
+// ignored/0033 claim the next free slots -- only one such pin lives at a
+// time. What each of the two slots carries is still pinned here.
+
+// TestMigration0075MarkerCarriesItsRepair pins the main slot of the
+// is_blocked repair marker (gastownhall/beads#7037), directly above the id
 // tombstone tables' (0074), and that the marker carries its repair.
-func TestLatestVersionIncludesMigration0075(t *testing.T) {
+func TestMigration0075MarkerCarriesItsRepair(t *testing.T) {
 	const want = 75
-	if got := LatestVersion(); got != want {
-		t.Fatalf("LatestVersion() = %d, want %d (is_blocked repair marker)", got, want)
+	if want != isBlockedRepairMainVersion {
+		t.Fatalf("isBlockedRepairMainVersion = %d, want %d", isBlockedRepairMainVersion, want)
 	}
 	if _, ok := preMigrationRepairs[repairKey{mainSource.cursorTable, want}]; !ok {
 		t.Fatalf("main 0075 has no pre-migration repair registered; the marker alone records nothing")
 	}
 }
 
-// TestLatestIgnoredVersionIncludesMigration0032 pins the ignored slot that
+// TestIgnoredMigration0032CarriesItsRepair pins the ignored slot that
 // performs the repair, directly above the events restore's (ignored 0031).
-func TestLatestIgnoredVersionIncludesMigration0032(t *testing.T) {
+func TestIgnoredMigration0032CarriesItsRepair(t *testing.T) {
 	const want = 32
-	if got := LatestIgnoredVersion(); got != want {
-		t.Fatalf("LatestIgnoredVersion() = %d, want %d (is_blocked repair)", got, want)
-	}
 	if want != isBlockedRepairIgnoredVersion {
 		t.Fatalf("isBlockedRepairIgnoredVersion = %d, want %d", isBlockedRepairIgnoredVersion, want)
 	}
