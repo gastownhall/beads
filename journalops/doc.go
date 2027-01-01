@@ -24,9 +24,10 @@
 // are silent data loss, which is the one failure a replay feed must never ship.
 //
 // THE VOCABULARY OF Row.Op IS NOT DECLARED HERE, and that is deliberate. The
-// engine journals seven ops and the public event vocabulary is six — the
-// seventh, a comment write, is journaled but mints no wire event, because a
-// comment's effect is already visible in the next issue snapshot. That
+// engine journals nine ops and the public event vocabulary is six — a comment
+// write and the two memory-plane writes are journaled but mint no wire event: a
+// comment's effect is already visible in the next issue snapshot, and a memory
+// is not a bead. That
 // reconciliation belongs to the emitter and to the wire contract
 // (internal/storage/issueops: WireEventOps, EngineOnlyEventOps, IsWireEventOp),
 // which are the two places that have to agree about it. Naming a closed set

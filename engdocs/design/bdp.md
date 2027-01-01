@@ -34,11 +34,16 @@ Change events are the scope's changefeed, `pull` on `/v-bdp/sys/changes/-/pull`
 (`internal/httpapi/bdp_changes.go`), in place of `watchEvents`. It reads the
 same events journal: the `page` transport runs the `listEvents` row and the
 `sse` transport the `watchEvents` row (`jsonl` is not offered). Each journal
-record is a ChangeEvent: `create` is `created`, `delete` is `deleted`, and
-every other op is `updated` with the full post-image. The subject is the
-issue, its revision and the event's ordinal are the record's `seq`, and the
-record rides verbatim in a `v0` member, so bd's client (`WatchEvents` over
-`--protocol bdp`) hands back exactly the records it gets over v0. The cursor is
+record that names an issue is a ChangeEvent: `create` is `created`, `delete` is
+`deleted`, and every other op is `updated` with the full post-image. The
+subject is the issue, its revision and the event's ordinal are the record's
+`seq`, and the record rides verbatim in a `v0` member, so bd's client
+(`WatchEvents` over `--protocol bdp`) hands back exactly the issue records it
+gets over v0. The two memory records (`memory_remember`, `memory_forget`) name
+no issue and are the one difference: the feed sends no event for them, a page's
+cursor moves past them (so a page can be empty with `head` false, and a client
+stops on `head`, not on an empty page), and a client that needs them reads
+v0's events routes. The cursor is
 the `seq` in decimal. A disabled journal is an absent channel (404), and a
 checkpoint pruned past is `cursor-expired` (410), each with v0's problem in
 `v0`. A bare `GET /v-bdp/sys/changes` is `get` of the channel's descriptor, the

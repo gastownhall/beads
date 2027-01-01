@@ -189,8 +189,8 @@ func eventsJournalError(err error) error {
 // It is the exact inverse of eventsjournal.NewRecord, and the payload members
 // are the part worth reading twice. `issue` is ALWAYS present and carries the
 // literal `null` on a delete — a consumer must be able to tell a delete from a
-// payload the server failed to record — while `dep` and `comment` are ABSENT on
-// the ops that have no such half. All three collapse to the empty string on the
+// payload the server failed to record — while `dep`, `comment` and `memory` are
+// ABSENT on the ops that have no such half. All four collapse to the empty string on the
 // row, which is the row's own conflation and not one this client introduces:
 // journalops.Row documents IssueJSON as empty when the op is a delete.
 //
@@ -209,5 +209,6 @@ func journalRow(record apigen.EventRecord) journalops.Row {
 	}
 	row.DepJSON = string(record.Dep)
 	row.CommentJSON = string(record.Comment)
+	row.MemoryJSON = string(record.Memory)
 	return row
 }

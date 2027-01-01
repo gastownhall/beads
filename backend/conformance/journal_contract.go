@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +13,7 @@ import (
 	storeops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/journalops"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // This file holds the contract every implementation of journalops.Journal must
@@ -154,10 +156,18 @@ type JournalMutations struct {
 	// RemoveDependency removes that edge again, and its record is the source's
 	// for the same reason.
 	RemoveDependency func(ctx context.Context, from, to string) error
-	// Comment writes one structured comment on an existing issue. Its op is the
-	// one the engine journals and the wire never carries; see
+	// Comment writes one structured comment on an existing issue. Its op is
+	// journaled and the wire never carries it; see
 	// RunJournalEveryMutationKindLandsARow.
 	Comment func(ctx context.Context, id, text string) error
+	// Remember stores one memory under key (memoryops.Memories.Remember) and
+	// Forget removes it. Their ops are the other two engine-only ones: a memory
+	// is a config row, not a bead, so the record names no issue (issue_id is
+	// empty) and carries the key in its memory payload instead — which is why
+	// the kit matches these two rows by key rather than by subject. The kit
+	// builds each request, Actor included, and the hook passes it through.
+	Remember func(ctx context.Context, req memoryops.RememberRequest) error
+	Forget   func(ctx context.Context, req memoryops.ForgetRequest) error
 
 	// AddParentChild makes child a parent-child child of parent, acting as
 	// Actor. OPTIONAL: RunJournalDerivedRecordsCarryTheCausingActor uses it to
@@ -947,7 +957,7 @@ func RunJournalEveryMutationKindRecordsItsActor(t *testing.T, ctx context.Contex
 		page := journalRead(t, ctx, fixture, before, 0)
 		attributed := false
 		for _, row := range page.Rows {
-			if row.Op == string(mutation.op) && row.IssueID == mutation.subject && row.Actor == want {
+			if row.Actor == want && mutation.recordedIn([]journalops.Row{row}) {
 				attributed = true
 			}
 			if row.Actor != want {
@@ -1148,15 +1158,15 @@ func RunJournalDerivedRecordsCarryTheCausingActor(t *testing.T, ctx context.Cont
 // The vocabulary is CLOSED and declared once — issueops.WireEventOps plus
 // issueops.EngineOnlyEventOps — and this case checks the fixture's kit against
 // it, so an op added to the engine without a hook here fails rather than
-// joining a set nothing drives. A backend that recorded five of the seven would
+// joining a set nothing drives. A backend that recorded seven of the nine would
 // otherwise pass every other case in this file: they all read whatever records
 // exist, and a missing KIND is invisible to a reader that only counts.
 //
 // THE ENGINE-ONLY OPS ARE DEMANDED, NOT SKIPPED, and that distinction is the
-// whole reason issueops.IsWireEventOp exists. The journal records seven ops and
-// the public event vocabulary is six; a projector SKIPS the seventh rather than
-// faulting on it, and that skip is only sound while the record is there to be
-// skipped. A contract that dropped the engine-only ops because "no wire event
+// whole reason issueops.IsWireEventOp exists. The journal records nine ops and
+// the public event vocabulary is six; a projector SKIPS the other three rather
+// than faulting on them, and that skip is only sound while the record is there
+// to be skipped. A contract that dropped the engine-only ops because "no wire event
 // carries them" would be asserting the projector's view of the journal instead
 // of the journal's own, and the first backend to stop recording a comment would
 // pass it.
@@ -1186,7 +1196,7 @@ func RunJournalEveryMutationKindLandsARow(t *testing.T, ctx context.Context, fix
 			t.Fatalf("%s: %v", mutation.what, err)
 		}
 		page := journalRead(t, ctx, fixture, before, 0)
-		if !journalRecords(page.Rows, string(mutation.op), mutation.subject) {
+		if !mutation.recordedIn(page.Rows) {
 			t.Errorf("%s recorded no %q for %s; the journal above seq %d holds %v. A mutation kind the "+
 				"journal drops is a replay that silently diverges from the workspace it claims to mirror",
 				mutation.what, mutation.op, mutation.subject, before, journalOpsOf(page.Rows))
@@ -1204,12 +1214,38 @@ func RunJournalEveryMutationKindLandsARow(t *testing.T, ctx context.Context, fix
 }
 
 // journalMutation is one row of the mutation kit under test: the op it must
-// record, the id that record names, and how to drive it.
+// record, the id (or, for a memory op, the key) that record names, and how to
+// drive it.
 type journalMutation struct {
 	op      storeops.EventOp
 	what    string
 	subject string
-	run     func(ctx context.Context) error
+	// memory marks the two memory-plane ops, whose records name no issue:
+	// subject is then the memory KEY, matched inside the row's memory payload.
+	memory bool
+	run    func(ctx context.Context) error
+}
+
+// recordedIn reports whether rows holds this mutation's record. A bead op is
+// matched by op and issue_id; a memory op by op, an EMPTY issue_id (a memory is
+// not a bead, and a backend that put the key there would be asserting it is)
+// and the key inside memory_json.
+func (m journalMutation) recordedIn(rows []journalops.Row) bool {
+	if !m.memory {
+		return journalRecords(rows, string(m.op), m.subject)
+	}
+	for _, row := range rows {
+		if row.Op != string(m.op) || row.IssueID != "" || row.MemoryJSON == "" {
+			continue
+		}
+		var payload struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal([]byte(row.MemoryJSON), &payload); err == nil && payload.Key == m.subject {
+			return true
+		}
+	}
+	return false
 }
 
 // journalMutationKit binds each hook the fixture supplies to the op it must
@@ -1240,6 +1276,17 @@ func journalMutationKit(fixture JournalFixture, subject, other string) []journal
 			run: func(ctx context.Context) error { return m.Close(ctx, subject) }},
 		{op: storeops.EventDelete, what: "deleting an issue", subject: subject,
 			run: func(ctx context.Context) error { return m.Delete(ctx, subject) }},
+		// The memory plane: the key is namespaced like the ids, because config
+		// keys are global to the workspace exactly as ids are.
+		{op: storeops.EventMemoryRemember, what: "remembering a memory", subject: subject + "-memory", memory: true,
+			run: func(ctx context.Context) error {
+				return m.Remember(ctx, memoryops.RememberRequest{Key: subject + "-memory",
+					Content: "a memory the journal records and no wire event carries", Actor: m.Actor})
+			}},
+		{op: storeops.EventMemoryForget, what: "forgetting a memory", subject: subject + "-memory", memory: true,
+			run: func(ctx context.Context) error {
+				return m.Forget(ctx, memoryops.ForgetRequest{Key: subject + "-memory", Actor: m.Actor})
+			}},
 	}
 }
 

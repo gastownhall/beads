@@ -13,6 +13,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 	publicops "github.com/steveyegge/beads/issueops"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // errRollbackProbe is the sentinel a journal test returns from a transaction
@@ -1055,5 +1056,267 @@ func TestEventsJournal_DeleteRoleAttributesTheRequester(t *testing.T) {
 	// not to whoever created the edge.
 	if actor, ok := journalActorFor(t, store, "dep_remove", dependent.ID); !ok || actor != "deleter-1" {
 		t.Errorf("cascade dep_remove row actor = %q, %v; want %q", actor, ok, "deleter-1")
+	}
+}
+
+// TestEventsJournal_MemoryPayloads pins the memory-plane records the store
+// route writes (memoryops.RememberInTx / ForgetInTx through DoltStore.Memories):
+// one memory_remember per remember, carrying the user key verbatim, the content
+// after the write and — on a replace — the value before it; one memory_forget
+// per forget that removed something, carrying the previous value and no
+// content; nothing at all for a forget that found no row. issue_id is empty and
+// issue_json NULL on every one of them, because a memory is not a bead, and
+// the actor is whatever the request carried, "" included.
+func TestEventsJournal_MemoryPayloads(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+	enableJournalForTest(t, store)
+	clearJournal(t, store)
+
+	memories, err := store.Memories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key with a space: verbatim user text, which is exactly why it travels
+	// in the payload and not in issue_id.
+	key := "journal memory key"
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "one", Actor: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	replaced, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "two", Actor: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replaced.Replaced {
+		t.Fatalf("second remember reported Replaced=false; the probe the journal's previous comes from is wrong")
+	}
+	forgot, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key, Actor: "carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !forgot.Found || forgot.Value != "two" {
+		t.Fatalf("forget = %+v, want found with value two", forgot)
+	}
+	// A forget of a key nothing holds mutates nothing and must journal nothing.
+	if again, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key, Actor: "carol"}); err != nil || again.Found {
+		t.Fatalf("second forget = %+v, %v; want not found, nil", again, err)
+	}
+	// No actor: the column stays "" and the record reads as system/unknown.
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.db.QueryContext(ctx,
+		`SELECT op, issue_id, actor, issue_json, dep_json, comment_json, memory_json FROM bd_events_journal ORDER BY seq ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type memRow struct {
+		op, issueID, actor string
+		memory             issueops.EventMemory
+	}
+	var got []memRow
+	for rows.Next() {
+		var (
+			r                                   memRow
+			issueJS, depJS, commentJS, memoryJS sql.NullString
+		)
+		if err := rows.Scan(&r.op, &r.issueID, &r.actor, &issueJS, &depJS, &commentJS, &memoryJS); err != nil {
+			t.Fatal(err)
+		}
+		if issueJS.Valid || depJS.Valid || commentJS.Valid {
+			t.Fatalf("memory row %q carries a bead payload (issue %v dep %v comment %v); a memory record must carry only memory_json", r.op, issueJS.Valid, depJS.Valid, commentJS.Valid)
+		}
+		if !memoryJS.Valid {
+			t.Fatalf("memory row %q has NULL memory_json", r.op)
+		}
+		if err := json.Unmarshal([]byte(memoryJS.String), &r.memory); err != nil {
+			t.Fatalf("memory_json %q: %v", memoryJS.String, err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("journal rows = %+v, want four (remember, replace, forget, actorless remember)", got)
+	}
+
+	str := func(p *string) string {
+		if p == nil {
+			return "<absent>"
+		}
+		return *p
+	}
+	want := []struct {
+		op, actor, content, previous string
+	}{
+		{string(issueops.EventMemoryRemember), "alice", "one", "<absent>"},
+		{string(issueops.EventMemoryRemember), "bob", "two", "one"},
+		{string(issueops.EventMemoryForget), "carol", "<absent>", "two"},
+		{string(issueops.EventMemoryRemember), "", "three", "<absent>"},
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.op != w.op || g.issueID != "" || g.actor != w.actor || g.memory.Key != key ||
+			str(g.memory.Content) != w.content || str(g.memory.Previous) != w.previous {
+			t.Errorf("row %d = op %s issue_id %q actor %q key %q content %s previous %s; want op %s issue_id \"\" actor %q key %q content %s previous %s",
+				i, g.op, g.issueID, g.actor, g.memory.Key, str(g.memory.Content), str(g.memory.Previous),
+				w.op, w.actor, key, w.content, w.previous)
+		}
+	}
+}
+
+// TestEventsJournal_MemoryEmptyPreviousIsPresent pins the reason
+// issueops.EventMemory holds pointers: a memory stored as the empty string is
+// a row, so a write over it has a previous value, and that value is "". A
+// record that left the member out would tell a consumer the key was new.
+//
+// The role refuses empty content, so the empty row is seeded by the raw config
+// write, which is how such a row comes to exist on a real workspace.
+func TestEventsJournal_MemoryEmptyPreviousIsPresent(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+	enableJournalForTest(t, store)
+	clearJournal(t, store)
+
+	memories, err := store.Memories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "seeded empty"
+	seedEmpty := func() {
+		t.Helper()
+		if err := store.SetConfig(ctx, "kv.memory."+key, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedEmpty()
+	if res, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "filled"}); err != nil || !res.Replaced {
+		t.Fatalf("remember over an empty row = %+v, %v; want Replaced", res, err)
+	}
+	seedEmpty()
+	if res, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key}); err != nil || !res.Found || res.Value != "" {
+		t.Fatalf("forget of an empty row = %+v, %v; want found with an empty value", res, err)
+	}
+
+	rows, err := store.db.QueryContext(ctx, `SELECT op, memory_json FROM bd_events_journal ORDER BY seq ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ops []string
+	for rows.Next() {
+		var (
+			op       string
+			memoryJS sql.NullString
+			memory   issueops.EventMemory
+		)
+		if err := rows.Scan(&op, &memoryJS); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(memoryJS.String), &memory); err != nil {
+			t.Fatalf("%s memory_json %q: %v", op, memoryJS.String, err)
+		}
+		if memory.Previous == nil || *memory.Previous != "" {
+			t.Errorf("%s over an empty row: memory_json %s has no empty previous member", op, memoryJS.String)
+		}
+		ops = append(ops, op)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	// The two seeds are raw config writes and record nothing.
+	if len(ops) != 2 || ops[0] != string(issueops.EventMemoryRemember) || ops[1] != string(issueops.EventMemoryForget) {
+		t.Fatalf("journal ops = %v, want one memory_remember and one memory_forget", ops)
+	}
+}
+
+// TestEventsJournal_ImportMemory pins the one thing an import's memory line
+// does that a remember does not: a line whose value the row already holds
+// writes nothing and records nothing. Everything else is a remember: the
+// record carries the actor and the previous value, an empty string included,
+// and a line `bd remember` would refuse is recorded like any other.
+func TestEventsJournal_ImportMemory(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+	enableJournalForTest(t, store)
+	clearJournal(t, store)
+
+	if err := store.SetConfig(ctx, "kv.memory.empty", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct {
+		key, value string
+		written    bool
+	}{
+		{"line", "one", true},
+		{"line", "one", false},
+		{"line", "two", true},
+		{"blank", "  ", true},
+		{"blank", "  ", false},
+		{"empty", "", false},
+		{"empty", "filled", true},
+	} {
+		written, err := store.ImportMemory(ctx, step.key, step.value, "importer")
+		if err != nil || written != step.written {
+			t.Fatalf("step %d: ImportMemory(%q, %q) = %v, %v; want written %v", i, step.key, step.value, written, err, step.written)
+		}
+		if got, err := store.GetConfig(ctx, "kv.memory."+step.key); err != nil || got != step.value {
+			t.Fatalf("step %d: stored %q, %v; want %q", i, got, err, step.value)
+		}
+	}
+
+	rows, err := store.db.QueryContext(ctx, `SELECT op, actor, memory_json FROM bd_events_journal ORDER BY seq ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	str := func(p *string) string {
+		if p == nil {
+			return "<absent>"
+		}
+		return *p
+	}
+	type record struct{ op, actor, key, content, previous string }
+	var got []record
+	for rows.Next() {
+		var (
+			op, actor string
+			memoryJS  sql.NullString
+			memory    issueops.EventMemory
+		)
+		if err := rows.Scan(&op, &actor, &memoryJS); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(memoryJS.String), &memory); err != nil {
+			t.Fatalf("%s memory_json %q: %v", op, memoryJS.String, err)
+		}
+		got = append(got, record{op, actor, memory.Key, str(memory.Content), str(memory.Previous)})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	const remember = string(issueops.EventMemoryRemember)
+	want := []record{
+		{remember, "importer", "line", "one", "<absent>"},
+		{remember, "importer", "line", "two", "one"},
+		{remember, "importer", "blank", "  ", "<absent>"},
+		{remember, "importer", "empty", "filled", ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("journal = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("record %d = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

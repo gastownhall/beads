@@ -73,14 +73,26 @@ const (
 	EventDepAdd       EventOp = "dep_add"
 	EventDepRemove    EventOp = "dep_remove"
 	EventCommentWrite EventOp = "comment"
+	// EventMemoryRemember and EventMemoryForget record writes to the memory
+	// plane (`bd remember` / `bd forget`): config-table rows under
+	// kvkeys.MemoryConfigKeyPrefix, which are not beads and were never
+	// journaled before. They are engine-only for the reason a comment is: no
+	// wire event names a memory, and a projector skips them rather than
+	// faulting. The row names NO issue — issue_id is empty — because a memory
+	// key is a verbatim user string, not an id, and a consumer that spliced it
+	// into an id-shaped query would be wrong (see EventMemory.Key).
+	EventMemoryRemember EventOp = "memory_remember"
+	EventMemoryForget   EventOp = "memory_forget"
 )
 
-// The engine journals SEVEN ops; the public event vocabulary is SIX. The
-// seventh, EventCommentWrite, is engine-only: a projector advances its source
-// cursor across a comment row without minting a wire event, so a comment never
-// reaches an external consumer as an event of its own (its effect is already
-// visible in the next issue snapshot). That reconciliation is the frozen wire
-// contract, not an implementation detail to be re-litigated per consumer.
+// The engine journals NINE ops; the public event vocabulary is SIX. The other
+// three are engine-only: a projector advances its source cursor across such a
+// row without minting a wire event. EventCommentWrite is skipped because a
+// comment's effect is already visible in the next issue snapshot; the two
+// memory ops are skipped because the wire vocabulary is about beads and a
+// memory is not one — its record exists for replay, not for event delivery.
+// That reconciliation is the frozen wire contract, not an implementation
+// detail to be re-litigated per consumer.
 //
 // The split is stated here, once, so both halves are checkable from one place:
 // adding an op without deciding which side it lands on breaks
@@ -90,7 +102,7 @@ var (
 	// are the only ops that may appear in an event delivered to a consumer.
 	wireEventOps = []EventOp{EventCreate, EventUpdate, EventClose, EventDelete, EventDepAdd, EventDepRemove}
 	// engineOnlyEventOps are journaled but never minted as wire events.
-	engineOnlyEventOps = []EventOp{EventCommentWrite}
+	engineOnlyEventOps = []EventOp{EventCommentWrite, EventMemoryRemember, EventMemoryForget}
 )
 
 // WireEventOps returns the six-op public event vocabulary in canonical order.
@@ -146,6 +158,27 @@ const (
 // canonical order.
 func CommentSources() []string {
 	return []string{CommentSourceStructured, CommentSourceAudit}
+}
+
+// EventMemory is the replayable payload of a memory-plane write — the
+// `memory` member of a memory_remember / memory_forget record.
+//
+// Key is the USER key (`bd remember --key`), verbatim: not the kv.memory.
+// storage key, and not an issue id. It may hold spaces, dots, unicode or
+// anything else the caller typed, so a consumer must treat it as opaque text
+// — never splice it into an id-shaped query or path. That is also why the row's
+// issue_id stays empty rather than carrying the key.
+//
+// Content is the value AFTER the write, present on memory_remember and absent
+// on memory_forget (nothing survives a forget). Previous is the value BEFORE
+// the write, present when there was one — a remember that replaced a row, and
+// every forget — and absent on a first remember. Both are pointers so a value
+// that is the empty string (a row seeded past the role) stays distinguishable
+// from no value: on this plane "" and absent are different rows.
+type EventMemory struct {
+	Key      string  `json:"key"`
+	Content  *string `json:"content,omitempty"`
+	Previous *string `json:"previous,omitempty"`
 }
 
 // Journal activation is carried by the operation context. Store instances add
@@ -378,7 +411,7 @@ func recordIssueEventInTx(ctx context.Context, tx DBTX, op EventOp, issueID, act
 	// stamp. issues rows are never stamped: that table replicates, and a
 	// clone-local number has no meaning on another clone (migration 0073).
 	stamp := op == EventCreate && table == "wisps" && issue.ArrivalSeq == 0
-	if err := insertEventRow(ctx, tx, op, issueID, issue, nil, nil, actor, stamp); err != nil {
+	if err := insertEventRow(ctx, tx, op, issueID, issue, nil, nil, nil, actor, stamp); err != nil {
 		return nil, err
 	}
 	return issue, nil
@@ -391,7 +424,7 @@ func RecordDeleteInTx(ctx context.Context, tx DBTX, issueID, actor string) error
 	if !journalEnabled(ctx, tx) {
 		return nil
 	}
-	return insertEventRow(ctx, tx, EventDelete, issueID, nil, nil, nil, actor, false)
+	return insertEventRow(ctx, tx, EventDelete, issueID, nil, nil, nil, nil, actor, false)
 }
 
 // journalableDeletesInTx narrows ids to the ones that actually exist in table,
@@ -421,11 +454,11 @@ func RecordDepEventInTx(ctx context.Context, tx DBTX, op EventOp, issueID, kind,
 		// The dependency source may itself have been deleted (cascade); record
 		// the edge change with a null snapshot rather than failing.
 		if errors.Is(err, storage.ErrNotFound) {
-			return insertEventRow(ctx, tx, op, issueID, nil, &EventDep{Kind: kind, Target: target, Metadata: metadata}, nil, actor, false)
+			return insertEventRow(ctx, tx, op, issueID, nil, &EventDep{Kind: kind, Target: target, Metadata: metadata}, nil, nil, actor, false)
 		}
 		return fmt.Errorf("journal: snapshot %s for %s: %w", op, issueID, err)
 	}
-	return insertEventRow(ctx, tx, op, issueID, issue, &EventDep{Kind: kind, Target: target, Metadata: metadata}, nil, actor, false)
+	return insertEventRow(ctx, tx, op, issueID, issue, &EventDep{Kind: kind, Target: target, Metadata: metadata}, nil, nil, actor, false)
 }
 
 // RecordCommentEventInTx records a replayable structured or audit comment. The
@@ -439,7 +472,55 @@ func RecordCommentEventInTx(ctx context.Context, tx DBTX, issueID string, commen
 	if err != nil {
 		return fmt.Errorf("journal: snapshot comment for %s: %w", issueID, err)
 	}
-	return insertEventRow(ctx, tx, EventCommentWrite, issueID, issue, nil, comment, comment.Author, false)
+	return insertEventRow(ctx, tx, EventCommentWrite, issueID, issue, nil, comment, nil, comment.Author, false)
+}
+
+// journalSubject names what a record is about in an error: the issue id, or
+// for a memory record, whose issue id is empty, the memory's key.
+func journalSubject(issueID string, memory *EventMemory) string {
+	if issueID == "" && memory != nil {
+		return fmt.Sprintf("memory %q", memory.Key)
+	}
+	return issueID
+}
+
+// RecordMemoryEventInTx journals one memory-plane write (op is
+// EventMemoryRemember or EventMemoryForget) in the caller's transaction — the
+// same transaction as the config-row write it describes, so the record and the
+// row commit or roll back together, exactly as every bead record does. A no-op
+// when journaling is disabled.
+//
+// It is the ONE emit for the memory plane. Both write routes bottom out here:
+// the store route through memoryops.RememberInTx / ForgetInTx, and the
+// unit-of-work route through its EventsJournalUseCase, whose repository holds
+// the transaction's runner. The row carries no issue snapshot, no dep and no
+// comment; its issue_id is empty (see EventMemory). actor is as on
+// RecordEventInTx: the acting identity, or "" for a caller that has none —
+// which, until the front doors thread one, is every HTTP memory write.
+//
+// A memory op whose caller passes no payload is a caller bug and is refused;
+// so is a non-memory op, which would otherwise put a memory payload under an
+// op consumers decode as something else.
+//
+// The refusal is about the CALL, not the row. On a table that lacks the
+// optional memory_json column the writer drops the payload as it drops any
+// other missing optional column (journal_shape.go), so the row is written with
+// its op and no memory: the write is not failed for a journal column, and the
+// record still says a memory changed. That shape is reachable where a store
+// below migration 0076 is written without being migrated (a credential-gateway
+// open), and a later migration does not restore the payload; the reference
+// page tells a consumer to re-read the memories on meeting such a record.
+func RecordMemoryEventInTx(ctx context.Context, tx DBTX, op EventOp, memory *EventMemory, actor string) error {
+	if !journalEnabled(ctx, tx) {
+		return nil
+	}
+	if op != EventMemoryRemember && op != EventMemoryForget {
+		return fmt.Errorf("journal: %q is not a memory op", op)
+	}
+	if memory == nil || memory.Key == "" {
+		return fmt.Errorf("journal: %s without a memory key", op)
+	}
+	return insertEventRow(ctx, tx, op, "", nil, nil, nil, memory, actor, false)
 }
 
 // getJournalIssueInTx augments the normal issue snapshot with the persisted
@@ -486,7 +567,7 @@ func getJournalIssueInTx(ctx context.Context, tx DBTX, issueID string) (*types.I
 //
 // The column list is shape-adaptive (journal_shape.go, PR A1): seq, ts, op
 // and issue_id are always named, and each optional column — actor,
-// issue_json, dep_json, comment_json — is named only when journalShapeFor(tx)
+// issue_json, dep_json, comment_json, memory_json — is named only when journalShapeFor(tx)
 // says this store's table actually has it. On a canonical table that is every
 // column, in the same order this INSERT has always used; on an old-lineage
 // table missing one, the write still lands and that one payload is simply not
@@ -500,7 +581,7 @@ func getJournalIssueInTx(ctx context.Context, tx DBTX, issueID string) (*types.I
 // record's post-image carries the value it stamped — record.seq ==
 // row.arrival_seq == post-image.arrival_seq — and the counter is held for one
 // extra statement, not for a second counter.
-func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, issue *types.Issue, dep *EventDep, comment *EventComment, actor string, stamp bool) error {
+func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, issue *types.Issue, dep *EventDep, comment *EventComment, memory *EventMemory, actor string, stamp bool) error {
 	var depJSON any
 	if dep != nil {
 		b, err := json.Marshal(dep)
@@ -516,6 +597,14 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 			return fmt.Errorf("journal: marshal comment for %s: %w", issueID, err)
 		}
 		commentJSON = string(b)
+	}
+	var memoryJSON any
+	if memory != nil {
+		b, err := json.Marshal(memory)
+		if err != nil {
+			return fmt.Errorf("journal: marshal memory %s: %w", memory.Key, err)
+		}
+		memoryJSON = string(b)
 	}
 
 	shape := journalShapeFor(tx)
@@ -537,7 +626,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 			}
 			issueJSON = string(b)
 		}
-		query, args := journalInsert(shape, seq, op, issueID, actor, issueJSON, depJSON, commentJSON)
+		query, args := journalInsert(shape, seq, op, issueID, actor, issueJSON, depJSON, commentJSON, memoryJSON)
 		_, err := tx.ExecContext(ctx, query, args...)
 		return err
 	}
@@ -559,7 +648,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 		// failed attempt already wrote (prior), since a stamp that landed before
 		// its journal INSERT collided names a seq this record will not carry.
 		if !isSeqCollision(err) {
-			return fmt.Errorf("journal: record %s for %s: %w", op, issueID, err)
+			return fmt.Errorf("journal: record %s for %s: %w", op, journalSubject(issueID, memory), err)
 		}
 		if healErr := healEventSeqCounter(ctx, tx); healErr != nil {
 			return healErr
@@ -569,7 +658,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 			return err
 		}
 		if err := record(retry, seq); err != nil {
-			return fmt.Errorf("journal: record %s for %s after seq counter heal: %w", op, issueID, err)
+			return fmt.Errorf("journal: record %s for %s after seq counter heal: %w", op, journalSubject(issueID, memory), err)
 		}
 	}
 	return nil
@@ -578,7 +667,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 // journalInsert builds insertEventRow's INSERT and its arguments for one
 // journal row: seq, ts, op and issue_id always, then each optional column
 // shape says the table has, in the order the INSERT has always named them.
-func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, issueJSON, depJSON, commentJSON any) (string, []any) {
+func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, issueJSON, depJSON, commentJSON, memoryJSON any) (string, []any) {
 	type optionalJournalValue struct {
 		column string
 		value  any
@@ -595,6 +684,9 @@ func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor st
 	}
 	if shape.HasCommentJSON {
 		optionalValues = append(optionalValues, optionalJournalValue{"comment_json", commentJSON})
+	}
+	if shape.HasMemoryJSON {
+		optionalValues = append(optionalValues, optionalJournalValue{"memory_json", memoryJSON})
 	}
 	columns := make([]string, 0, 4+len(optionalValues))
 	columns = append(columns, "seq", "ts", "op", "issue_id")

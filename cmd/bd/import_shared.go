@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
@@ -1492,7 +1493,7 @@ func importFromLocalJSONLConflictSkip(ctx context.Context, store storage.DoltSto
 
 // importFromLocalJSONLWithOpts is the shared implementation. It detects
 // memory records (lines with "_type":"memory") and imports them via
-// SetConfig, while routing regular issue records through the normal path.
+// importMemory, while routing regular issue records through the normal path.
 // conflictSkip selects insert-if-new (true) vs UPSERT (false) for issue rows.
 func importFromLocalJSONLWithOpts(ctx context.Context, store storage.DoltStorage, localPath string, conflictSkip bool) (*importLocalResult, error) {
 	issues, configEntries, err := parseJSONLFile(localPath)
@@ -1502,9 +1503,22 @@ func importFromLocalJSONLWithOpts(ctx context.Context, store storage.DoltStorage
 
 	result := &importLocalResult{}
 
-	// Import memories
+	// Import memories. parseJSONLFile keys them by full config key; each is
+	// written through importMemory under its user key, so this path records
+	// a memory in the events journal exactly as `bd import` does. The actor
+	// is resolved at the first memory and kept: `bd init --from-jsonl` and
+	// `bd bootstrap` reach here with no actor cached, and resolving it per
+	// line would start one `git config` process per memory.
+	memoryActor := sync.OnceValue(getActorWithGit)
 	for key, value := range configEntries {
-		if err := store.SetConfig(ctx, key, value); err != nil {
+		userKey, isMemory := strings.CutPrefix(key, kvPrefix+memoryPrefix)
+		var err error
+		if isMemory {
+			err = importMemory(ctx, store, userKey, value, memoryActor())
+		} else {
+			err = store.SetConfig(ctx, key, value)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("failed to import config %q: %w", key, err)
 		}
 		result.Memories++

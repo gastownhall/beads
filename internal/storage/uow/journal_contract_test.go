@@ -2,12 +2,16 @@ package uow
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
+	publicops "github.com/steveyegge/beads/issueops"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // TestJournalContract runs the Journal contract against the unit-of-work
@@ -167,6 +171,22 @@ func newUOWJournalFixture(t *testing.T, ctx context.Context, prefix string) conf
 					return "comment " + id, err
 				})
 			},
+			Remember: func(ctx context.Context, req memoryops.RememberRequest) error {
+				memories, err := provider.(MemoriesSource).Memories()
+				if err != nil {
+					return err
+				}
+				_, err = memories.Remember(ctx, req)
+				return err
+			},
+			Forget: func(ctx context.Context, req memoryops.ForgetRequest) error {
+				memories, err := provider.(MemoriesSource).Memories()
+				if err != nil {
+					return err
+				}
+				_, err = memories.Forget(ctx, req)
+				return err
+			},
 			AddParentChild: func(ctx context.Context, child, parent string) error {
 				return RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
 					return "dep add " + child, uw.DependencyUseCase().AddDependency(ctx, &types.Dependency{
@@ -205,4 +225,263 @@ func newUOWJournalFixture(t *testing.T, ctx context.Context, prefix string) conf
 		},
 		Mutations: mutationsAs("actor"),
 	}
+}
+
+// TestMemoriesJournalRecords pins the memory-plane records the unit-of-work
+// route writes. This route composes ConfigUseCase rather than the shared InTx
+// body, so its journaling is its own code (memories.go calling
+// EventsJournalUseCase.RecordMemoryEvent in the same unit of work); the
+// payloads it must produce are the ones the store route produces
+// (dolt.TestEventsJournal_MemoryPayloads), row for row.
+func TestMemoriesJournalRecords(t *testing.T) {
+	ctx := context.Background()
+	provider := newUOWRoleFixtureProvider(t, ctx, "mjr")
+	configurer, ok := provider.(storage.EventsJournalConfigurer)
+	if !ok {
+		t.Fatalf("provider %T does not implement storage.EventsJournalConfigurer", provider)
+	}
+	configurer.SetEventsJournalEnabled(true)
+	memories, err := provider.(MemoriesSource).Memories()
+	if err != nil {
+		t.Fatalf("Memories(): %v", err)
+	}
+	readPage := func(since int64) storage.EventsJournalPage {
+		page, err := RunTxRead(ctx, provider, func(ctx context.Context, uw UnitOfWork) (storage.EventsJournalPage, error) {
+			return uw.EventsJournalUseCase().ReadPage(ctx, since, 0)
+		})
+		if err != nil {
+			t.Fatalf("ReadPage(%d): %v", since, err)
+		}
+		return page
+	}
+	head := readPage(0).Head
+
+	key := "journal memory key"
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "one", Actor: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "two", Actor: "bob"}); err != nil || !res.Replaced {
+		t.Fatalf("second remember = %+v, %v; want Replaced", res, err)
+	}
+	if res, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key, Actor: "carol"}); err != nil || !res.Found || res.Value != "two" {
+		t.Fatalf("forget = %+v, %v; want found with value two", res, err)
+	}
+	if res, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key, Actor: "carol"}); err != nil || res.Found {
+		t.Fatalf("second forget = %+v, %v; want not found, nil", res, err)
+	}
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := readPage(head).Rows
+	if len(rows) != 4 {
+		t.Fatalf("journal rows above %d = %d, want four (remember, replace, forget, actorless remember): %+v", head, len(rows), rows)
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return "<absent>"
+		}
+		return *p
+	}
+	want := []struct {
+		op, actor, content, previous string
+	}{
+		{string(issueops.EventMemoryRemember), "alice", "one", "<absent>"},
+		{string(issueops.EventMemoryRemember), "bob", "two", "one"},
+		{string(issueops.EventMemoryForget), "carol", "<absent>", "two"},
+		{string(issueops.EventMemoryRemember), "", "three", "<absent>"},
+	}
+	for i, w := range want {
+		row := rows[i]
+		if row.IssueJSON != "" || row.DepJSON != "" || row.CommentJSON != "" {
+			t.Errorf("row %d carries a bead payload; a memory record must carry only memory_json: %+v", i, row)
+		}
+		var memory issueops.EventMemory
+		if err := json.Unmarshal([]byte(row.MemoryJSON), &memory); err != nil {
+			t.Fatalf("row %d memory_json %q: %v", i, row.MemoryJSON, err)
+		}
+		if row.Op != w.op || row.IssueID != "" || row.Actor != w.actor || memory.Key != key ||
+			str(memory.Content) != w.content || str(memory.Previous) != w.previous {
+			t.Errorf("row %d = op %s issue_id %q actor %q key %q content %s previous %s; want op %s issue_id \"\" actor %q key %q content %s previous %s",
+				i, row.Op, row.IssueID, row.Actor, memory.Key, str(memory.Content), str(memory.Previous),
+				w.op, w.actor, key, w.content, w.previous)
+		}
+	}
+}
+
+// memoryJournalRows reads the journal rows above since and decodes each row's
+// memory payload.
+func memoryJournalRows(t *testing.T, ctx context.Context, provider UnitOfWorkProvider, since int64) ([]storage.EventsJournalRow, []issueops.EventMemory) {
+	t.Helper()
+	page, err := RunTxRead(ctx, provider, func(ctx context.Context, uw UnitOfWork) (storage.EventsJournalPage, error) {
+		return uw.EventsJournalUseCase().ReadPage(ctx, since, 0)
+	})
+	if err != nil {
+		t.Fatalf("ReadPage(%d): %v", since, err)
+	}
+	payloads := make([]issueops.EventMemory, len(page.Rows))
+	for i, row := range page.Rows {
+		if err := json.Unmarshal([]byte(row.MemoryJSON), &payloads[i]); err != nil {
+			t.Fatalf("row %d (%s) memory_json %q: %v", i, row.Op, row.MemoryJSON, err)
+		}
+	}
+	return page.Rows, payloads
+}
+
+func journalHead(t *testing.T, ctx context.Context, provider UnitOfWorkProvider) int64 {
+	t.Helper()
+	page, err := RunTxRead(ctx, provider, func(ctx context.Context, uw UnitOfWork) (storage.EventsJournalPage, error) {
+		return uw.EventsJournalUseCase().ReadPage(ctx, 0, 0)
+	})
+	if err != nil {
+		t.Fatalf("ReadPage(0): %v", err)
+	}
+	return page.Head
+}
+
+// TestMemoriesJournalAnEmptyPreviousIsPresent is the unit-of-work half of
+// dolt.TestEventsJournal_MemoryEmptyPreviousIsPresent: a memory stored as the
+// empty string is a row, so a write over it records a previous value of "",
+// not an absent one. The role refuses empty content, so the row is seeded by
+// the config use case.
+func TestMemoriesJournalAnEmptyPreviousIsPresent(t *testing.T) {
+	ctx := context.Background()
+	provider := newUOWRoleFixtureProvider(t, ctx, "mje")
+	provider.(storage.EventsJournalConfigurer).SetEventsJournalEnabled(true)
+	memories, err := provider.(MemoriesSource).Memories()
+	if err != nil {
+		t.Fatalf("Memories(): %v", err)
+	}
+	const key = "seeded empty"
+	seedEmpty := func() {
+		t.Helper()
+		if err := RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+			return "seed an empty memory row", uw.ConfigUseCase().SetConfig(ctx, "kv.memory."+key, "")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := journalHead(t, ctx, provider)
+
+	seedEmpty()
+	if res, err := memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: "filled"}); err != nil || !res.Replaced {
+		t.Fatalf("remember over an empty row = %+v, %v; want Replaced", res, err)
+	}
+	seedEmpty()
+	if res, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: key}); err != nil || !res.Found || res.Value != "" {
+		t.Fatalf("forget of an empty row = %+v, %v; want found with an empty value", res, err)
+	}
+
+	rows, payloads := memoryJournalRows(t, ctx, provider, head)
+	// The two seeds are raw config writes and record nothing.
+	if len(rows) != 2 || rows[0].Op != string(issueops.EventMemoryRemember) || rows[1].Op != string(issueops.EventMemoryForget) {
+		t.Fatalf("journal rows above %d = %+v, want one memory_remember and one memory_forget", head, rows)
+	}
+	for i, payload := range payloads {
+		if payload.Previous == nil || *payload.Previous != "" {
+			t.Errorf("%s over an empty row: memory_json %s has no empty previous member", rows[i].Op, rows[i].MemoryJSON)
+		}
+	}
+}
+
+// TestImportBatchJournalsMemories pins that an imported memory is recorded as
+// the remember it is, in the batch's unit of work, with the batch's actor: the
+// previous value when the key existed, none when it did not, and nothing for a
+// config key outside the memory plane. A key the batch carries twice records
+// its second write as a replacement of its first, which is what the rows did.
+// A row that held the empty string is a previous value like any other, and a
+// line `bd remember` would refuse is recorded like any other. A line whose
+// value the row already holds is counted and records nothing.
+func TestImportBatchJournalsMemories(t *testing.T) {
+	ctx := context.Background()
+	provider := newUOWRoleFixtureProvider(t, ctx, "ijm")
+	provider.(storage.EventsJournalConfigurer).SetEventsJournalEnabled(true)
+	memories, err := provider.(MemoriesSource).Memories()
+	if err != nil {
+		t.Fatalf("Memories(): %v", err)
+	}
+	importer, err := provider.(ImporterSource).Importer()
+	if err != nil {
+		t.Fatalf("Importer(): %v", err)
+	}
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: "held", Content: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+		return "seed an empty memory row", uw.ConfigUseCase().SetConfig(ctx, "kv.memory.empty", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type wantRow struct{ key, content, previous string }
+	str := func(p *string) string {
+		if p == nil {
+			return "<absent>"
+		}
+		return *p
+	}
+	importAndCheck := func(name string, lines []publicops.ImportMemory, want []wantRow) {
+		t.Helper()
+		head := journalHead(t, ctx, provider)
+		result, err := importer.ImportBatch(ctx, publicops.ImportBatchRequest{
+			Actor:    "importer",
+			Source:   "memories.jsonl",
+			Memories: lines,
+		})
+		if err != nil {
+			t.Fatalf("%s: ImportBatch: %v", name, err)
+		}
+		if result.MemoriesImported != len(lines) {
+			t.Fatalf("%s: MemoriesImported = %d, want %d", name, result.MemoriesImported, len(lines))
+		}
+		rows, payloads := memoryJournalRows(t, ctx, provider, head)
+		if len(rows) != len(want) {
+			t.Fatalf("%s: journal rows above %d = %+v, want %d memory_remember rows", name, head, rows, len(want))
+		}
+		for i, w := range want {
+			row, payload := rows[i], payloads[i]
+			if row.Op != string(issueops.EventMemoryRemember) || row.IssueID != "" || row.Actor != "importer" ||
+				payload.Key != w.key || str(payload.Content) != w.content || str(payload.Previous) != w.previous {
+				t.Errorf("%s: row %d = op %s issue_id %q actor %q memory %s; want memory_remember by importer, key %q content %s previous %s",
+					name, i, row.Op, row.IssueID, row.Actor, row.MemoryJSON, w.key, w.content, w.previous)
+			}
+		}
+	}
+
+	importAndCheck("first import", []publicops.ImportMemory{
+		{Key: "kv.memory.held", Value: "after"},
+		{Key: "kv.memory.new key", Value: "first"},
+		{Key: "kv.memory.new key", Value: "second"},
+		{Key: "kv.not-a-memory", Value: "x"},
+		{Key: "kv.memory.empty", Value: "filled"},
+		{Key: "kv.memory.blank", Value: "  "},
+	}, []wantRow{
+		{"held", "after", "before"},
+		{"new key", "first", "<absent>"},
+		{"new key", "second", "first"},
+		{"empty", "filled", ""},
+		{"blank", "  ", "<absent>"},
+	})
+
+	// Every line but the last restates what is stored.
+	importAndCheck("import again", []publicops.ImportMemory{
+		{Key: "kv.memory.held", Value: "after"},
+		{Key: "kv.memory.new key", Value: "second"},
+		{Key: "kv.not-a-memory", Value: "x"},
+		{Key: "kv.memory.empty", Value: "filled"},
+		{Key: "kv.memory.blank", Value: "  "},
+		{Key: "kv.memory.held", Value: "changed"},
+	}, []wantRow{
+		{"held", "changed", "after"},
+	})
+
+	// A stored empty string is a value: restating it is unchanged too.
+	if err := RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+		return "empty the memory row again", uw.ConfigUseCase().SetConfig(ctx, "kv.memory.empty", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	importAndCheck("import an empty value over an empty row", []publicops.ImportMemory{
+		{Key: "kv.memory.empty", Value: ""},
+	}, nil)
 }

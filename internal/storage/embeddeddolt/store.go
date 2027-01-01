@@ -18,6 +18,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/issueops"
+	storagememoryops "github.com/steveyegge/beads/internal/storage/memoryops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
@@ -1265,8 +1266,17 @@ func (s *EmbeddedDoltStore) ImportJSONLData(
 			return nil // database is not empty — skip import
 		}
 
-		// Import config entries (memories, etc.)
+		// Import config entries (memories, etc.). A key in the memory plane
+		// goes through the import's memory operation, so that the automatic
+		// import records its memories in this transaction as it records its
+		// issues; any other key is a plain config write and records nothing.
 		for key, value := range configEntries {
+			if userKey, isMemory := storagememoryops.UserKey(key); isMemory {
+				if _, err := storagememoryops.ImportInTx(ctx, tx, userKey, value, actor); err != nil {
+					return fmt.Errorf("importing memory %q: %w", userKey, err)
+				}
+				continue
+			}
 			if err := issueops.SetConfigInTx(ctx, tx, key, value); err != nil {
 				return fmt.Errorf("importing config %q: %w", key, err)
 			}

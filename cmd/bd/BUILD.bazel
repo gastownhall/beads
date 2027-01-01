@@ -931,6 +931,7 @@ go_test(
         "events_http_e2e_test.go",
         "events_journal_activation_e2e_test.go",
         "events_journal_construction_test.go",
+        "events_memory_actor_e2e_test.go",
         "events_proxied_server_test.go",
         "events_truncation_cli_test.go",
         "events_watch_http_e2e_test.go",

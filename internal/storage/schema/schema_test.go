@@ -2402,6 +2402,8 @@ func TestAllMigrationsSQLUsesDirectDDLForKnownCLIIncompatibilities(t *testing.T)
 		"ALTER TABLE issues ADD COLUMN arrival_seq BIGINT;",
 		"ALTER TABLE wisps ADD COLUMN arrival_seq BIGINT;",
 		"CREATE UNIQUE INDEX uk_wisps_arrival_seq ON wisps (arrival_seq);",
+		// 0076: same prepared-ALTER shape as 0066, same CLI no-op on 2.2.x.
+		"ALTER TABLE bd_events_journal ADD COLUMN memory_json LONGTEXT;",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("AllMigrationsSQL missing direct CLI DDL %q", want)
@@ -2446,6 +2448,9 @@ func TestAllMigrationsSQLUsesDirectDDLForKnownCLIIncompatibilities(t *testing.T)
 		// ignored twin) carries them.
 		"COLUMN_NAME = 'arrival_seq'",
 		"INDEX_NAME = 'uk_wisps_arrival_seq'",
+		// 0076 guards its ALTER the same way 0066 does; only its source text
+		// (and the ignored twin, which is not bundled) carries this probe.
+		"@needs_memory_json",
 	} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("AllMigrationsSQL contains source prepared-DDL guard %q", forbidden)

@@ -55,6 +55,13 @@ func strandStepsThrough(t *testing.T, ctx context.Context, seed, through int) st
 	return dataDir
 }
 
+// seedTrackedCloneLocalTable reports whether name is a clone-local table that
+// seedMainSchemaAt's DOLT_ADD -A commits at HEAD, so that a later migration
+// which alters it shows it dirty.
+func seedTrackedCloneLocalTable(name string) bool {
+	return name == "leases" || name == "bd_events_journal"
+}
+
 func headMainVersion(t *testing.T, ctx context.Context, conn *sql.Conn) int {
 	t.Helper()
 	return scalarInt(t, ctx, conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations AS OF 'HEAD'")
@@ -150,8 +157,9 @@ func TestEmbeddedMigrateFinishesStrandedOwnStep(t *testing.T) {
 				// DOLT_ADD -A, so a seed at or above 55 tracks leases before the
 				// ignored series that ignores it has run; the retry then leaves
 				// leases dirty on an unstranded seed too. That is the seed's
-				// shape, not the stranded step's.
-				dirty = slices.DeleteFunc(dirty, func(name string) bool { return name == "leases" })
+				// shape, not the stranded step's. A seed at or above 64 tracks
+				// bd_events_journal the same way, which 0076 then alters.
+				dirty = slices.DeleteFunc(dirty, seedTrackedCloneLocalTable)
 			}
 			if len(dirty) != 0 {
 				t.Fatalf("working set after retry is dirty: %v, want clean (the stranded step's tables must be committed)", dirty)
@@ -597,8 +605,8 @@ func TestEmbeddedMigrateFinishedStrandedStepLeavesDoltIgnoreItDidNotWrite(t *tes
 		"SELECT COUNT(*) FROM dolt_ignore AS OF 'HEAD' WHERE pattern = 'operator_scratch_%'"); n != 1 {
 		t.Fatalf("operator's dolt_ignore row at HEAD after the pass = %d, want 1 (the pass's final commit carries it)", n)
 	}
-	// leases is the seed's shape, as in TestEmbeddedMigrateFinishesStrandedOwnStep.
-	dirty := slices.DeleteFunc(dirtyTableNames(t, ctx, conn), func(name string) bool { return name == "leases" })
+	// The seed's shape, as in TestEmbeddedMigrateFinishesStrandedOwnStep.
+	dirty := slices.DeleteFunc(dirtyTableNames(t, ctx, conn), seedTrackedCloneLocalTable)
 	if len(dirty) != 0 {
 		t.Fatalf("working set after the pass = %v, want clean", dirty)
 	}

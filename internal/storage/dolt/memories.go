@@ -27,6 +27,22 @@ func newMemories(store *DoltStore) (memoryops.Memories, error) {
 	return &memories{store: store}, nil
 }
 
+// ImportMemory stores one memory line of an import in one transaction and
+// reports whether it wrote anything: see storagememoryops.ImportInTx for what
+// an import does differently from Remember. It is a method of the store and
+// not of the Memories role because the role is the public plane, whose
+// Remember always writes, and an import is the one caller that must not.
+func (s *DoltStore) ImportMemory(ctx context.Context, key, content, actor string) (written bool, err error) {
+	err = s.withRetryTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		written, err = storagememoryops.ImportInTx(ctx, tx, key, content, actor)
+		return err
+	})
+	return written, err
+}
+
+var _ storage.MemoryImporter = (*DoltStore)(nil)
+
 type memories struct{ store *DoltStore }
 
 var _ memoryops.Memories = (*memories)(nil)
@@ -42,7 +58,7 @@ func (m *memories) Remember(ctx context.Context, req memoryops.RememberRequest) 
 	var replaced bool
 	if err := m.store.withRetryTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		replaced, err = storagememoryops.RememberInTx(ctx, tx, key, req.Content)
+		replaced, err = storagememoryops.RememberInTx(ctx, tx, key, req.Content, req.Actor)
 		return err
 	}); err != nil {
 		return memoryops.RememberResult{}, err
@@ -82,7 +98,7 @@ func (m *memories) Forget(ctx context.Context, req memoryops.ForgetRequest) (mem
 	)
 	if err := m.store.withRetryTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		previous, found, err = storagememoryops.ForgetInTx(ctx, tx, key)
+		previous, found, err = storagememoryops.ForgetInTx(ctx, tx, key, req.Actor)
 		return err
 	}); err != nil {
 		return memoryops.ForgetResult{}, err

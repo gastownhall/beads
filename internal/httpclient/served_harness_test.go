@@ -25,6 +25,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // The SERVED-SURFACE conformance harness: client → in-process bd serve →
@@ -522,7 +523,7 @@ func (e *servedEnv) getIssue(ctx context.Context, id string) (*types.Issue, erro
 // about how a mutation is made.
 //
 // Every hook drives the REFERENCE store, which is the harness rule and not a
-// shortcut around a refusing client: two of the seven have no client-side
+// shortcut around a refusing client: two of the nine have no client-side
 // spelling at all (a raw delete and a raw dependency remove are on the
 // unsupported allowlist), and the question both contracts ask is whether the
 // client can READ — page or stream — the journal a server wrote.
@@ -558,6 +559,22 @@ func servedJournalMutationsAs(reference servedReference, actor string) conforman
 		},
 		Comment: func(ctx context.Context, id, text string) error {
 			return reference.AddComment(ctx, id, actor, text)
+		},
+		Remember: func(ctx context.Context, req memoryops.RememberRequest) error {
+			memories, err := reference.Memories()
+			if err != nil {
+				return err
+			}
+			_, err = memories.Remember(ctx, req)
+			return err
+		},
+		Forget: func(ctx context.Context, req memoryops.ForgetRequest) error {
+			memories, err := reference.Memories()
+			if err != nil {
+				return err
+			}
+			_, err = memories.Forget(ctx, req)
+			return err
 		},
 		AddParentChild: func(ctx context.Context, child, parent string) error {
 			return reference.AddDependency(ctx, &types.Dependency{

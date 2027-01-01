@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,8 @@ func changesServer(t *testing.T, journal storage.EventsJournalCursor, enabled bo
 		})
 }
 
-// commitEveryOp writes one record of each journal op, the delete with no
+// commitEveryOp writes one record of each journal op that names an issue (the
+// two memory ops are committed by the tests that need them), the delete with no
 // surviving issue, and returns how many it wrote.
 func commitEveryOp(journal *liveEventsJournal) int {
 	rows := []storage.EventsJournalRow{
@@ -80,17 +82,34 @@ func drain(t *testing.T, c *wire.Client, since int64, n int) []wire.StreamEvent 
 // TestBDPChangesStreamIsTheV0Stream: bd's client, following the journal over
 // BDP (`pull` on /sys/changes/-/pull, sse), hands back exactly the events it hands
 // back over v0's watchEvents: the same seqs, the same names, the same record
-// bytes, for every journal op, from the start and from a resume point.
+// bytes, for every journal op that names an issue, from the start and from a
+// resume point. The two memory ops are the whole difference, and the test
+// states it exactly: v0 delivers them, BDP delivers neither, and every record
+// around them, the one committed after them included, is the same on both.
 func TestBDPChangesStreamIsTheV0Stream(t *testing.T) {
 	journal := &liveEventsJournal{}
 	ts := changesServer(t, journal, true)
-	n := commitEveryOp(journal)
+	commitEveryOp(journal)
+	memorySeqs := map[int64]bool{
+		journal.commit(storage.EventsJournalRow{Op: "memory_remember", Actor: "ann", MemoryJSON: `{"key":"k","content":"v"}`}): true,
+		journal.commit(storage.EventsJournalRow{Op: "memory_forget", Actor: "ann", MemoryJSON: `{"key":"k","previous":"v"}`}):  true,
+	}
+	n := int(journal.commit(storage.EventsJournalRow{Op: "update", IssueID: "bd-2", IssueJSON: `{"id":"bd-2","title":"after the memory records"}`}))
 
 	v0 := wireClient(t, ts.base, wire.ProtocolV0)
 	bdp := wireClient(t, ts.base+BDPMountPath, wire.ProtocolBDP)
 	for _, since := range []int64{0, 3} {
-		want := drain(t, v0, since, n-int(since))
-		got := drain(t, bdp, since, n-int(since))
+		all := drain(t, v0, since, n-int(since))
+		var want []wire.StreamEvent
+		for _, ev := range all {
+			if !memorySeqs[ev.Seq] {
+				want = append(want, ev)
+			}
+		}
+		if len(all)-len(want) != len(memorySeqs) {
+			t.Fatalf("since %d: v0 delivered %d of the %d memory records; it must carry them whole", since, len(all)-len(want), len(memorySeqs))
+		}
+		got := drain(t, bdp, since, len(want))
 		for i := range want {
 			if got[i].Seq != want[i].Seq || got[i].Name != want[i].Name || string(got[i].Data) != string(want[i].Data) {
 				t.Errorf("since %d, event %d:\n bdp %d %q %s\n  v0 %d %q %s", since, i,
@@ -193,6 +212,106 @@ func TestBDPChangesPage(t *testing.T) {
 	}
 	if from, _, _ := read("?from=6"); len(from) != 1 || from[0]["kind"] != "deleted" {
 		t.Errorf("from=6 = %v, want the one delete", from)
+	}
+}
+
+// commitAroundMemoryOps writes an issue's create, the two memory ops and the
+// issue's close, and returns the seq of the last.
+func commitAroundMemoryOps(journal *liveEventsJournal) int64 {
+	journal.commit(storage.EventsJournalRow{Op: "create", IssueID: "bd-1", Actor: "ann"})
+	journal.commit(storage.EventsJournalRow{Op: "memory_remember", Actor: "ann", MemoryJSON: `{"key":"k","content":"v"}`})
+	journal.commit(storage.EventsJournalRow{Op: "memory_forget", Actor: "ann", MemoryJSON: `{"key":"k","previous":"v"}`})
+	return journal.commit(storage.EventsJournalRow{Op: "close", IssueID: "bd-1"})
+}
+
+// TestBDPChangesPageSkipsMemoryRecords: a memory write names no issue, so the
+// page carries no event for it, and the cursor still moves past it. A window
+// that holds only memory records is empty and resumes after them.
+func TestBDPChangesPageSkipsMemoryRecords(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	last := commitAroundMemoryOps(journal)
+
+	read := func(query string) (items []map[string]any, cursor string, head bool) {
+		t.Helper()
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPullPath+query, "", nil)
+		if status != http.StatusOK {
+			t.Fatalf("pull%s = %d %s", query, status, raw)
+		}
+		var page struct {
+			Items  []map[string]any `json:"items"`
+			Cursor *string          `json:"cursor"`
+			Head   bool             `json:"head"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil || page.Cursor == nil {
+			t.Fatalf("pull%s = %s (%v); want a Page with a cursor", query, raw, err)
+		}
+		return page.Items, *page.Cursor, page.Head
+	}
+
+	items, cursor, head := read("")
+	if len(items) != 2 || !head || cursor != strconv.FormatInt(last, 10) {
+		t.Fatalf("whole feed: %d items, head %v, cursor %q; want the 2 issue events, head, cursor %d", len(items), head, cursor, last)
+	}
+	for i, want := range []struct {
+		kind    string
+		ordinal int
+	}{{"created", 1}, {"updated", 4}} {
+		subject, _ := items[i]["subject"].(map[string]any)
+		if ord, _ := items[i]["ordinal"].(float64); items[i]["kind"] != want.kind || int(ord) != want.ordinal || subject["id"] != "bd-1" {
+			t.Errorf("item %d = kind %v, ordinal %v, subject %v; want %s at %d on bd-1", i, items[i]["kind"], items[i]["ordinal"], subject, want.kind, want.ordinal)
+		}
+	}
+
+	// The window after the create holds the two memory records and nothing else.
+	only, cursor2, head2 := read("?after=1&limit=2")
+	if len(only) != 0 || head2 || cursor2 != "3" {
+		t.Fatalf("memory-only window: %d items, head %v, cursor %q; want none, not head, cursor 3", len(only), head2, cursor2)
+	}
+	rest, _, head3 := read("?after=" + cursor2)
+	if len(rest) != 1 || !head3 || rest[0]["kind"] != "updated" {
+		t.Errorf("after the memory records: %v, head %v; want the one close at head", rest, head3)
+	}
+}
+
+// TestBDPChangesStreamSkipsMemoryRecords: on the sse transport a memory record
+// is a frame with its id and no data, which dispatches no event and moves the
+// client's last event id past the record.
+func TestBDPChangesStreamSkipsMemoryRecords(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	last := commitAroundMemoryOps(journal)
+
+	ws := openWatch(t, ts, BDPMountPath+bdpChangesPullPath, http.Header{"Format": {"sse"}})
+	var kinds, ids []string
+	for len(ids) < int(last) {
+		frame := ws.next(t)
+		id := ""
+		for _, l := range strings.Split(frame, "\n") {
+			if strings.HasPrefix(l, "id:") {
+				id = strings.TrimSpace(strings.TrimPrefix(l, "id:"))
+			}
+		}
+		if id == "" {
+			continue
+		}
+		ids = append(ids, id)
+		if !strings.Contains(frame, "data:") {
+			kinds = append(kinds, "")
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(dataOf(t, frame)), &ev); err != nil {
+			t.Fatalf("frame %q: %v", frame, err)
+		}
+		kind, _ := ev["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	if got, want := strings.Join(ids, ","), "1,2,3,4"; got != want {
+		t.Errorf("frame ids = %s, want %s", got, want)
+	}
+	if got, want := strings.Join(kinds, ","), "created,,,updated"; got != want {
+		t.Errorf("frame kinds = %q, want %q (no data on the two memory records)", got, want)
 	}
 }
 

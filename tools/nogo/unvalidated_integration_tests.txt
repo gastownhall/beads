@@ -55,6 +55,7 @@ internal/storage/dolt/git_remote_shared_server_test.go
 internal/storage/dolt/git_remote_test.go
 internal/storage/dolt/initschema_0067_versioned_beads_replay_test.go
 internal/storage/dolt/initschema_0069_datetime_precision_replay_test.go
+internal/storage/dolt/initschema_0076_events_journal_memory_replay_test.go
 internal/storage/dolt/initschema_idempotent_test.go
 internal/storage/dolt/initschema_multiprocess_test.go
 internal/storage/dolt/lenient_open_dirty_tables_integration_test.go

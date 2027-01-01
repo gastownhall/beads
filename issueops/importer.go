@@ -41,6 +41,10 @@ type ImportBatchRequest struct {
 }
 
 // ImportMemory is one memory record ('bd remember') carried by an import.
+// Key is the full config key, as ImportBatchRequest.Memories says: a memory
+// is "kv.memory." and its user key. A write under that prefix is recorded in
+// the events journal as a memory_remember, unless the row already holds
+// Value, in which case nothing is written or recorded.
 type ImportMemory struct {
 	Key   string
 	Value string

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,8 +16,10 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 var importCmd = &cobra.Command{
@@ -346,6 +349,62 @@ func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 	return issues, memories, nil
 }
 
+// importMemory writes one imported memory line, under its user key, so that
+// the write is recorded in the events journal with the import's actor: the
+// help above calls a memory line equivalent to `bd remember`, and a consumer
+// following the journal would otherwise never see it.
+//
+// actor is resolved by the caller, once for the whole import: resolving it
+// here would start one `git config` process per memory wherever no actor is
+// configured.
+//
+// There are three kinds of store.
+//
+// A store with the import operation (the embedded and the server store) is
+// written by it: one transaction for the row and its record, and nothing at
+// all for a line whose value is already stored. The operation is found by
+// storage.FindMemoryImporter, so a decorator that carries it does its work.
+//
+// The HTTP store of a `bd connect` workspace gets the plain config write the
+// import made before memories were journaled. That write is unsupported
+// there, so the import fails at its first memory line with nothing written,
+// as it always has. Sending the line through Memories().Remember there
+// instead would land each memory on the server before the import failed at
+// its issues.
+//
+// Any other store (one plugged in through backend.Register, without the
+// operation beneath it) is written through Memories().Remember, the one door
+// that records on such a store. Remember compares nothing, so a line whose
+// value is already stored is written and recorded again there. A line that
+// Remember refuses as invalid keeps the plain config write, because an import
+// has always accepted such a line. So does every line on a store
+// that serves no Memories role: its Memories() answers a typed
+// ErrUnsupported, which the backend contract allows, so it has no door that
+// records, and the plain write is what an import made there before. Any other
+// error, from Memories() or from Remember, fails the import.
+func importMemory(ctx context.Context, s storage.DoltStorage, key, value, actor string) error {
+	if importer, ok := storage.FindMemoryImporter(s); ok {
+		_, err := importer.ImportMemory(ctx, key, value, actor)
+		return err
+	}
+	if storeIsRemoteBackend(s) {
+		return s.SetConfig(ctx, kvPrefix+memoryPrefix+key, value)
+	}
+	memories, err := s.Memories()
+	var unsupported *storage.ErrUnsupported
+	if errors.As(err, &unsupported) {
+		return s.SetConfig(ctx, kvPrefix+memoryPrefix+key, value)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = memories.Remember(ctx, memoryops.RememberRequest{Key: key, Content: value, Actor: actor})
+	if errors.Is(err, memoryops.ErrValidation) {
+		return s.SetConfig(ctx, kvPrefix+memoryPrefix+key, value)
+	}
+	return err
+}
+
 // runImportRecordsClassic is the classic (embedded/direct store) import
 // pipeline over the parsed records: dedup, dry-run classification, memory
 // writes, the batch issue import, the final commit and the issue_prefix
@@ -411,10 +470,14 @@ func runImportRecordsClassic(ctx context.Context, issues []*types.Issue, memorie
 		}
 	}
 
-	// Import memories
+	// Import memories. The actor is resolved once, and only when there is a
+	// memory to attribute.
+	memoryActor := ""
+	if len(memories) > 0 {
+		memoryActor = getActorWithGit()
+	}
 	for _, mem := range memories {
-		storageKey := kvPrefix + memoryPrefix + mem.Key
-		if err := store.SetConfig(ctx, storageKey, mem.Value); err != nil {
+		if err := importMemory(ctx, store, mem.Key, mem.Value, memoryActor); err != nil {
 			return fmt.Errorf("failed to import memory %q: %w", mem.Key, err)
 		}
 		result.Memories++

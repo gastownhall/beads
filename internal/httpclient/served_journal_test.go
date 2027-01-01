@@ -144,9 +144,9 @@ func newServedJournalFixture(t *testing.T, env *servedEnv) conformance.JournalFi
 		SetJournalEnabled: reference.SetEventsJournalEnabled,
 		Prune:             reference.PruneEventsJournal,
 		// EVERY MUTATION DRIVES THE REFERENCE STORE, which is the harness rule
-		// and not a shortcut around a refusing client. Two of the seven have no
+		// and not a shortcut around a refusing client. Two of the nine have no
 		// client-side spelling at all — a raw delete and a raw dependency remove
-		// are on the unsupported allowlist — and the other five would prove the
+		// are on the unsupported allowlist — and the other seven would prove the
 		// client agrees with itself: the question this contract asks is whether
 		// the client can READ the journal a server wrote.
 		Mutations: servedJournalMutations(reference),

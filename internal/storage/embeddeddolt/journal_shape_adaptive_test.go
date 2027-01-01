@@ -11,6 +11,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/memoryops"
 )
 
 // Adaptive I/O for bd_events_journal (BEADS-JOURNAL-PLAN.md §4.2a/§4.3, PR
@@ -138,6 +139,49 @@ func TestAdaptiveRead_GciShape(t *testing.T) {
 	}
 }
 
+// TestAdaptiveMemoryWrite_NoMemoryColumn is the memory plane's half of T2.1:
+// on a table without memory_json, a remember and a forget still succeed and
+// journal their rows. The payload is dropped, as comment_json's is above,
+// rather than rolling the user's write back.
+func TestAdaptiveMemoryWrite_NoMemoryColumn(t *testing.T) {
+	te := newTestEnv(t, "am")
+	ctx := context.Background()
+	te.exec(t, ctx, "ALTER TABLE bd_events_journal DROP COLUMN memory_json")
+
+	stderr := captureStderr(t, func() {
+		te.store.SetEventsJournalEnabled(true)
+	})
+	if !strings.Contains(stderr, "memory_json") {
+		t.Errorf("activation warning does not name missing column memory_json:\n%s", stderr)
+	}
+
+	memories, err := te.store.Memories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memories.Remember(ctx, memoryops.RememberRequest{Key: "k", Content: "v", Actor: "tester"}); err != nil {
+		t.Fatalf("Remember on a table without memory_json: %v", err)
+	}
+	if _, err := memories.Forget(ctx, memoryops.ForgetRequest{Key: "k", Actor: "tester"}); err != nil {
+		t.Fatalf("Forget on a table without memory_json: %v", err)
+	}
+
+	page, err := te.store.ReadEventsJournalPage(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("ReadEventsJournalPage: %v", err)
+	}
+	var ops []string
+	for _, r := range page.Rows {
+		ops = append(ops, r.Op)
+		if r.MemoryJSON != "" {
+			t.Errorf("row op=%s: MemoryJSON = %q, want \"\" on a shape with no memory_json column", r.Op, r.MemoryJSON)
+		}
+	}
+	if got, want := strings.Join(ops, ","), "memory_remember,memory_forget"; got != want {
+		t.Fatalf("journaled ops = %s, want %s", got, want)
+	}
+}
+
 // TestJournalShapeProbeOncePerOpen is T2.3: 100 writes against one already-
 // activated store issue no INFORMATION_SCHEMA probes of their own — only the
 // ONE SetEventsJournalEnabled ran. A per-write probe would show up here as a
@@ -218,4 +262,51 @@ func TestMissingRequiredColumnRefusesAtOpen(t *testing.T) {
 		t.Fatal("CreateIssue succeeded on an enabled store whose journal cannot record it; the write must fail loudly, never commit without a journal row")
 	}
 	te.assertRowNotExists(t, ctx, "issues", "mr-1")
+}
+
+// TestImportMemoryReportsWhatItWrote pins the embedded store's import
+// operation by its result and its records together: a line whose value the
+// row already holds answers written false and adds no record, and every other
+// line answers true and adds one. The server store has the same test under
+// its own harness.
+func TestImportMemoryReportsWhatItWrote(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	te := newTestEnv(t, "imw")
+	ctx := t.Context()
+	te.store.SetEventsJournalEnabled(true)
+	if err := te.store.EventsJournalActivationError(); err != nil {
+		t.Fatal(err)
+	}
+
+	records := 0
+	for i, step := range []struct {
+		key, value string
+		written    bool
+	}{
+		{"line", "one", true},
+		{"line", "one", false},
+		{"line", "two", true},
+		{"blank", "  ", true},
+		{"blank", "  ", false},
+	} {
+		written, err := te.store.ImportMemory(ctx, step.key, step.value, "importer")
+		if err != nil || written != step.written {
+			t.Fatalf("step %d: ImportMemory(%q, %q) = %v, %v; want written %v", i, step.key, step.value, written, err, step.written)
+		}
+		if got, err := te.store.GetConfig(ctx, "kv.memory."+step.key); err != nil || got != step.value {
+			t.Fatalf("step %d: stored %q, %v; want %q", i, got, err, step.value)
+		}
+		if step.written {
+			records++
+		}
+		got := 0
+		for _, row := range readJournalOpActors(t, te) {
+			if row.op == "memory_remember" && row.actor == "importer" {
+				got++
+			}
+		}
+		if got != records {
+			t.Fatalf("step %d: %d memory_remember records by the importer, want %d", i, got, records)
+		}
+	}
 }
