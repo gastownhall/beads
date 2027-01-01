@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`conformance.RunRoleContracts` now runs six role contracts it never
+  dispatched.** `RoleContractBundle` gains the fields `BatchGetter`,
+  `BlockedLister`, `Heartbeater`, `LeaseReclaimer`, `Molecule` and
+  `ParticipationGeneration`. Their contracts were added in October with the
+  in-tree leg wirings and no bundle field, so an out-of-tree backend that runs
+  the bundle was never asked to prove a lease sweep, a heartbeat, a batch get,
+  a blocked listing, molecule auto-close or the participation stamp. The fields are additive: a backend that leaves one nil compiles
+  unchanged and that contract skips loudly, naming the accessor to put on the
+  allowlist `RunUnsupportedContract` is driven with. One case of
+  `ParticipationGeneration` calls `t.Setenv`, so a backend that fills that
+  field must run the bundle outside any parallel test, and that field's
+  factory must not call `t.Parallel`; otherwise Go panics and the whole test
+  binary stops. Four of that fixture's closures may be nil:
+  `ParticipatingIssueIDs`, since production makes
+  `storage.HistoryParticipation` optional, and the wisps-table mutations
+  `ClearWispFlag`, `SquashWispRoot` and `CreateUnflaggedWisp`. The case that
+  needs one now skips, naming it, where it used to panic. A new guard,
+  `TestEveryFixtureWithACaseIsInTheBundleOrNamedOutsideIt`, fails when a
+  contract's Fixture type has neither a bundle field nor a named reason for
+  staying outside the role tier.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
