@@ -6321,6 +6321,10 @@ start with the [1.3.0] **Upgrade notes**.
   each entry still decodes as the closed issue, and the output stays an
   array (under `closed` with `--suggest-next`, `--continue` or
   `--claim-next`).
+- **POST /v0/beads/issues/{id}/comments** — the write half of comment
+  support over the wire (reads already ride
+  `getIssue?include_comments=true`). Plain sub-resource collection POST
+  returning the same pinned `Comment` schema the read path carries. (#5594)
 
 - `bd create --parent` works on the HTTP backend: the create role mints the
   `<parent>.<n>` child id (and inherits the parent's labels) inside the
