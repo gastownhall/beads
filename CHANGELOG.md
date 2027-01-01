@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd repo remove` leaves credentials out of its "repository not found"
+  error ([#9042](https://github.com/gastownhall/beads/issues/9042)).** When
+  the argument was a URL typed with credentials that matched no configured
+  repository, the error repeated it as typed, so the token went to stderr and
+  from there to a CI log or an agent's transcript. The error now names the URL
+  the way `bd repo list` prints it. A local path is named as typed.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

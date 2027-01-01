@@ -542,7 +542,9 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 			return existing, nil
 		}
 	}
-	return "", fmt.Errorf("repository not found: %s", arg)
+	// The argument may be a URL typed with credentials, and this message goes
+	// to stderr: name it the way bd repo list would.
+	return "", fmt.Errorf("repository not found: %s", redactRemoteURL(arg))
 }
 
 // parseIssuesFromJSONL reads and parses issues from a JSONL file.
