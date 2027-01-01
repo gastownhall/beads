@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs/reference/protected-branches.md` no longer says Dolt keeps issue data
+  "outside Git refs". It now names the refs a git-backed Dolt remote holds
+  and warns that `git push --mirror` from an ordinary clone deletes
+  `refs/dolt/data` on the remote (#5266).
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
