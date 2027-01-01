@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/beads"
+	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
@@ -62,12 +65,15 @@ var versionCmd = &cobra.Command{
 			// script can compare a candidate binary with a database's cursor
 			// before any command of that binary opens the database. (The
 			// schema_version key outputJSON adds is the JSON contract version,
-			// not a database schema version.)
+			// not a database schema version.) embedded_dolt_version is the
+			// release of the Dolt engine linked into this binary, the one
+			// embedded mode runs whatever dolt CLI is installed.
 			result := map[string]interface{}{
 				"version":                         Version,
 				"build":                           Build,
 				"latest_schema_migration":         schema.LatestVersion(),
 				"latest_ignored_schema_migration": schema.LatestIgnoredVersion(),
+				"embedded_dolt_version":           embeddeddolt.EngineVersion(),
 			}
 			if commit != "" {
 				result["commit"] = commit
@@ -88,6 +94,10 @@ var versionCmd = &cobra.Command{
 			}
 		}
 
+		if note := embeddedDoltBehindCLINote(cmd.Context()); note != "" {
+			fmt.Fprintf(os.Stderr, "\n%s\n", note)
+		}
+
 		// Check for multiple bd binaries in PATH
 		if dups := findDuplicateBinaries(); len(dups) > 1 {
 			fmt.Fprintf(os.Stderr, "\nWarning: multiple 'bd' binaries found in PATH:\n")
@@ -102,6 +112,39 @@ var versionCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(versionCmd)
+}
+
+// embeddedDoltBehindCLINote returns a notice when the dolt CLI on PATH is a
+// newer Dolt release than the engine linked into bd, and "" otherwise
+// (including when there is no dolt on PATH or its version cannot be read).
+// Package managers keep that CLI current, so a user can see a recent Dolt and
+// assume embedded mode runs it; embedded mode runs only the linked engine.
+func embeddedDoltBehindCLINote(ctx context.Context) string {
+	path, err := exec.LookPath("dolt")
+	if err != nil {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cli, err := doltversion.Probe(ctx, path)
+	if err != nil {
+		return ""
+	}
+	return embeddedDoltNote(path, cli.Version, embeddeddolt.EngineVersion())
+}
+
+// embeddedDoltNote is embeddedDoltBehindCLINote's decision, separated so it is
+// testable without a dolt binary.
+func embeddedDoltNote(cliPath string, cli doltversion.Version, embedded string) string {
+	linked, err := doltversion.ParseVersion("dolt version " + embedded)
+	if err != nil || len(cli.Segments) == 0 || linked.AtLeast(cli) {
+		return ""
+	}
+	return fmt.Sprintf("Note: the dolt CLI at %s is Dolt %s, newer than the Dolt %s engine built into this bd.\n"+
+		"Embedded mode always runs the built-in engine, so Dolt fixes after %s do not reach it until bd is rebuilt\n"+
+		"against a newer Dolt; server and proxied-server modes run the CLI.",
+		cliPath, cli, linked, linked)
 }
 
 func resolveCommitHash() string {

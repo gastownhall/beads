@@ -1,6 +1,7 @@
 {
   "branch": "<BRANCH>",
   "build": "<BUILD>",
+  "embedded_dolt_version": "<DOLT_VERSION>",
   "latest_ignored_schema_migration": 1,
   "latest_schema_migration": 1,
   "schema_version": 1,

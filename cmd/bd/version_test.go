@@ -9,8 +9,42 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
+
+// TestVersionEmbeddedDoltNote pins when bd version warns that the dolt CLI on PATH is
+// a newer Dolt than the engine linked into bd: only for a strictly newer CLI.
+func TestVersionEmbeddedDoltNote(t *testing.T) {
+	for _, tc := range []struct {
+		name, cli, embedded string
+		wantNote            bool
+	}{
+		{"newer patch", "2.9.1", "2.9.0", true},
+		{"newer minor", "2.9.0", "2.6.0", true},
+		{"same release", "2.9.0", "2.9.0", false},
+		{"older CLI", "2.6.0", "2.9.0", false},
+		{"prerelease of the same release", "2.9.0-dev", "2.9.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := doltversion.MustParse(tc.cli)
+			note := embeddedDoltNote("/usr/local/bin/dolt", cli, tc.embedded)
+			if got := note != ""; got != tc.wantNote {
+				t.Fatalf("embeddedDoltNote(CLI %s, embedded %s) = %q; want a note: %v", tc.cli, tc.embedded, note, tc.wantNote)
+			}
+			if tc.wantNote {
+				for _, want := range []string{"/usr/local/bin/dolt", "Dolt " + tc.cli, "Dolt " + tc.embedded + " engine"} {
+					if !strings.Contains(note, want) {
+						t.Errorf("note %q does not name %q", note, want)
+					}
+				}
+			}
+		})
+	}
+	if note := embeddedDoltNote("/usr/local/bin/dolt", doltversion.Version{}, "2.9.0"); note != "" {
+		t.Errorf("unparsed CLI version produced a note: %q", note)
+	}
+}
 
 func TestVersionCommand(t *testing.T) {
 	// Save original stdout
