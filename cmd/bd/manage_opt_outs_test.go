@@ -102,7 +102,8 @@ func TestHooksManageFalseRefusesEveryInstaller(t *testing.T) {
 		t.Setenv("BD_HOOKS_MANAGE", "false")
 		require.ErrorIs(t, installHooksWithOptions(managedHookNames, false, false, false, false), errHooksNotManaged)
 		require.ErrorIs(t, installJJHooks(), errHooksNotManaged)
-		require.ErrorIs(t, installStandaloneHooks(managedHookNames, false, true, false, false), errHooksNotManaged)
+		_, err := installStandaloneHooks(managedHookNames, false, true, false, false)
+		require.ErrorIs(t, err, errHooksNotManaged)
 		require.ErrorIs(t, installHooksWithOptions(managedHookNames, false, false, false, true), errHooksNotManaged)
 
 		require.Equal(t, before, manageTreeSnapshot(t, roots...))
