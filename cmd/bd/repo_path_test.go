@@ -333,10 +333,16 @@ type repoRemoveRecordingStore struct {
 	storage.DoltStorage
 	deleted []string
 	cleared []string
+	// ownsNoIssues makes the delete report 0 issues, as for an entry whose
+	// issues another entry hydrated last.
+	ownsNoIssues bool
 }
 
 func (s *repoRemoveRecordingStore) DeleteIssuesBySourceRepo(_ context.Context, sourceRepo string) (int, error) {
 	s.deleted = append(s.deleted, sourceRepo)
+	if s.ownsNoIssues {
+		return 0, nil
+	}
 	return 2, nil
 }
 
@@ -601,11 +607,9 @@ func newRepoPathLinkedWorkspace(t *testing.T) (w repoPathWorkspace, real, link s
 // TestRepoPathMatchesAcrossCwdSpellings pins that remove and the add refusal
 // match a configured repository by the directory it names: a relative add
 // stores the lexical absolute path of the cwd it ran in, and the same
-// directory reached through a symlink, or not, must still match.
+// directory reached through a symlink, or not, must still match. It runs
+// wherever the helper can make a symlink, Windows included.
 func TestRepoPathMatchesAcrossCwdSpellings(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("not shown on Windows: no lane runs this package there, and a symlink needs a privilege")
-	}
 	for _, tc := range []struct {
 		name         string
 		addFrom      func(real, link string) string
@@ -663,6 +667,169 @@ func TestRepoPathMatchesAcrossCwdSpellings(t *testing.T) {
 			})
 			if err == nil || !strings.Contains(stderr, "repository already configured: "+stored) {
 				t.Fatalf("second add ../b: err %v, stderr %q; want already configured: %s", err, stderr, stored)
+			}
+			if got := w.additional(t); len(got) != 1 || got[0] != stored {
+				t.Fatalf("repos.additional = %q, want only [%q]", got, stored)
+			}
+		})
+	}
+}
+
+// TestRepoPathTwinEntriesMatchTheArgumentSpelling pins which entry is chosen
+// when two entries name one directory, as two adds from differently spelled
+// working directories could leave them before the match went by directory:
+// the entry spelled the way bd repo add would store the argument, wherever
+// it stands in the list. The wanted entry is written last, so a match that
+// took the first entry naming the directory would pick the other twin.
+func TestRepoPathTwinEntriesMatchTheArgumentSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from func(real, link string) string
+		want func(real, link string) string
+		twin func(real, link string) string
+	}{
+		{
+			name: "from the real path",
+			from: func(real, _ string) string { return filepath.Join(real, "a") },
+			want: func(real, _ string) string { return filepath.Join(real, "b") },
+			twin: func(_, link string) string { return filepath.Join(link, "b") },
+		},
+		{
+			name: "from the link",
+			from: func(_, link string) string { return filepath.Join(link, "a") },
+			want: func(_, link string) string { return filepath.Join(link, "b") },
+			twin: func(real, _ string) string { return filepath.Join(real, "b") },
+		},
+	} {
+		t.Run(tc.name+"/remove", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			want, twin := tc.want(real, link), tc.twin(real, link)
+			w.writeAdditional(t, twin, want)
+
+			t.Chdir(tc.from(real, link))
+			if _, err := runRepoRemove(t, "../b"); err != nil {
+				t.Fatalf("repo remove ../b: %v", err)
+			}
+			if len(fake.deleted) != 1 || fake.deleted[0] != want {
+				t.Fatalf("deleted source repos %q, want [%q]", fake.deleted, want)
+			}
+			if got := w.additional(t); len(got) != 1 || got[0] != twin {
+				t.Fatalf("repos.additional after remove = %q, want only the twin [%q]", got, twin)
+			}
+			// The twin stays configured and its issues.jsonl is unchanged,
+			// so its cached time goes too, or the next sync would skip it.
+			if len(fake.cleared) != 2 || fake.cleared[0] != want || fake.cleared[1] != twin {
+				t.Fatalf("cleared mtime keys %q, want [%q %q]", fake.cleared, want, twin)
+			}
+		})
+		t.Run(tc.name+"/remove that deletes nothing", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			fake.ownsNoIssues = true
+			want, twin := tc.want(real, link), tc.twin(real, link)
+			w.writeAdditional(t, twin, want)
+
+			t.Chdir(tc.from(real, link))
+			if _, err := runRepoRemove(t, "../b"); err != nil {
+				t.Fatalf("repo remove ../b: %v", err)
+			}
+			// The twin still holds the issues, so its cached time is kept:
+			// a sync that imported them again would write over local edits.
+			if len(fake.cleared) != 1 || fake.cleared[0] != want {
+				t.Fatalf("cleared mtime keys %q, want only [%q]", fake.cleared, want)
+			}
+		})
+		t.Run(tc.name+"/add refusal", func(t *testing.T) {
+			w, real, link := newRepoPathLinkedWorkspace(t)
+			want, twin := tc.want(real, link), tc.twin(real, link)
+			w.writeAdditional(t, twin, want)
+
+			t.Chdir(tc.from(real, link))
+			var err error
+			stderr := captureStderr(t, func() {
+				err = repoAddCmd.RunE(repoAddCmd, []string{"../b"})
+			})
+			if err == nil || !strings.Contains(stderr, "repository already configured: "+want) {
+				t.Fatalf("add ../b: err %v, stderr %q; want already configured: %s", err, stderr, want)
+			}
+			if got := w.additional(t); len(got) != 2 || got[0] != twin || got[1] != want {
+				t.Fatalf("repos.additional = %q, want both twins kept", got)
+			}
+		})
+	}
+}
+
+// TestRepoPathMatchesAcrossLetterCase pins the match by directory on a volume
+// that folds letter case, the default on macOS and Windows, where CASED/b and
+// cased/b are one directory: an entry stored in one case is removed, and
+// refused a second add, by the other. Both arguments are absolute, so the
+// working directory has no part in it. It skips on a volume that tells the
+// two spellings apart, because there they name two directories.
+func TestRepoPathMatchesAcrossLetterCase(t *testing.T) {
+	newCasedWorkspace := func(t *testing.T) (w repoPathWorkspace, lower, upper string) {
+		t.Helper()
+		w = newRepoPathWorkspace(t)
+		lower = filepath.Join(w.root, "cased", "b")
+		upper = filepath.Join(w.root, "CASED", "b")
+		if err := os.MkdirAll(filepath.Join(lower, ".beads"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(upper); err != nil {
+			t.Skipf("the volume does not fold letter case: %v", err)
+		}
+		return w, lower, upper
+	}
+	for _, tc := range []struct {
+		name   string
+		stored func(lower, upper string) string
+		later  func(lower, upper string) string
+	}{
+		{
+			name:   "stored in upper case, matched in lower",
+			stored: func(_, upper string) string { return upper },
+			later:  func(lower, _ string) string { return lower },
+		},
+		{
+			name:   "stored in lower case, matched in upper",
+			stored: func(lower, _ string) string { return lower },
+			later:  func(_, upper string) string { return upper },
+		},
+	} {
+		t.Run(tc.name+"/remove", func(t *testing.T) {
+			w, lower, upper := newCasedWorkspace(t)
+			fake := installRepoRemoveStore(t)
+			stored, later := tc.stored(lower, upper), tc.later(lower, upper)
+			if _, err := runRepoAdd(t, stored); err != nil {
+				t.Fatalf("repo add %s: %v", stored, err)
+			}
+			if got := w.additional(t); len(got) != 1 || got[0] != stored {
+				t.Fatalf("repos.additional = %q, want [%q]", got, stored)
+			}
+
+			if _, err := runRepoRemove(t, later); err != nil {
+				t.Fatalf("repo remove %s: %v", later, err)
+			}
+			if len(fake.deleted) != 1 || fake.deleted[0] != stored {
+				t.Fatalf("deleted source repos %q, want [%q]", fake.deleted, stored)
+			}
+			if got := w.additional(t); len(got) != 0 {
+				t.Fatalf("repos.additional after remove = %q, want empty", got)
+			}
+		})
+		t.Run(tc.name+"/add refusal", func(t *testing.T) {
+			w, lower, upper := newCasedWorkspace(t)
+			stored, later := tc.stored(lower, upper), tc.later(lower, upper)
+			if _, err := runRepoAdd(t, stored); err != nil {
+				t.Fatalf("first add %s: %v", stored, err)
+			}
+
+			var err error
+			stderr := captureStderr(t, func() {
+				err = repoAddCmd.RunE(repoAddCmd, []string{later})
+			})
+			if err == nil || !strings.Contains(stderr, "repository already configured: "+stored) {
+				t.Fatalf("second add %s: err %v, stderr %q; want already configured: %s", later, err, stderr, stored)
 			}
 			if got := w.additional(t); len(got) != 1 || got[0] != stored {
 				t.Fatalf("repos.additional = %q, want only [%q]", got, stored)

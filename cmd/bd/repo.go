@@ -54,7 +54,11 @@ Absolute paths, remote URLs and ~/ paths are stored as typed; a ~/ entry
 stays relative to each user's home directory.
 
 This modifies .beads/config.yaml, which is version-controlled and
-shared across all clones of this repository.`,
+shared across all clones of this repository. An absolute path names a
+directory on this machine: in a clone where that directory is missing,
+'bd repo sync' skips the entry, still exits 0, and says so only with
+--verbose. Use a ~/ path or a remote URL for a repository that other
+clones should hydrate too.`,
 	Args:          cobra.ExactArgs(1),
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -186,6 +190,24 @@ that came from the removed repository.`,
 
 		if err := store.ClearRepoMtime(ctx, repoPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache: %v\n", err)
+		}
+		// Another entry may name the same directory, through a symlink for
+		// one. It stays configured, and the issues just deleted are the ones
+		// it would hydrate, so its cached time is cleared too: the next bd
+		// repo sync then imports them under that entry, where it would
+		// otherwise skip a file that has not changed. When nothing was
+		// deleted the twin already holds the issues, and its cached time is
+		// kept, so that sync does not import over them a second time. When
+		// each twin owns some of the issues the clear still happens, because
+		// only the source file says whether a deleted issue is still in it:
+		// the import that follows then replaces a local edit to an issue the
+		// twin owns, as the next change of the source file would.
+		if deletedCount > 0 {
+			for _, twin := range repoTwinEntries(repos.Additional, repoPath) {
+				if err := store.ClearRepoMtime(ctx, twin); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: failed to clear mtime cache for %s: %v\n", twin, err)
+				}
+			}
 		}
 
 		if err := config.RemoveRepo(configPath, repoPath); err != nil {
@@ -513,12 +535,15 @@ func repoMembershipKey(entry string) (string, bool) {
 // (or bd repo add) argument names. An entry equal to the argument as typed
 // wins, so entries written verbatim by older versions, relative ones
 // included, stay removable by the spelling they were stored under and are not
-// added a second time. Otherwise the entry is the one that names the same
-// directory: the argument's and each entry's canonical key (repoMembershipKey)
-// are compared, so a working directory reached through a symlink, or the
-// spelling a path was added with, does not decide the match. A relative entry
-// has no key and matches by exact spelling only. A remote URL is compared as
-// written and never reaches the filesystem.
+// added a second time. Next comes an entry equal to the spelling bd repo add
+// would store for the argument, so that when two entries name one directory
+// the one spelled like the argument is chosen, not the first in the list.
+// Otherwise the entry is the one that names the same directory: the
+// argument's and each entry's canonical key (repoMembershipKey) are compared,
+// so a working directory reached through a symlink, or the spelling a path
+// was added with, does not decide the match. A relative entry has no key and
+// matches by exact spelling only. A remote URL is compared as written and
+// never reaches the filesystem.
 func findConfiguredRepo(additional []string, arg string) (string, error) {
 	// Issues of the primary repository have an empty source_repo, so an empty
 	// argument must never reach DeleteIssuesBySourceRepo.
@@ -536,6 +561,13 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve repository path: %w", err)
 	}
+	if target != arg {
+		for _, existing := range additional {
+			if existing == target {
+				return existing, nil
+			}
+		}
+	}
 	targetKey, _ := repoMembershipKey(target)
 	for _, existing := range additional {
 		if key, ok := repoMembershipKey(existing); ok && key == targetKey {
@@ -543,6 +575,26 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("repository not found: %s", arg)
+}
+
+// repoTwinEntries returns the other repos.additional entries that name the
+// directory entry names: those with its canonical key (repoMembershipKey). A
+// relative entry has no key, so none is found for it and it is never returned.
+func repoTwinEntries(additional []string, entry string) []string {
+	key, ok := repoMembershipKey(entry)
+	if !ok {
+		return nil
+	}
+	var twins []string
+	for _, existing := range additional {
+		if existing == entry {
+			continue
+		}
+		if k, ok := repoMembershipKey(existing); ok && k == key {
+			twins = append(twins, existing)
+		}
+	}
+	return twins
 }
 
 // parseIssuesFromJSONL reads and parses issues from a JSONL file.

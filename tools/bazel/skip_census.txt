@@ -87,6 +87,10 @@
 //cmd/bd:bd_dolt_server_test TestMatchGateToRun_NeutralizesLocalHeuristicsForForeignRepo other
 //cmd/bd:bd_dolt_server_test TestMigrateRespectsConfigJSON other
 //cmd/bd:bd_dolt_server_test TestProxiedServerHistoryRemoteSupportedFrontDoorParity other
+//cmd/bd:bd_dolt_server_test TestRepoPathMatchesAcrossLetterCase/stored_in_lower_case,_matched_in_upper/add_refusal other
+//cmd/bd:bd_dolt_server_test TestRepoPathMatchesAcrossLetterCase/stored_in_lower_case,_matched_in_upper/remove other
+//cmd/bd:bd_dolt_server_test TestRepoPathMatchesAcrossLetterCase/stored_in_upper_case,_matched_in_lower/add_refusal other
+//cmd/bd:bd_dolt_server_test TestRepoPathMatchesAcrossLetterCase/stored_in_upper_case,_matched_in_lower/remove other
 //cmd/bd:bd_dolt_server_test TestServeGetsTheRuntimeDefault other
 //cmd/bd:bd_embedded_part2_test TestEmbeddedMaxRowsDoctorAndConfig/ConventionsMaxRows_EnvOnly_Exits2 other
 //cmd/bd:bd_embedded_part2_test TestEmbeddedMaxRowsDoctorAndConfig/PollutionMaxRows_EnvOnly_Exits2 other

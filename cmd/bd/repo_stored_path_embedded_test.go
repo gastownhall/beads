@@ -188,6 +188,39 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 	if got := ids(); got != local.ID {
 		t.Fatalf("issues after linked remove = %q, want %q", got, local.ID)
 	}
+
+	// Two entries that name one directory, as an older version or a hand
+	// edit can leave them. Remove takes the one spelled like the argument
+	// and deletes the hydrated issues; the twin stays configured, and the
+	// next sync brings the issues back under it although its issues.jsonl
+	// has not changed since the sync before.
+	linkedThird := filepath.Join(link, "third")
+	if err := config.SetReposInYAML(configPath, &config.ReposConfig{Primary: ".", Additional: []string{linkedThird, third}}); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(elsewhere, "repo", "sync")
+	if got, want := ids(), sortedRepoIssueIDs(local.ID+" th-1"); got != want {
+		t.Fatalf("issues after the twins' sync = %q, want %q", got, want)
+	}
+	// The entry written last was synced last, so it owns the issue.
+	out, err = run(primary, "repo", "remove", "--json", "../third")
+	if err != nil {
+		t.Fatalf("bd repo remove ../third with a twin configured: %v\n%s", err, out)
+	}
+	removed.IssuesDeleted = 0
+	if err := json.Unmarshal([]byte(out), &removed); err != nil || removed.IssuesDeleted != 1 {
+		t.Fatalf("remove output %q (decode error %v), want issues_deleted 1: the removed twin owns th-1", out, err)
+	}
+	if got := additional(); len(got) != 1 || got[0] != linkedThird {
+		t.Fatalf("repos.additional after a twin's remove = %q, want [%q]", got, linkedThird)
+	}
+	if got := ids(); got != local.ID {
+		t.Fatalf("issues after a twin's remove = %q, want %q", got, local.ID)
+	}
+	mustRun(elsewhere, "repo", "sync")
+	if got, want := ids(), sortedRepoIssueIDs(local.ID+" th-1"); got != want {
+		t.Fatalf("issues after the sync that follows a twin's remove = %q, want %q", got, want)
+	}
 }
 
 // writeHydrationSource creates parent/name/.beads/issues.jsonl holding

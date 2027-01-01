@@ -7429,7 +7429,11 @@ bd repo add
     | stays relative to each user's home directory.
     |
     | This modifies .beads/config.yaml, which is version-controlled and
-    | shared across all clones of this repository.
+    | shared across all clones of this repository. An absolute path names a
+    | directory on this machine: in a clone where that directory is missing,
+    | 'bd repo sync' skips the entry, still exits 0, and says so only with
+    | --verbose. Use a ~/ path or a remote URL for a repository that other
+    | clones should hydrate too.
 
 bd repo list
   use: "list"
