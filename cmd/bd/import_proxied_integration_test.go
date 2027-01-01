@@ -375,6 +375,92 @@ func TestProxiedServerImport(t *testing.T) {
 		}
 	})
 
+	// An import that rewrites a row for a real reason journals no dep_add for
+	// an edge the row already holds. The dependency pass once inserted every
+	// edge with ON DUPLICATE KEY UPDATE and took the insert's count for "the
+	// edge is new"; the proxied connection is opened with clientFoundRows and
+	// reports 1 for a matched duplicate, so every stored edge of a rewritten
+	// row was journaled as added again. An edge the import does add is still
+	// journaled, once.
+	t.Run("rewritten_row_journals_no_dep_add_for_a_stored_edge", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "impe")
+		db := openProxiedDB(t, p)
+
+		path := filepath.Join(p.dir, "edges.jsonl")
+		importFile := func(issues []*types.Issue) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(importFixtureJSONL(t, issues)), 0o644); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+			stdout, stderr, err := bdProxiedRunBuffersWithEnv(t, bd, p.dir, []string{"BD_EVENTS_JOURNAL=1"}, "import", path)
+			if err != nil {
+				t.Fatalf("bd import: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+			}
+		}
+		// depAdds lists the journal's dep_add records by issue id. The records
+		// are decoded here because the journal tests' helper builds on unix
+		// alone and this file builds wherever cgo does.
+		depAdds := func() []string {
+			t.Helper()
+			stdout, stderr, err := bdProxiedRunBuffersWithEnv(t, bd, p.dir, []string{"BD_EVENTS_JOURNAL=1"}, "events", "export")
+			if err != nil {
+				t.Fatalf("bd events export: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+			}
+			var ids []string
+			for _, line := range strings.Split(stdout, "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.HasPrefix(line, "{") {
+					continue
+				}
+				var rec struct {
+					Op      string `json:"op"`
+					IssueID string `json:"issue_id"`
+				}
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("decode journal record %q: %v", line, err)
+				}
+				if rec.Op == "dep_add" {
+					ids = append(ids, rec.IssueID)
+				}
+			}
+			return ids
+		}
+
+		importFile(fixtureIssues("impe"))
+		if got := depAdds(); len(got) != 1 || got[0] != "impe-r2" {
+			t.Fatalf("dep_add records after the first import = %v, want [impe-r2]", got)
+		}
+
+		// One edge in the file: the pass reads the pair from the table. The
+		// new label is the reason impe-r2 is rewritten.
+		relabeled := fixtureIssues("impe")
+		relabeled[1].Labels = []string{"added-later"}
+		importFile(relabeled)
+		if got := proxiedImportQueryInt(t, db, "SELECT COUNT(*) FROM labels WHERE issue_id = 'impe-r2'"); got != 1 {
+			t.Fatalf("impe-r2 labels after the relabel = %d, want 1 (the row was not rewritten)", got)
+		}
+		if got := depAdds(); len(got) != 1 {
+			t.Errorf("dep_add records after a rewrite of impe-r2 = %v, want the first import's one", got)
+		}
+
+		// Two edges in the file: the pass answers from its batch read. The
+		// stored edge is still not journaled, and the new one is.
+		widened := fixtureIssues("impe")
+		widened[1].Labels = []string{"added-later", "and-again"}
+		widened[2].Dependencies = []*types.Dependency{{IssueID: "impe-r3", DependsOnID: "impe-r1", Type: types.DepRelated}}
+		importFile(widened)
+		if got := proxiedImportQueryInt(t, db, "SELECT COUNT(*) FROM labels WHERE issue_id = 'impe-r2'"); got != 2 {
+			t.Fatalf("impe-r2 labels after the second relabel = %d, want 2 (the row was not rewritten)", got)
+		}
+		if got := depAdds(); len(got) != 2 || got[1] != "impe-r3" {
+			t.Errorf("dep_add records after an import that adds impe-r3's edge = %v, want [impe-r2 impe-r3]", got)
+		}
+		if got := proxiedImportQueryInt(t, db, "SELECT COUNT(*) FROM dependencies WHERE issue_id IN ('impe-r2', 'impe-r3')"); got != 2 {
+			t.Errorf("stored edges of impe-r2 and impe-r3 = %d, want 2", got)
+		}
+	})
+
 	t.Run("stdin_dash_and_redirect_guard", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "impb")

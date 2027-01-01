@@ -3,6 +3,7 @@ package issueops
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
@@ -37,7 +38,11 @@ import (
 type depBatchLookups struct {
 	wisps        map[string]struct{}
 	issuesExists map[string]bool
-	graph        *depGraph
+	// graph holds every outgoing row of the batch's sources, which is what
+	// edgeStored asks. walk says it also holds the batch's endpoints in both
+	// directions and answers the cycle and hierarchy checks.
+	graph *depGraph
+	walk  bool
 }
 
 // depBatchGraphMinEdges is the number of scheduling edges in a batch at which
@@ -52,7 +57,7 @@ const depBatchLookupsMinDeps = 2
 
 func newDepBatchLookups(ctx context.Context, tx DBTX, deps []*types.Dependency) (*depBatchLookups, error) {
 	l := &depBatchLookups{}
-	var ids []string
+	var ids, sources []string
 	seen := map[string]bool{}
 	add := func(id string) {
 		if id != "" && !seen[id] {
@@ -60,9 +65,14 @@ func newDepBatchLookups(ctx context.Context, tx DBTX, deps []*types.Dependency) 
 			ids = append(ids, id)
 		}
 	}
+	seenSource := map[string]bool{}
 	scheduling := 0
 	for _, dep := range deps {
 		add(dep.IssueID)
+		if dep.IssueID != "" && !seenSource[dep.IssueID] {
+			seenSource[dep.IssueID] = true
+			sources = append(sources, dep.IssueID)
+		}
 		add(dep.DependsOnID)
 		if types.IsSchedulingEdge(dep.Type) && dep.IssueID != dep.DependsOnID {
 			scheduling++
@@ -85,8 +95,9 @@ func newDepBatchLookups(ctx context.Context, tx DBTX, deps []*types.Dependency) 
 	if l.issuesExists, err = idSetInTx(ctx, tx, "issues", issueTargets); err != nil {
 		return nil, err
 	}
+	l.graph = newDepGraph()
 	if scheduling >= depBatchGraphMinEdges {
-		l.graph = newDepGraph()
+		l.walk = true
 		// Every edge the pass writes has its source here, and every search
 		// starts (forward) and ends (backward) at one of these.
 		if err = l.graph.load(ctx, tx, ids, false); err != nil {
@@ -95,6 +106,13 @@ func newDepBatchLookups(ctx context.Context, tx DBTX, deps []*types.Dependency) 
 		if err = l.graph.load(ctx, tx, ids, true); err != nil {
 			return nil, err
 		}
+		return l, nil
+	}
+	// Too few scheduling edges for the walk. The pass still asks of every
+	// pair whether it is stored (edgeStored), and the outgoing rows of the
+	// sources answer that for the whole batch.
+	if err = l.graph.load(ctx, tx, sources, false); err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -152,7 +170,7 @@ func (l *depBatchLookups) targetExists(ctx context.Context, tx DBTX, kind DepTar
 
 // checkHierarchy is CheckBlockingHierarchyInTx(ctx, tx, dep, nil).
 func (l *depBatchLookups) checkHierarchy(ctx context.Context, tx DBTX, dep *types.Dependency) error {
-	if l == nil || l.graph == nil {
+	if l == nil || !l.walk {
 		return CheckBlockingHierarchyInTx(ctx, tx, dep, nil)
 	}
 	if dep.Type != types.DepBlocks && dep.Type != types.DepConditionalBlocks {
@@ -184,7 +202,7 @@ func (l *depBatchLookups) checkHierarchy(ctx context.Context, tx DBTX, dep *type
 
 // checkCycle is CheckDependencyCycleInTx(ctx, tx, dep, nil).
 func (l *depBatchLookups) checkCycle(ctx context.Context, tx DBTX, dep *types.Dependency) error {
-	if l == nil || l.graph == nil {
+	if l == nil || !l.walk {
 		return CheckDependencyCycleInTx(ctx, tx, dep, nil)
 	}
 	if dep.IssueID == dep.DependsOnID {
@@ -201,6 +219,40 @@ func (l *depBatchLookups) checkCycle(ctx context.Context, tx DBTX, dep *types.De
 		return domain.ErrDependencyCycle
 	}
 	return nil
+}
+
+// edgeStored reports whether depTable holds a row for dep's pair, asked before
+// the pass's INSERT ... ON DUPLICATE KEY UPDATE type = type; the pass does not
+// insert a pair that is stored. The insert's count cannot say it afterwards: a
+// connection opened with clientFoundRows (the proxied server's) reports 1 for
+// a matched duplicate, as it does for a new row, so the pass once took every
+// stored edge of a rewritten row for a new one and journaled a dep_add for it.
+//
+// A pair the graph holds is stored. One it does not hold, while it holds every
+// outgoing row of the source (or every incoming row of the target), is not.
+// Any other pair, and every pair of a pass without batch lookups, is read from
+// the table.
+//
+//nolint:gosec // G201: depTable is one of the two fixed dependency tables.
+func (l *depBatchLookups) edgeStored(ctx context.Context, tx DBTX, depTable string, dep *types.Dependency) (bool, error) {
+	if l != nil && l.graph != nil {
+		if _, known := l.graph.rows[depEdgeKey{table: depTable, source: dep.IssueID, target: dep.DependsOnID}]; known {
+			return true, nil
+		}
+		if l.graph.loadedOut[dep.IssueID] || l.graph.loadedIn[dep.DependsOnID] {
+			return false, nil
+		}
+	}
+	var one int
+	err := tx.QueryRowContext(ctx, fmt.Sprintf(
+		"SELECT 1 FROM %s WHERE issue_id = ? AND %s = ? LIMIT 1", depTable, DepTargetExpr), dep.IssueID, dep.DependsOnID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to check stored dependency %s -> %s: %w", dep.IssueID, dep.DependsOnID, err)
+	}
+	return true, nil
 }
 
 // recordInsert keeps the in-memory graph equal to the edge tables after the
