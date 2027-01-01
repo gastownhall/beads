@@ -202,6 +202,7 @@ func runCreateLintIssue(in createInput) error {
 	}
 	lintIssue := &types.Issue{
 		IssueType:          types.IssueType(in.issueType).Normalize(),
+		Status:             types.Status(in.status),
 		Description:        in.description,
 		AcceptanceCriteria: in.acceptanceCriteria,
 	}

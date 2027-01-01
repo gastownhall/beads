@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -328,6 +329,173 @@ func TestLintIssue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLintIssuePostCompletionSections(t *testing.T) {
+	tests := []struct {
+		name        string
+		issue       *types.Issue
+		wantMissing []string
+	}{
+		// Spike: non-closed statuses require Goal, not Findings
+		{
+			name:        "create-time spike with Goal passes without Findings",
+			issue:       &types.Issue{IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: nil,
+		},
+		{
+			name:        "create-time spike without Goal reports only Goal",
+			issue:       &types.Issue{IssueType: types.TypeSpike, Description: "Investigate caching"},
+			wantMissing: []string{"## Goal"},
+		},
+		{
+			name:        "open spike with Goal passes without Findings",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: nil,
+		},
+		{
+			name:        "open spike missing Goal reports only Goal",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeSpike, Description: ""},
+			wantMissing: []string{"## Goal"},
+		},
+		{
+			name:        "in_progress spike with Goal passes without Findings",
+			issue:       &types.Issue{Status: types.StatusInProgress, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: nil,
+		},
+		{
+			name:        "blocked spike with Goal passes without Findings",
+			issue:       &types.Issue{Status: types.StatusBlocked, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: nil,
+		},
+		{
+			name:        "deferred spike with Goal passes without Findings",
+			issue:       &types.Issue{Status: types.StatusDeferred, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: nil,
+		},
+
+		// Spike: closed status requires both Goal and Findings
+		{
+			name:        "closed spike without Findings fails",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency"},
+			wantMissing: []string{"## Findings"},
+		},
+		{
+			name:        "closed spike missing both Goal and Findings reports both",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeSpike, Description: ""},
+			wantMissing: []string{"## Goal", "## Findings"},
+		},
+		{
+			name:        "closed spike with Goal and Findings passes",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeSpike, Description: "## Goal\nMeasure Dolt query latency\n\n## Findings\nP99 is 4ms"},
+			wantMissing: nil,
+		},
+
+		// Decision: non-closed statuses do not require post-completion sections
+		{
+			name:        "create-time decision passes without outcome sections",
+			issue:       &types.Issue{IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: nil,
+		},
+		{
+			name:        "open decision passes without outcome sections",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: nil,
+		},
+		{
+			name:        "in_progress decision passes without outcome sections",
+			issue:       &types.Issue{Status: types.StatusInProgress, IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: nil,
+		},
+		{
+			name:        "blocked decision passes without outcome sections",
+			issue:       &types.Issue{Status: types.StatusBlocked, IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: nil,
+		},
+		{
+			name:        "deferred decision passes without outcome sections",
+			issue:       &types.Issue{Status: types.StatusDeferred, IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: nil,
+		},
+
+		// Decision: closed status requires Decision, Rationale, and Alternatives Considered
+		{
+			name:        "closed decision missing all sections reports all three",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeDecision, Description: "Choose between Redis and SQLite"},
+			wantMissing: []string{"## Decision", "## Rationale", "## Alternatives Considered"},
+		},
+		{
+			name:        "closed decision missing Alternatives Considered reports remaining section",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeDecision, Description: "## Decision\nUse SQLite\n\n## Rationale\nSingle-file deployment"},
+			wantMissing: []string{"## Alternatives Considered"},
+		},
+		{
+			name:        "closed decision with all sections passes",
+			issue:       &types.Issue{Status: types.StatusClosed, IssueType: types.TypeDecision, Description: "## Decision\nUse SQLite\n\n## Rationale\nSingle-file deployment\n\n## Alternatives Considered\nRedis required an external daemon"},
+			wantMissing: nil,
+		},
+
+		// Non-post-completion types remain enforced when open or at create time
+		{
+			name:        "open bug still requires Steps to Reproduce and Acceptance Criteria",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeBug, Description: "Crashes on startup"},
+			wantMissing: []string{"## Steps to Reproduce", "## Acceptance Criteria"},
+		},
+		{
+			name:        "open task still requires Acceptance Criteria",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeTask, Description: "Implement retry loop"},
+			wantMissing: []string{"## Acceptance Criteria"},
+		},
+		{
+			name:        "open feature still requires Acceptance Criteria",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeFeature, Description: "Add dark mode"},
+			wantMissing: []string{"## Acceptance Criteria"},
+		},
+		{
+			name:        "open story still requires Acceptance Criteria",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeStory, Description: "As an operator, I want alerts"},
+			wantMissing: []string{"## Acceptance Criteria"},
+		},
+		{
+			name:        "open milestone has no required sections",
+			issue:       &types.Issue{Status: types.StatusOpen, IssueType: types.TypeMilestone, Description: ""},
+			wantMissing: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateLintConfig(t)
+			assertMissing(t, LintIssue(tt.issue), tt.wantMissing...)
+		})
+	}
+
+	t.Run("additive lint.sections config still applies to open decision and spike", func(t *testing.T) {
+		isolateLintConfig(t)
+		config.Set("lint.sections.decision", "Context")
+		config.Set("lint.sections.spike", "Timebox")
+
+		openDecision := &types.Issue{
+			Status:      types.StatusOpen,
+			IssueType:   types.TypeDecision,
+			Description: "Choose cache backend",
+		}
+		assertMissing(t, LintIssue(openDecision), "## Context")
+
+		openSpike := &types.Issue{
+			Status:      types.StatusOpen,
+			IssueType:   types.TypeSpike,
+			Description: "## Goal\nMeasure latency",
+		}
+		assertMissing(t, LintIssue(openSpike), "## Timebox")
+
+		closedSpike := &types.Issue{
+			Status:      types.StatusClosed,
+			IssueType:   types.TypeSpike,
+			Description: "## Goal\nMeasure latency",
+		}
+		assertMissing(t, LintIssue(closedSpike), "## Findings", "## Timebox")
+	})
 }
 
 func TestValidateCloseReason(t *testing.T) {

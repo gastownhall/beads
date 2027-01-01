@@ -279,6 +279,7 @@ var createCmd = &cobra.Command{
 		if validateTemplate || validationMode == "error" || validationMode == "warn" {
 			lintIssue := &types.Issue{
 				IssueType:          types.IssueType(issueType).Normalize(),
+				Status:             types.Status(statusFlag),
 				Description:        description,
 				AcceptanceCriteria: acceptance,
 			}
