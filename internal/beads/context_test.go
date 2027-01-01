@@ -2089,6 +2089,37 @@ func TestInOwnServiceHome(t *testing.T) {
 			}
 		})
 	}
+
+	// The "uid 0" row above is rejected by the ownership check, because the
+	// fixture home is owned by the test's own uid, so it never reaches the root
+	// gate. This case does: a home the system already holds, owned by root and
+	// strictly below its root, so location and ownership both pass for euid 0
+	// and only the gate (euid <= 0) can reject. It fails if the gate is
+	// weakened to euid < 0.
+	t.Run("root gate with a root-owned home", func(t *testing.T) {
+		for _, c := range []struct{ root, home string }{
+			{"/var/lib", "/var/lib/dpkg"},
+			{"/var/lib", "/var/lib/systemd"},
+			{"/usr", "/usr/bin"},
+			{"/usr", "/usr/lib"},
+			{"/private", "/private/etc"},
+		} {
+			physRoot, err := filepath.EvalSymlinks(c.root)
+			if err != nil {
+				continue
+			}
+			physHome, err := filepath.EvalSymlinks(c.home)
+			if err != nil || !pathBelow(physHome, physRoot) || !dirOwnedBy(physHome, 0) {
+				continue
+			}
+			path := filepath.Join(c.home, ".beads")
+			if got := inOwnServiceHome(path, c.root, c.home, 0); got {
+				t.Errorf("inOwnServiceHome(%q, %q, %q, 0) = true for a root-owned home, want false: the root gate must reject euid 0", path, c.root, c.home)
+			}
+			return
+		}
+		t.Skip("no root-owned directory strictly below a system root was found to stand in for a root service home")
+	})
 }
 
 // TestInOwnServiceHome_ContributorVarLibCases ports PR #6326's

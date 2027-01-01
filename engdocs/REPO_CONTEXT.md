@@ -230,8 +230,11 @@ effective uid is not 0, the account's home (from the account database, else
 `$HOME`) is an existing directory strictly below the physical `/var/lib` and
 owned by the effective uid, and the requested path is spelled under
 `/var/lib`, lexically or in its physical form, and resolves inside that home
-after symlink resolution. `/var/lib` itself, sibling services, and homes owned
-by another uid (even when group permissions or ACLs grant access) stay
+after symlink resolution. `BEADS_DIR` is made canonical (symlinks resolved)
+before the boundary check, so an alias outside `/var/lib` that resolves into
+the home is admitted as its physical path. `/var/lib` itself, sibling
+services, and homes owned by another uid (even when group permissions or ACLs
+grant access) stay
 rejected. The ownership gate is the trust basis: in pure-Go builds `os/user`
 may fall back to `$HOME` for the home lookup, so location alone is not
 evidence the directory is this account's own. The ownership and

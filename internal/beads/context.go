@@ -705,9 +705,11 @@ var serviceHomeAccount = func() (home string, euid int) {
 // inOwnServiceHome reports whether path lies inside home, an account home
 // strictly below root (production: /var/lib) that is a directory owned by
 // euid, a non-root effective uid. Both home and path are compared
-// after symlink resolution, so a link out of the home or the root never
-// qualifies, while a path that does not exist yet still can. The request must
-// also be spelled under root, lexically or physically.
+// after symlink resolution, so an existing link out of the home or the root
+// never qualifies, while a path that does not exist yet still can. A dangling
+// link out of the home counts as such a path and is admitted; no production
+// caller reaches that, because both require the directory to exist first. The
+// request must also be spelled under root, lexically or physically.
 func inOwnServiceHome(path, root, home string, euid int) bool {
 	if euid <= 0 || home == "" || !filepath.IsAbs(home) {
 		// Root never qualifies, a negative uid means none is known, and only
