@@ -20,6 +20,7 @@ go_test(
         "child_id_test.go",
         "children_test.go",
         "close_guard_test.go",
+        "comments_omitted_hint_cli_test.go",
         "comments_test.go",
         "corpus_test.go",
         "defer_test.go",
