@@ -32,6 +32,18 @@ func idScanSQL(main, labels string, limit int) string {
 		main, labels, limit)
 }
 
+// anyScanSQL is idScanSQL for a one-label LabelsAny filter.
+func anyScanSQL(main, labels string, limit int) string {
+	return fmt.Sprintf(`^SELECT DISTINCT %[1]s\.id FROM %[1]s JOIN %[2]s label_filter_any ON label_filter_any\.issue_id = %[1]s\.id\s+WHERE label_filter_any\.label IN \(\?\)\s+ORDER BY created_at DESC, id ASC\s+LIMIT %[3]d$`,
+		main, labels, limit)
+}
+
+// plainProbeSQL matches the id probe of an unbounded or above-ceiling read with
+// no label filter: it has no ORDER BY.
+func plainProbeSQL(main string, limit int) string {
+	return fmt.Sprintf(`^SELECT %[1]s\.id FROM %[1]s\s+LIMIT %[2]d$`, main, limit)
+}
+
 // byIDsSQL matches one by-IDs counts statement over n ids for a table family.
 func byIDsSQL(main string, n int) string {
 	ph := strings.TrimSuffix(strings.Repeat(`\?,`, n), ",")
@@ -156,7 +168,7 @@ func assertDelivered(t *testing.T, got []*types.IssueWithCounts, want []string, 
 	}
 	for k, id := range want {
 		if got[k].Issue.ID != id {
-			t.Fatalf("row %d is %s, want %s (the id scan's order)", k, got[k].Issue.ID, id)
+			t.Fatalf("row %d is %s, want %s", k, got[k].Issue.ID, id)
 		}
 		if got[k].CommentCount != marks[id] {
 			t.Fatalf("row %d (%s) carries comment count %d, want %d: another id's row", k, id, got[k].CommentCount, marks[id])
@@ -267,11 +279,12 @@ func probeOverflowRows(prefix string) *sqlmock.Rows {
 	return idRows(pageIDs(prefix, countsIDsFirstMaxBound+1)...)
 }
 
-// TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst pins that a read with
-// no bound, or one above countsIDsFirstMaxBound, runs the id scan as a probe
-// capped one past the ceiling, and that a probe that comes back within the
-// ceiling — at exactly the ceiling included — is hydrated by-IDs and
-// delivered in the scan's order, with no predicate-form statement.
+// TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst pins that a
+// label-filtered read with no bound, or one above countsIDsFirstMaxBound, runs
+// the id scan, ORDER BY included, as a probe capped one past the ceiling, and
+// that a probe that comes back within the ceiling — at exactly the ceiling
+// included — is hydrated by-IDs and delivered in the listing's order, with no
+// predicate-form statement.
 func TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -286,11 +299,12 @@ func TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, mock, tx := beginMockTx(t)
 			ids, marks, created := scrambled("bd", tc.matches)
+			scanned := shuffled(ids)
 
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
-			mock.ExpectQuery(idScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows(ids...))
+			mock.ExpectQuery(idScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows(scanned...))
 			mock.ExpectQuery(byIDsSQL("issues", len(ids))).
-				WithArgs(byIDsArgs(IssuesFilterTables, ids, true)...).WillReturnRows(countsRows(shuffled(ids), marks, created))
+				WithArgs(byIDsArgs(IssuesFilterTables, scanned, true)...).WillReturnRows(countsRows(shuffled(scanned), marks, created))
 
 			f := tc.filter
 			f.SkipWisps = true
@@ -326,6 +340,69 @@ func TestSearchIssuesWithCountsUnboundedEmptyProbeStillResolvesTables(t *testing
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+// TestSearchIssuesWithCountsLabelsAnyProbeKeepsItsOrder pins the other label
+// JOIN: a LabelsAny probe keeps the ORDER BY too.
+func TestSearchIssuesWithCountsLabelsAnyProbeKeepsItsOrder(t *testing.T) {
+	_, mock, tx := beginMockTx(t)
+	ids, marks, created := scrambled("bd", 9)
+
+	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
+	mock.ExpectQuery(anyScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows(ids...))
+	mock.ExpectQuery(byIDsSQL("issues", len(ids))).
+		WithArgs(byIDsArgs(IssuesFilterTables, ids, true)...).WillReturnRows(countsRows(shuffled(ids), marks, created))
+
+	filter := types.IssueFilter{LabelsAny: []string{"hot"}, SortBy: "created", SkipWisps: true}
+	got, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", filter)
+	if err != nil {
+		t.Fatalf("SearchIssuesWithCountsInTx: %v", err)
+	}
+	assertDelivered(t, got, ids, marks)
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+// TestSearchIssuesWithCountsPlainProbeAroundTheCeiling pins an unbounded read
+// with no label filter on both sides of the ceiling. The probe has no ORDER BY
+// (#8703). One id below the ceiling and at it, the probe holds every match, and
+// the rows are delivered in the listing's order though the probe and the
+// hydration both return them out of it: every row here ties on priority and
+// created_at, so the order is the id's. One past the ceiling, the probe's ids
+// are discarded and the predicate form runs with its ORDER BY.
+func TestSearchIssuesWithCountsPlainProbeAroundTheCeiling(t *testing.T) {
+	for _, matches := range []int{countsIDsFirstMaxBound - 1, countsIDsFirstMaxBound, countsIDsFirstMaxBound + 1} {
+		t.Run(fmt.Sprintf("%d matches", matches), func(t *testing.T) {
+			_, mock, tx := beginMockTx(t)
+			sorted := pageIDs("bd", matches)
+			scanned := shuffled(sorted)
+			marks := map[string]int{}
+			for k, id := range sorted {
+				marks[id] = 1000 + k
+			}
+
+			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
+			mock.ExpectQuery(plainProbeSQL("issues", countsIDsFirstMaxBound+1)).WillReturnRows(idRows(scanned...))
+			if matches <= countsIDsFirstMaxBound {
+				mock.ExpectQuery(byIDsSQL("issues", matches)).
+					WithArgs(byIDsArgs(IssuesFilterTables, scanned, true)...).
+					WillReturnRows(countsRows(shuffled(scanned), marks, map[string]time.Time{}))
+			} else {
+				mock.ExpectQuery(`(?s)^\s*SELECT .*FROM issues i\s.*ORDER BY i\.priority ASC, i\.created_at DESC, i\.id ASC\s*$`).
+					WillReturnRows(countsRows(sorted, marks, map[string]time.Time{}))
+			}
+
+			got, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", types.IssueFilter{SkipWisps: true})
+			if err != nil {
+				t.Fatalf("SearchIssuesWithCountsInTx: %v", err)
+			}
+			assertDelivered(t, got, sorted, marks)
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet sql expectations: %v", err)
+			}
+		})
 	}
 }
 
