@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd import --dedup` names the stale rows it skipped again.** When a real
+  import with `--dedup` both dropped rows whose title matched an open issue
+  and skipped rows older than the stored ones, the text line took the
+  duplicate count out of the stale count, which never held it: the
+  `(N stale skipped; use --allow-stale to restore older rows)` note was
+  missing whenever the duplicates were at least as many as the stale rows,
+  and too low otherwise. The line now counts the stale rows themselves, as
+  `--dry-run` and `stale_skipped_ids` in the `--json` output already did.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
