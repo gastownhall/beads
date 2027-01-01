@@ -64,6 +64,23 @@ type closeJSONEntry struct {
 	types.Issue
 	AutoClosedMolecule       *types.Issue `json:"auto_closed_molecule"`
 	MoleculeAutoCloseRefusal *string      `json:"molecule_auto_close_refusal"`
+	AlreadyClosed            *bool        `json:"already_closed"`
+}
+
+// requireCloseJSONMarksAlreadyClosed asserts that the `bd close --json`
+// entries of a batch over ids (already decoded and in argument order) carry
+// already_closed: true exactly for the ids in already, and omit it for every
+// other entry (bd-th8229).
+func requireCloseJSONMarksAlreadyClosed(t *testing.T, entries []closeJSONEntry, already map[string]bool) {
+	t.Helper()
+	for i, entry := range entries {
+		switch {
+		case already[entry.ID] && (entry.AlreadyClosed == nil || !*entry.AlreadyClosed):
+			t.Errorf("entry %d (%s) was an already-closed no-op but does not carry already_closed: true (got %v)", i, entry.ID, entry.AlreadyClosed)
+		case !already[entry.ID] && entry.AlreadyClosed != nil:
+			t.Errorf("entry %d (%s) was a real close but carries already_closed: %v; a real close omits it", i, entry.ID, *entry.AlreadyClosed)
+		}
+	}
 }
 
 // decodeCloseJSON decodes the array of closed issues `bd close --json` prints
@@ -170,9 +187,9 @@ func TestEmbeddedCloseBasicSharedStore(t *testing.T) {
 	t.Run("close_json_mixed_batch_includes_already_closed", func(t *testing.T) {
 		already := bdCreate(t, bd, dir, "Mixed already", "--type", "task")
 		fresh := bdCreate(t, bd, dir, "Mixed fresh", "--type", "task")
-		bdClose(t, bd, dir, already.ID) // pre-close one
+		bdClose(t, bd, dir, already.ID, "--reason", "FIRST") // pre-close one
 
-		cmd := exec.Command(bd, "close", already.ID, fresh.ID, "--json")
+		cmd := exec.Command(bd, "close", already.ID, fresh.ID, "--reason", "SECOND", "--json")
 		cmd.Dir = dir
 		cmd.Env = bdEnv(dir)
 		stdout, stderr, err := runCommandBuffers(t, cmd)
@@ -193,6 +210,49 @@ func TestEmbeddedCloseBasicSharedStore(t *testing.T) {
 		}
 		if !strings.Contains(s, already.ID) || !strings.Contains(s, fresh.ID) {
 			t.Errorf("expected both %s and %s in JSON output, got: %s", already.ID, fresh.ID, s)
+		}
+		// bd-th8229: only the no-op is marked, and it reports the reason it
+		// kept; the real close reports the reason it stored.
+		entries := decodeCloseJSON(t, s, []string{already.ID, fresh.ID})
+		requireCloseJSONMarksAlreadyClosed(t, entries, map[string]bool{already.ID: true})
+		if got := entries[0].CloseReason; got != "FIRST" {
+			t.Errorf("already-closed entry close_reason = %q, want %q (first close wins)", got, "FIRST")
+		}
+		if got := entries[1].CloseReason; got != "SECOND" {
+			t.Errorf("real-close entry close_reason = %q, want %q", got, "SECOND")
+		}
+	})
+
+	// The wrapped shape: with --suggest-next (and something to report), the
+	// closed array moves under "closed" — the already-closed marker must
+	// survive the wrap, still on the no-op entry only (bd-th8229 / #4816).
+	t.Run("close_json_wrapped_suggest_next_marks_already_closed", func(t *testing.T) {
+		blocker := bdCreate(t, bd, dir, "Wrapped unblock blocker", "--type", "task")
+		blocked := bdCreate(t, bd, dir, "Wrapped unblock blocked", "--type", "task")
+		bdDepAdd(t, bd, dir, blocked.ID, blocker.ID)
+		bdClose(t, bd, dir, blocker.ID, "--reason", "FIRST") // real close; unblocks `blocked`
+
+		out := bdClose(t, bd, dir, "--json", "--suggest-next", blocker.ID, "--reason", "SECOND")
+		start := strings.Index(out, "{")
+		if start < 0 {
+			t.Fatalf("expected a wrapped JSON object from --suggest-next --json, got: %s", out)
+		}
+		var payload struct {
+			Closed    []closeJSONEntry `json:"closed"`
+			Unblocked []*types.Issue   `json:"unblocked"`
+		}
+		if err := json.Unmarshal([]byte(out[start:]), &payload); err != nil {
+			t.Fatalf("parse wrapped close JSON: %v\n%s", err, out[start:])
+		}
+		if len(payload.Closed) != 1 || payload.Closed[0].ID != blocker.ID {
+			t.Fatalf("closed array = %+v, want exactly the re-closed %s", payload.Closed, blocker.ID)
+		}
+		requireCloseJSONMarksAlreadyClosed(t, payload.Closed, map[string]bool{blocker.ID: true})
+		if got := payload.Closed[0].CloseReason; got != "FIRST" {
+			t.Errorf("wrapped already-closed entry close_reason = %q, want %q (first close wins)", got, "FIRST")
+		}
+		if len(payload.Unblocked) == 0 || payload.Unblocked[0].ID != blocked.ID {
+			t.Errorf("unblocked = %+v, want %s still reported by the retry-safe --suggest-next", payload.Unblocked, blocked.ID)
 		}
 	})
 
@@ -592,7 +652,8 @@ func TestEmbeddedCloseAlreadyClosedContinue(t *testing.T) {
 		// idempotent re-close must advance the molecule AND persist the advance, not
 		// just mutate the in-memory working set.
 		beforeCommits := countCommits()
-		_ = bdClose(t, bd, cdir, step1.ID, "--reason", "retry", "--continue")
+		out := bdClose(t, bd, cdir, step1.ID, "--reason", "retry", "--continue")
+		requireAlreadyClosedReport(t, out, step1.ID)
 
 		got, err := os.ReadFile(filepath.Join(cbeads, "last-touched"))
 		if err != nil {
@@ -666,7 +727,8 @@ func TestEmbeddedCloseAlreadyClosedClaimNextAndMolecule(t *testing.T) {
 		// re-running `bd close X --claim-next` got its next work item — and that
 		// property is what the adjudication traded away; bd-yby99.30 carries it.
 		beforeCommits := countCommits()
-		_ = bdClose(t, bd, cdir, target.ID, "--claim-next")
+		out := bdClose(t, bd, cdir, target.ID, "--claim-next")
+		requireAlreadyClosedReport(t, out, target.ID)
 
 		got := bdShow(t, bd, cdir, next.ID)
 		if got.Status != types.StatusOpen || got.Assignee != "" {
@@ -713,7 +775,11 @@ func TestEmbeddedCloseAlreadyClosedClaimNextAndMolecule(t *testing.T) {
 
 		// Re-close the already-closed final step. The idempotent re-close must replay
 		// molecule auto-close and re-close the stranded-open root.
-		_ = bdClose(t, bd, mdir, step2.ID, "--reason", "retry")
+		out := bdClose(t, bd, mdir, step2.ID, "--reason", "retry")
+		requireAlreadyClosedReport(t, out, step2.ID)
+		if want := "Auto-closed completed molecule " + root.ID; !strings.Contains(out, want) {
+			t.Errorf("the replayed molecule auto-close is no longer reported (%q):\n%s", want, out)
+		}
 
 		if got := bdShow(t, bd, mdir, root.ID); got.Status != types.StatusClosed {
 			t.Errorf("expected stranded-open molecule root %s re-closed by an already-closed re-close of the final step, got %s",
@@ -927,4 +993,190 @@ func TestEmbeddedCloseConcurrent(t *testing.T) {
 
 	t.Logf("created and closed %d issues across %d concurrent workers, %d in DB",
 		len(allIDs), numWorkers, stats.TotalIssues)
+}
+
+// GH#4816 (bd-th8229): re-closing an already-closed issue with a new --reason
+// keeps the first reason (the #4025 idempotency contract), so the CLI must not
+// report a close with the new reason as if it had been applied. It exits 0
+// and names the ID as already closed with the reason it still holds.
+func TestEmbeddedCloseAlreadyClosedNewReasonNotReportedAsApplied(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "rc")
+
+	issue := bdCreate(t, bd, dir, "Reclose reason", "--type", "task")
+	bdClose(t, bd, dir, issue.ID, "--reason", "FIRST")
+	out := bdClose(t, bd, dir, issue.ID, "--reason", "SECOND")
+
+	if got := bdShow(t, bd, dir, issue.ID).CloseReason; got != "FIRST" {
+		t.Fatalf("close_reason = %q after re-close, want %q (first close wins, #4025)", got, "FIRST")
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Closed") && strings.HasSuffix(strings.TrimSpace(line), ": SECOND") {
+			t.Errorf("re-close of already-closed %s reported success with the dropped reason:\n%s", issue.ID, out)
+		}
+	}
+	if strings.Contains(out, "✓ Closed") || strings.Contains(out, "SECOND") {
+		t.Errorf("re-close of already-closed %s must not report a close or the dropped reason, got:\n%s", issue.ID, out)
+	}
+	want := fmt.Sprintf("Already closed %s — Reclose reason (close reason unchanged: FIRST)", issue.ID)
+	if !strings.Contains(out, want) {
+		t.Errorf("re-close of already-closed %s should report %q, got:\n%s", issue.ID, want, out)
+	}
+}
+
+// requireAlreadyClosedReport asserts that a re-close's text output reports id
+// as the already-closed no-op it was, never as a close (bd-th8229), whatever
+// the retry contracts around it (--continue, --claim-next, molecule replay)
+// went on to do.
+func requireAlreadyClosedReport(t *testing.T, out, id string) {
+	t.Helper()
+	if !strings.Contains(out, "Already closed "+id+" ") {
+		t.Errorf("re-close of already-closed %s should report it as already closed, got:\n%s", id, out)
+	}
+	if strings.Contains(out, "✓ Closed "+id+" ") {
+		t.Errorf("re-close of already-closed %s reports a close:\n%s", id, out)
+	}
+}
+
+// requireRealCloseText asserts bd close's text report of a real close of id:
+// the success line it has always printed, and no already-closed line
+// (bd-th8229 changes only the no-op's report).
+func requireRealCloseText(t *testing.T, out, id, title, reason string) {
+	t.Helper()
+	want := fmt.Sprintf("✓ Closed %s — %s: %s\n", id, title, reason)
+	if !strings.Contains(out, want) {
+		t.Errorf("real close of %s should print %q, got:\n%s", id, want, out)
+	}
+	if strings.Contains(out, "Already closed") {
+		t.Errorf("real close of %s reports an already-closed no-op:\n%s", id, out)
+	}
+}
+
+// requireRealCloseJSON asserts bd close --json's report of a real close of
+// id: one closed entry with the stored reason and no already_closed member.
+func requireRealCloseJSON(t *testing.T, out, id, reason string) {
+	t.Helper()
+	entries := decodeCloseJSON(t, out, []string{id})
+	requireCloseJSONMarksAlreadyClosed(t, entries, nil)
+	if strings.Contains(out, "already_closed") {
+		t.Errorf("real close --json of %s carries already_closed:\n%s", id, out)
+	}
+	if got := entries[0].CloseReason; got != reason {
+		t.Errorf("real close --json of %s close_reason = %q, want %q", id, got, reason)
+	}
+}
+
+// TestEmbeddedCloseRealCloseOutputUnchanged pins bd-th8229's AC-4 on the
+// direct routes: a real close, batch or --if-revision, in text or --json,
+// reports exactly what it did before the already-closed report changed.
+func TestEmbeddedCloseRealCloseOutputUnchanged(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "rco")
+
+	batchText := bdCreate(t, bd, dir, "Real batch text", "--type", "task")
+	requireRealCloseText(t, bdClose(t, bd, dir, batchText.ID, "--reason", "done"), batchText.ID, "Real batch text", "done")
+
+	batchJSON := bdCreate(t, bd, dir, "Real batch json", "--type", "task")
+	requireRealCloseJSON(t, bdClose(t, bd, dir, batchJSON.ID, "--reason", "done", "--json"), batchJSON.ID, "done")
+
+	guardedText := bdCreate(t, bd, dir, "Real guarded text", "--type", "task")
+	out := bdClose(t, bd, dir, guardedText.ID, "--if-revision", revStr(bdShowRevision(t, bd, dir, guardedText.ID)), "--reason", "done")
+	requireRealCloseText(t, out, guardedText.ID, "Real guarded text", "done")
+
+	guardedJSON := bdCreate(t, bd, dir, "Real guarded json", "--type", "task")
+	out = bdClose(t, bd, dir, guardedJSON.ID, "--if-revision", revStr(bdShowRevision(t, bd, dir, guardedJSON.ID)), "--reason", "done", "--json")
+	requireRealCloseJSON(t, out, guardedJSON.ID, "done")
+}
+
+// auditStatusEntries counts the issue-status field_change entries the audit
+// sidecar (.beads/interactions.jsonl under dir) holds for id.
+func auditStatusEntries(t *testing.T, dir, id string) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, ".beads", "interactions.jsonl"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read audit sidecar: %v", err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var e struct {
+			Kind    string         `json:"kind"`
+			IssueID string         `json:"issue_id"`
+			Extra   map[string]any `json:"extra"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("parse audit line %q: %v", line, err)
+		}
+		if e.Kind == "field_change" && e.IssueID == id && e.Extra["field"] == "status" {
+			n++
+		}
+	}
+	return n
+}
+
+// closedEventCount counts id's closed events in bd history --events.
+func closedEventCount(t *testing.T, bd, dir, id string) int {
+	t.Helper()
+	n := 0
+	for _, event := range bdHistoryJSON(t, bd, dir, id, "--events") {
+		if event["event_type"] == string(types.EventClosed) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestEmbeddedCloseAlreadyClosedLeavesStateAndAuditUnchanged pins bd-th8229's
+// AC-5 on the direct routes: a successful re-close, batch or --if-revision,
+// keeps the first reason, adds no closed event and writes no issue-status
+// audit entry. The first close's own entry is the control that proves the
+// sidecar is on.
+func TestEmbeddedCloseAlreadyClosedLeavesStateAndAuditUnchanged(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "rcs")
+	bdRunOK(t, bd, dir, "config", "set", "audit.enabled", "true")
+
+	issue := bdCreate(t, bd, dir, "Reclose state", "--type", "task")
+	bdClose(t, bd, dir, issue.ID, "--reason", "FIRST")
+	audits := auditStatusEntries(t, dir, issue.ID)
+	if audits != 1 {
+		t.Fatalf("control: the real close wrote %d issue-status audit entries, want 1", audits)
+	}
+	events := closedEventCount(t, bd, dir, issue.ID)
+	if events == 0 {
+		t.Fatalf("control: the real close recorded no closed event")
+	}
+
+	bdClose(t, bd, dir, issue.ID, "--reason", "SECOND")
+	bdClose(t, bd, dir, issue.ID, "--if-revision", revStr(bdShowRevision(t, bd, dir, issue.ID)), "--reason", "THIRD")
+
+	if got := bdShow(t, bd, dir, issue.ID).CloseReason; got != "FIRST" {
+		t.Errorf("close_reason = %q after re-closes, want %q (first close wins)", got, "FIRST")
+	}
+	if got := closedEventCount(t, bd, dir, issue.ID); got != events {
+		t.Errorf("closed events = %d after re-closes, want %d", got, events)
+	}
+	if got := auditStatusEntries(t, dir, issue.ID); got != audits {
+		t.Errorf("issue-status audit entries = %d after re-closes, want %d", got, audits)
+	}
 }

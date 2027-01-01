@@ -62,6 +62,11 @@ When closing multiple issues, provide one --reason for all IDs or repeat
 to the first ID, the second --reason to the second ID, regardless of where
 the flags appear in the command line.
 
+Closing an issue that is already closed succeeds and changes nothing: the
+first close's reason stays. The issue is reported as "Already closed" with
+the reason it kept, and under --json its entry carries already_closed: true.
+Reopen the issue first to change the close reason.
+
 Closing a molecule's last open step also closes the molecule's root, with
 the reason "all steps complete", when the root is a poured molecule, a wisp,
 or an epic labeled "template"; any other epic stays open as close-eligible
@@ -261,9 +266,10 @@ in the molecule for you; add --no-auto to only show it.`,
 			if !res.Changed {
 				// Already closed: an idempotent no-op on the step's stored state. The
 				// old CloseIssue path also returned nil here and still reported the
-				// (already-closed) issue, so keep OUTPUT parity via the shared display
-				// block below — the issue stays in --json output and the text report
-				// exactly as before. Suppress the step's own real-state-change side
+				// (already-closed) issue, so the shared display block below still
+				// reports it, but as the no-op it was (bd-th8229, GH#4816): the text
+				// line says it was already closed and names the reason it kept, never
+				// the requested one the store did not apply. Suppress the step's own real-state-change side
 				// effects (the audit entry, so no spurious closed→closed; the
 				// closedCount bump; step-level pending-commit tracking, since the step
 				// write itself is a no-op), but still count the command as a successful
@@ -316,10 +322,12 @@ in the molecule for you; add --no-auto to only show it.`,
 
 			if jsonOutput {
 				if closedIssue != nil {
-					closedIssues = append(closedIssues, newClosedIssueJSON(closedIssue, res.AutoClosedMolecule, res.MoleculeAutoCloseRefusal))
+					closedIssues = append(closedIssues, newClosedIssueJSON(closedIssue, res.AutoClosedMolecule, res.MoleculeAutoCloseRefusal, !res.Changed))
 				}
-			} else {
+			} else if res.Changed {
 				debug.PrintNormal("%s Closed %s: %s\n", ui.RenderPass("✓"), printedFeedbackID(id, issueTitleOrEmpty(issue)), reason)
+			} else {
+				debug.PrintNormal("%s\n", alreadyClosedNotice(id, closedIssue))
 			}
 		}
 
@@ -835,6 +843,22 @@ func printNewlyUnblocked(unblocked []*types.Issue) {
 	}
 }
 
+// alreadyClosedNotice is the text line bd close prints, on every route, for
+// an ID whose close was an already-closed no-op (bd-th8229, GH#4816). The
+// store keeps the first close's reason (#4025), so the line names the ID as
+// already closed with the reason it still holds, read from the operation's
+// post-state snapshot post, and never the reason this command asked for. A
+// nil snapshot or an empty stored reason prints no reason rather than
+// inventing one. The check is muted: it is the closed-status symbol, not the
+// success marker of a close this command made.
+func alreadyClosedNotice(id string, post *types.Issue) string {
+	line := fmt.Sprintf("%s Already closed %s", ui.RenderMuted("✓"), printedFeedbackID(id, issueTitleOrEmpty(post)))
+	if post == nil || post.CloseReason == "" {
+		return line + " (close reason unchanged)"
+	}
+	return line + " (close reason unchanged: " + remedy.PrintedValue(post.CloseReason) + ")"
+}
+
 // closedIssueJSON is one entry of `bd close --json`'s list of closed issues:
 // the closed issue's own members, and beside them what its close did to the
 // molecule it completed (issueops.CloseResult.AutoClosedMolecule and
@@ -842,19 +866,28 @@ func printNewlyUnblocked(unblocked []*types.Issue) {
 // Beside, not around: every entry still decodes as the issue it always was,
 // and both members are absent unless the close completed a molecule. A batch
 // reports each root once, on the first entry under it.
+//
+// AlreadyClosed (already_closed, under the HTTP API's name) is true when the
+// close of this issue was an idempotent no-op because it was already closed
+// (bd-th8229, GH#4816): the store kept its first close, so the entry's
+// close_reason is the stored one, not the reason this command asked for. A
+// real close omits it. It speaks for this issue only: a molecule root may
+// still be auto-closed by the replay of an already-closed step's close.
 type closedIssueJSON struct {
 	*types.Issue
 	AutoClosedMolecule       *types.Issue `json:"auto_closed_molecule,omitempty"`
 	MoleculeAutoCloseRefusal string       `json:"molecule_auto_close_refusal,omitempty"`
+	AlreadyClosed            bool         `json:"already_closed,omitempty"`
 }
 
-// newClosedIssueJSON is closed's entry. The auto-closed root drops its
-// dependency records, as the closed issue does: `bd close` never prints them.
-func newClosedIssueJSON(closed, autoClosedMolecule *types.Issue, refusal string) closedIssueJSON {
+// newClosedIssueJSON is closed's entry; alreadyClosed is the inverse of the
+// close outcome's Changed. The auto-closed root drops its dependency records,
+// as the closed issue does: `bd close` never prints them.
+func newClosedIssueJSON(closed, autoClosedMolecule *types.Issue, refusal string, alreadyClosed bool) closedIssueJSON {
 	if autoClosedMolecule != nil {
 		autoClosedMolecule.Dependencies = nil
 	}
-	return closedIssueJSON{Issue: closed, AutoClosedMolecule: autoClosedMolecule, MoleculeAutoCloseRefusal: refusal}
+	return closedIssueJSON{Issue: closed, AutoClosedMolecule: autoClosedMolecule, MoleculeAutoCloseRefusal: refusal, AlreadyClosed: alreadyClosed}
 }
 
 // noticeUnservedMoleculeAutoClose names, on stderr, the molecule a close left

@@ -340,12 +340,41 @@ func TestProxiedServerCloseB(t *testing.T) {
 		issue := bdProxiedCreate(t, bd, p.dir, "Double close")
 		bdProxiedClose(t, bd, p.dir, issue.ID, "--reason", "first")
 		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "close", issue.ID, "--reason", "second")
-		_ = stdout
-		_ = stderr
-		_ = err
+		if err != nil {
+			t.Fatalf("re-close of an already-closed issue must exit 0: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		// bd-th8229 / GH#4816: the no-op names the reason the issue kept, never
+		// a close carrying the dropped one.
+		want := fmt.Sprintf("Already closed %s — Double close (close reason unchanged: first)", issue.ID)
+		if !strings.Contains(stdout, want) {
+			t.Errorf("re-close stdout should report %q, got:\n%s", want, stdout)
+		}
+		if strings.Contains(stdout, "✓ Closed") || strings.Contains(stdout, "second") {
+			t.Errorf("re-close stdout reports a close with the dropped reason:\n%s", stdout)
+		}
 		db := openProxiedDB(t, p)
 		if got := readCloseReason(t, db, issue.ID); got != "first" {
 			t.Errorf("re-close must not overwrite reason: got %q, want %q", got, "first")
+		}
+	})
+
+	// bd-th8229: the proxied twin of the embedded mixed-batch JSON case. Both
+	// entries stay, in argument order; only the no-op is marked
+	// already_closed, and it reports the reason it kept.
+	t.Run("close_json_mixed_batch_marks_already_closed", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "cjm")
+		already := bdProxiedCreate(t, bd, p.dir, "Mixed already")
+		fresh := bdProxiedCreate(t, bd, p.dir, "Mixed fresh")
+		bdProxiedClose(t, bd, p.dir, already.ID, "--reason", "FIRST")
+		out := bdProxiedClose(t, bd, p.dir, already.ID, fresh.ID, "--reason", "SECOND", "--json")
+		entries := decodeCloseJSON(t, out, []string{already.ID, fresh.ID})
+		requireCloseJSONMarksAlreadyClosed(t, entries, map[string]bool{already.ID: true})
+		if got := entries[0].CloseReason; got != "FIRST" {
+			t.Errorf("already-closed entry close_reason = %q, want %q (first close wins)", got, "FIRST")
+		}
+		if got := entries[1].CloseReason; got != "SECOND" {
+			t.Errorf("real-close entry close_reason = %q, want %q", got, "SECOND")
 		}
 	})
 
@@ -1176,4 +1205,74 @@ func TestProxiedServerCloseBeadGate(t *testing.T) {
 			t.Errorf("--force should close the gate regardless, got %q", got)
 		}
 	})
+}
+
+// TestProxiedServerCloseRealCloseOutputUnchanged is
+// TestEmbeddedCloseRealCloseOutputUnchanged's proxied-server twin
+// (bd-th8229, AC-4).
+func TestProxiedServerCloseRealCloseOutputUnchanged(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newSharedProxiedProject(t, bd, "pco")
+
+	batchText := bdProxiedCreate(t, bd, p.dir, "Real batch text")
+	requireRealCloseText(t, bdProxiedClose(t, bd, p.dir, batchText.ID, "--reason", "done"), batchText.ID, "Real batch text", "done")
+
+	batchJSON := bdProxiedCreate(t, bd, p.dir, "Real batch json")
+	requireRealCloseJSON(t, bdProxiedClose(t, bd, p.dir, batchJSON.ID, "--reason", "done", "--json"), batchJSON.ID, "done")
+
+	guardedText := bdProxiedCreate(t, bd, p.dir, "Real guarded text")
+	out := bdProxiedClose(t, bd, p.dir, guardedText.ID, "--if-revision", proxiedRevStr(bdProxiedShowRevision(t, bd, p.dir, guardedText.ID)), "--reason", "done")
+	requireRealCloseText(t, out, guardedText.ID, "Real guarded text", "done")
+
+	guardedJSON := bdProxiedCreate(t, bd, p.dir, "Real guarded json")
+	out = bdProxiedClose(t, bd, p.dir, guardedJSON.ID, "--if-revision", proxiedRevStr(bdProxiedShowRevision(t, bd, p.dir, guardedJSON.ID)), "--reason", "done", "--json")
+	requireRealCloseJSON(t, out, guardedJSON.ID, "done")
+}
+
+// TestProxiedServerCloseAlreadyClosedLeavesStateAndAuditUnchanged is
+// TestEmbeddedCloseAlreadyClosedLeavesStateAndAuditUnchanged's proxied-server
+// twin (bd-th8229, AC-5).
+func TestProxiedServerCloseAlreadyClosedLeavesStateAndAuditUnchanged(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newSharedProxiedProject(t, bd, "pcs")
+	if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "audit.enabled", "true"); err != nil {
+		t.Fatalf("bd config set audit.enabled: %v\n%s", err, out)
+	}
+
+	issue := bdProxiedCreate(t, bd, p.dir, "Reclose state")
+	bdProxiedClose(t, bd, p.dir, issue.ID, "--reason", "FIRST")
+	db := openProxiedDB(t, p)
+	closedEvents := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM events WHERE issue_id = ? AND event_type = ?", issue.ID, types.EventClosed).Scan(&n); err != nil {
+			t.Fatalf("count closed events: %v", err)
+		}
+		return n
+	}
+	audits := auditStatusEntries(t, p.dir, issue.ID)
+	if audits != 1 {
+		t.Fatalf("control: the real close wrote %d issue-status audit entries, want 1", audits)
+	}
+	events := closedEvents()
+	if events == 0 {
+		t.Fatalf("control: the real close recorded no closed event")
+	}
+
+	bdProxiedClose(t, bd, p.dir, issue.ID, "--reason", "SECOND")
+	bdProxiedClose(t, bd, p.dir, issue.ID, "--if-revision", proxiedRevStr(bdProxiedShowRevision(t, bd, p.dir, issue.ID)), "--reason", "THIRD")
+
+	if got := readCloseReason(t, db, issue.ID); got != "FIRST" {
+		t.Errorf("close_reason = %q after re-closes, want %q (first close wins)", got, "FIRST")
+	}
+	if got := closedEvents(); got != events {
+		t.Errorf("closed events = %d after re-closes, want %d", got, events)
+	}
+	if got := auditStatusEntries(t, p.dir, issue.ID); got != audits {
+		t.Errorf("issue-status audit entries = %d after re-closes, want %d", got, audits)
+	}
 }
