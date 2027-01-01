@@ -38,6 +38,25 @@ func byIDsSQL(main string, n int) string {
 	return fmt.Sprintf(`(?s)^\s*SELECT .*FROM %s i\s.*WHERE i\.id IN \(%s\)\s*$`, regexp.QuoteMeta(main), ph)
 }
 
+func TestSearchIssuesWithCountsBindsScopedIDsAfterPredicate(t *testing.T) {
+	_, mock, tx := beginMockTx(t)
+	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	filter := types.IssueFilter{SkipWisps: true, TitleContains: "needle", IDs: []string{"one", "two"}, SortBy: "id"}
+	args := []driver.Value{"%needle%", "one", "two"}
+	for range 12 {
+		args = append(args, "one", "two")
+	}
+	mock.ExpectQuery(`WHERE \(LOWER\(title\) LIKE \? AND id IN \(\?, \?\)\) AND i.id IN \(\?,\?\)`).
+		WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if _, err := SearchIssuesWithCountsInTx(t.Context(), tx, "", filter); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // byIDsArgs is the arg list the by-IDs form binds for ids: one copy per
 // injection point (see sqlbuild.SearchCountsSQL).
 func byIDsArgs(tables FilterTables, ids []string, wispDeps bool) []driver.Value {

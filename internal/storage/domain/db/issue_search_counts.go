@@ -267,13 +267,13 @@ func (r *issueSQLRepositoryImpl) runFilterSearchQuery(ctx context.Context, query
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 	orderBy := orderBySQL(filter.SortBy, filter.SortDesc, "i")
-	return r.runSearchQuery(ctx, tables, whereSQL, orderBy, searchWindowForFilter(filter).sql, args, includeWispReverseDeps, hydrationFor(filter))
+	return r.runSearchQuery(ctx, tables, filter.IDs, whereSQL, orderBy, searchWindowForFilter(filter).sql, args, includeWispReverseDeps, hydrationFor(filter))
 }
 
 //nolint:gosec // G201: SQL fragments are built from hardcoded table names and parameterized filters.
-func (r *issueSQLRepositoryImpl) runSearchQuery(ctx context.Context, tables filterTables, whereSQL, orderBySQL, limitSQL string, args []any, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
-	searchSQL, _ := sqlbuild.SearchCountsSQL(tables, nil, whereSQL, orderBySQL, limitSQL, includeWispReverseDeps, hyd)
-	return r.scanCountsQuery(ctx, tables, searchSQL, args, hyd)
+func (r *issueSQLRepositoryImpl) runSearchQuery(ctx context.Context, tables filterTables, scope []string, whereSQL, orderBySQL, limitSQL string, args []any, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
+	searchSQL, scopeArgs := sqlbuild.SearchCountsSQLScoped(tables, nil, scope, whereSQL, orderBySQL, limitSQL, includeWispReverseDeps, hyd)
+	return r.scanCountsQuery(ctx, tables, searchSQL, append(args, scopeArgs...), hyd)
 }
 
 // scanCountsQuery runs a prebuilt counts mega-query and hydrates each row,
