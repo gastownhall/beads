@@ -586,8 +586,11 @@ func TestPasteReadyCommandsQuoteValues(t *testing.T) {
 		{"bd doctor Installation fix, backtick", doctor.CheckInstallation(installDir).Fix,
 			[]string{"Run bd init --prefix 'x`;touch pwned;`' to initialize beads"}},
 		{"migrate-personal repo sync refusal, backtick",
-			repoSyncMirrorRefusal(&types.Issue{ID: "bd-1", SourceRepo: "/p/x`;touch pwned;`"}, "/plan", "linux").Error(),
+			repoSyncMirrorRefusal(&types.Issue{ID: "bd-1", SourceRepo: "/p/x`;touch pwned;`"}, "/plan", "linux", mirrorEntryConfigured, nil).Error(),
 			[]string{"bd repo remove '/p/x`;touch pwned;`'", "bd repo add '/p/x`;touch pwned;`'"}},
+		{"migrate-personal repo sync refusal, another entry for the directory, backtick",
+			repoSyncMirrorRefusal(&types.Issue{ID: "bd-1", SourceRepo: "/p/x"}, "/plan", "linux", mirrorEntryTwin, []string{"/p/y`;touch pwned;`"}).Error(),
+			[]string{"bd repo remove '/p/y`;touch pwned;`'", "bd repo add '/p/x'", "bd repo add '/p/y`;touch pwned;`'"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireNoTerminalControl(t, tc.name, tc.out)

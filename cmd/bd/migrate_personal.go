@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/beads"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/routing"
@@ -558,7 +559,8 @@ func refuseIssuesAlreadyInPlanning(ctx context.Context, planningStore storage.Do
 		switch {
 		case err == nil:
 			if isPlanningRepoMirror(issue, planningPath) {
-				return repoSyncMirrorRefusal(issue, planningPath, runtime.GOOS)
+				entry, twins := configuredRepoSyncMirrorEntry(issue.SourceRepo)
+				return repoSyncMirrorRefusal(issue, planningPath, runtime.GOOS, entry, twins)
 			}
 			return fmt.Errorf("issue %s already exists in the planning repo %s; nothing was moved", remedy.PrintedValue(issue.ID), remedy.PrintedValue(planningPath))
 		case !errors.Is(err, storage.ErrNotFound):
@@ -580,6 +582,81 @@ func isPlanningRepoMirror(issue *types.Issue, planningPath string) bool {
 	return utils.CanonicalizePath(routing.ExpandPath(issue.SourceRepo)) == utils.CanonicalizePath(planningPath)
 }
 
+// repoSyncMirrorEntry is how repos.additional stands to the source_repo of a
+// repo-sync mirror (isPlanningRepoMirror). bd repo remove deletes hydrated
+// copies by the spelling of the entry it matched, so it deletes these copies
+// only through an entry spelled as they are stamped, and the refusal names
+// the commands that get there from each state.
+type repoSyncMirrorEntry int
+
+const (
+	// mirrorEntryConfigured: the source_repo is an entry as spelled, so bd
+	// repo remove of it deletes the copies.
+	mirrorEntryConfigured repoSyncMirrorEntry = iota
+	// mirrorEntryGone: no entry names its directory, so bd repo remove reports
+	// "repository not found". bd repo add stores it as spelled, and bd repo
+	// remove then deletes the copies.
+	mirrorEntryGone
+	// mirrorEntryTwin: the entries hold other spellings of its directory. bd
+	// repo remove would match one of those and delete by its spelling, which
+	// is on none of these copies, and bd repo add refuses another entry for
+	// the directory, so every one of them is removed first.
+	mirrorEntryTwin
+	// mirrorEntryNotStorable: a relative source_repo, from a version that
+	// stored a relative bd repo add as typed, which is no longer an entry. bd
+	// repo add stores the absolute path it names, so no command puts the
+	// entry back: only an edit of config.yaml does. Entries that hold its
+	// directory under another spelling keep hydrating it afterwards.
+	mirrorEntryNotStorable
+)
+
+// repoSyncMirrorEntryIn reports how additional, the repos.additional entries,
+// stands to sourceRepo, and the entries that name the same directory under
+// another spelling (the twins of mirrorEntryTwin; for mirrorEntryNotStorable,
+// the entries that still hydrate it). It asks with bd repo add's stored
+// spelling (normalizeRepoPathForStorage) and the key bd repo remove matches
+// by (repoMembershipKey), so the answer is what those commands would do.
+func repoSyncMirrorEntryIn(additional []string, sourceRepo string) (repoSyncMirrorEntry, []string) {
+	if slices.Contains(additional, sourceRepo) {
+		return mirrorEntryConfigured, nil
+	}
+	stored, err := normalizeRepoPathForStorage(sourceRepo)
+	if err != nil {
+		return mirrorEntryNotStorable, nil
+	}
+	var twins []string
+	if key, ok := repoMembershipKey(stored); ok {
+		for _, existing := range additional {
+			if existingKey, ok := repoMembershipKey(existing); ok && existingKey == key {
+				twins = append(twins, existing)
+			}
+		}
+	}
+	switch {
+	case stored != sourceRepo:
+		return mirrorEntryNotStorable, twins
+	case len(twins) > 0:
+		return mirrorEntryTwin, twins
+	}
+	return mirrorEntryGone, nil
+}
+
+// configuredRepoSyncMirrorEntry is repoSyncMirrorEntryIn over the
+// repos.additional bd repo remove would read here. When config.yaml cannot be
+// found or read it reports mirrorEntryConfigured: bd repo remove then reports
+// that failure itself.
+func configuredRepoSyncMirrorEntry(sourceRepo string) (repoSyncMirrorEntry, []string) {
+	configPath, err := config.FindConfigYAMLPath()
+	if err != nil {
+		return mirrorEntryConfigured, nil
+	}
+	repos, err := config.ListRepos(configPath)
+	if err != nil {
+		return mirrorEntryConfigured, nil
+	}
+	return repoSyncMirrorEntryIn(repos.Additional, sourceRepo)
+}
+
 // repoSyncMirrorRefusal is the phase-0 refusal for a project copy that bd repo
 // sync imported from the planning repo (isPlanningRepoMirror). It names the
 // commands that remove those copies and turn their hydration back on, with
@@ -590,14 +667,75 @@ func isPlanningRepoMirror(issue *types.Issue, planningPath string) bool {
 // (remedy.EscapedValue), so pasting that name in its place runs nothing either. The
 // issue ID and planning repo it names beside the commands are spelled by
 // remedy.PrintedValue, so none of the values can redraw the commands.
-func repoSyncMirrorRefusal(issue *types.Issue, planningPath, goos string) error {
+//
+// The commands depend on entry (repoSyncMirrorEntry), because bd repo remove
+// alone deletes the copies only while their source_repo is still an entry of
+// repos.additional as spelled. For mirrorEntryTwin the refusal also names
+// twins, the entries that hold the directory now, each quoted or left as an
+// <entry> placeholder the same way (<entry1>, <entry2> when there are
+// several), and removes every one before the add, which any of them would
+// refuse. For mirrorEntryNotStorable with twins it names them in place of the
+// bd repo add hint, which they would refuse too.
+func repoSyncMirrorRefusal(issue *types.Issue, planningPath, goos string, entry repoSyncMirrorEntry, twins []string) error {
 	quoted, ok := remedy.ShellQuotedFor(goos, issue.SourceRepo)
-	sourceRepo, pathNote := issue.SourceRepo, ""
+	sourceRepo := issue.SourceRepo
+	var placeholders []string
 	if !ok {
-		sourceRepo, quoted, pathNote = remedy.EscapedValue(issue.SourceRepo), "<path>", ", with that path for <path>"
+		sourceRepo, quoted = remedy.EscapedValue(issue.SourceRepo), "<path>"
+		placeholders = append(placeholders, "that path for <path>")
 	}
-	return fmt.Errorf("issue %s already exists in the planning repo %s; the project copy was imported from %s by bd repo sync (remove those copies with bd repo remove %s, then rerun, and run bd repo add %s again if you want them hydrated%s); nothing was moved",
-		remedy.PrintedValue(issue.ID), remedy.PrintedValue(planningPath), sourceRepo, quoted, quoted, pathNote)
+	state, remove := "", "bd repo remove "+quoted
+	hydrate := ", and run bd repo add " + quoted + " again if you want them hydrated"
+	switch entry {
+	case mirrorEntryGone:
+		state = ", and repos.additional no longer holds that path"
+		remove = "bd repo add " + quoted + " and then bd repo remove " + quoted
+	case mirrorEntryTwin:
+		named, removes := make([]string, len(twins)), make([]string, len(twins))
+		for i, twin := range twins {
+			quotedTwin, ok := remedy.ShellQuotedFor(goos, twin)
+			named[i] = twin
+			if !ok {
+				named[i], quotedTwin = remedy.EscapedValue(twin), "<entry>"
+				note := "that entry for <entry>"
+				if len(twins) > 1 {
+					quotedTwin = fmt.Sprintf("<entry%d>", i+1)
+					note = fmt.Sprintf("entry %d for %s", i+1, quotedTwin)
+				}
+				placeholders = append(placeholders, note)
+			}
+			removes[i] = "bd repo remove " + quotedTwin
+			if i == 0 {
+				hydrate = ", and run bd repo add " + quotedTwin + " again if you want them hydrated"
+			}
+		}
+		state = ", and repos.additional now holds that directory as " + proseList(named)
+		remove = strings.Join(removes, ", ") + ", bd repo add " + quoted + " and bd repo remove " + quoted + ", in that order"
+	case mirrorEntryNotStorable:
+		state = ", a relative path that repos.additional no longer holds and bd repo add would store as an absolute one"
+		remove = "bd repo remove " + quoted + " once that path is back under repos.additional in .beads/config.yaml, which takes an edit by hand"
+		if len(twins) > 0 {
+			named := make([]string, len(twins))
+			for i, twin := range twins {
+				named[i] = remedy.PrintedValue(twin)
+			}
+			hydrate = "; bd repo sync still hydrates them through " + proseList(named)
+		}
+	}
+	note := ""
+	if len(placeholders) > 0 {
+		note = ", with " + strings.Join(placeholders, " and ")
+	}
+	return fmt.Errorf("issue %s already exists in the planning repo %s; the project copy was imported from %s by bd repo sync%s (remove those copies with %s, then rerun%s%s); nothing was moved",
+		remedy.PrintedValue(issue.ID), remedy.PrintedValue(planningPath), sourceRepo, state, remove, hydrate, note)
+}
+
+// proseList joins names as a sentence lists them: a, b and c.
+func proseList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // copyIssuesToPlanning is phase 1 of runMigratePersonal: it copies every

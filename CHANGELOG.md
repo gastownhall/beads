@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd migrate-personal`'s refusal of a copy `bd repo sync` imported from
+  the planning repo names commands that remove the copies when
+  `repos.additional` no longer holds the path they were imported under
+  (#8189).** The refusal named `bd repo remove` with that path, and
+  `bd repo remove` deletes hydrated issues by the spelling of the entry it
+  matched. Once `config.yaml` no longer held that spelling (an edit, or a pull
+  of the shared file), the command reported "repository not found", or it
+  removed another entry for the same directory and deleted none of the
+  copies, and the rerun refused again. The refusal now reads
+  `repos.additional`. With no entry for the directory it names `bd repo add`
+  and then `bd repo remove`. With the directory configured under another
+  spelling it names that entry, to remove first. For a relative path an older
+  version stored as typed, which `bd repo add` now stores as an absolute one,
+  it says the path has to go back under `repos.additional` by an edit of
+  `.beads/config.yaml`. While the path is still an entry the refusal reads as
+  before.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
