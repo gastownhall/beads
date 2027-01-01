@@ -31,7 +31,17 @@ set -euo pipefail
 # starts, so measure across fresh servers: that day 2.3.1, the positive
 # control, measured 0/300 on one server but 31/600 across 30 fresh servers.
 # Earlier, on one server: 2026-10-21 2.3.1 4/300, 2.4.2 0/250, 2.5.0 0/500,
-# 2.5.1 0/500, embedded 2.5.1 0/100; 2026-10-10 2.4.1 0/250. The pin tracks
+# 2.5.1 0/500, embedded 2.5.1 0/100; 2026-10-10 2.4.1 0/250.
+#
+# 2.8.0 is the pin since 2026-12-07, measured that day across fresh servers
+# of 20 databases each: on darwin/arm64 0/1000 across 50 servers and 0/1280
+# at eight servers at a time (2.3.1, the control, 10/1880); on Linux 0/6560
+# across 328 servers (2.3.1 2181/4960). The embedded engine (go.mod's
+# dolthub/dolt/go at the v2.8.0 release), each open its own process on an
+# empty folder: 0/100 on one open, 0/2000 across 100 fresh opens and 0/3200
+# across 160 fresh opens at eight at a time; the same program on the v2.3.1
+# engine measured 0/100, 11/2000 and 277/3200, so the embedded count has a
+# positive control too. The pin tracks
 # that embedded engine, so the CLI, the container and embedded mode run the
 # same Dolt, and doltversion.RequiredMin (2.6.0), the oldest dolt bd runs
 # against outside embedded mode, must stay at or below this pin
@@ -46,7 +56,7 @@ set -euo pipefail
 # on issues fails on fk_comp_snap_issue, other writes with "table has unknown
 # fields"). docs/architecture/dolt.md, "Which Dolt version to install", has
 # the dated measurements.
-readonly version="2.6.0"
+readonly version="2.8.0"
 readonly max_attempts=3
 readonly retry_delay_seconds=5
 
@@ -94,8 +104,8 @@ sudo install -m 0755 "$workdir/dolt-${os}-${arch}/bin/dolt" /usr/local/bin/dolt
 # Fail loudly if PATH resolves to some other dolt: a stale runner-image copy
 # earlier on PATH would silently put the suite back on an unpinned binary.
 # No `| head` here: pipefail turns dolt's SIGPIPE into a failed install.
-# Compare the version token exactly rather than as a substring: `*"2.6.0"*`
-# also matches 12.6.0 and 2.6.0-rc1, so a substring test would wave through
+# Compare the version token exactly rather than as a substring: `*"2.8.0"*`
+# also matches 12.8.0 and 2.8.0-rc1, so a substring test would wave through
 # releases the pin exists to keep out.
 installed="$(dolt version)"
 installed="${installed%%$'\n'*}"

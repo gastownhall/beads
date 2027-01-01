@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Embedded mode now runs the Dolt 2.8.0 engine.** `bd` links
+  `dolthub/dolt/go` at the v2.8.0 release, with the `go-mysql-server` and
+  `vitess` commits that release's `go.mod` names. `dolthub/driver/v2` moves
+  from v2.4.1 to its commit 278c39ebc005: v2.4.1 is the newest tagged driver
+  and cannot open the 2.8.0 engine (every open fails with
+  `engine: SqlEngineConfig.EngineVariables is required`). CI, the test
+  container and the hermetic Bazel Dolt now pin the `dolt` CLI and
+  `dolt sql-server` at 2.8.0. The minimum `bd` runs against outside embedded
+  mode stays 2.6.0, and the `go` line of `go.mod` stays 1.27.3.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
