@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd mol pour` works on a `bd connect` workspace.** It refused with
+  `operation "RunInTransaction" not supported by the http backend`. The
+  molecule and any `--attach` protos now go in one `issues:batchApply`
+  request, so they are written whole or not at all, and a failure that does
+  not prove nothing was written says so. Molecule ids keep the local
+  `<prefix>-mol-<hash>` shape, with a hash of 8 characters: the client names
+  them, and cannot see the row count a server sizes ids from. Unlike a local
+  pour, the poured beads record `created_by`. A workspace that numbers its ids
+  (`issue_id_mode=counter`) refuses and writes nothing, `--dry-run` included.
+  One pour holds 1000 issues and edges together, or 100 against a server that
+  does not advertise `issues.batchApplyLarge`, and a gated formula needs a
+  server that advertises `issues.create.gates`. A pour the server cannot take
+  writes nothing; `--dry-run` does not check the size or those capabilities.
+  Creating a wisp (`bd mol wisp <proto>`) and `bd mol bond` still refuse over
+  `bd connect`.
+  ([#8916](https://github.com/gastownhall/beads/issues/8916))
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

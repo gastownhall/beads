@@ -1606,6 +1606,24 @@ commands:
         class: works
         args: [mol, pour, fd-check, '--dry-run', '--json']
         compare: text
+      # A served pour names 8-character ids where a local one has shorter
+      # ones, so the pour output and reads that carry ids cannot be compared;
+      # TestE2E_MoleculePourOverHTTP compares the graphs.
+      - id: mol-pour
+        class: works
+        fresh: true
+        args: [mol, pour, fd-check, '--json']
+        compare: exit
+        expect_stdout: '"new_epic_id":\s*"e2e-mol-[0-9a-z]{8}"'
+        verify: [[count, '--by-type', '--json']]
+      - id: mol-pour-attach
+        class: works
+        fresh: true
+        setup: [[create, FD attach proto, '-t', epic, '-l', template, '--id', e2e-fdproto, '--json']]
+        args: [mol, pour, fd-check, '--attach', e2e-fdproto, '--json']
+        compare: exit
+        expect_stdout: '"attached":\s*1\b'
+        verify: [[count, '--by-type', '--json']]
   - command: bd mol progress
     cases:
       - id: mol-progress

@@ -156,12 +156,7 @@ func runPour(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	type attachmentInfo struct {
-		id       string
-		issue    *types.Issue
-		subgraph *TemplateSubgraph
-	}
-	var attachments []attachmentInfo
+	var attachments []pourAttachment
 	for _, attachArg := range in.attachArgs {
 		attachID, err := utils.ResolvePartialID(ctx, store, attachArg)
 		if err != nil {
@@ -178,7 +173,7 @@ func runPour(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return HandleError("loading attachment subgraph %s: %v", attachID, err)
 		}
-		attachments = append(attachments, attachmentInfo{attachID, attachIssue, attachSubgraph})
+		attachments = append(attachments, pourAttachment{attachID, attachIssue, attachSubgraph})
 	}
 
 	vars = applyVariableDefaults(vars, subgraph)
@@ -191,6 +186,17 @@ func runPour(cmd *cobra.Command, args []string) error {
 		return handleVarErrorWithHint(err, missingVarHint(subgraph, attachSubgraphs, vars))
 	}
 
+	// A remote pour names its ids itself, which not every workspace allows.
+	// Ask before the preview too: a dry run must not say it would pour where
+	// the pour refuses.
+	remote := storeIsRemoteBackend(store)
+	var remotePrefix string
+	if remote {
+		if remotePrefix, err = remoteIDPrefix(ctx, store); err != nil {
+			return HandleError("pouring proto: %v", err)
+		}
+	}
+
 	if in.dryRun {
 		var previews []pourAttachPreview
 		for _, a := range attachments {
@@ -198,6 +204,14 @@ func runPour(cmd *cobra.Command, args []string) error {
 		}
 		renderPourDryRun(protoID, subgraph, vars, in.assignee, in.attachType, previews)
 		return nil
+	}
+
+	if remote {
+		result, totalAttached, err := pourMoleculeRemote(ctx, store, remotePrefix, protoID, subgraph, attachments, vars, in.assignee, in.attachType, currentActor())
+		if err != nil {
+			return HandleError("%v", err)
+		}
+		return renderPourResult(result, totalAttached, len(attachments))
 	}
 
 	result, err := spawnMolecule(ctx, store, subgraph, vars, in.assignee, currentActor(), false, types.IDPrefixMol)
