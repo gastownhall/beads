@@ -225,6 +225,106 @@ func TestProxiedServerImport(t *testing.T) {
 		}
 	})
 
+	// A second import of a file whose rows are all stored already writes
+	// nothing: the pre-filter proves each row unchanged from its stored labels,
+	// comments and dependencies and leaves it out of the batch, as the classic
+	// path does. The proxied pre-filter once read rows without labels and had
+	// no bulk comment or dependency read, so it proved nothing and rewrote
+	// every such row; with the events journal on, each import then recorded
+	// every issue's create again and reported the rows as created.
+	t.Run("reimport_of_stored_rows_journals_and_reports_nothing_new", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "impj")
+		db := openProxiedDB(t, p)
+
+		path := filepath.Join(p.dir, "again.jsonl")
+		writeFixture := func(issues []*types.Issue) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(importFixtureJSONL(t, issues)), 0o644); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+		}
+		journalEnv := []string{"BD_EVENTS_JOURNAL=1"}
+		run := func(args ...string) string {
+			t.Helper()
+			stdout, stderr, err := bdProxiedRunBuffersWithEnv(t, bd, p.dir, journalEnv, args...)
+			if err != nil {
+				t.Fatalf("bd %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
+			}
+			return stdout
+		}
+		type importReport struct {
+			Created   int      `json:"created"`
+			Unchanged int      `json:"unchanged"`
+			IDs       []string `json:"ids"`
+		}
+		importOnce := func() importReport {
+			t.Helper()
+			out := run("import", path, "--json")
+			var report importReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode import report: %v\n%s", err, out)
+			}
+			return report
+		}
+		// The records are decoded here and not by the journal tests' helper,
+		// because that helper's file builds on unix alone and this one builds
+		// wherever cgo does.
+		journalLines := func() []string {
+			t.Helper()
+			var lines []string
+			for _, line := range strings.Split(run("events", "export"), "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.HasPrefix(line, "{") {
+					continue
+				}
+				var rec struct {
+					Op      string `json:"op"`
+					IssueID string `json:"issue_id"`
+				}
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("decode journal record %q: %v", line, err)
+				}
+				lines = append(lines, rec.Op+" "+rec.IssueID)
+			}
+			return lines
+		}
+
+		writeFixture(fixtureIssues("impj"))
+		if first := importOnce(); first.Created != 3 || first.Unchanged != 0 {
+			t.Fatalf("first import reported created=%d unchanged=%d, want 3 and 0", first.Created, first.Unchanged)
+		}
+		before := journalLines()
+		head := proxiedDoltHead(t, db)
+
+		second := importOnce()
+		if second.Created != 0 || second.Unchanged != 3 || len(second.IDs) != 0 {
+			t.Errorf("second import of the same file reported created=%d unchanged=%d ids=%v, want 0, 3 and no ids",
+				second.Created, second.Unchanged, second.IDs)
+		}
+		if after := journalLines(); len(after) != len(before) {
+			t.Errorf("second import of the same file added %d journal records, want none:\n%s",
+				len(after)-len(before), strings.Join(after[len(before):], "\n"))
+		}
+		if n := proxiedDoltCommitCountSince(t, db, head); n != 0 {
+			t.Errorf("second import of the same file made %d commits, want 0", n)
+		}
+
+		// The proof is per row and reads the stored labels: a row that
+		// carries a label the store lacks is still written, and the other
+		// two are still left out.
+		changed := fixtureIssues("impj")
+		changed[0].Labels = append(changed[0].Labels, "added-later")
+		writeFixture(changed)
+		third := importOnce()
+		if third.Unchanged != 2 || len(third.IDs) != 1 || third.IDs[0] != "impj-r1" {
+			t.Errorf("import with one new label reported unchanged=%d ids=%v, want 2 and [impj-r1]", third.Unchanged, third.IDs)
+		}
+		if got := proxiedImportQueryInt(t, db, "SELECT COUNT(*) FROM labels WHERE issue_id = 'impj-r1'"); got != 3 {
+			t.Errorf("impj-r1 labels after the new label = %d, want 3", got)
+		}
+	})
+
 	// bd-r9uce: import routes the storage plane by the export stream's
 	// explicit "wisp_plane" marker, never by the no_history flag. A no_history=true
 	// record WITHOUT the marker is a promoted no-history wisp — a durable

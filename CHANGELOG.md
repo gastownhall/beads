@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd import` on a proxied-server workspace no longer rewrites issues that
+  are already stored unchanged.** The check that leaves such an issue out of
+  the write read the stored issues without their labels, comments and
+  dependencies there, so it never held, and every import of a file wrote each
+  of its issues again. With the events journal on, each import recorded
+  another `create` for every issue in the file, and a `dep_add` for each of
+  its dependencies. The report also counted those issues as created. A second
+  import of the same file now writes and records nothing and reports the
+  issues as unchanged, as an embedded workspace does.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

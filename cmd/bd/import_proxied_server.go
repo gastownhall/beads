@@ -100,7 +100,7 @@ func runImportRecordsProxied(ctx context.Context, issues []*types.Issue, memorie
 			plan     importChangePlan
 		}
 		out, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (staleOutcome, error) {
-			filtered, skipped, plan, err := filterStaleImportIssues(ctx, uw.IssueUseCase(), issues)
+			filtered, skipped, plan, err := filterStaleImportIssues(ctx, uowImportLookup{uw: uw}, issues)
 			if err != nil {
 				return staleOutcome{}, err
 			}
@@ -162,24 +162,67 @@ func runImportRecordsProxied(ctx context.Context, issues []*types.Issue, memorie
 	}
 	result.Memories = batch.MemoriesImported
 
-	if len(issues) > 0 {
-		staleRejectedSet := make(map[string]struct{}, len(batch.StaleRejectedIDs))
-		for _, id := range batch.StaleRejectedIDs {
-			staleRejectedSet[id] = struct{}{}
-		}
-		retiredSet := make(map[string]struct{}, len(batch.RetiredIDs))
-		for _, id := range batch.RetiredIDs {
-			retiredSet[id] = struct{}{}
-		}
-		skippedDependencies := make([]string, 0, len(batch.SkippedDependencies))
-		for _, dep := range batch.SkippedDependencies {
-			skippedDependencies = append(skippedDependencies, fmt.Sprintf("%s -> %s: %s", dep.IssueID, dep.DependsOnID, dep.Reason))
-		}
-		applyImportOutcome(&result, assembleImportResult(issues, staleSkippedIDs, changePlan, staleRejectedSet, retiredSet, skippedDependencies))
-	} else {
-		result.Skipped += len(staleSkippedIDs)
-		result.StaleSkippedIDs = append(result.StaleSkippedIDs, staleSkippedIDs...)
+	// The outcome is assembled even when the pre-filter left no row to write,
+	// because the rows it proved unchanged are reported from changePlan: the
+	// classic path reports them from its own early return (importIssuesCore).
+	staleRejectedSet := make(map[string]struct{}, len(batch.StaleRejectedIDs))
+	for _, id := range batch.StaleRejectedIDs {
+		staleRejectedSet[id] = struct{}{}
 	}
+	retiredSet := make(map[string]struct{}, len(batch.RetiredIDs))
+	for _, id := range batch.RetiredIDs {
+		retiredSet[id] = struct{}{}
+	}
+	var skippedDependencies []string
+	for _, dep := range batch.SkippedDependencies {
+		skippedDependencies = append(skippedDependencies, fmt.Sprintf("%s -> %s: %s", dep.IssueID, dep.DependsOnID, dep.Reason))
+	}
+	applyImportOutcome(&result, assembleImportResult(issues, staleSkippedIDs, changePlan, staleRejectedSet, retiredSet, skippedDependencies))
 
 	return renderImportOutcome(result, source, dedupHits)
+}
+
+// uowImportLookup is the read seam the import pre-filter takes over a proxied
+// unit of work: issues by id with their labels, and the bulk comment and
+// dependency loaders. The issue use case alone returns rows without labels and
+// has no bulk loaders, so the pre-filter could prove no row unchanged
+// (proveUnchangedImportRows) and every import of a file rewrote each row
+// already stored: with the events journal on, that recorded the issue's create
+// again on every import, and the report counted the row as created.
+//
+// Each read is of the durable tables, as the issue use case's GetIssuesByIDs
+// is, so a wisp row is never proved and is rewritten as before.
+type uowImportLookup struct {
+	uw uow.UnitOfWork
+}
+
+func (l uowImportLookup) GetIssuesByIDs(ctx context.Context, ids []string) ([]*types.Issue, error) {
+	issues, err := l.uw.IssueUseCase().GetIssuesByIDs(ctx, ids)
+	if err != nil || len(issues) == 0 {
+		return issues, err
+	}
+	stored := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if issue != nil && issue.ID != "" {
+			stored = append(stored, issue.ID)
+		}
+	}
+	labels, err := l.uw.LabelUseCase().GetLabelsForIssues(ctx, stored) //nolint:forbidigo // bulk relation load; no role answers labels-for-N-ids
+	if err != nil {
+		return nil, err
+	}
+	for _, issue := range issues {
+		if issue != nil {
+			issue.Labels = labels[issue.ID]
+		}
+	}
+	return issues, nil
+}
+
+func (l uowImportLookup) GetCommentsForIssues(ctx context.Context, issueIDs []string) (map[string][]*types.Comment, error) {
+	return l.uw.CommentUseCase().GetCommentsForIssues(ctx, issueIDs)
+}
+
+func (l uowImportLookup) GetDependencyRecordsForIssues(ctx context.Context, issueIDs []string) (map[string][]*types.Dependency, error) {
+	return l.uw.DependencyUseCase().GetIssueDependencyRecords(ctx, issueIDs)
 }
