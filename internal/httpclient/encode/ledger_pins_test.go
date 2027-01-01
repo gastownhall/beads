@@ -51,6 +51,7 @@ type crossPackagePin struct {
 var crossPackagePins = []crossPackagePin{
 	{Test: "TestLeaseTTLIsRefusedOnTheRemoteBackendRoute", File: "cmd/bd/lease_ttl_flag_test.go"},
 	{Test: "TestOnlyOneShotCommandsMemoizeRemoteReads", File: "cmd/bd/serve_test.go"},
+	{Test: "TestBlockedWithADeclaredContextRefusesBeforeTheDial", File: "internal/httpclient/blockedlister_test.go"},
 	{Test: "TestDeleteCascadeRefusesAServerWithoutContainmentCascade", File: "internal/httpclient/bulk_roles_test.go"},
 	{Test: "TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability", File: "internal/httpclient/bulk_roles_test.go"},
 	{Test: "TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem", File: "internal/httpclient/bulk_roles_test.go"},
