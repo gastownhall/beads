@@ -1361,6 +1361,12 @@ func TestCommentOutYamlKey(t *testing.T) {
 			expected: "  # backup.enabled: true\n  other: value",
 		},
 		{
+			name:     "comment out nested key in fully indented document",
+			content:  "  sync:\n    remote: origin\n",
+			key:      "sync.remote",
+			expected: "  sync:\n    # remote: origin\n",
+		},
+		{
 			// A flat key is a top-level key. A single-segment key must not
 			// match the same name nested under some other section: that is a
 			// different key, and the database-backed unset path would
