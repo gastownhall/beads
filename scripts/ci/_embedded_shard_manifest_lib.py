@@ -103,7 +103,7 @@ def read_assignments(path, total):
     total, or None if path or that block does not exist yet."""
     if not os.path.exists(path):
         return None
-    for b in split_blocks(open(path).read()):
+    for b in split_blocks(open(path, encoding='utf-8').read()):
         if b['total'] == total:
             assignments = {}
             for ln in b['body']:
@@ -140,7 +140,7 @@ def write_block(path, total, out):
     """Replace path's block for total_shards == total with out (a render()
     list), preserving every other block and its position. Appends out as a
     new trailing block if path has none for this total yet."""
-    text = open(path).read() if os.path.exists(path) else ''
+    text = open(path, encoding='utf-8').read() if os.path.exists(path) else ''
     blocks = split_blocks(text) if text else []
     result = []
     replaced = False
@@ -155,7 +155,7 @@ def write_block(path, total, out):
         if result and result[-1] != '':
             result.append('')
         result.extend(out)
-    with open(path, 'w') as fh:
+    with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('\n'.join(result).rstrip('\n') + '\n')
 
 
@@ -167,7 +167,7 @@ def check_coverage(path, total, universe, test_name_desc, script_name):
     module's docstring for why (incremental --write)."""
     if not os.path.exists(path):
         return f'{path} does not exist'
-    for b in split_blocks(open(path).read()):
+    for b in split_blocks(open(path, encoding='utf-8').read()):
         if b['total'] == total:
             names = []
             for ln in b['body']:
