@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Library embedders can reach a bd db-proxy's data port again.** Since the
+  data port began requiring a `BDPROXY1` handshake before any MySQL byte
+  (#7885), only bd's own unexported dialer could speak it, so a program that
+  links beads and connects to a bd-managed proxy stalled until the proxy
+  dropped it. The SDK gains `beads.DialProxyData(ctx, proxyRoot, host,
+  port)`, which completes the handshake under the secret in the proxy's root
+  directory (bd reads `proxy.secret`; the caller never does) and returns the
+  connection only once the proxy has proven it holds that secret, and
+  `beads.ErrProxyDataAuth`, which the error wraps when the listener does not
+  (another workspace's root, a rotated secret, or another process on the
+  port). A server-mode open dials its server as a proxy data port when
+  `BEADS_DOLT_SERVER_PROXY_ROOT` names the proxy root (the Dolt store's
+  `Config.ServerProxyRoot`). Every connection of such a store authenticates
+  under that root's secret, so in a process that opens several roots, a
+  store whose proxy exits fails with `ErrProxyDataAuth` rather than follow
+  its port to another root's proxy. Such an open never auto-starts a server
+  and refuses a Unix socket beside the proxy root. It does not read the
+  root's `root_password` (#8899): for a proxy root that has one, the caller
+  supplies that password (`BEADS_DOLT_PASSWORD`, or the store's
+  `Config.ServerPassword`); without it the server refuses the connection
+  with `Error 1045`. Like the other settings that choose which credential bd
+  presents, `.beads/.env` cannot set `BEADS_DOLT_SERVER_PROXY_ROOT`.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

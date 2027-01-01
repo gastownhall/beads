@@ -221,6 +221,7 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "beads_http_token", reason: credentialReason},
 		{key: "BEADS_HTTP_ALLOW_INSECURE", reason: targetReason},
 		{key: "BEADS_SERVE_TOKEN_FILE", reason: targetReason},
+		{key: "BEADS_DOLT_SERVER_PROXY_ROOT", reason: targetReason},
 		// The helper protocol's request transport, and any variable a
 		// credentials-file client_secret_env could name.
 		{key: "BEADS_CREDENTIAL_REQUEST", reason: credentialReason},

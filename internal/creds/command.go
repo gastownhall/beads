@@ -78,6 +78,13 @@ const LinearOAuthClientSecretEnvKey = "BD_LINEAR_OAUTH_CLIENT_SECRET"
 // trust/config bd loads a server and its credentials from.
 var CredentialRedirectEnvKeys = []string{
 	"BEADS_DOLT_SERVER_HOST",
+	// BEADS_DOLT_SERVER_PROXY_ROOT names the db-proxy root whose secret
+	// bd's server-mode open presents to the data port. The token is bound
+	// to the port, not the host, so a .beads/.env that named another
+	// workspace's root while the clone named a listener at that proxy's
+	// port on another loopback address would hand that listener a token
+	// the real proxy accepts.
+	"BEADS_DOLT_SERVER_PROXY_ROOT",
 	"BEADS_CREDENTIALS_FILE",
 	// BEADS_CENTRAL_CONFIG names a JSON file whose server fields (host, mode,
 	// user, TLS) bd merges as connection defaults; a .beads/.env that pointed
