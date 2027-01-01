@@ -51,14 +51,16 @@ cert)
 	reply="$dir/mint.json"
 	# The mint reads the CSR artifact through GitHub's API and answers 403
 	# "not found: /repos/<repo>/actions/artifacts/<id>" when GitHub has none
-	# under that id. The step before this one uploaded it, and GitHub does not
+	# under that id, or the same words ending in "/<id>/zip" when the archive
+	# download is what GitHub does not serve yet (2026-12-02: one lane of each
+	# of #7366, #7399, #7548 and #7715 got the /zip form ~1 s after upload). The step before this one uploaded it, and GitHub does not
 	# always serve an artifact the moment its upload returns (2026-11-22: 16
 	# lanes of five PRs got that answer within seconds of the upload, and
 	# every one of those artifacts was there when read afterwards). So a
-	# not-found that names this request's artifact is a read that came too
-	# early. Any other 403 is the mint's decision.
+	# not-found that names this request's artifact, or its archive, is a read
+	# that came too early. Any other 403 is the mint's decision.
 	artifact_not_served_yet() {
-		jq -e --arg id "$ARTIFACT_ID" '(.error // "") | startswith("not found: /repos/") and endswith("/actions/artifacts/" + $id)' "$reply" >/dev/null 2>&1
+		jq -e --arg id "$ARTIFACT_ID" '(.error // "") | startswith("not found: /repos/") and (endswith("/actions/artifacts/" + $id) or endswith("/actions/artifacts/" + $id + "/zip"))' "$reply" >/dev/null 2>&1
 	}
 	code=000
 	for attempt in 1 2 3 4; do
