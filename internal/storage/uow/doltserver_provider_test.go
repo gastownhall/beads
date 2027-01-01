@@ -118,6 +118,7 @@ func TestNewDoltServerUOWProvider_HappyPath(t *testing.T) {
 		0,
 		false,
 		"",
+		WithCreateIfMissing(true),
 	)
 
 	require.NoError(t, err)
@@ -175,7 +176,7 @@ func TestNewDoltServerUOWProvider_CarriesProxiedServerMode(t *testing.T) {
 				0,
 				false,
 				"",
-				tt.opts...,
+				append([]ProviderOption{WithCreateIfMissing(true)}, tt.opts...)...,
 			)
 			require.NoError(t, err)
 			require.NotNil(t, provider)
@@ -235,6 +236,7 @@ func TestNewDoltServerUOWProvider_ConcurrentInstantiation(t *testing.T) {
 				0,
 				false,
 				"",
+				WithCreateIfMissing(true),
 			)
 			results[i] = result{provider: p, err: err}
 		}()
@@ -295,7 +297,7 @@ func TestNewDoltServerUOWProvider_LeavesTheSharedRootWithoutPassword(t *testing.
 	open := func() UnitOfWorkProvider {
 		t.Helper()
 		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
-			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "", WithCreateIfMissing(true))
 		require.NoError(t, err)
 		require.NotNil(t, p)
 		return p
@@ -358,7 +360,7 @@ func TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy(t *testin
 		// A long idle timeout keeps the proxy, and the server behind it, up
 		// between the two opens.
 		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
-			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "", WithCreateIfMissing(true))
 		require.NoError(t, err)
 		require.NotNil(t, p)
 		return p
@@ -434,7 +436,7 @@ func TestNewDoltServerUOWProvider_LeavesAnExistingPasswordlessRootAlone(t *testi
 	open := func() UnitOfWorkProvider {
 		t.Helper()
 		p, err := NewDoltServerUOWProvider(ctx, storeRootDir, "beads", logPath, cfgPath,
-			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "")
+			proxy.BackendLocalServer, "root", "", bin, 0, 10*time.Minute, false, "", WithCreateIfMissing(true))
 		require.NoError(t, err)
 		require.NotNil(t, p)
 		return p
@@ -640,7 +642,7 @@ func TestManagedProviderRediscoversAfterProxyRetirement(t *testing.T) {
 	const database = "managed_rediscovery"
 	provider, err := NewDoltServerUOWProvider(ctx, storeRootDir, database,
 		filepath.Join(t.TempDir(), "server.log"), writeServerConfig(t, port),
-		proxy.BackendLocalServer, "root", "", bin, 0, retirementIdleTimeout, false, "")
+		proxy.BackendLocalServer, "root", "", bin, 0, retirementIdleTimeout, false, "", WithCreateIfMissing(true))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = provider.Close(context.Background()) })
 	p, ok := provider.(*doltSQLProvider)

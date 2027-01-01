@@ -196,14 +196,17 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 	}
 
 	// Initializing, not Adopting: init is the one open allowed to create the
-	// managed-local store (every other open refuses an empty root).
+	// managed-local store (every other open refuses an empty root), and it is
+	// the one open whose uow layer may create the database (#2189): every
+	// other proxied call site opens with create disabled.
 	// init's own --quiet also silences the open's advisories (the account
 	// audit is kept for a later command that shows them).
-	initOpts := cliProxiedOptions("", proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, nil)
+	initOpts := cliProxiedOptions("", proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore,
+		[]uow.ProviderOption{uow.WithCreateIfMissing(true)})
 	if in.quiet {
 		initOpts.Advisory = nil
 	}
-	initUOWProvider, err := proxiedopen.Open(ctx, beadsDir, initOpts)
+	initUOWProvider, err := openProxiedServerUOWProviderFn(ctx, beadsDir, initOpts)
 	if err != nil {
 		return fmt.Errorf("failed to open uow provider: %v", err)
 	}

@@ -54,6 +54,7 @@ func TestUOW_ConcurrentSetLabels_LastWriterWins(t *testing.T) {
 		ctx, storeRootDir, "beads_labelrace_test", logPath,
 		configfile.ExternalDoltConfig{Host: "127.0.0.1", Port: portInt},
 		"root", "", 0, 0, false, "",
+		WithCreateIfMissing(true),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = provider.Close(context.Background()) })

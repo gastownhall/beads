@@ -14,6 +14,13 @@ import (
 	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
+// openProxiedServerUOWProviderFn is a seam for the create-policy wiring test
+// (proxied_create_policy_test.go), which swaps it to capture the
+// proxiedopen.Options (posture and uow.ProviderOption set) each proxied call
+// site passes without connecting to a server. Production code points it at
+// proxiedopen.Open.
+var openProxiedServerUOWProviderFn = proxiedopen.Open
+
 // resolveAndProbeDolt is proxiedopen.ResolveAndProbeDolt with the CLI's
 // advisory gate: quiet, or --json, suppresses the unverifiable-version
 // advisory (errors still return).
@@ -70,12 +77,13 @@ func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption
 // THIS workspace's project (gastownhall/beads: the proxied-path sibling of the
 // gateway's DoltStore.verifyProjectIdentity guard).
 //
-// opts carry the open's posture that is not workspace topology — today only
+// opts carry the open's posture that is not workspace topology —
 // uow.WithPreview(), which the root pre-run passes for --dry-run/--inspect so
 // a proxied preview does not create or migrate the database before the
-// command's own RunE runs.
+// command's own RunE runs, and the create policy (uow.WithCreateIfMissing;
+// only bd init opens with create enabled).
 func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AssertWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, assertWorkspaceIdentity, refuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderAdopting skips that assertion. Two callers
@@ -104,7 +112,7 @@ func newProxiedServerUOWProvider(ctx context.Context, beadsDir, databaseOverride
 // that exists to stop a workspace writing into another project's database. Add
 // a third entry here, with its reason, or use newProxiedServerUOWProvider.
 func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.RefuseFreshStore, opts))
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, adoptWorkspaceIdentity, refuseFreshStore, opts))
 }
 
 // newProxiedServerUOWProviderInitializing is `bd init --proxied-server`'s
@@ -117,7 +125,7 @@ func newProxiedServerUOWProviderAdopting(ctx context.Context, beadsDir, database
 // a new caller here is a new way to mint an empty database under a
 // workspace's proxied-server metadata — name its reason.
 func newProxiedServerUOWProviderInitializing(ctx context.Context, beadsDir, databaseOverride string, opts ...uow.ProviderOption) (uow.UnitOfWorkProvider, error) {
-	return proxiedopen.Open(ctx, beadsDir, cliProxiedOptions(databaseOverride, proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, opts))
+	return openProxiedServerUOWProviderFn(ctx, beadsDir, cliProxiedOptions(databaseOverride, adoptWorkspaceIdentity, allowFreshStore, opts))
 }
 
 // cliProxiedOptions is the CLI's proxiedopen.Options: the posture its caller
@@ -133,9 +141,16 @@ func cliProxiedOptions(databaseOverride string, identity proxiedopen.IdentityPos
 }
 
 // identity and fresh-store postures, under the names this package's tests use.
+type (
+	identityPosture   = proxiedopen.IdentityPosture
+	freshStorePosture = proxiedopen.FreshStorePosture
+)
+
 const (
 	assertWorkspaceIdentity = proxiedopen.AssertWorkspaceIdentity
 	adoptWorkspaceIdentity  = proxiedopen.AdoptWorkspaceIdentity
+	refuseFreshStore        = proxiedopen.RefuseFreshStore
+	allowFreshStore         = proxiedopen.AllowFreshStore
 )
 
 // proxiedProviderOptions is proxiedopen.ProxiedProviderOptions; see
