@@ -100,6 +100,7 @@ go_library(
         "stale.go",
         "statistics.go",
         "sweep.go",
+        "sweep_live_dependents.go",
         "tree_walk.go",
         "unclaim.go",
         "update.go",

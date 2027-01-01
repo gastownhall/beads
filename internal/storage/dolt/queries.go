@@ -38,6 +38,18 @@ func (s *DoltStore) SearchIssuesWithConfig(ctx context.Context, query string, fi
 	return issues, value, err
 }
 
+// ReadLiveDependents returns which of the candidates a live row depends on,
+// in one read transaction (storage.LiveDependentsReader).
+func (s *DoltStore) ReadLiveDependents(ctx context.Context, candidates []*types.Issue) (map[string]bool, error) {
+	var protected map[string]bool
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		protected, err = issueops.LiveDependentsInTx(ctx, tx, candidates)
+		return err
+	})
+	return protected, err
+}
+
 // SearchDescendants walks the --parent tree under rootID in one read
 // transaction (storage.DescendantSearcher).
 func (s *DoltStore) SearchDescendants(ctx context.Context, rootID string, filter types.IssueFilter) ([]*types.Issue, error) {

@@ -70,6 +70,20 @@ func StaleClosedIssues(path string) error {
 	}
 	deletable, skipped, retained := selectStaleClosed(issues, retainedSetting)
 
+	// A closed issue a live issue still depends on (a closed epic with an open
+	// child, a closed blocker of an open issue) is kept, by the read and
+	// partition bd prune applies, run over this fix's own deletable issues, so
+	// what it keeps follows from them and is not promised to match what bd
+	// prune keeps. A read error fails the fix before any delete: deleting on
+	// a guess would leave live work with no parent. The
+	// read is its own transaction, separate from the selection and from the
+	// deletes, as those two already are.
+	protected, err := store.ReadLiveDependents(ctx, deletable)
+	if err != nil {
+		return fmt.Errorf("failed to read which closed issues a live issue depends on: %w", err)
+	}
+	deletable, liveDependent := workapi.PartitionSweepLiveDependents(deletable, protected)
+
 	var deleted int
 	for _, issue := range deletable {
 		if err := store.DeleteIssue(ctx, issue.ID); err != nil {
@@ -79,7 +93,7 @@ func StaleClosedIssues(path string) error {
 		deleted++
 	}
 
-	if deleted == 0 && skipped == 0 && retained == 0 {
+	if deleted == 0 && skipped == 0 && retained == 0 && liveDependent == 0 {
 		fmt.Println("  No stale closed issues to clean up")
 	} else {
 		if deleted > 0 {
@@ -90,6 +104,9 @@ func StaleClosedIssues(path string) error {
 		}
 		if retained > 0 {
 			fmt.Printf("  Kept %d closed issue(s) of a retained type (types.retained) — only bd prune/purge --retain-ids deletes them\n", retained)
+		}
+		if liveDependent > 0 {
+			fmt.Printf("  Kept %d closed issue(s) a live issue depends on (parent-child, tracks or blocks) — bd delete removes one on purpose\n", liveDependent)
 		}
 	}
 

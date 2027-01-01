@@ -34,6 +34,18 @@ func (s *EmbeddedDoltStore) SearchIssuesWithConfig(ctx context.Context, query st
 	return issues, value, err
 }
 
+// ReadLiveDependents returns which of the candidates a live row depends on,
+// on one connection (storage.LiveDependentsReader).
+func (s *EmbeddedDoltStore) ReadLiveDependents(ctx context.Context, candidates []*types.Issue) (map[string]bool, error) {
+	var protected map[string]bool
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
+		var err error
+		protected, err = issueops.LiveDependentsInTx(ctx, tx, candidates)
+		return err
+	})
+	return protected, err
+}
+
 // SearchDescendants walks the --parent tree under rootID on one connection
 // (storage.DescendantSearcher): one engine open for the whole tree rather than
 // one per node.
