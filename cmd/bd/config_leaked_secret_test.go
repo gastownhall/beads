@@ -445,9 +445,10 @@ func TestConfigUnsetCommandCleansTheLeakedRow(t *testing.T) {
 
 // TestConfigUnsetDoesNotProvisionADatabase is the store-creation regression.
 // `config unset <yaml-only key>` is classified runnable with no store, and the
-// direct open is open-OR-CREATE, so a best-effort cleanup that reaches for the
-// store unconditionally turns a YAML edit into a 2.1 MB embedded database in a
-// workspace that never had one.
+// direct open was open-OR-CREATE when this was written (ensureStoreActive has
+// since stopped creating an embedded database), so a best-effort cleanup that
+// reaches for the store unconditionally turned a YAML edit into a 2.1 MB
+// embedded database in a workspace that never had one.
 //
 // Both assertions are load-bearing, because removing the gate can fail either
 // way: the open succeeds and materializes the database (caught by the directory

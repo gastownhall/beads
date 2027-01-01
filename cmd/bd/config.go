@@ -432,7 +432,7 @@ func (c secretRowCleanup) rowNote(key string) string {
 //   - the proxied route opens no local storage at all — proxiedWorkspaceConfig
 //     reaches an already-connected provider;
 //   - a store that is already open and tracked is ensureStoreActive's own
-//     no-op arm: it returns before newDoltStoreFromConfig ever runs. This is
+//     no-op arm: it returns before any store factory runs. This is
 //     the state PersistentPreRun leaves a connected server-mode workspace in,
 //     and it is the only thing that tells the metadata-less server shape —
 //     `dolt.mode: server` or BEADS_DOLT_SERVER_HOST with no local database
@@ -443,8 +443,11 @@ func (c secretRowCleanup) rowNote(key string) string {
 //     every remote the workspace ever pushed to. Skipping there would strand
 //     the leaked credential in the population that holds the most copies of it.
 //
-// Only when neither of those holds does the on-disk answer decide, and there
-// the open really is open-OR-CREATE.
+// Only when neither of those holds does the on-disk answer decide. The open
+// there was open-OR-CREATE when this gate was written; ensureStoreActive now
+// refuses an embedded workspace that holds no database, so the gate no longer
+// stands between a YAML edit and a new database. It still keeps the cleanup
+// from attempting an open that can only be refused.
 func mayProvisionDatabase() bool {
 	if usesProxiedServer() {
 		return false
@@ -487,11 +490,12 @@ func mayProvisionDatabase() bool {
 //
 // IT NEVER PROVISIONS ONE. `config unset <yaml-only key>` is deliberately
 // classified as runnable with no store (configCommandCanRunWithoutStore in
-// main.go, GH#536 / bd-934 / bd-3rw), and the direct open below is
-// open-OR-CREATE (ensureDirectMode → ensureStoreActive →
-// newDoltStoreFromConfig), so without a gate editing a YAML file would
-// materialize a database in a workspace that never had one and flip it out of
-// its db-less mode for every later command. mayProvisionDatabase is that gate,
+// main.go, GH#536 / bd-934 / bd-3rw), and the direct open below
+// (ensureDirectMode → ensureStoreActive) was open-OR-CREATE when this was
+// written, so without a gate editing a YAML file would materialize a database
+// in a workspace that never had one and flip it out of its db-less mode for
+// every later command. ensureStoreActive has since stopped creating an
+// embedded database, and the gate stays. mayProvisionDatabase is that gate,
 // and it asks about the store before the disk: "no local database directory" is
 // not the same question as "no database", and the workspaces where the two
 // answers differ are the ones whose row traveled furthest.
