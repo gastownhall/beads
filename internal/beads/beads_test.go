@@ -3104,6 +3104,23 @@ func TestFindBeadsDirFromWorktreePrefersSharedStoreOverAncestor(t *testing.T) {
 				writeBeadsProject(t, local, true)
 				return f.root, local
 			}},
+			{"root metadata only wins over shared metadata only", func(t *testing.T, f linkedWorktreeUnderProject) (string, string) {
+				writeBeadsProject(t, f.shared, false)
+				local := filepath.Join(f.root, ".beads")
+				writeBeadsProject(t, local, false)
+				return f.root, local
+			}},
+			{"root config.yaml only wins over shared metadata only", func(t *testing.T, f linkedWorktreeUnderProject) (string, string) {
+				writeBeadsProject(t, f.shared, false)
+				local := filepath.Join(f.root, ".beads")
+				if err := os.MkdirAll(local, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(local, "config.yaml"), []byte("issue-prefix: wt\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return f.root, local
+			}},
 			{"nested project below root wins", func(t *testing.T, f linkedWorktreeUnderProject) (string, string) {
 				writeBeadsProject(t, f.shared, true)
 				nested := filepath.Join(f.root, "nested")
@@ -3177,6 +3194,52 @@ func TestFindBeadsDirFromWorktreeRootRedirectWins(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertWorktreeDiscovery(t, f.root, target)
+			})
+		}
+	}
+}
+
+// TestFindBeadsDirFromWorktreeFollowsSharedStoreRedirect covers a shared store
+// that holds nothing but a redirect file, as a main checkout does when its
+// data lives in another directory. The redirect is followed before the shared
+// store is tested for project files, so its target is the worktree's project
+// and outranks the ancestor (GH#7782). Testing the redirect's own directory
+// for project files instead would find none and fall through to the ancestor.
+func TestFindBeadsDirFromWorktreeFollowsSharedStoreRedirect(t *testing.T) {
+	isolateWorktreeDiscovery(t)
+	for _, layout := range []string{"regular", "bare"} {
+		for _, tc := range []struct {
+			name         string
+			targetHasDB  bool
+			rootMetadata bool
+			fromSubdir   bool
+		}{
+			{name: "target database", targetHasDB: true},
+			{name: "target metadata only"},
+			{name: "target database, from subdirectory", targetHasDB: true, fromSubdir: true},
+			{name: "root metadata only, target database", targetHasDB: true, rootMetadata: true},
+		} {
+			t.Run(layout+"/"+tc.name, func(t *testing.T) {
+				f := setupLinkedWorktreeUnderProject(t, layout, true)
+				target := filepath.Join(t.TempDir(), ".beads")
+				writeBeadsProject(t, target, tc.targetHasDB)
+				if err := os.MkdirAll(f.shared, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.shared, RedirectFileName), []byte(target+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.rootMetadata {
+					writeBeadsProject(t, filepath.Join(f.root, ".beads"), false)
+				}
+				start := f.root
+				if tc.fromSubdir {
+					start = filepath.Join(f.root, "sub dir")
+					if err := os.Mkdir(start, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				assertWorktreeDiscovery(t, start, target)
 			})
 		}
 	}

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd -C <linked worktree>` selects the repository's shared `.beads`, not
+  a `.beads` in a folder above the worktree** (#7782, reported by
+  @Perttulands; first fixed by @rjgeng in #7792). When a linked Git worktree
+  had no usable `.beads` at its root, path-based discovery (`bd -C <path>`
+  and `bd doctor --check=export <path>`) walked on past the worktree and took
+  the first `.beads` in a parent folder, which could belong to an unrelated
+  project, so `bd -C <worktree>` selected a different store than `bd` run
+  inside the worktree. It now selects the repository's shared `.beads`, or
+  the target of that directory's `redirect` file, as `bd` in the worktree
+  already did. A valid `redirect` at the worktree's root is now followed
+  even when its target holds no database; the old walk skipped it when the
+  shared `.beads` held one. The `.beads` at the worktree's root still wins
+  when it holds a database with its metadata, and when it holds only project
+  files and the shared `.beads` (or its redirect target) holds no database.
+  A folder above the worktree is still used when the shared `.beads` does
+  not exist or, after its redirect is followed, holds no project files.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
