@@ -324,7 +324,7 @@ func testStore(raw storage.DoltStorage, foreign *fakeStore, configured bool) *St
 			}
 			return "/projects/remote", true
 		},
-		func(_ context.Context, path string) (storage.DoltStorage, error) {
+		func(_ context.Context, path string) (ProjectStore, error) {
 			if path != "/projects/remote" {
 				return nil, errors.New("unexpected path")
 			}
@@ -464,7 +464,7 @@ func TestGetReadyWorkOpensEachForeignProjectOnce(t *testing.T) {
 	store := New(
 		raw,
 		func(ProjectName) (string, bool) { return "/projects/remote", true },
-		func(context.Context, string) (storage.DoltStorage, error) {
+		func(context.Context, string) (ProjectStore, error) {
 			openCount++
 			return foreign, nil
 		},

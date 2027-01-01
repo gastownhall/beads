@@ -179,6 +179,14 @@ func LoadUOWListConfig(ctx context.Context, uw UnitOfWork) (ListConfig, error) {
 	return LoadListConfig(ctx, NewUOWConfigSource(uw))
 }
 
+// BuildCapabilityProviderFilter selects every issue carrying label, to find the
+// provides:<capability> providers behind an external: dependency. It sets none
+// of the listing defaults: a provider satisfies the dependency by being closed,
+// and may be a wisp or a type a listing hides.
+func BuildCapabilityProviderFilter(label string) types.IssueFilter {
+	return types.IssueFilter{Labels: []string{label}}
+}
+
 // BuildListFilter turns list parameters into the storage-level filter. It is
 // the single definition of what `bd list` means: the closed/done/frozen status
 // exclusions, the pinned and template defaults, and the gate, infra-type, and

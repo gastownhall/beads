@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`external:<project>:<capability>` dependencies resolve when the target is a
+  proxied-server project.** bd could not open one as a direct store, so it
+  warned that the project was unavailable and the dependency blocked even after
+  the capability's issue closed. It now reads the project through its own proxy,
+  without creating or migrating its database (#8908). A project whose own
+  settings put its database somewhere else, such as one that alone enables
+  `dolt.shared-server`, stays blocking.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

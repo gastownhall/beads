@@ -175,6 +175,84 @@ Configure the project path under `external_projects`, then label a target
 project issue `provides:checkout-ready`. The dependency blocks until an issue
 with that label is closed. `bd ready`, `bd blocked`, and `bd dep tree` resolve
 the capability at query time; an unconfigured or unavailable project remains
+blocking. The suffix is a capability name, not an issue ID: to depend on one
+issue, label it `provides:<name>` and name that.
+
+A target project in proxied-server mode is read through its own proxy, which
+bd starts if it is not running. The read creates no database and applies no
+migration. The project's `metadata.json` must name its `dolt_database`. While
+maintenance (such as a backup restore) holds the project's workspace gate, the
+dependency stays blocking.
+
+When your settings rather than the project's choose a managed server's root,
+the database there must carry the project's `project_id`; a database with no
+identity or another one leaves the dependency blocking.
+`BEADS_PROXIED_SERVER_ROOT_PATH` and `BEADS_PROXIED_SERVER_CONFIG` always count;
+`BEADS_DOLT_DATA_DIR` and shared-server mode count unless the project's sidecar
+sets `root_path`. `BEADS_SKIP_IDENTITY_CHECK=1` turns that check off.
+
+A project is also not read, and the dependency stays blocking, when its own
+settings send bd run inside it to another workspace or database than this read
+would use:
+
+- its `.beads/redirect` leads to another workspace
+- its `.beads/.env` sets `BEADS_DIR` to another workspace
+- a `db` key in the user `config.yaml` or in its `.beads/config.yaml` or
+  `config.local.yaml` names a path outside its `.beads`, or one inside it that
+  bd does not match to that workspace
+- its `.beads/.env` sets `BEADS_DOLT_SERVER_DATABASE` to a name other than its
+  `dolt_database`
+
+A `db` path is read when it names the project's `.beads`, something directly in
+it, or the data directory its `metadata.json` names. A path into a nested
+workspace, through a symlink into another one, or deeper than the data
+directory is refused.
+
+These are refused whatever your command has set for itself. `BEADS_DB` and
+`BD_DB` in its `.beads/.env` are not: bd's issue commands there still use the
+project's own workspace.
+
+For a managed server it is also refused when `dolt.shared-server` is on for one
+of you and not the other, or when the project's `.beads/.env` sets one of these
+to a value your command does not have: `BEADS_PROXIED_SERVER_ROOT_PATH`,
+`BEADS_PROXIED_SERVER_CONFIG`, `BEADS_SHARED_SERVER_DIR` in shared-server mode,
+or `BEADS_DOLT_DATA_DIR` outside it. A sidecar `root_path` or an exported
+`BEADS_PROXIED_SERVER_ROOT_PATH` settles the root, so shared-server mode and the
+two directory variables are not compared then. bd itself ignores
+`BEADS_PROXIED_SERVER_ROOT_PATH`, `BEADS_DOLT_DATA_DIR` and
+`BEADS_SHARED_SERVER_DIR` in a project's `.beads/.env`, so refusing on those
+three is extra caution.
+
+**Limits of this read.** The refusals above cover only part of the difference
+between this read and `bd` run inside the project. The read takes the `.beads`
+directory directly under the path in `external_projects` and the database its
+`metadata.json` names; it does not find the workspace the way the project's own
+commands do. If those now use another database and an older one is still
+reachable from the configured path, the older one answers without any warning.
+Your dependency can then stay blocked after the work is closed, or count as
+satisfied and put your issue in `bd ready` because the old copy holds a closed
+provider. Four differences are not checked. In a linked git worktree or a
+secondary jj workspace, `bd` may use the main checkout's `.beads`. With
+`BD_REMOTE`, or after `bd connect <name>` in a directory, `bd` inside the
+project sends `list`, `show`, `ready`, `create`, `update`, `close` and `delete`
+to that remote service unless `BEADS_DIR`, `BEADS_DB`, `BD_DB` or
+`BD_NO_PERSONAL_REMOTES` is set, and this read never consults named connections.
+A project with no `.beads/config.yaml` of its own picks up one from a parent
+directory, and a `db` key there can move its data commands unless `BEADS_DIR`,
+`BEADS_DB` or `BD_DB` is set; this read ignores parent directories. Variables
+exported only where the project's users run `bd` are invisible to your command.
+So point `external_projects` at the root of the workspace that holds the live
+database (not a linked worktree, a subdirectory or the `.beads` directory
+itself), and update it when that moves. A refused project stays blocking, and
+the warning names it but not the reason.
+
+If the project's sidecar names an external Dolt server,
+`BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` is not sent to a remote host just
+because that sidecar names it. It goes to a loopback address, to a local socket
+that is not another user's, to an endpoint already recorded as trusted for that
+project, or to the host and port your own proxied-server workspace's sidecar
+names, which bd then records as trusted for the project. For any other remote endpoint, whether
+seen for the first time or changed from the trusted one, the dependency stays
 blocking.
 
 A bare ID whose prefix names another rig (`bd dep add bd-abc gt-123`) is

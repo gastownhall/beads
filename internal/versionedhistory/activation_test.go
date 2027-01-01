@@ -566,7 +566,7 @@ func TestApplyReachesOnlyTheRawStore(t *testing.T) {
 		return externaldeps.New(
 			telemetry.WrapStorage(s),
 			func(externaldeps.ProjectName) (string, bool) { return "", false },
-			func(context.Context, string) (storage.DoltStorage, error) { return nil, errors.New("unused") },
+			func(context.Context, string) (externaldeps.ProjectStore, error) { return nil, errors.New("unused") },
 		)
 	}
 	if _, ok := wrap(&configProbeStore{}).(storage.VersionedHistoryConfigurer); ok {

@@ -76,7 +76,7 @@ func startCorpusServer(t *testing.T) string {
 	// listing walk no deployed server makes it pay).
 	policied := externaldeps.New(store,
 		func(externaldeps.ProjectName) (string, bool) { return "", false },
-		func(context.Context, string) (storage.DoltStorage, error) {
+		func(context.Context, string) (externaldeps.ProjectStore, error) {
 			return nil, errors.New("the corpus server resolves no external projects")
 		})
 	cfg := corpusServeConfig(t, policied)

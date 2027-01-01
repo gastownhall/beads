@@ -51,3 +51,13 @@ func TestApplyStatusFilter(t *testing.T) {
 		}
 	})
 }
+
+// A provider lookup must keep closed rows and both planes, so the builder may
+// set nothing but the label.
+func TestBuildCapabilityProviderFilterSetsOnlyTheLabel(t *testing.T) {
+	got := BuildCapabilityProviderFilter("provides:dbready")
+	want := types.IssueFilter{Labels: []string{"provides:dbready"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filter = %+v, want %+v", got, want)
+	}
+}

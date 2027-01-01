@@ -49,7 +49,7 @@ func TestExternalCapabilityBlocksEmbeddedReadyAndAppearsInTree(t *testing.T) {
 		func(project externaldeps.ProjectName) (string, bool) {
 			return string(project), project == "remote"
 		},
-		func(_ context.Context, _ string) (storage.DoltStorage, error) {
+		func(_ context.Context, _ string) (externaldeps.ProjectStore, error) {
 			return nonClosingStore{DoltStorage: remote}, nil
 		},
 	)

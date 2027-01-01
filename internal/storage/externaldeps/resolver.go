@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -27,8 +26,16 @@ type CapabilityName string
 // The bool is false when the project is not configured or unavailable.
 type ProjectLocator func(ProjectName) (string, bool)
 
-// StoreOpener opens a project workspace as a read-only store.
-type StoreOpener func(context.Context, string) (storage.DoltStorage, error)
+// ProjectStore is all the resolver reads from a project workspace. Every
+// storage.DoltStorage is one; a project with no direct store, such as a
+// proxied-server workspace, can be read by anything that answers these.
+type ProjectStore interface {
+	GetIssuesByLabel(ctx context.Context, label string) ([]*types.Issue, error)
+	Close() error
+}
+
+// StoreOpener opens a project workspace for reading.
+type StoreOpener func(context.Context, string) (ProjectStore, error)
 
 type reference struct {
 	raw        string
