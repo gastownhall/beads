@@ -1658,6 +1658,14 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 				fallbackReason = fallbackReasonSharedStore
 				break
 			}
+			// The smart gate only proves that this clone can migrate without
+			// forking the remote. It does not grant the separate operator
+			// consent required by MigrateUp. Preflight that consent before
+			// announcing an automatic migration, otherwise MigrateUp would
+			// refuse after the misleading smart-gate warning was printed.
+			if !currentMigrationConsent().allowed {
+				return migrateConsentDecision(current, len(pending))
+			}
 			smartGateAllowMigrate(len(pending), current)
 			return nil
 		case smartAdopt:
