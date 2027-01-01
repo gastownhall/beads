@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A dashed date with a missing field is an error, not a time today
+  (#8167).** Date flags (`--defer`, `--due`, `bd defer --until`) and query
+  date filters already refused input that starts with a dashed date but is not
+  a supported form. A missing field such as `2026-11 08:30` or
+  `2026--07 08:30` was still read as 08:30 today, and is now an error as
+  well. So are a year and month followed by words (`2026-11 tomorrow`) and
+  clock ranges that start like a dashed date: a doubled dash (`5--7pm`), or
+  three or more digits, a dash and one or two digits followed by a space
+  (`1030-11 am`, `800-5 pm`). `1030-11am`, `3-5pm` and `10-15` still read as
+  clock times. A month and day without a year is not a date form:
+  `11-07 08:30` is still read as 11:07 today.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
