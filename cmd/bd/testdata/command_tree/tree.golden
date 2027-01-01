@@ -7035,7 +7035,12 @@ bd reclaim
     | --older-than is a grace window past lease expiry: only leases that expired at
     | least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
     | is not robbed of live work. Run it from a supervisor on a timer with a window
-    | of roughly 2× the claim TTL.
+    | of roughly 2× the claim TTL. When --older-than is omitted, that 2× multiplier
+    | is applied to the deployment's EFFECTIVE claim TTL — 'lease.ttl' in
+    | config.yaml, or the BD_LEASE_TTL env var, falling back to a 5m compiled
+    | default (see 'bd config set lease.ttl' for widening it deployment-wide). With a
+    | remote 'bd serve', the server's setting sizes each lease while this grace
+    | window comes from the client's, so set both to the same value.
     |
     | --dry-run lists the leases a sweep would revert and changes nothing: it applies
     | the same grace window, scope filters and replica guard to the same snapshot, so
@@ -7095,7 +7100,7 @@ bd reclaim
   flag --id type=stringSlice default="[]" usage="Only reclaim these issue IDs (repeatable)"
   flag --label -l type=stringSlice default="[]" usage="Only reclaim issues with ALL these labels (AND). Can combine with --label-any"
   flag --label-any type=stringSlice default="[]" usage="Only reclaim issues with AT LEAST ONE of these labels (OR). Can combine with --label"
-  flag --older-than type=duration default="10m0s" usage="Only reclaim leases that expired at least this long ago (grace window)"
+  flag --older-than type=duration default="10m0s" usage="Only reclaim leases that expired at least this long ago (grace window). When omitted: 2x the effective lease.ttl / BD_LEASE_TTL (the default shown assumes neither is set)"
 
 bd recompute-blocked
   use: "recompute-blocked"

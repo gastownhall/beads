@@ -40,6 +40,10 @@ func TestIsYamlOnlyKey(t *testing.T) {
 		{"hierarchy.max-depth", true},
 		{"hierarchy.custom_setting", true}, // prefix match
 
+		// Lease length is read through viper, so it must be yaml-only.
+		{"lease.ttl", true},
+		{"lease.other", false}, // exact match only, "lease." is not a registered prefix
+
 		// Backup settings (GH#2358)
 		{"backup.enabled", true},
 		{"backup.interval", true},
@@ -1166,6 +1170,38 @@ func TestIsSecretKey(t *testing.T) {
 			got := IsSecretKey(tt.key)
 			if got != tt.expected {
 				t.Errorf("IsSecretKey(%q) = %v, want %v", tt.key, got, tt.expected)
+			}
+		})
+	}
+}
+
+// TestValidateYamlConfigValue_LeaseTTL checks that an unusable lease.ttl is
+// rejected when it is set.
+func TestValidateYamlConfigValue_LeaseTTL(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		expectErr bool
+	}{
+		{"valid minutes", "5m", false},
+		{"valid hours", "4h", false},
+		{"valid combined units", "1h30m", false},
+		{"surrounding whitespace is trimmed", " 4h ", false},
+		{"invalid unit typo", "4hrs", true},
+		{"invalid non-duration", "banana", true},
+		{"invalid empty", "", true},
+		{"invalid zero", "0s", true},
+		{"invalid negative", "-5m", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateYamlConfigValue("lease.ttl", tt.value)
+			if tt.expectErr && err == nil {
+				t.Errorf("expected error for value %q, got nil", tt.value)
+			}
+			if !tt.expectErr && err != nil {
+				t.Errorf("unexpected error for value %q: %v", tt.value, err)
 			}
 		})
 	}

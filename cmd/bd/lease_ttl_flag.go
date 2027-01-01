@@ -18,7 +18,7 @@ import (
 
 // leaseTTLFlagName is the --ttl flag `bd update --claim`, `bd ready --claim`
 // and `bd heartbeat` share: the lease length the command arms or refreshes,
-// in place of storageissueops.DefaultLeaseTTL.
+// in place of the deployment default (EffectiveDefaultLeaseTTL).
 //
 // It reaches the lease code through storageissueops.WithLeaseTTL on the
 // context, which crosses no process boundary. Every route that runs the lease
