@@ -13,10 +13,10 @@ import (
 	"testing"
 )
 
-// Shared helpers for the agent lifecycle hook commands (codex-hook, cursor-hook).
-// Each agent keeps its own event names, input/output schemas, and test stubs, but
-// the prime-runner and one-shot refresh-marker mechanics are identical and live
-// here to avoid divergence.
+// Shared helpers for the agent lifecycle hook commands (antigravity-hook,
+// codex-hook, cursor-hook). Each agent keeps its own event names, input/output
+// schemas, and test stubs, but the prime-runner and one-shot refresh-marker
+// mechanics are identical and live here to avoid divergence.
 
 // allowedPrimeArgs is the closed set of flags the agent hooks may pass to the
 // re-executed bd binary. The hooks only ever run the fixed `bd prime`
@@ -123,9 +123,20 @@ func primeCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 // The hooks exec a subprocess (rather than calling prime in process) to avoid
 // re-entrant store initialization.
 func runBdPrime(ctx context.Context, args ...string) (string, error) {
+	return runBdPrimeInDir(ctx, "", args...)
+}
+
+// runBdPrimeInDir is runBdPrime with an explicit working directory when dir is
+// non-empty. Antigravity runs plugin hooks with the hook process's working
+// directory set to the plugin directory rather than the agent's workspace, so
+// passing input.CWD lets `bd prime` resolve the active beads workspace.
+func runBdPrimeInDir(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd, err := primeCommand(ctx, args...)
 	if err != nil {
 		return "", err
+	}
+	if dir != "" {
+		cmd.Dir = dir
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

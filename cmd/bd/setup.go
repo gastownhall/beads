@@ -36,9 +36,11 @@ var setupCmd = &cobra.Command{
 	Long: `Setup integration files for AI editors and coding assistants.
 
 Recipes define where beads workflow instructions are written. Built-in recipes
-include cursor, claude, copilot, gemini, aider, factory, codex, mux, opencode, junie, kiro, windsurf, cody, and kilocode.
+include antigravity, cursor, claude, copilot, gemini, aider, factory, codex, mux, opencode, junie, kiro, windsurf, cody, and kilocode.
 
 Examples:
+  bd setup antigravity          # Install Antigravity rules + skill + SessionStart hook (.agents/)
+  bd setup antigravity --global # Install global Antigravity plugin (~/.gemini/config/plugins/beads/)
   bd setup cursor          # Install Cursor IDE integration (rules + agent hooks)
   bd setup cursor --global # Install global Cursor hooks (~/.cursor/hooks.json)
   bd setup kiro            # Install Kiro steering guidance
@@ -254,6 +256,8 @@ func recipePathRefusal(err error) string {
 
 func runRecipe(name string) error {
 	switch name {
+	case "antigravity":
+		return runAntigravityRecipe()
 	case "claude":
 		return runClaudeRecipe()
 	case "gemini":
@@ -399,6 +403,17 @@ func translateSetupError(err error) error {
 	return SilentExit()
 }
 
+func runAntigravityRecipe() error {
+	switch {
+	case setupCheck:
+		return translateSetupError(setup.CheckAntigravity(setupGlobal))
+	case setupRemove:
+		return translateSetupError(setup.RemoveAntigravity(setupGlobal))
+	default:
+		return translateSetupError(setup.InstallAntigravity(setupGlobal))
+	}
+}
+
 func runCursorRecipe() error {
 	switch {
 	case setupCheck:
@@ -509,7 +524,7 @@ func init() {
 	setupCmd.Flags().BoolVar(&setupCheck, "check", false, "Check if integration is installed")
 	setupCmd.Flags().BoolVar(&setupRemove, "remove", false, "Remove the integration")
 	setupCmd.Flags().BoolVar(&setupProject, "project", false, "Install for this project only (gemini/mux)")
-	setupCmd.Flags().BoolVar(&setupGlobal, "global", false, "Install globally (claude/codex/cursor/mux; writes to ~/.claude/settings.json and ~/.claude/CLAUDE.md, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md, ~/.cursor/hooks.json, or ~/.mux/AGENTS.md)")
+	setupCmd.Flags().BoolVar(&setupGlobal, "global", false, "Install globally (antigravity/claude/codex/cursor/mux; writes to ~/.gemini/config/plugins/beads/, ~/.claude/settings.json and ~/.claude/CLAUDE.md, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md, ~/.cursor/hooks.json, or ~/.mux/AGENTS.md)")
 	setupCmd.Flags().BoolVar(&setupStealth, "stealth", false, "Use stealth mode (claude/gemini)")
 
 	rootCmd.AddCommand(setupCmd)
