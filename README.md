@@ -10,6 +10,10 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
+> <img src="docs/images/favicon.png" alt="" width="48" height="48" align="left">
+>
+> Beads is managed by Gas City, Inc. along with an amazing community. If you're interested in a hosted version of Beads to share with your team, check out [Beads Cloud](https://gascity.com).
+
 This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.5.1](https://github.com/gastownhall/beads/releases/tag/v1.5.1), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.

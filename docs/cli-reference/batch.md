@@ -42,7 +42,7 @@ contain spaces; use \" to embed a quote and \\ for a backslash.
 
 Examples:
   # From a pipe
-  bd list --status stale -q | awk '&#123;print "close",$1," stale"&#125;' | bd batch
+  bd list --status stale -q | awk '&#123;print "close",&#36;1," stale"&#125;' | bd batch
 
   # From a file
   bd batch -f operations.txt
