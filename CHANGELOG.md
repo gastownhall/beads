@@ -7416,6 +7416,15 @@ start with the [1.3.0] **Upgrade notes**.
   the source on its own machine, so the Dolt server must read the same
   directory at that path (see **Known issues**).
 
+
+- The `AGENTS.md` that `bd init` writes no longer teaches `rm -rf directory`
+  and `cp -rf source dest` as the default recursive forms. Its
+  "Non-Interactive Shell Commands" section keeps the `-f` examples for `cp`,
+  `mv` and `rm`, which is what prevents a hang on an interactive prompt, and
+  now says that `-r` is a separate decision: use it only on a directory the
+  user or the task named explicitly, and never widen a path to make a
+  command succeed. Existing projects keep their current file until it is
+  regenerated (#8367).
 - With several stores open in one process, the `bd.db.pool_open`,
   `pool_in_use`, `pool_idle` and `pool_max_open` gauges now report the pools
   of the stores open now, summed. Each store registered the gauges with its
