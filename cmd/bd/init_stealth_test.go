@@ -229,6 +229,36 @@ func TestAddProjectPatternsToGitExclude_DoesNotTouchGitignore(t *testing.T) {
 	}
 }
 
+func TestInitSetupExcludeDoesNotTouchProjectGitignore(t *testing.T) {
+	dir := newGitRepo(t)
+	gitignorePath := filepath.Join(dir, ".gitignore")
+	original := "node_modules/\n"
+	if err := os.WriteFile(gitignorePath, []byte(original), 0644); err != nil {
+		t.Fatalf("seed project .gitignore: %v", err)
+	}
+
+	result := configureProjectGitignoreForInit(dir, false, true, false)
+	if result.excludeErr != nil || result.cleanupErr != nil || result.projectErr != nil {
+		t.Fatalf("configureProjectGitignoreForInit returned %+v", result)
+	}
+	got, err := os.ReadFile(gitignorePath)
+	if err != nil {
+		t.Fatalf("read project .gitignore: %v", err)
+	}
+	if string(got) != original {
+		t.Fatalf("--setup-exclude changed project .gitignore\nwant %q\n got %q", original, got)
+	}
+	exclude, err := os.ReadFile(filepath.Join(dir, ".git", "info", "exclude"))
+	if err != nil {
+		t.Fatalf("read .git/info/exclude: %v", err)
+	}
+	for _, pattern := range doctor.ProjectGitignorePatterns {
+		if !containsExactPattern(string(exclude), pattern) {
+			t.Errorf(".git/info/exclude missing pattern %q:\n%s", pattern, exclude)
+		}
+	}
+}
+
 // TestAddProjectPatternsToGitExclude_NoGitignoreCreated verifies that stealth mode does not create
 // a project-root .gitignore when none exists.
 func TestAddProjectPatternsToGitExclude_NoGitignoreCreated(t *testing.T) {

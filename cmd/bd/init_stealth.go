@@ -192,6 +192,29 @@ func addProjectPatternsToGitExclude(repoPath string, patterns []string, verbose 
 	return nil
 }
 
+type initProjectGitignoreResult struct {
+	excludeErr error
+	cleanupErr error
+	projectErr error
+	removed    bool
+}
+
+func configureProjectGitignoreForInit(
+	repoPath string,
+	stealth, setupExclude, verbose bool,
+) initProjectGitignoreResult {
+	var result initProjectGitignoreResult
+	if stealth || setupExclude {
+		result.excludeErr = addProjectPatternsToGitExclude(repoPath, doctor.ProjectGitignorePatterns, verbose)
+	}
+	if stealth {
+		result.removed, result.cleanupErr = removeBeadsProjectGitignoreSection(repoPath)
+	} else if !setupExclude {
+		result.projectErr = doctor.EnsureProjectGitignore(repoPath)
+	}
+	return result
+}
+
 // removeBeadsProjectGitignoreSection strips the bd-managed section from the tracked project-root
 // .gitignore at repoPath, reversing doctor.EnsureProjectGitignore. It removes only the header beads
 // writes (doctor.ProjectGitignoreHeader) plus the Dolt pattern lines beads added directly beneath
