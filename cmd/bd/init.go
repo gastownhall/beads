@@ -1035,9 +1035,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		}
 
 		// config.yaml fallback for dolt.mode: if --server wasn't passed and
-		// env var didn't set it, check config.yaml for dolt.mode: server.
+		// env var didn't set it, check the target workspace and user config.yaml
+		// for dolt.mode: server (never an enclosing workspace's .beads/config.yaml).
 		if !initServerMode {
-			if modeVal := config.GetYamlConfig("dolt.mode"); strings.EqualFold(modeVal, "server") {
+			if modeVal := initTargetYamlDoltMode(); strings.EqualFold(modeVal, "server") {
 				initServerMode = true
 				serverMode = initServerMode
 				if cmdCtx != nil {
@@ -1082,9 +1083,9 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// be active — embedded mode has no host. dolt.port alone is ambient
 		// plumbing (e.g. test harnesses) and is not treated as server intent.
 		if !initServerMode {
-			configHost := config.GetYamlConfig("dolt.host")
+			configHost := initTargetYamlConfig("dolt.host")
 			envHost := os.Getenv("BEADS_DOLT_SERVER_HOST")
-			configPort := config.GetYamlConfig("dolt.port")
+			configPort := initTargetYamlConfig("dolt.port")
 			envPort := os.Getenv("BEADS_DOLT_SERVER_PORT")
 
 			if conflict := detectInitRemoteHostConflict(configHost, envHost, configPort, envPort); conflict != nil {
@@ -3471,10 +3472,34 @@ func initModeExplicitlyRequested(cmd *cobra.Command) bool {
 			return true
 		}
 	}
-	// A global config.yaml `dolt.mode` is a deliberate statement about this
-	// machine, so it counts as explicit too — the seeding block above already
-	// treats it like --server.
-	return config.GetYamlConfig("dolt.mode") != ""
+	// A global or target-workspace config.yaml `dolt.mode` is a deliberate
+	// statement, so it counts as explicit too — the seeding block above already
+	// treats it like --server (without inheriting an enclosing workspace's mode).
+	return initTargetYamlDoltMode() != ""
+}
+
+// initTargetYamlDoltMode reads dolt.mode from the target workspace's own
+// config.yaml over user/global config files (via config.WithBeadsDir), never
+// from an enclosing workspace's .beads/config.yaml loaded by the startup walk
+// (GH#9043).
+func initTargetYamlDoltMode() string {
+	return initTargetYamlConfig("dolt.mode")
+}
+
+// initTargetYamlConfig reads a YAML config key scoped to the workspace being
+// initialized over user/global config files (via config.WithBeadsDir), never
+// from an enclosing workspace's .beads/config.yaml loaded by the startup walk.
+func initTargetYamlConfig(key string) string {
+	beadsDir, _ := initTargetBeadsDir()
+	beadsDir = absInitPath(beadsDir)
+	if beadsDir == "" {
+		return config.GetYamlConfig(key)
+	}
+	var val string
+	_ = config.WithBeadsDir(beadsDir, func() {
+		val = config.GetYamlConfig(key)
+	})
+	return val
 }
 
 // guardMissingServerDatabaseAt is the be-5up5 refusal, narrowed to the single
