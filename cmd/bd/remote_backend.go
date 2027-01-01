@@ -4,7 +4,10 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/steveyegge/beads/internal/beads"
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/backends"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -95,4 +98,20 @@ func storeIsRemoteBackend(s storage.DoltStorage) bool {
 	}
 	remote, ok := storage.UnwrapStore(s).(storage.RemoteBackendStore)
 	return ok && remote.IsRemoteBackendStore()
+}
+
+// workspaceIsConnected reports whether the workspace bd discovers from the
+// current directory selects a remote backend (`bd connect`), from its
+// metadata.json alone: a command that never opens the store can still ask.
+func workspaceIsConnected() bool {
+	return workspaceIsConnectedAt(beads.FindBeadsDir())
+}
+
+// workspaceIsConnectedAt is workspaceIsConnected for a resolved .beads.
+func workspaceIsConnectedAt(beadsDir string) bool {
+	if beadsDir == "" {
+		return false
+	}
+	cfg, err := configfile.LoadForDiscovery(beadsDir)
+	return err == nil && cfg != nil && backends.IsRemote(cfg.GetBackend())
 }

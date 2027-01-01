@@ -504,8 +504,8 @@ func (o *issueOperations) Reopen(ctx context.Context, request publicops.ReopenRe
 //
 // A request that asks for a CLAIM AND NOTHING ELSE and changed nothing wrote
 // nothing: the compare-and-set matched no row, and the idempotent branch it
-// took grants no lease and records no event. Naming an entry for it would let a
-// polling caller mint one per call. Every other update names one even when its
+// took found the actor's lease in place and records no event. Naming an entry for
+// it would let a polling caller mint one per call. Every other update names one even when its
 // post-state compares equal, because a same-value write still touches the row.
 func updateHistoryEntry(request publicops.UpdateRequest, changed bool) string {
 	if !changed && request.Claim && reflect.DeepEqual(request.Patch, publicops.IssuePatch{}) {

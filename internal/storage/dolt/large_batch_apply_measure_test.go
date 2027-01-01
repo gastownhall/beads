@@ -127,6 +127,9 @@ func TestLargeBatchApplyStatementCounts_Dolt(t *testing.T) {
 			if err := store.CreateIssue(ctx, root, "tester"); err != nil {
 				t.Fatalf("create root issue: %v", err)
 			}
+			if err := store.SetConfig(ctx, "min_hash_length", collisionFreeHashLengthDolt); err != nil {
+				t.Fatalf("set min_hash_length: %v", err)
+			}
 
 			var counts sqlcount.Counts
 			got, err := measureDoltApply(ctx, store.connStr, root.ID, &counts, tc.build)
@@ -153,9 +156,15 @@ func TestLargeBatchApplyStatementCounts_Dolt(t *testing.T) {
 }
 
 // statementCountToleranceDolt mirrors embeddeddolt's statementCountTolerance:
-// a narrow allowance for occasional host-contention-driven retry polling,
-// not a license to loosen a real drift. See that constant's doc comment.
+// a narrow allowance kept from when id-collision probes made the count vary
+// between runs, not a license to loosen a real drift. See that constant's
+// doc comment.
 const statementCountToleranceDolt = 2
+
+// collisionFreeHashLengthDolt mirrors embeddeddolt's collisionFreeHashLength:
+// the min_hash_length the measured store is given so that no two creates of
+// a batch mint the same id (gastownhall/beads#7180).
+const collisionFreeHashLengthDolt = "8"
 
 // pinnedDoltStatementCounts is the B0 regression baseline for the Dolt
 // server (TCP) backend: the Total() statement count issueops.ApplyBatchInTx

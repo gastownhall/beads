@@ -7,7 +7,12 @@ import (
 
 // bluntRemoteBody is the blunt #4515 body server and embedded mode print,
 // pinned byte for byte: bd-5hl9dg rewords it for proxied-server workspaces
-// only, and the other topologies must keep reading exactly this.
+// only, and the other topologies must keep reading exactly this. Its
+// designated-migrator route names `bd migrate schema --force`, the forced verb
+// every topology accepts (gastownhall/beads#8975), and its adopt route is the
+// pull, which adopts an existing clone where `bd bootstrap` never replaces one
+// (gastownhall/beads#8974; with the smart gate opted out it names the older
+// release's pull instead, see TestAdoptsByPull).
 const bluntRemoteBody = "\n" +
 	"  This database syncs with a remote. Applying schema migrations on more than\n" +
 	"  one clone independently forks the schema so `bd dolt pull` can no longer\n" +
@@ -16,16 +21,15 @@ const bluntRemoteBody = "\n" +
 	"  Choose one:\n" +
 	"    • You are the designated migrator (only ONE machine should be): migrate,\n" +
 	"      then publish the migrated database to the remote:\n" +
-	"        bd migrate --force\n" +
-	"        (or BD_ALLOW_REMOTE_MIGRATE=1 bd migrate in scripted/CI use)\n" +
+	"        bd migrate schema --force\n" +
+	"        (or BD_ALLOW_REMOTE_MIGRATE=1 bd migrate schema in scripted/CI use)\n" +
 	"        bd dolt push\n" +
-	"    • Another machine has already migrated: adopt its database instead of\n" +
-	"      migrating here — re-clone from the remote so you receive the migrated\n" +
-	"      schema:\n" +
-	"        bd bootstrap\n" +
-	"      Re-cloning replaces your local database: any local issues you have not\n" +
-	"      pushed are LOST. Push first (`bd dolt push`) or save a copy\n" +
-	"      (`bd export --all -o backup.jsonl`) before re-cloning.\n" +
+	"    • Another machine has already migrated and pushed: adopt its database\n" +
+	"      instead of migrating here, by pulling it:\n" +
+	"        bd dolt pull\n" +
+	"      When this clone has no unpushed commits and no uncommitted changes, the\n" +
+	"      pull fast-forwards it to the migrated database and nothing local is lost;\n" +
+	"      otherwise it stops without merging and says why.\n" +
 	"\n" +
 	"  Several machines on one remote? Only ONE migrates. Get every other clone\n" +
 	"  fully in sync on its current binary, then after the migrator pushes run\n" +
@@ -114,11 +118,12 @@ func TestBluntRemoteRefusalProxied(t *testing.T) {
 	}
 }
 
-// TestRemoteRefusalEscapeHint pins the escape command off proxied-server mode
-// (unchanged by bd-5hl9dg) and checks that a proxied workspace is given the
-// one migrate verb its front door lets through. The proxied front door refuses
-// the bare `bd migrate` on every arm, so the forced two-word verb replaces it
-// on every remote-backed arm; shared-no-remote already did this.
+// TestRemoteRefusalEscapeHint pins the escape command on every remote-backed
+// arm: the forced two-word verb, on and off proxied-server mode. The proxied
+// front door refuses the bare `bd migrate` on every arm (bd-5hl9dg), and
+// gastownhall/beads#8975 standardized server and embedded mode on the same
+// verb, so a hint copied from any topology runs on every other one;
+// shared-no-remote already did this.
 func TestRemoteRefusalEscapeHint(t *testing.T) {
 	arms := []struct {
 		name string
@@ -134,8 +139,8 @@ func TestRemoteRefusalEscapeHint(t *testing.T) {
 	for _, arm := range arms {
 		t.Run(arm.name+"/off proxied", func(t *testing.T) {
 			e := arm.e
-			if got := e.EscapeHint(); got != "bd migrate --force" {
-				t.Errorf("EscapeHint = %q, want %q (unchanged off proxied)", got, "bd migrate --force")
+			if got := e.EscapeHint(); got != SharedConsentCommandForced {
+				t.Errorf("EscapeHint = %q, want %q", got, SharedConsentCommandForced)
 			}
 		})
 		t.Run(arm.name+"/proxied", func(t *testing.T) {

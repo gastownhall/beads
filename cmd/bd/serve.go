@@ -268,6 +268,10 @@ func resolveServeConfig() (serveOptions, error) {
 }
 
 func runServe() error {
+	// A server that runs until it is stopped: give it every P the runtime
+	// would, not the CLI bound main keeps (see releaseServerProcs).
+	releaseServerProcs()
+
 	// Flag validation first: it depends on nothing about the workspace, so the
 	// refusal for a bad --addr or an unservable auth posture is the same in
 	// every mode, and it lands before anything opens a database.

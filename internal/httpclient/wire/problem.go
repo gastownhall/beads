@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -147,6 +148,26 @@ type ProblemError struct {
 	// in error text bound for logs and terminals.
 	CredentialSource string
 
+	// Challenge is the server's WWW-Authenticate challenge on a 401 (the Bearer
+	// one when it offered several), or nil when it sent none that parsed. Its
+	// values are server-controlled; Error renders only a sanitized error code
+	// and realm.
+	Challenge *Challenge
+
+	// Hint is the next step a final 401 suggests, from the provider
+	// (unauthenticatedHinter); "" when the provider has none to give, as an
+	// embedder's or a gateway's provider whose credential is not configured
+	// through bd's own settings.
+	Hint string
+
+	// NoCredential reports a 401 to a request that carried no Authorization
+	// header from a client with no credential provider, or with one that
+	// reports its credential's source and names none: nothing is configured
+	// for this server, which is a different fix from a credential it refused.
+	// A provider that authorizes some other way and cannot name a source
+	// leaves it false.
+	NoCredential bool
+
 	// RetryAfter is the server's Retry-After header, already bounded (see
 	// Options.MaxRetryAfter). Zero when the header was absent, unparseable or
 	// in the past.
@@ -283,8 +304,21 @@ func (e *ProblemError) Error() string {
 	// rotate or fix (design D7). The server never says which of missing,
 	// malformed or unrecognized it was, and this does not guess — it reports only
 	// the client-side provenance of the credential it presented.
-	if e.Status == http.StatusUnauthorized && e.CredentialSource != "" {
-		fmt.Fprintf(&b, " (credential from %s)", e.CredentialSource)
+	if e.Status == http.StatusUnauthorized {
+		switch {
+		case e.CredentialSource != "":
+			fmt.Fprintf(&b, " (credential from %s)", e.CredentialSource)
+		case e.NoCredential:
+			fmt.Fprintf(&b, " (no credential configured for %s)", originOf(e.ServerURL))
+		}
+		// What the server said about it, sanitized: its error code and realm
+		// only (challengeEcho), then the one next step.
+		if echo := challengeEcho(e.Challenge); echo != "" {
+			fmt.Fprintf(&b, "; the server said %s", echo)
+		}
+		if e.Hint != "" {
+			fmt.Fprintf(&b, "; %s", e.Hint)
+		}
 	}
 	return b.String()
 }
@@ -292,8 +326,9 @@ func (e *ProblemError) Error() string {
 func (e *ProblemError) Unwrap() error { return e.Err }
 
 // Retryable reports whether the server said to come back. Only the 503 class
-// says so: an unknown 4xx is a client bug and every other 5xx is a fault the
-// same request will earn again.
+// says so: an unknown 4xx is a client bug, a 501 is an operation the server
+// does not support, and every other 5xx is a fault the same request will earn
+// again.
 func (e *ProblemError) Retryable() bool {
 	return e.Status == http.StatusServiceUnavailable ||
 		errors.Is(e.Err, ErrBusy) || errors.Is(e.Err, ErrDBUnavailable)
@@ -453,6 +488,9 @@ func mapProblem(t target, status int, header http.Header, body []byte, maxRetryA
 		DeclaredLater: p.DeclaredLater,
 	}
 	legacyRevisionFields(body, e)
+	if status == http.StatusUnauthorized {
+		e.Challenge = challengeFrom(header)
+	}
 
 	// The wrong-server arm, discriminated on REASON and taken BEFORE the code
 	// table. A project_mismatch is spelled invalid_argument on the wire, so the
@@ -793,6 +831,19 @@ func sentinelFor(e *ProblemError, t target) error {
 		return ErrUnauthenticated
 	case e.Status == http.StatusServiceUnavailable:
 		return ErrBusy
+	case e.Status == http.StatusNotImplemented:
+		// A 501 says the server cannot do what was asked, not that it failed
+		// at it, so it is the portable unsupported refusal a local backend
+		// returns for a request it cannot honor. A Beads Cloud cell sends one,
+		// coded "unsupported", for any write that carries expected_version:
+		// its backend keeps opaque revisions and cannot honor bd's. Read as
+		// ErrServerFault, an --if-revision write reported a plain failure
+		// rather than conditional_write_unsupported, so a caller could not
+		// stop sending the guard. A 501 with no problem code (from something
+		// in front of the server) maps here too; callers that must know
+		// whether the server itself refused check ProblemError.Code, as
+		// mol squash's remoteWriteRefused does.
+		return &issueops.ErrUnsupported{Op: e.Op, Backend: "http"}
 	case e.Status >= 500:
 		return ErrServerFault
 	case e.Status >= 400:
@@ -880,13 +931,15 @@ func paramMember(param string) string {
 // caller's process for as long as it likes. A value past the bound is clamped
 // rather than dropped, because the server still meant "not immediately".
 //
-// Honoring it means bounding it and handing it to the caller — this layer never
-// sleeps and never resends. Half of this surface is non-idempotent custom-method
-// POSTs (claim, close, sweep, delete, the dependency writes), and a transport
-// that slept and resent one of those on a 503 would double-apply a write whose
-// first attempt may well have committed before the server ran out of slots.
-// Which 503s are safe to come back to is the dispatch layer's question, and it
-// is the layer that knows the answer.
+// Honoring it means bounding it and handing it to the caller — decoding a
+// problem never sleeps and never resends. Half of this surface is
+// non-idempotent custom-method POSTs (claim, close, sweep, delete, the
+// dependency writes), and a transport that slept and resent one of those on a
+// 503 would double-apply a write whose first attempt may well have committed
+// before the server ran out of slots. Which answers are safe to come back to is
+// decided where requests are sent: Client.Do resends a v0 write only after the
+// hosted gateway's not_forwarded refusal (NotForwarded), and the store's
+// dispatch and the handshake retry a replayable request (RetryRead).
 func retryAfter(header http.Header, max time.Duration) time.Duration {
 	raw := strings.TrimSpace(header.Get("Retry-After"))
 	if raw == "" {
@@ -894,7 +947,13 @@ func retryAfter(header http.Header, max time.Duration) time.Duration {
 	}
 	var d time.Duration
 	if secs, err := strconv.Atoi(raw); err == nil {
-		d = time.Duration(secs) * time.Second
+		// Clamp before multiplying: a huge delta would overflow Duration and
+		// wrap to a short, or negative, wait.
+		if int64(secs) > math.MaxInt64/int64(time.Second) {
+			d = math.MaxInt64
+		} else {
+			d = time.Duration(secs) * time.Second
+		}
 	} else if at, err := http.ParseTime(raw); err == nil {
 		d = time.Until(at)
 	} else {
