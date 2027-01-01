@@ -51,6 +51,7 @@ push-state.json
 
 # Local version tracking (prevents upgrade notification spam after git ops)
 .local_version
+.upgrade_review_from
 
 proxied_server_client_info.json
 
@@ -177,6 +178,7 @@ var requiredPatterns = []string{
 	"http_target.json",
 	"http_local_metadata.json",
 	".local_version",
+	".upgrade_review_from",
 	"backup/",
 	// GH#8318: machine-local files beside backup/, which only matches the directory.
 	"dolt-backup.json",
