@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A migrate that re-keys `dependencies` on a Dolt sql-server no longer
+  stops at migration 0059.** When the repair before migration 0053 replaces
+  the table's primary key (#4690, #8931), a server that had collected
+  statistics for the old key keeps them for some seconds
+  ([dolthub/dolt#13098](https://github.com/dolthub/dolt/issues/13098)) and
+  plans a filter on a column of the old key against the new one. Migration
+  0059 filters `dependencies` on `type`, so the migrate stopped with
+  `Error 1105 ... the expression 'dependencies.type' could not be found from
+  the index 'PRIMARY'` after 0059 had cleared every `is_blocked` flag, and
+  nothing read as blocked until the working set was committed and the migrate
+  run again. The repair now runs `ANALYZE TABLE dependencies` after the swap
+  when the server's statistics collector is running, whether or not it has
+  published anything: a server started seconds before the migrate has
+  published nothing, and a collection it began before the swap publishes the
+  old key after it. Embedded mode's collector is never started, and it is
+  unchanged.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
