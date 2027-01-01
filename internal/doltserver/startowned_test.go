@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -428,6 +429,66 @@ func TestStart_RefusesDoltBelowRequiredMin(t *testing.T) {
 		t.Errorf("launched a sql-server on %v, want none", got)
 	}
 	assertNoStateFiles(t, beadsDir)
+}
+
+// TestStart_SaysWhenItCouldNotConfirmTheDoltVersion drives the real Start
+// with a fake dolt whose `dolt version` prints nothing bd can read as a
+// version. Start cannot confirm that such a dolt accepts
+// auto_gc_behavior.archive_level, so it launches from a generated config
+// that leaves the key out and still sets secure_file_priv. The Info line on
+// stderr is the only place bd says so:
+// TestFlagLaunchInfoNamesWhatTheProbeDecides pins its text, and this pins
+// that Start prints it, and that it prints it for that launch alone.
+func TestStart_SaysWhenItCouldNotConfirmTheDoltVersion(t *testing.T) {
+	const infoStart = "Info: bd could not confirm that the dolt at "
+
+	t.Run("unreadable version", func(t *testing.T) {
+		beadsDir, launches := fakeStartWorkspace(t)
+		t.Setenv(testFakeDoltVersionEnv, "unreadable")
+		doltBin, err := exec.LookPath("dolt")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var state *State
+		stderr := captureStderr(t, func() { state, err = startForTest(t, beadsDir) })
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := launchedPorts(t, launches); len(got) != 1 || got[0] != strconv.Itoa(state.Port) {
+			t.Fatalf("launches = %v, want one on the port Start returned, %d", got, state.Port)
+		}
+		config, readErr := os.ReadFile(doltServerConfigPath(beadsDir))
+		if readErr != nil {
+			t.Fatalf("Start wrote no generated config: %v", readErr)
+		}
+		if strings.Contains(string(config), "archive_level") || !strings.Contains(string(config), "secure_file_priv") {
+			t.Errorf("generated config: want secure_file_priv and no archive_level\n%s", config)
+		}
+		if want := flagLaunchInfo(doltBin); strings.Count(stderr, want) != 1 {
+			t.Errorf("stderr holds the Info line %d time(s), want once\nwant line: %sstderr:\n%s", strings.Count(stderr, want), want, stderr)
+		}
+	})
+
+	t.Run("readable version", func(t *testing.T) {
+		beadsDir, _ := fakeStartWorkspace(t)
+
+		var err error
+		stderr := captureStderr(t, func() { _, err = startForTest(t, beadsDir) })
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		config, readErr := os.ReadFile(doltServerConfigPath(beadsDir))
+		if readErr != nil {
+			t.Fatalf("Start wrote no generated config: %v", readErr)
+		}
+		if !strings.Contains(string(config), "archive_level") {
+			t.Errorf("generated config leaves out archive_level for a dolt whose version bd read:\n%s", config)
+		}
+		if strings.Contains(stderr, infoStart) {
+			t.Errorf("stderr holds the Info line for a dolt whose version bd read:\n%s", stderr)
+		}
+	})
 }
 
 // TestStart_RecoversWhenEphemeralPortIsTaken drives the real Start with a

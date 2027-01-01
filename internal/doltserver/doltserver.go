@@ -1811,6 +1811,14 @@ func resolveCfgDir(doltDir string) (string, error) {
 // config. system_variables has been a config key since Dolt 1.11.1, older
 // than bd's minimum.
 //
+// cfgDir is written with every "$" doubled, as secureFilePriv is. Dolt expands
+// ${NAME} from its environment and turns "$$" into "$" over the whole text
+// of a config file before it parses the YAML (servercfg.YamlConfigFromFile),
+// and both are paths under the workspace, whose path may hold one. Written
+// as it is, "$$" or ${NAME} gives the server another directory for its users
+// and grants, without a word, and a ${NAME} whose variable is unset or empty
+// makes the config fail to load, so the server does not start.
+//
 // archiveLevelKey must be false unless SupportsArchiveLevelConfig(doltBin)
 // reports true — an older external dolt's own YAMLConfig struct may lack
 // that field, and Dolt's YAML loader uses yaml.UnmarshalStrict, so an
@@ -1819,15 +1827,16 @@ func resolveCfgDir(doltDir string) (string, error) {
 func buildDoltServerYAMLConfig(host string, port, remotesAPIPort int, debug bool, cfgDir, secureFilePriv string, archiveLevelKey bool) ([]byte, error) {
 	logLevel := serverLogLevel(debug)
 	archiveLevel := 0
+	// Dolt expands ${VAR} and "$$" when it reads the file, so a '$' in
+	// either path is written doubled.
+	cfgDirValue := doltsecure.ConfigValue(cfgDir)
 	yc := &servercfg.YAMLConfig{
 		LogLevelStr: &logLevel,
 		ListenerConfig: servercfg.ListenerYAMLConfig{
 			HostStr:    &host,
 			PortNumber: &port,
 		},
-		CfgDirStr: &cfgDir,
-		// Dolt expands ${VAR} and "$$" when it reads the file, so a '$' in
-		// the path is written doubled.
+		CfgDirStr:   &cfgDirValue,
 		SystemVars_: map[string]interface{}{"secure_file_priv": doltsecure.ConfigValue(secureFilePriv)},
 	}
 	if archiveLevelKey {

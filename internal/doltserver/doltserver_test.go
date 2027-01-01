@@ -2795,6 +2795,52 @@ func TestBuildDoltServerYAMLConfig(t *testing.T) {
 	}
 }
 
+// TestBuildDoltServerYAMLConfigKeepsADollarThroughDoltsReader reads the
+// generated config the way dolt sql-server --config does, with
+// servercfg.YamlConfigFromFile, which expands ${NAME} and turns "$$" into "$"
+// over the whole text of the file before it parses the YAML. A workspace path
+// may hold either, and both paths the config names, cfg_dir and
+// secure_file_priv, are under the workspace: unescaped, "$$" names a
+// different directory, ${NAME} names the one the variable spells, and a
+// NAME that is unset or empty makes the config fail to load, so the server
+// does not start. A lone "$" is the control: Dolt leaves it as it is, escaped
+// or not.
+func TestBuildDoltServerYAMLConfigKeepsADollarThroughDoltsReader(t *testing.T) {
+	t.Setenv("BEADS_TEST_CONFIG_PLACEHOLDER", "expanded")
+	for _, name := range []string{
+		"a$b",
+		"a$$b",
+		"a$$$b",
+		"a${BEADS_TEST_CONFIG_PLACEHOLDER}b",
+		"a${BEADS_TEST_CONFIG_NO_SUCH_VARIABLE}b",
+		"a${b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgDir := "/work/" + name + "/.beads/dolt/.doltcfg"
+			filesDir := "/work/" + name + "/.beads/dolt-server-files"
+			body, err := buildDoltServerYAMLConfig("127.0.0.1", 54321, 0, false, cfgDir, filesDir, true)
+			if err != nil {
+				t.Fatalf("buildDoltServerYAMLConfig: %v", err)
+			}
+			path := filepath.Join(t.TempDir(), "dolt-server-config.yaml")
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := servercfg.YamlConfigFromFile(filesys.LocalFS, path)
+			if err != nil {
+				t.Fatalf("Dolt's reader refuses the generated config: %v\nconfig:\n%s", err, body)
+			}
+			if got := cfg.CfgDir(); got != cfgDir {
+				t.Errorf("CfgDir = %q, want %q\nconfig:\n%s", got, cfgDir, body)
+			}
+			if got := cfg.SystemVars()["secure_file_priv"]; got != filesDir {
+				t.Errorf("system_variables.secure_file_priv = %#v, want %q\nconfig:\n%s", got, filesDir, body)
+			}
+		})
+	}
+}
+
 // TestFlagLaunchInfoNamesWhatTheProbeDecides pins the line Start prints
 // when it could not confirm the dolt version: the dolt that reaches it is one
 // whose version bd could not read (an old one is refused first), so the line

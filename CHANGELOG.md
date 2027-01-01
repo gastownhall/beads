@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A `$` in a workspace's path no longer moves the users and grants of the
+  Dolt server bd launches.** Dolt expands `${NAME}` from its environment and
+  reads `$$` as `$` in a config file, and the config bd generates for that
+  server wrote `cfg_dir`, where the server keeps its users and grants, as it
+  was. In a workspace whose path holds `$$` or `${NAME}` the server used the
+  directory Dolt read instead. Where that belonged to another workspace
+  (`a$$b` beside `a$b`), it started, kept its users there, and said nothing.
+  When `NAME` was unset or empty, it did not start. bd now writes every `$`
+  of `cfg_dir` doubled, as it already does for `secure_file_priv`, so Dolt
+  reads back the path bd meant. A `$` that is neither doubled nor followed by
+  `{` was never affected, and a running server keeps the config it started
+  with until it restarts.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
