@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -615,7 +616,7 @@ func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear
 		if err != nil {
 			return "", err
 		}
-		if string(existing.Metadata) != string(mergedMetadata) {
+		if linearMetadataChanged(existing.Metadata, mergedMetadata) {
 			updates["metadata"] = mergedMetadata
 		}
 		if len(updates) > 0 {
@@ -677,6 +678,17 @@ func findLinearMilestoneEpic(ctx context.Context, st tracker.Store, ref, milesto
 		}
 	}
 	return nil, nil
+}
+
+// linearMetadataChanged compares metadata by value: the store returns JSON in
+// its own key order and spacing, so a byte comparison would rewrite the epic on
+// every pull.
+func linearMetadataChanged(stored, next json.RawMessage) bool {
+	if len(bytes.TrimSpace(stored)) == 0 {
+		return true
+	}
+	equal, err := storage.MetadataValuesEqual(&stored, &next)
+	return err != nil || !equal
 }
 
 func mergedLinearMilestoneMetadata(existing json.RawMessage, ms *linear.ProjectMilestone) (json.RawMessage, error) {
