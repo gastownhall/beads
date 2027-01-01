@@ -116,6 +116,16 @@ unset BEADS_DIR BEADS_DB BD_DB BD_JSON BD_NO_DB BD_NO_DAEMON BD_ACTOR \
 	BEADS_DOLT_PORT BEADS_DOLT_SERVER_DATABASE BEADS_DOLT_SERVER_SOCKET \
 	BEADS_DOLT_PASSWORD BEADS_TEST_REPO_ROOT BEADS_DOLT_BIN
 
+# The git variables that name a repository, work tree, index, object store,
+# ref namespace or config file (internal/testutil's gitRepoLocationKeys). A git
+# hook exports GIT_DIR and GIT_INDEX_FILE to its children, and
+# `--test_env=GIT_DIR` forwards one into the action; either way every fixture
+# `git init`/`git config` that sets only a working directory then writes into
+# that outer repository instead of its t.TempDir() (GH#7706). The ceiling,
+# GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM exported above stay.
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG GIT_DIR \
+	GIT_INDEX_FILE GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_WORK_TREE
+
 # Hermetic host tools: the pinned Dolt CLI (tools/bazel/dolt.bzl) goes first on
 # PATH, so no test runs whatever dolt the executor happens to have, or skips
 # because it has none. The directory comes from this wrapper's own runfiles,

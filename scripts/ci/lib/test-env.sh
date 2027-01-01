@@ -76,6 +76,14 @@ beads_test_env_enter() {
     # bazeltest debug override: never let an exported value point source-scan
     # guards at another checkout.
     unset BEADS_TEST_REPO_ROOT
+    # The git variables that name a repository, work tree, index, object
+    # store, ref namespace or config file (internal/testutil's
+    # gitRepoLocationKeys). A git hook exports GIT_DIR and GIT_INDEX_FILE to
+    # its children, so `go test` run from one would send every fixture
+    # `git init`/`git config` that sets only a working directory into that
+    # outer repository instead of its t.TempDir() (GH#7706).
+    unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG GIT_DIR
+    unset GIT_INDEX_FILE GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_WORK_TREE
 
     if command -v dolt >/dev/null 2>&1; then
         dolt config --global --add user.name "beads-test" >/dev/null 2>&1 || true
