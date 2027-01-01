@@ -28,7 +28,7 @@ import (
 // idScanSQL matches the per-table id scan for a one-label filter sorted by
 // created: the plain seam's id projection (searchTableInTxT), label as a JOIN.
 func idScanSQL(main, labels string, limit int) string {
-	return fmt.Sprintf(`^SELECT DISTINCT %[1]s\.id FROM %[1]s JOIN %[2]s label_filter_0 ON label_filter_0\.issue_id = %[1]s\.id\s+WHERE label_filter_0\.label = \?\s+ORDER BY created_at DESC, id ASC\s+LIMIT %[3]d$`,
+	return fmt.Sprintf(`^SELECT /\*\+ JOIN_ORDER\(label_filter_0, %[1]s\) LOOKUP_JOIN\(label_filter_0, %[1]s\) \*/ DISTINCT %[1]s\.id FROM %[1]s JOIN %[2]s label_filter_0 ON label_filter_0\.issue_id = %[1]s\.id\s+WHERE label_filter_0\.label = \?\s+ORDER BY created_at DESC, id ASC\s+LIMIT %[3]d$`,
 		main, labels, limit)
 }
 

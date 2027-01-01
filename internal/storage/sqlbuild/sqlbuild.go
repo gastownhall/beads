@@ -100,6 +100,20 @@ func LeaseJoin(tableRef string) string {
 	return "LEFT JOIN leases ON leases.issue_id = " + tableRef + ".id"
 }
 
+// LeaseSelect is the SELECT keyword, with its trailing space, for a filtered
+// read of tableRef that adds LeaseJoin(tableRef) and no other join. Without
+// table statistics Dolt plans that overlay as a merge join over the primary
+// key, which reads the whole table and discards the index the WHERE clause
+// could have used; the hint makes it filter first and look the few leases up.
+// MySQL ignores the hint with a warning.
+func LeaseSelect(tableRef string) string {
+	return "SELECT /*+ " + leaseLookupHint(tableRef) + " */ "
+}
+
+func leaseLookupHint(tableRef string) string {
+	return "LOOKUP_JOIN(" + tableRef + ", leases)"
+}
+
 // QueryBatchSize bounds IN-clause sizes when long ID lists are folded into
 // WHERE fragments.
 const QueryBatchSize = 200

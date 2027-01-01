@@ -474,10 +474,6 @@ func searchTableInTxT[T any](ctx context.Context, tx DBTX, query string, filter 
 		limitSQL = fmt.Sprintf(" LIMIT %d", eff)
 	}
 
-	selectKeyword := "SELECT "
-	if plan.Distinct {
-		selectKeyword = "SELECT DISTINCT "
-	}
 	fromSQL := plan.FromSQL
 	if proj.joinLeases {
 		fromSQL += " " + sqlbuild.LeaseJoin(tables.Main)
@@ -485,7 +481,7 @@ func searchTableInTxT[T any](ctx context.Context, tx DBTX, query string, filter 
 
 	//nolint:gosec // G201: SQL fragments are built from fixed table/column names and parameterized filters.
 	querySQL := fmt.Sprintf(`%s%s FROM %s %s %s %s`,
-		selectKeyword, proj.columns(tables), fromSQL, whereSQL, sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, ""), limitSQL)
+		plan.SelectKeyword(proj.joinLeases), proj.columns(tables), fromSQL, whereSQL, sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, ""), limitSQL)
 
 	rows, err := tx.QueryContext(ctx, querySQL, args...)
 	if err != nil {

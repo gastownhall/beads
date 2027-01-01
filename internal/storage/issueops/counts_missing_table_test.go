@@ -206,8 +206,8 @@ var countsEntryPoints = []countsEntryPoint{
 		prime: func(mock sqlmock.Sqlmock, wispErr error) {
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).WillReturnRows(probeRow())
-			mock.ExpectQuery(`^SELECT DISTINCT wisps\.id FROM wisps JOIN wisp_labels`).WillReturnError(wispErr)
-			mock.ExpectQuery(`^SELECT DISTINCT issues\.id FROM issues JOIN labels`).WillReturnRows(idRows())
+			mock.ExpectQuery(`^SELECT /\*\+ JOIN_ORDER\(label_filter_0, wisps\) LOOKUP_JOIN\(label_filter_0, wisps\) \*/ DISTINCT wisps\.id FROM wisps JOIN wisp_labels`).WillReturnError(wispErr)
+			mock.ExpectQuery(`^SELECT /\*\+ JOIN_ORDER\(label_filter_0, issues\) LOOKUP_JOIN\(label_filter_0, issues\) \*/ DISTINCT issues\.id FROM issues JOIN labels`).WillReturnRows(idRows())
 			mock.ExpectQuery(`(?s)FROM issues i\s.*WHERE i\.id IN \(\?\)`).WillReturnRows(emptyCountsRows())
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
@@ -221,10 +221,10 @@ var countsEntryPoints = []countsEntryPoint{
 		missing: []string{"wisp_labels"},
 		prime: func(mock sqlmock.Sqlmock, wispErr error) {
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
-			mock.ExpectQuery(`^SELECT DISTINCT issues\.id FROM issues JOIN labels`).WillReturnRows(idRows())
+			mock.ExpectQuery(`^SELECT /\*\+ JOIN_ORDER\(label_filter_0, issues\) LOOKUP_JOIN\(label_filter_0, issues\) \*/ DISTINCT issues\.id FROM issues JOIN labels`).WillReturnRows(idRows())
 			mock.ExpectQuery(`(?s)FROM issues i\s.*WHERE i\.id IN \(\?\)`).WillReturnRows(emptyCountsRows())
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).WillReturnRows(probeRow())
-			mock.ExpectQuery(`^SELECT DISTINCT wisps\.id FROM wisps JOIN wisp_labels`).WillReturnError(wispErr)
+			mock.ExpectQuery(`^SELECT /\*\+ JOIN_ORDER\(label_filter_0, wisps\) LOOKUP_JOIN\(label_filter_0, wisps\) \*/ DISTINCT wisps\.id FROM wisps JOIN wisp_labels`).WillReturnError(wispErr)
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := SearchIssuesWithCountsInTx(ctx, tx, "", types.IssueFilter{Labels: []string{"hot"}, Limit: 5})
