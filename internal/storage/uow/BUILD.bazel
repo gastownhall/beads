@@ -81,6 +81,7 @@ go_library(
         "//internal/storage/privfile",
         "//internal/storage/schema",
         "//internal/storage/sqlbuild",
+        "//internal/storage/sqltap",
         "//internal/storage/versioncontrolops",
         "//internal/types",
         "//internal/workapi",

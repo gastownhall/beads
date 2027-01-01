@@ -31,6 +31,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/utils"
 	"golang.org/x/term"
@@ -94,7 +95,7 @@ var probeGitRemoteDoltData = gitRemoteHasDoltDataRefStatus
 
 var checkBootstrapServerDB = func(probeCfg bootstrapServerProbeConfig) bootstrapServerDBCheck {
 	dbName := probeCfg.database
-	db, err := sql.Open("mysql", probeCfg.dsn())
+	db, err := sql.Open(sqltap.MySQLDriverName, probeCfg.dsn())
 	if err != nil {
 		return bootstrapServerDBCheck{Reachable: false, Err: err}
 	}
@@ -1882,7 +1883,7 @@ func cloneViaEmbedded(ctx context.Context, beadsDir, remoteURL, dbName string) e
 // data directory, which is the correct behavior for externally managed
 // servers where bd does not know the filesystem layout.
 func cloneViaServer(ctx context.Context, remoteURL, dbName string, ep bootstrapServerProbeConfig) error {
-	db, err := sql.Open("mysql", ep.dsn())
+	db, err := sql.Open(sqltap.MySQLDriverName, ep.dsn())
 	if err != nil {
 		return fmt.Errorf("connect to dolt server for clone: %w", err)
 	}

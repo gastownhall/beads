@@ -12,6 +12,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 )
 
 // ErrSkipped marks a bd doctor --fix repair that did not run: SkipError
@@ -111,7 +112,7 @@ func openWorkspaceDB(ep doltserver.Endpoint, cfg *configfile.Config, socket stri
 		Database: cfg.GetDoltDatabase(),
 		TLS:      cfg.GetDoltServerTLS(),
 	}.String()
-	return sql.Open("mysql", connStr)
+	return sql.Open(sqltap.MySQLDriverName, connStr)
 }
 
 // errUnverifiableFixTarget marks a verifyFixTargetIdentity failure that is

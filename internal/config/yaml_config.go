@@ -71,6 +71,10 @@ var YamlOnlyKeys = map[string]bool{
 	"events-journal-retain-days": true,
 	"events-journal-retain-rows": true,
 	"events-journal-auto-prune":  true,
+	// Op log: read through viper the moment a command first writes, never
+	// from the store, so a DB-backed write would be silently unread.
+	"oplog.dir":  true,
+	"oplog.sync": true,
 
 	// Database and identity
 	"db":       true,

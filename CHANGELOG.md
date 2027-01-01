@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A client-side operation log, off by default (`oplog.dir`).** With
+  `BD_OPLOG_DIR` (or `oplog.dir`) set to an absolute or `~/` path, each bd
+  command that writes appends an `intent` record to
+  `<oplog.dir>/<host>-<YYYYMMDD>.jsonl` just before its first write
+  statement is sent, and an `outcome` record with its exit code when it
+  ends, so a machine keeps its own account of the writes it attempted and
+  the commands it saw finish, whatever the server kept. Records hold the
+  command, the actor, the names of the flags set, and a digest of the
+  arguments; no issue text, argument values or issue IDs. `oplog.sync` adds
+  an `fsync` per record. The intent is written at the SQL driver, so it
+  covers the SQL a bd command sends to an embedded, server or proxied-server
+  store, a read command's incidental write included. Only that SQL is seen:
+  a workspace on the http backend, `bd serve`, what bd hands to the `dolt`
+  or `git` binary (push, fetch, clone, gc, remote) and what it does to the
+  store's files directly (`bd admin reset`, some `bd doctor --fix` repairs)
+  are not logged. A command that is killed, a second interrupt included,
+  leaves an intent with no outcome. An error writing the log is a warning,
+  and the command goes on. See
+  [Operation log](docs/reference/configuration.md#operation-log).
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

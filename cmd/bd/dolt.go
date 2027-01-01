@@ -28,6 +28,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/sqltap"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/ui"
 	"golang.org/x/term"
@@ -1779,7 +1780,7 @@ func runExternalDoltStatusAt(ep doltserver.Endpoint, cfg *configfile.Config) {
 // pingExternalDoltServer logs in to the Dolt server dsn names: whether it
 // answered, its version (best effort), and why it did not answer.
 func pingExternalDoltServer(dsn string) (running bool, version string, err error) {
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open(sqltap.MySQLDriverName, dsn)
 	if err != nil {
 		return false, "", err
 	}
@@ -3019,7 +3020,7 @@ func openDoltServerConnectionAt() (*sql.DB, string, func(), error) {
 		TLS:      cfg.GetDoltServerTLS(),
 	}.String()
 
-	db, err := sql.Open("mysql", connStr)
+	db, err := sql.Open(sqltap.MySQLDriverName, connStr)
 	if err != nil {
 		return nil, "", nil, HandleError("connecting to Dolt server: %v", err)
 	}

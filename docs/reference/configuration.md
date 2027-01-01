@@ -105,7 +105,7 @@ The full namespaces routed to YAML are:
 
 Plus these individual keys:
 
-`json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
+`json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, `oplog.dir`, `oplog.sync`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
 
 Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `password` is treated as a secret: it is refused on git-tracked `config.yaml` files unless you pass `--force-git-tracked`. Prefer exporting the value as an environment variable instead (e.g. `LINEAR_API_KEY`).
 
@@ -148,6 +148,8 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `backup.size-cap-mb` | — | `BD_BACKUP_SIZE_CAP_MB` | `2048` | Pause auto-backup once the destination directory reaches this size; `0` disables the cap (see [below](#auto-backup)) |
 | `backup.size-warn-interval` | — | `BD_BACKUP_SIZE_WARN_INTERVAL` | `24h` | Minimum time between repeated "auto-backup paused" warnings |
 | `audit.enabled` | — | `BD_AUDIT_ENABLED` | `false` | Enable `.beads/interactions.jsonl` for `bd audit record` and `bd audit label`. While disabled, `bd init` does not create the file and both commands refuse to write. When enabled, `bd update` and `bd close` log best-effort `field_change` entries for status, assignee or priority changes. The old value is advisory under concurrency. In 1.4.0 and 1.4.1, `bd ready --claim` writes no `claimed` entry. `bd create` and `bd comment` also write nothing to this file. For replay, enable the journal with `bd config set events-journal true` and read it with `bd events tail`. Issue history is always available with `bd history <id> --events`. |
+| `oplog.dir` | — | `BD_OPLOG_DIR` | (none) | Directory for the client-side operation log, absolute or `~/...`; empty means off (see [Operation log](#operation-log)) |
+| `oplog.sync` | — | `BD_OPLOG_SYNC` | `false` | `fsync` each operation-log record; the intent is synced before its write is sent |
 | `export.auto` | — | — | `false` | Refresh `.beads/issues.jsonl` after eligible mutating commands; not cross-machine sync (see [passive export timing](#passive-export-timing-and-coverage)) |
 | `export.path` | — | — | `issues.jsonl` | Output filename relative to `.beads/` |
 | `export.interval` | — | — | `60s` | Minimum time between auto-exports — a throttle, not a staleness deadline (see [passive export timing](#passive-export-timing-and-coverage)) |
@@ -211,6 +213,28 @@ with the `init` and `sync` subcommands (see [Dolt History, Backup, and Push](#do
 Routing note: `output.title-length` and `agents.file` are functionally tool-level settings, but `bd config set` writes them to the Dolt database. They are typically read from `config.yaml` when set there directly.
 
 `bd config show` is the source of truth for what's currently effective on your machine, including provenance.
+
+### Operation Log
+
+With `oplog.dir` set, each bd command that writes appends two JSON lines to `<oplog.dir>/<host>-<YYYYMMDD>.jsonl` (the UTC day): an `intent` record just before its first write statement is sent, and an `outcome` record with the exit code and elapsed time when the command ends. The pair shows, from the client alone, which writes a machine attempted and which commands it saw finish. It is off by default, and with it off no statement is examined. An error writing the log is a warning, and the command goes on.
+
+The setting belongs to a machine, not to a project: set `BD_OPLOG_DIR`, or put `oplog.dir` in `.beads/config.local.yaml` or your user config, because `bd config set` writes the project's `config.yaml`, which is usually tracked by git. The value is an absolute path, or `~/...` for a path under your home directory; any other relative path is refused with a warning and nothing is logged. Keep the directory on a local disk, because a record is one append and that is atomic only there, and a log on a mount that hangs holds the command with it.
+
+A record holds the time, host, process ID, actor, the command (`create`, `dep add`), the names of the flags that were set, and a SHA-256 digest and byte count of the command's arguments and flag values. It holds no issue text, no argument values and no issue IDs. The digest is not a secret: a short value such as a status can be found by guessing. The directory is created `0700` and the files `0600`. `oplog.sync` syncs each record's file (not its directory, so a power cut can lose the first record of a new day's file).
+
+How to read it:
+
+- An intent with no outcome is a command bd did not see finish: it was killed (a closed pipe and a second interrupt included), it panicked, or the outcome could not be written. The write may or may not have landed.
+- An outcome's exit code is the command's, not the fate of its writes: a command can commit part of its work and exit non-zero.
+- A read command that writes is logged as the write it is, for example a store open that migrates the schema. A statement bd cannot prove to be a read counts as a write, so `bd sql` with an unusual `SELECT` can log an op.
+- A preview, and a command that fails before it writes, logs nothing.
+
+What is not logged: only SQL that the bd command itself sends is seen.
+
+- A workspace on the http backend logs nothing: its writes are requests to a `bd serve`, and `bd serve` is not logged, because its one process handles many requests. A Go program that uses beads as a library logs nothing either.
+- What bd hands to the `dolt` or `git` binary is not SQL: a push, a fetch, a clone (`bd bootstrap` logs its intent only after the clone), `dolt gc` (`bd admin compact --dolt`), a remote added or removed.
+- What bd does to the store's files directly is not SQL: `bd admin reset`, and the `bd doctor --fix` repairs that move a database directory aside.
+- The proxied-server proxy's own housekeeping (its shutdown GC) is not a command's write.
 
 ## Dolt History, Backup, and Push
 
