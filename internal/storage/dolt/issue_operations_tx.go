@@ -3,6 +3,7 @@ package dolt
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
@@ -59,9 +60,52 @@ func (s *DoltStore) runIssueOperationTx(ctx context.Context, commitMsg string, f
 // intact — doltAddAndCommit logs the absorption so the missing audit line is
 // explicable.
 func (s *DoltStore) runIssueOperationTxWithMessage(ctx context.Context, fn func(*sql.Tx) (storageissueops.ChangedTables, string, error)) error {
+	return s.runIssueOperationTxVia(ctx, s.retryWriteTx, fn)
+}
+
+// runGraphOperationTx is runIssueOperationTx for a write that can add
+// scheduling edges: the SQL transaction runs under the dependency graph lock.
+func (s *DoltStore) runGraphOperationTx(ctx context.Context, commitMsg string, fn func(*sql.Tx) (storageissueops.ChangedTables, error)) error {
+	return s.runGraphOperationTxWithMessage(ctx, func(tx *sql.Tx) (storageissueops.ChangedTables, string, error) {
+		tables, err := fn(tx)
+		return tables, commitMsg, err
+	})
+}
+
+func (s *DoltStore) runGraphOperationTxWithMessage(ctx context.Context, fn func(*sql.Tx) (storageissueops.ChangedTables, string, error)) error {
+	return s.runIssueOperationTxVia(ctx, s.retryGraphWriteTx, fn)
+}
+
+type writeTxRunner func(ctx context.Context, fn func(tx *sql.Tx) error) (storageissueops.BlockedRecheck, error)
+
+func (s *DoltStore) retryWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) (storageissueops.BlockedRecheck, error) {
+	return s.retryWriteTxOn(ctx, s.db, fn)
+}
+
+// retryGraphWriteTx holds the lock and runs the write on ONE connection, as
+// withDeleteFence does and for its reason: a pool of one connection must not
+// deadlock. The lock is released once the SQL transaction has committed, so
+// the trailing Dolt commit, which needs a connection too, runs without it.
+func (s *DoltStore) retryGraphWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) (storageissueops.BlockedRecheck, error) {
+	var pending storageissueops.BlockedRecheck
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return pending, fmt.Errorf("dependency graph lock: acquire connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	err = storageissueops.WithDependencyGraphLock(ctx, conn, func() error {
+		var err error
+		pending, err = s.retryWriteTxOn(ctx, conn, fn)
+		return err
+	})
+	return pending, err
+}
+
+func (s *DoltStore) runIssueOperationTxVia(ctx context.Context, run writeTxRunner, fn func(*sql.Tx) (storageissueops.ChangedTables, string, error)) error {
 	var tables storageissueops.ChangedTables
 	var commitMsg string
-	pending, err := s.retryWriteTxOn(ctx, s.db, func(tx *sql.Tx) error {
+	pending, err := run(ctx, func(tx *sql.Tx) error {
 		// Plain assignment (not append-into-captured-state): a retried
 		// transaction re-runs the body and overwrites both values, so a
 		// rolled-back attempt cannot leak tables into the commit.

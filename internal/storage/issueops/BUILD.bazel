@@ -47,6 +47,7 @@ go_library(
         "dependencies.go",
         "dependency_coordination.go",
         "dependency_editor.go",
+        "dependency_graph_lock.go",
         "dependency_queries.go",
         "dependency_tree.go",
         "derivedid.go",

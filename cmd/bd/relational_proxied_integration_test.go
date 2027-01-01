@@ -4,6 +4,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -52,6 +53,54 @@ func TestProxiedServerLink(t *testing.T) {
 		_, out, err := bdProxiedRunBuffers(t, bd, p.dir, "link", a.ID, b.ID, "--type", "")
 		if err == nil {
 			t.Errorf("expected invalid type to fail, got:\n%s", out)
+		}
+	})
+
+	// Two opposite `bd link` processes start together. Each passes the cycle
+	// check on its own snapshot unless the command takes the dependency graph
+	// lock, so both used to succeed and leave a loop. The command is the subject
+	// here: the editor has its own test in internal/storage/uow.
+	t.Run("overlapping_links_keep_the_graph_acyclic", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "lo")
+
+		// Several pairs, because without the lock two processes overlap often, not
+		// always.
+		for i := 0; i < 5; i++ {
+			a := bdProxiedCreate(t, bd, p.dir, "Overlap A")
+			b := bdProxiedCreate(t, bd, p.dir, "Overlap B")
+			ends := [2][2]string{{a.ID, b.ID}, {b.ID, a.ID}}
+
+			var errs [2]error
+			var stderrs [2]string
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for n := range ends {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, stderrs[n], errs[n] = bdProxiedRunBuffers(t, bd, p.dir, "link", ends[n][0], ends[n][1])
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			won := 0
+			if errs[0] != nil {
+				won = 1
+			}
+			lost := 1 - won
+			if errs[won] != nil {
+				t.Fatalf("pair %d: both links failed:\n%s\n%s", i, stderrs[0], stderrs[1])
+			}
+			if errs[lost] == nil {
+				t.Fatalf("pair %d: both links were accepted, so %s and %s now block each other", i, a.ID, b.ID)
+			}
+			if !strings.Contains(stderrs[lost], "cycle") {
+				t.Errorf("pair %d: the refused link should name the cycle, got:\n%s", i, stderrs[lost])
+			}
+			assertProxiedDepExists(t, openProxiedDB(t, p), ends[won][0], ends[won][1])
 		}
 	})
 }

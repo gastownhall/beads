@@ -47,12 +47,16 @@ func (o *issueOperations) Create(ctx context.Context, request issueops.CreateReq
 
 func (o *issueOperations) Update(ctx context.Context, request issueops.UpdateRequest) (issueops.UpdateResult, error) {
 	snapshot := storageissueops.CloneUpdateRequest(request)
+	run := o.store.runIssueOperationTx
+	if storageissueops.SetsParent(snapshot.Patch) {
+		run = o.store.runGraphOperationTx
+	}
 	var result issueops.UpdateResult
 	err := o.verifiedUpdate(ctx, snapshot, func(ctx context.Context) error {
 		// The message names the issue because that is the one `bd dolt log`
 		// affordance callers actually grep, and it is what the CLI's own
 		// per-command commit wrote before updates moved onto this path.
-		return o.store.runIssueOperationTx(ctx, storageissueops.HistoryEntry(snapshot.Provenance, updateCommitMessage(snapshot.IssueID)), func(tx *sql.Tx) (storageissueops.ChangedTables, error) {
+		return run(ctx, storageissueops.HistoryEntry(snapshot.Provenance, updateCommitMessage(snapshot.IssueID)), func(tx *sql.Tx) (storageissueops.ChangedTables, error) {
 			var err error
 			var tables storageissueops.ChangedTables
 			result, tables, err = storageissueops.ExecuteUpdate(ctx, tx, snapshot)

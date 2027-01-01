@@ -50,8 +50,12 @@ func (o *batchApplier) ApplyBatch(ctx context.Context, request issueops.ApplyBat
 		return issueops.ApplyBatchResult{}, err
 	}
 
+	run := o.store.runIssueOperationTxWithMessage
+	if storageissueops.BatchAddsSchedulingEdge(plan.Items) {
+		run = o.store.runGraphOperationTxWithMessage
+	}
 	var result issueops.ApplyBatchResult
-	err = o.store.runIssueOperationTxWithMessage(ctx, func(tx *sql.Tx) (storageissueops.ChangedTables, string, error) {
+	err = run(ctx, func(tx *sql.Tx) (storageissueops.ChangedTables, string, error) {
 		attempt, write, err := storageissueops.ApplyBatchInTx(ctx, tx, plan)
 		if err != nil {
 			return nil, "", err
