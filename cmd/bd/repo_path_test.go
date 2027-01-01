@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/remotecache"
 	"github.com/steveyegge/beads/internal/storage"
 )
 
@@ -559,6 +562,21 @@ func TestRepoPathRemovalRejectsBeforeDeleting(t *testing.T) {
 			setup: func(*testing.T, repoPathWorkspace) {},
 			arg:   "../other",
 		},
+		{
+			name:  "other credentials than the entry's",
+			setup: func(t *testing.T, w repoPathWorkspace) { w.writeAdditional(t, credentialedRemoteURL) },
+			arg:   "https://x-access-token:cred-7h2mw-not-real@example.com/org/repo.git",
+		},
+		{
+			name:  "part of an entry's listed name",
+			setup: func(t *testing.T, w repoPathWorkspace) { w.writeAdditional(t, credentialedRemoteURL) },
+			arg:   strings.TrimSuffix(plainRemoteURL, ".git"),
+		},
+		{
+			name:  "an entry's listed name in another case",
+			setup: func(t *testing.T, w repoPathWorkspace) { w.writeAdditional(t, credentialedRemoteURL) },
+			arg:   strings.ToUpper(plainRemoteURL),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newRepoPathWorkspace(t)
@@ -573,6 +591,233 @@ func TestRepoPathRemovalRejectsBeforeDeleting(t *testing.T) {
 				t.Fatalf("failed remove deleted issues for %q and cleared mtime keys %q, want neither", fake.deleted, fake.cleared)
 			}
 		})
+	}
+}
+
+// isolateRepoRemoteCache points the user cache directory at a temp directory,
+// because bd repo remove evicts a remote URL's entry from it.
+func isolateRepoRemoteCache(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("LocalAppData", filepath.Join(dir, "cache"))
+}
+
+// runRepoList runs bd repo list --json and returns the additional
+// repositories as it names them.
+func runRepoList(t *testing.T) []string {
+	t.Helper()
+	savedJSON := jsonOutput
+	defer func() { jsonOutput = savedJSON }()
+	jsonOutput = true
+	out, err := captureStdoutWithError(t, func() error {
+		return repoListCmd.RunE(repoListCmd, nil)
+	})
+	if err != nil {
+		t.Fatalf("repo list: %v", err)
+	}
+	var listed struct {
+		Additional []string `json:"additional"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("repo list --json printed %q: %v", out, err)
+	}
+	return listed.Additional
+}
+
+// TestRepoPathRemovalByListedName pins that an entry whose URL holds
+// credentials is removed by the name bd repo list prints for it, which leaves
+// them out, in text and --json: the stored entry is the issue key and the one
+// removed, and the output names it without the credentials.
+func TestRepoPathRemovalByListedName(t *testing.T) {
+	const (
+		sshStored = "ssh://git:" + remoteURLCredential + "@example.com/org/repo.git"
+		sshListed = "ssh://git@example.com/org/repo.git"
+	)
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		// arg is the argument; empty means the name bd repo list prints for
+		// the entry want.
+		arg string
+		// want is the entry that must be removed and used as the issue key.
+		want string
+		// wantName is how the output must name it.
+		wantName string
+	}{
+		{
+			name:     "https entry by its listed name",
+			entries:  []string{"https://example.com/org/first.git", credentialedRemoteURL},
+			want:     credentialedRemoteURL,
+			wantName: plainRemoteURL,
+		},
+		{
+			name:     "ssh entry by its listed name, which keeps the account",
+			entries:  []string{sshStored},
+			want:     sshStored,
+			wantName: sshListed,
+		},
+		{
+			name:     "stored spelling still removes",
+			entries:  []string{credentialedRemoteURL},
+			arg:      credentialedRemoteURL,
+			want:     credentialedRemoteURL,
+			wantName: plainRemoteURL,
+		},
+		{
+			name:     "an entry stored as the argument wins over one listed as it",
+			entries:  []string{credentialedRemoteURL, plainRemoteURL},
+			arg:      plainRemoteURL,
+			want:     plainRemoteURL,
+			wantName: plainRemoteURL,
+		},
+		{
+			name:     "one entry configured twice is one entry",
+			entries:  []string{credentialedRemoteURL, credentialedRemoteURL},
+			arg:      plainRemoteURL,
+			want:     credentialedRemoteURL,
+			wantName: plainRemoteURL,
+		},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/json=%v", tc.name, asJSON), func(t *testing.T) {
+				w := newRepoPathWorkspace(t)
+				isolateRepoRemoteCache(t)
+				fake := installRepoRemoveStore(t)
+				w.writeAdditional(t, tc.entries...)
+				t.Chdir(w.primary)
+				cache, err := remotecache.DefaultCache()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cached := filepath.Join(cache.Dir, remotecache.CacheKey(tc.want))
+				if err := os.MkdirAll(cached, 0o755); err != nil {
+					t.Fatal(err)
+				}
+
+				arg := tc.arg
+				if arg == "" {
+					listed := runRepoList(t)
+					if len(listed) != len(tc.entries) {
+						t.Fatalf("repo list names %q for the entries %q", listed, tc.entries)
+					}
+					arg = listed[slices.Index(tc.entries, tc.want)]
+					if arg != tc.wantName {
+						t.Fatalf("repo list names %q as %q, want %q", tc.want, arg, tc.wantName)
+					}
+				}
+
+				jsonOutput = asJSON
+				out, err := runRepoRemove(t, arg)
+				if err != nil {
+					t.Fatalf("repo remove %q: %v", arg, err)
+				}
+				if len(fake.deleted) != 1 || fake.deleted[0] != tc.want {
+					t.Fatalf("deleted source repos %q, want only [%q]", fake.deleted, tc.want)
+				}
+				if len(fake.cleared) != 1 || fake.cleared[0] != tc.want {
+					t.Fatalf("cleared mtime keys %q, want only [%q]", fake.cleared, tc.want)
+				}
+				var remaining []string
+				for _, e := range tc.entries {
+					if e != tc.want {
+						remaining = append(remaining, e)
+					}
+				}
+				if got := w.additional(t); strings.Join(got, "\n") != strings.Join(remaining, "\n") {
+					t.Fatalf("repos.additional after remove = %q, want %q", got, remaining)
+				}
+				if _, err := os.Stat(cached); !os.IsNotExist(err) {
+					t.Fatalf("the removed entry's remote cache %s is still there (stat error %v)", cached, err)
+				}
+				if strings.Contains(out, remoteURLCredential) {
+					t.Fatalf("output prints the URL's credentials:\n%s", out)
+				}
+				if asJSON {
+					var result struct {
+						Removed bool   `json:"removed"`
+						Path    string `json:"path"`
+					}
+					if err := json.Unmarshal([]byte(out), &result); err != nil {
+						t.Fatalf("output %q is not JSON: %v", out, err)
+					}
+					if !result.Removed || result.Path != tc.wantName {
+						t.Fatalf("output %q, want removed true and path %q", out, tc.wantName)
+					}
+				} else if !strings.Contains(out, "Removed repository: "+tc.wantName+"\n") {
+					t.Fatalf("output %q does not report the removed entry as %q", out, tc.wantName)
+				}
+			})
+		}
+	}
+}
+
+// TestRepoPathAddIgnoresListedName pins that bd repo add does not take an
+// entry's listed name for the entry: the same URL without the credentials is
+// added beside it, as it was before bd repo remove took listed names.
+func TestRepoPathAddIgnoresListedName(t *testing.T) {
+	w := newRepoPathWorkspace(t)
+	w.writeAdditional(t, credentialedRemoteURL)
+	t.Chdir(w.primary)
+
+	if _, err := runRepoAdd(t, plainRemoteURL); err != nil {
+		t.Fatalf("repo add %q beside the entry listed as it: %v", plainRemoteURL, err)
+	}
+	want := []string{credentialedRemoteURL, plainRemoteURL}
+	if got := w.additional(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("repos.additional after add = %q, want %q", got, want)
+	}
+}
+
+// TestRepoPathRemovalRefusesAmbiguousListedName pins that a name bd repo list
+// prints for two different entries removes neither: the lookup fails before
+// any issue is deleted, the error says how many entries the name stands for
+// and quotes no credentials, and each entry is still removed by its stored
+// URL.
+func TestRepoPathRemovalRefusesAmbiguousListedName(t *testing.T) {
+	const otherCredential = "cred-7h2mw-not-real"
+	second := "https://x-access-token:" + otherCredential + "@example.com/org/repo.git"
+	entries := []string{credentialedRemoteURL, second}
+
+	w := newRepoPathWorkspace(t)
+	isolateRepoRemoteCache(t)
+	fake := installRepoRemoveStore(t)
+	w.writeAdditional(t, entries...)
+	t.Chdir(w.primary)
+
+	for _, name := range runRepoList(t) {
+		if name != plainRemoteURL {
+			t.Fatalf("repo list names an entry %q, want %q", name, plainRemoteURL)
+		}
+	}
+	var err error
+	_, stderr := captureStdio(t, func() { _, err = runRepoRemove(t, plainRemoteURL) })
+	if err == nil {
+		t.Fatalf("repo remove %q succeeded, want an error", plainRemoteURL)
+	}
+	if len(fake.deleted) != 0 || len(fake.cleared) != 0 {
+		t.Fatalf("refused remove deleted issues for %q and cleared mtime keys %q, want neither", fake.deleted, fake.cleared)
+	}
+	if got := w.additional(t); strings.Join(got, "\n") != strings.Join(entries, "\n") {
+		t.Fatalf("repos.additional after the refusal = %q, want %q", got, entries)
+	}
+	message := err.Error() + stderr
+	if !strings.Contains(message, "2 configured repositories are listed as "+plainRemoteURL) {
+		t.Fatalf("error %q does not say that two entries are listed as %q", message, plainRemoteURL)
+	}
+	if strings.Contains(message, remoteURLCredential) || strings.Contains(message, otherCredential) {
+		t.Fatalf("error quotes a stored entry's credentials:\n%s", message)
+	}
+
+	if _, err := runRepoRemove(t, second); err != nil {
+		t.Fatalf("repo remove by the stored URL: %v", err)
+	}
+	if len(fake.deleted) != 1 || fake.deleted[0] != second {
+		t.Fatalf("deleted source repos %q, want only [%q]", fake.deleted, second)
+	}
+	if got := w.additional(t); len(got) != 1 || got[0] != credentialedRemoteURL {
+		t.Fatalf("repos.additional after the remove = %q, want [%q]", got, credentialedRemoteURL)
 	}
 }
 

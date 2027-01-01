@@ -1666,6 +1666,7 @@ go_test(
         "//internal/proxiedopen",
         "//internal/recipes",
         "//internal/remedy",
+        "//internal/remotecache",
         "//internal/routing",
         "//internal/storage",
         "//internal/storage/backends",

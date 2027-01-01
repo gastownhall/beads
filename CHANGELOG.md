@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd repo remove` takes the name `bd repo list` prints
+  ([#9036](https://github.com/gastownhall/beads/issues/9036)).** Since
+  `bd repo list` prints a repository's URL without its credentials (#9020),
+  `bd repo remove` of the printed line answered "repository not found" for an
+  entry whose stored URL holds them, and the entry could be removed only by
+  typing its credentials again. It now also removes the entry that
+  `bd repo list` prints as the argument, when no entry is stored under it.
+  When none is stored under it and two different entries are listed under
+  it, nothing is removed and the error says to name the entry by its URL as
+  `repos.additional` in `config.yaml` holds it. `bd repo add` is unchanged.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -139,6 +140,12 @@ way 'bd repo add' stores it, ~ is expanded and symbolic links are followed.
 An entry an older version stored as a relative path is removed only by the
 spelling it was stored under.
 
+An entry whose URL holds credentials is also removed by the name 'bd repo
+list' prints for it, which leaves the credentials out. An entry stored under
+that name is removed first. When none is stored under it and two different
+entries are listed under it, nothing is removed, and the entry to remove is
+named by its URL as config.yaml holds it.
+
 This command also removes any previously-hydrated issues from the database
 that came from the removed repository.`,
 	Args:          cobra.ExactArgs(1),
@@ -174,7 +181,7 @@ that came from the removed repository.`,
 		if err != nil {
 			return HandleError("failed to load config: %v", err)
 		}
-		repoPath, err := findConfiguredRepo(repos.Additional, args[0])
+		repoPath, err := findRepoToRemove(repos.Additional, args[0])
 		if err != nil {
 			return HandleError("%v", err)
 		}
@@ -543,6 +550,38 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("repository not found: %s", arg)
+}
+
+// findRepoToRemove returns the repos.additional entry a bd repo remove
+// argument names. It is findConfiguredRepo's entry when there is one. When
+// there is none, it is the entry bd repo list prints as the argument: the
+// list leaves the credentials out of a URL (redactRemoteURL), so the name it
+// prints for such an entry equals no stored entry, and without this the entry
+// could be removed only by typing its credentials again. Only an entry the
+// list prints differently from how it is stored is matched this way: any
+// other is findConfiguredRepo's to find or to refuse, the empty argument
+// among them, which must never name an entry. Two different entries under
+// one listed name are refused, because the name does not say which of them
+// to remove. The error never quotes a stored entry.
+func findRepoToRemove(additional []string, arg string) (string, error) {
+	entry, err := findConfiguredRepo(additional, arg)
+	if err == nil {
+		return entry, nil
+	}
+	var listed []string
+	for _, existing := range additional {
+		if name := redactRemoteURL(existing); name != existing && name == arg && !slices.Contains(listed, existing) {
+			listed = append(listed, existing)
+		}
+	}
+	switch len(listed) {
+	case 0:
+		return "", err
+	case 1:
+		return listed[0], nil
+	default:
+		return "", fmt.Errorf("%d configured repositories are listed as %s: name the one to remove by its URL as repos.additional in config.yaml holds it, credentials included", len(listed), arg)
+	}
 }
 
 // parseIssuesFromJSONL reads and parses issues from a JSONL file.
