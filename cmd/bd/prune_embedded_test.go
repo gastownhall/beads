@@ -231,6 +231,71 @@ func TestEmbeddedPruneSafetyAndScope(t *testing.T) {
 		bdShowFail(t, bd, dir, parent.ID)
 		bdShowFail(t, bd, dir, child.ID)
 	})
+
+	t.Run("prune_keeps_closed_epic_above_a_closed_bead_with_an_open_child", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "pc")
+
+		// A closed epic, its closed sub-epic, and an open bead under the
+		// sub-epic. The pattern names the epic alone, so the sub-epic is not a
+		// candidate: the sweep has to walk through it to find the open bead.
+		epic := bdCreate(t, bd, dir, "Closed epic", "--type", "epic")
+		sub := bdCreate(t, bd, dir, "Closed sub-epic", "--type", "epic", "--parent", epic.ID)
+		leaf := bdCreate(t, bd, dir, "Open bead under the sub-epic", "--parent", sub.ID)
+		bdClose(t, bd, dir, sub.ID, "--force")
+		bdClose(t, bd, dir, epic.ID, "--force")
+
+		// Control: the same shape with nothing live under it. Its epic goes,
+		// which proves the sweep ran and that depth alone protects nothing.
+		doneEpic := bdCreate(t, bd, dir, "Closed epic, all closed under it", "--type", "epic")
+		doneSub := bdCreate(t, bd, dir, "Closed sub-epic", "--type", "epic", "--parent", doneEpic.ID)
+		doneLeaf := bdCreate(t, bd, dir, "Closed bead under the sub-epic", "--parent", doneSub.ID)
+		bdClose(t, bd, dir, doneLeaf.ID)
+		bdClose(t, bd, dir, doneSub.ID)
+		bdClose(t, bd, dir, doneEpic.ID)
+
+		pruneJSON := func(pattern string) map[string]any {
+			t.Helper()
+			out := bdPrune(t, bd, dir, "--json", "--force", "--pattern", pattern)
+			start := strings.Index(out, "{")
+			if start < 0 {
+				t.Fatalf("no JSON object in prune output:\n%s", out)
+			}
+			var stats map[string]any
+			if err := json.Unmarshal([]byte(out[start:]), &stats); err != nil {
+				t.Fatalf("parse prune JSON: %v\nraw: %s", err, out[start:])
+			}
+			return stats
+		}
+		count := func(stats map[string]any, key string) int {
+			n, _ := stats[key].(float64)
+			return int(n)
+		}
+
+		kept := pruneJSON(epic.ID)
+		if count(kept, "pruned_count") != 0 || count(kept, "live_dependent_skipped") != 1 {
+			t.Fatalf("prune of the epic = %v; want pruned_count 0 and live_dependent_skipped 1", kept)
+		}
+		for _, id := range []string{epic.ID, sub.ID, leaf.ID} {
+			if got := bdShow(t, bd, dir, id); got.ID != id {
+				t.Errorf("expected %s to survive prune, got %q", id, got.ID)
+			}
+		}
+
+		gone := pruneJSON(doneEpic.ID)
+		if count(gone, "pruned_count") != 1 || count(gone, "live_dependent_skipped") != 0 {
+			t.Fatalf("prune of the all-closed epic = %v; want pruned_count 1 and live_dependent_skipped 0", gone)
+		}
+		bdShowFail(t, bd, dir, doneEpic.ID)
+
+		// Once the open bead closes, nothing live is under the epic and the
+		// same prune takes it.
+		bdClose(t, bd, dir, leaf.ID)
+		after := pruneJSON(epic.ID)
+		if count(after, "pruned_count") != 1 || count(after, "live_dependent_skipped") != 0 {
+			t.Fatalf("prune after the open bead closed = %v; want pruned_count 1 and live_dependent_skipped 0", after)
+		}
+		bdShowFail(t, bd, dir, epic.ID)
+	})
 }
 
 // TestEmbeddedPruneDryRunAndFilters was split from TestEmbeddedPrune

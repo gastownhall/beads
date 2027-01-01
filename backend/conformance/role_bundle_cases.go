@@ -782,6 +782,7 @@ var roleContractCases = []roleContract{
 		RunSweeperWispsPlaneRequiresAFilter,
 		RunSweeperProtectsLiveDependents,
 		RunSweeperProtectsTransitiveLiveDependents,
+		RunSweeperProtectsLiveDependentsThroughRowsNotSwept,
 		RunSweeperProtectsLiveDependentsAcrossPlanes,
 		RunSweeperLimitTakesTheOldestClosedFirst,
 	),

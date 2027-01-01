@@ -47,6 +47,9 @@ func TestSweeperContract(t *testing.T) {
 	t.Run("ProtectsTransitiveLiveDependents", func(t *testing.T) {
 		conformance.RunSweeperProtectsTransitiveLiveDependents(t, ctx, fixture)
 	})
+	t.Run("ProtectsLiveDependentsThroughRowsNotSwept", func(t *testing.T) {
+		conformance.RunSweeperProtectsLiveDependentsThroughRowsNotSwept(t, ctx, fixture)
+	})
 	t.Run("ProtectsLiveDependentsAcrossPlanes", func(t *testing.T) {
 		conformance.RunSweeperProtectsLiveDependentsAcrossPlanes(t, ctx, fixture)
 	})

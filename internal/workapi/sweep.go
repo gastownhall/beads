@@ -412,10 +412,74 @@ func SweepLiveDependentSources(incoming map[string][]*types.Dependency) []string
 	return ids
 }
 
-// SweepLiveDependentTargets returns the candidates a live row depends on,
-// directly or through other candidates. A protected closed candidate must act
-// as live for the next edge up the chain; otherwise an open grandchild keeps
-// its closed parent while the same sweep deletes the closed grandparent.
+// SweepLiveDependentClosure returns the candidates a live row depends on
+// through a chain of protecting edges, whatever the rows between them are.
+//
+// The edges pointing at the candidates name their direct dependents. A direct
+// dependent that is live protects its target. One that is not live is walked
+// in turn, whether or not the sweep selected it: a closed row the request's
+// pattern or cutoff left out, or one an earlier protection held back, still
+// stands between its own dependents and the candidate above it. Stopping at
+// such a row would let a sweep delete a closed epic whose closed sub-epic has
+// an open child, and the sub-epic would be left a root.
+//
+// readIncoming returns the edges pointing at the given rows, keyed by target,
+// and readLive returns which of the given rows are live. Each is called once a
+// level of the walk, on rows it has not been given before, so a cycle of
+// closed rows ends the walk rather than repeating it.
+func SweepLiveDependentClosure(
+	candidateIDs []string,
+	readIncoming func(targetIDs []string) (map[string][]*types.Dependency, error),
+	readLive func(sourceIDs []string) (map[string]bool, error),
+) (map[string]bool, error) {
+	incoming := make(map[string][]*types.Dependency)
+	live := make(map[string]bool)
+	walked := make(map[string]bool, len(candidateIDs))
+	for _, id := range candidateIDs {
+		walked[id] = true
+	}
+	for frontier := candidateIDs; len(frontier) > 0; {
+		edges, err := readIncoming(frontier)
+		if err != nil {
+			return nil, err
+		}
+		for target, deps := range edges {
+			incoming[target] = append(incoming[target], deps...)
+		}
+		var unread []string
+		for _, id := range SweepLiveDependentSources(edges) {
+			if !walked[id] && !live[id] {
+				unread = append(unread, id)
+			}
+		}
+		if len(unread) == 0 {
+			break
+		}
+		liveNow, err := readLive(unread)
+		if err != nil {
+			return nil, err
+		}
+		frontier = make([]string, 0, len(unread))
+		for _, id := range unread {
+			if liveNow[id] {
+				live[id] = true
+				continue
+			}
+			walked[id] = true
+			frontier = append(frontier, id)
+		}
+	}
+	if len(live) == 0 {
+		return nil, nil
+	}
+	return SweepLiveDependentTargets(incoming, live), nil
+}
+
+// SweepLiveDependentTargets returns the rows a live row depends on, directly
+// or through other rows that have edges in incoming. A protected closed row
+// must act as live for the next edge up the chain; otherwise an open
+// grandchild keeps its closed parent while the same sweep deletes the closed
+// grandparent. SweepLiveDependentClosure gathers the edges it is given.
 func SweepLiveDependentTargets(incoming map[string][]*types.Dependency, live map[string]bool) map[string]bool {
 	targetsBySource := make(map[string][]string)
 	for target, deps := range incoming {

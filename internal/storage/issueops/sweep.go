@@ -170,7 +170,8 @@ func sweepRetiredIDsInTx(ctx context.Context, tx DBTX, kept []*types.Issue) (wis
 // sweepLiveDependentsInTx returns which of the candidates a live row depends
 // on through a protecting edge (issueops.SweepRequest.ProtectLiveDependents),
 // on the SAME transaction the candidates came off. Edges are read from both
-// dependency tables, and the sources' statuses from both planes.
+// dependency tables, and the sources' statuses from both planes. The walk
+// through dependents that are not live is workapi.SweepLiveDependentClosure.
 //
 // Reading the custom statuses is required for the reason sweepReferencedInTx
 // gives: a missed custom active status would under-protect.
@@ -182,29 +183,39 @@ func sweepLiveDependentsInTx(ctx context.Context, tx *sql.Tx, candidates []*type
 	for i, issue := range candidates {
 		ids[i] = issue.ID
 	}
-	incoming, err := GetDependentRecordsForIssuesInTx(ctx, tx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("reading dependents for live-dependent protection: %w", err)
-	}
-	sources := workapi.SweepLiveDependentSources(incoming)
-	if len(sources) == 0 {
-		return nil, nil
-	}
-	custom, err := ResolveCustomStatusesDetailedInTx(ctx, tx)
-	if err != nil {
-		return nil, fmt.Errorf("reading custom statuses for live-dependent protection: %w", err)
-	}
-	liveRows, err := SearchIssuesInTx(ctx, tx, "", workapi.BuildSweepLiveDependentScanFilter(sources, custom))
-	if err != nil {
-		return nil, fmt.Errorf("reading dependent statuses for live-dependent protection: %w", err)
-	}
-	live := make(map[string]bool, len(liveRows))
-	for _, issue := range liveRows {
-		if issue != nil {
-			live[issue.ID] = true
-		}
-	}
-	return workapi.SweepLiveDependentTargets(incoming, live), nil
+	// The custom statuses are read once, and only when some candidate has a
+	// dependent whose status must be judged.
+	var custom []types.CustomStatus
+	customRead := false
+	return workapi.SweepLiveDependentClosure(ids,
+		func(targetIDs []string) (map[string][]*types.Dependency, error) {
+			incoming, err := GetDependentRecordsForIssuesInTx(ctx, tx, targetIDs)
+			if err != nil {
+				return nil, fmt.Errorf("reading dependents for live-dependent protection: %w", err)
+			}
+			return incoming, nil
+		},
+		func(sourceIDs []string) (map[string]bool, error) {
+			if !customRead {
+				var err error
+				custom, err = ResolveCustomStatusesDetailedInTx(ctx, tx)
+				if err != nil {
+					return nil, fmt.Errorf("reading custom statuses for live-dependent protection: %w", err)
+				}
+				customRead = true
+			}
+			liveRows, err := SearchIssuesInTx(ctx, tx, "", workapi.BuildSweepLiveDependentScanFilter(sourceIDs, custom))
+			if err != nil {
+				return nil, fmt.Errorf("reading dependent statuses for live-dependent protection: %w", err)
+			}
+			live := make(map[string]bool, len(liveRows))
+			for _, issue := range liveRows {
+				if issue != nil {
+					live[issue.ID] = true
+				}
+			}
+			return live, nil
+		})
 }
 
 // sweepReferencedInTx returns which of the candidates are cited by a row that
