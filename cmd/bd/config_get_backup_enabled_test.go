@@ -64,9 +64,9 @@ func runConfigGetBackupEnabledEffectiveValueCases(t *testing.T, tests []backupEn
 			t.Setenv("BEADS_DIR", "")
 			t.Setenv("BEADS_TEST_IGNORE_REPO_CONFIG", "1")
 
-			orig := primeHasGitRemote
-			primeHasGitRemote = func() bool { return tt.hasRemote }
-			t.Cleanup(func() { primeHasGitRemote = orig })
+			orig := backupHasGitRemote
+			backupHasGitRemote = func() bool { return tt.hasRemote }
+			t.Cleanup(func() { backupHasGitRemote = orig })
 
 			if tt.sharedServer {
 				t.Setenv("BEADS_DOLT_SHARED_SERVER", "1")
