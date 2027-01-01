@@ -19,6 +19,10 @@ sqlite_writer_pid=""
 sqlite_writer_stop=""
 keep_workspace=false
 DOLT_BIN="${DOLT_BIN:-dolt}"
+# The wisp-plane lanes' read-only oracle: a Dolt CLI at least as new as the one
+# the source release embeds (lib/versions.sh WISP_PLANE_VERSIONS). It defaults
+# to DOLT_BIN for a run that has one Dolt for both roles.
+DOLT_ORACLE_BIN="${DOLT_ORACLE_BIN:-$DOLT_BIN}"
 
 usage() {
     cat <<'EOF'
@@ -26,9 +30,10 @@ Usage: historical-dolt-upgrade-test.sh [--version VERSION]
 
 Runs the authentic historical SQLite bridges (v0.9.1, v0.17.0, v0.49.6, v0.50.3), historical server-Dolt corpus
 (v0.55.4, v0.56.1, v0.57.0, v0.62.0), and direct embedded-Dolt corpus
-(v0.63.3, v1.0.0, v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4) against CANDIDATE_BIN. Every release archive is pinned and verified.
-The wisp-capable sources (v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4) additionally run a wisp-plane lane in a fresh workspace,
-which needs the pinned external Dolt runtime as a read-only oracle.
+(v0.63.3, v1.0.0, v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4, v1.4.1, v1.4.2) against CANDIDATE_BIN. Every release archive is pinned and verified.
+The wisp-plane sources (v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4, v1.4.1, v1.4.2) additionally run a wisp-plane lane in a fresh workspace,
+which needs DOLT_ORACLE_BIN (default: DOLT_BIN), a Dolt CLI new enough to read their stores, as a read-only oracle.
+The server-Dolt corpus needs DOLT_BIN at the pinned external Dolt runtime to host its fixture.
 EOF
 }
 
@@ -60,6 +65,21 @@ verify_dolt_runtime() {
         die "unpinned external Dolt runtime: $resolved reports '$output'; require ${DOLT_TEST_RUNTIME_VERSION} (CI pins the linux/amd64 archive, SHA-256 ${DOLT_TEST_RUNTIME_SHA256}; any native build reporting this version is accepted)"
     fi
     DOLT_BIN="$resolved"
+}
+
+# The wisp-plane oracle is not pinned to the server host's Dolt: a store a
+# newer source wrote needs an oracle at least as new as the Dolt that source
+# embeds (GH#8965), and tests/migration's targets pin it themselves. It has to
+# run, and its version is printed with the lane's output.
+verify_dolt_oracle() {
+    local resolved output
+    resolved=$(command -v "$DOLT_ORACLE_BIN") ||
+        die "wisp-plane Dolt oracle is unavailable: $DOLT_ORACLE_BIN"
+    resolved=$(resolve_existing_path "$resolved") || die "cannot resolve the wisp-plane Dolt oracle: $DOLT_ORACLE_BIN"
+    output=$("$resolved" version 2>&1) ||
+        die "wisp-plane Dolt oracle does not run: $resolved"
+    printf 'wisp-plane Dolt oracle: %s (%s)\n' "$resolved" "$(head -n 1 <<< "$output")"
+    DOLT_ORACLE_BIN="$resolved"
 }
 
 declare -a SELECTED_VERSIONS=()
@@ -95,10 +115,16 @@ case "$(uname -s)-$(uname -m)" in
 esac
 [[ "$OP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die 'HISTORICAL_DOLT_E2E_TIMEOUT must be a positive number of seconds'
 # The server-Dolt lanes need the pinned runtime to host their fixture; the
-# wisp-plane lanes need the same binary as a read-only plane oracle.
+# wisp-plane lanes need a read-only plane oracle new enough to read the store,
+# which the 2.1.8 pin is not for every source (GH#8965).
 for version in "${SELECTED_VERSIONS[@]}"; do
-    case " ${HISTORICAL_DOLT_VERSIONS[*]} ${WISP_PLANE_VERSIONS[*]} " in
+    case " ${HISTORICAL_DOLT_VERSIONS[*]} " in
         *" $version "*) verify_dolt_runtime; break ;;
+    esac
+done
+for version in "${SELECTED_VERSIONS[@]}"; do
+    case " ${WISP_PLANE_VERSIONS[*]} " in
+        *" $version "*) verify_dolt_oracle; break ;;
     esac
 done
 
@@ -1143,7 +1169,7 @@ run_v0554_default_embedded_dolt_upgrade() {
 # ---------------------------------------------------------------------------
 #
 # create_historical_fixture/verify_surviving_fixture assert exact `length == 3`
-# list shapes and are shared by thirteen version lanes, so wisp coverage gets
+# list shapes and are shared by every historical version lane, so wisp coverage gets
 # its own workspace and its own lane instead of widening assertions every other
 # version depends on. 1.3.0's chain is dominated by the plane those fixtures
 # never touch: main 0054-0066 plus ignored 0012-0025 rewrite wisps,
@@ -1151,8 +1177,8 @@ run_v0554_default_embedded_dolt_upgrade() {
 # upgrade test creates.
 #
 # There is no `bd dolt sql`, so plane state (updated_at, is_blocked,
-# leases.granted_node, dolt_ignore, dolt_status, row counts) is read with the
-# pinned external Dolt CLI as a read-only oracle, the way #5816's field repro
+# leases.granted_node, dolt_ignore, dolt_status, row counts) is read with an
+# external Dolt CLI (DOLT_ORACLE_BIN) as a read-only oracle, the way #5816's field repro
 # inspected a real store. `dolt sql -q` can exit 0 on failure
 # (migrations/README.md), so every oracle read is decided by its payload and
 # never by an exit status, and no oracle read ever runs DML.
@@ -1160,17 +1186,17 @@ run_v0554_default_embedded_dolt_upgrade() {
 # Old-binary capabilities, probed against each pinned release rather than
 # assumed, so the lane can stay one shape across both regimes:
 #
-#   v1.0.1  v1.1.0  v1.1.2  v1.3.3  v1.3.4
-#     yes     yes     yes     yes     yes    bd create --ephemeral
-#     yes     yes     yes     yes     yes    dep add: wisp->issue, wisp->wisp, conditional-blocks
-#     yes     yes     yes     yes     yes    dep add: issue->wisp (main dependencies table)
-#     yes     yes     yes     yes     yes    comments add / label add on a wisp
-#     yes     yes     yes     yes     yes    bd mol wisp list --all --json
-#     yes     yes     yes     yes     yes    bd dolt remote add / push over file://
-#      no     yes     yes     yes     yes    a pre-upgrade remote the candidate will still migrate
-#      no     yes     yes     yes     yes    wisps.is_blocked column
-#      no     yes     yes     yes     yes    post-split wisp_dependencies target columns
-#      no     yes     yes     yes     yes    ignored_schema_migrations cursor
+#   v1.0.1  v1.1.0  v1.1.2  v1.3.3  v1.3.4  v1.4.1  v1.4.2
+#     yes     yes     yes     yes     yes     yes     yes    bd create --ephemeral
+#     yes     yes     yes     yes     yes     yes     yes    dep add: wisp->issue, wisp->wisp, conditional-blocks
+#     yes     yes     yes     yes     yes     yes     yes    dep add: issue->wisp (main dependencies table)
+#     yes     yes     yes     yes     yes     yes     yes    comments add / label add on a wisp
+#     yes     yes     yes     yes     yes     yes     yes    bd mol wisp list --all --json
+#     yes     yes     yes     yes     yes     yes     yes    bd dolt remote add / push over file://
+#      no     yes     yes     yes     yes     yes     yes    a pre-upgrade remote the candidate will still migrate
+#      no     yes     yes     yes     yes     yes     yes    wisps.is_blocked column
+#      no     yes     yes     yes     yes     yes     yes    post-split wisp_dependencies target columns
+#      no     yes     yes     yes     yes     yes     yes    ignored_schema_migrations cursor
 #
 # The two "no" rows in the last block are the point of keeping v1.0.1: it is the
 # only regime that makes the candidate perform the split and bootstrap the
@@ -1207,14 +1233,21 @@ wisp_embedded_db_dir() {
 }
 
 # Raw oracle read. Returns the CSV payload on success and non-zero when Dolt
-# reported an error, including the cases where it still exits 0.
+# reported an error, including the cases where it still exits 0. The error
+# text is kept: on stderr, so it lands in the test log beside whatever the
+# caller concludes from the failure (an existence probe reads it as "absent"),
+# and in the workspace's oracle-errors.log, which a failed lane retains.
 oracle_try() {
     local version="$1" query="$2" db output
     db=$(wisp_embedded_db_dir "$version") || return 1
     output=$( (cd "$db" && isolated_env timeout --kill-after=5s "$OP_TIMEOUT" \
-        "$DOLT_BIN" sql -r csv -q "$query") 2>&1 ) || true
+        "$DOLT_ORACLE_BIN" sql -r csv -q "$query") 2>&1 ) || true
     case "$output" in
-        ''|*'error on line'*|*'Error '*|*'error:'*|*panic:*) return 1 ;;
+        ''|*'error on line'*|*'Error '*|*'error:'*|*panic:*)
+            printf 'historical-upgrade: %s: oracle query failed: %s\n%s\n' "$version" "$query" "${output:-(no output)}" |
+                tee -a "$workspace/oracle-errors.log" >&2
+            return 1
+            ;;
     esac
     printf '%s\n' "$output"
 }
@@ -1222,7 +1255,7 @@ oracle_try() {
 oracle_sql() {
     local version="$1" query="$2" output
     output=$(oracle_try "$version" "$query") ||
-        die "$version: oracle query failed: $query"
+        die "$version: oracle query failed: $query (the oracle's error is above and in $workspace/oracle-errors.log)"
     printf '%s\n' "$output"
 }
 

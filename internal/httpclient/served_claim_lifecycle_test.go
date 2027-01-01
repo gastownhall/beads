@@ -121,6 +121,10 @@ func TestServedClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t *
 	conformance.RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t, t.Context(), newServedClaimerFixture(t, "hcl9"))
 }
 
+func TestServedClaimerLeasesAClaimThatHasNoLease(t *testing.T) {
+	conformance.RunClaimerLeasesAClaimThatHasNoLease(t, t.Context(), newServedClaimerFixture(t, "hclnl"))
+}
+
 // TestServedClaimerReclaimsAcrossSpellingWithoutWriting drives the identity
 // sanitization the server applies to the actor. The client sends the dotted
 // spelling verbatim — it does not anticipate the rule, for the reason

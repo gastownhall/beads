@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 )
 
 func TestEmbeddedUndefer(t *testing.T) {
@@ -60,13 +64,32 @@ func TestEmbeddedUndefer(t *testing.T) {
 
 	t.Run("undefer_not_deferred", func(t *testing.T) {
 		issue := bdCreate(t, bd, dir, "Undefer not deferred", "--type", "task")
-		// Issue is open, not deferred — undefer should print error but not crash
+		// Issue is open, not deferred: undefer says so and the exit says so too.
 		cmd := exec.Command(bd, "undefer", issue.ID)
 		cmd.Dir = dir
 		cmd.Env = bdEnv(dir)
-		out, _ := cmd.CombinedOutput()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("undefer of an issue that is not deferred exited 0: %s", out)
+		}
 		if !strings.Contains(string(out), "not deferred") {
 			t.Errorf("expected 'not deferred' message: %s", out)
+		}
+	})
+
+	t.Run("undefer_one_failure_does_not_stop_the_others", func(t *testing.T) {
+		open := bdCreate(t, bd, dir, "Undefer among others, open", "--type", "task")
+		deferred := bdCreate(t, bd, dir, "Undefer among others, deferred", "--type", "task")
+		bdDefer(t, bd, dir, deferred.ID)
+		cmd := exec.Command(bd, "undefer", open.ID, deferred.ID)
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("exited 0 with one id failed: %s", out)
+		}
+		if got := getIssueStatus(t, bd, dir, deferred.ID); got != "open" {
+			t.Errorf("the other id stayed %s: %s", got, out)
 		}
 	})
 
@@ -170,6 +193,65 @@ func TestEmbeddedUndefer(t *testing.T) {
 			t.Errorf("expected status=open after undefer, got %q", s)
 		}
 	})
+}
+
+// TestEmbeddedUndeferCommitsWhatItWroteOnAPartialFailure: a bd undefer that
+// fails for one id still undefers the others, and still commits what it wrote.
+// The failure's nonzero exit skips the post-run hook that commits a successful
+// write, so the command commits before it exits, as bd close does; otherwise
+// the undefer stays in the working set until some later command commits it.
+func TestEmbeddedUndeferCommitsWhatItWroteOnAPartialFailure(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "uc")
+	readLog := func() (int, string) {
+		t.Helper()
+		database := ""
+		if cfg, _ := configfile.Load(beadsDir); cfg != nil {
+			database = cfg.GetDoltDatabase()
+		}
+		db, cleanup, err := embeddeddolt.OpenSQL(t.Context(), filepath.Join(beadsDir, "embeddeddolt"), database, "main")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		defer cleanup()
+		var count int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM dolt_log").Scan(&count); err != nil {
+			t.Fatalf("query dolt_log: %v", err)
+		}
+		var message string
+		if err := db.QueryRowContext(t.Context(), "SELECT message FROM dolt_log ORDER BY date DESC LIMIT 1").Scan(&message); err != nil {
+			t.Fatalf("query the latest dolt_log message: %v", err)
+		}
+		return count, message
+	}
+
+	open := bdCreate(t, bd, dir, "Not deferred", "--type", "task")
+	deferred := bdCreate(t, bd, dir, "Deferred", "--type", "task")
+	bdDefer(t, bd, dir, deferred.ID)
+
+	before, _ := readLog()
+	cmd := exec.Command(bd, "undefer", open.ID, deferred.ID)
+	cmd.Dir = dir
+	cmd.Env = bdEnv(dir)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("exited 0 with one id failed: %s", out)
+	}
+	after, message := readLog()
+	if got := after - before; got != 1 {
+		t.Errorf("dolt commits for the partial undefer = %d, want 1 (latest: %q)\n%s", got, message, out)
+	}
+	if !strings.Contains(message, "undefer") || !strings.Contains(message, deferred.ID) {
+		t.Errorf("latest commit %q, want the undefer of %s", message, deferred.ID)
+	}
+	if got := getIssueStatus(t, bd, dir, deferred.ID); got != "open" {
+		t.Errorf("the other id stayed %s: %s", got, out)
+	}
 }
 
 // TestEmbeddedUndeferConcurrent exercises undefer operations concurrently.

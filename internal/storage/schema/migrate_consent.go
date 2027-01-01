@@ -92,6 +92,25 @@ type MigrateConsentError struct {
 	// a hint instead of silently staying locked (0054-gate precedent,
 	// bd-6dnrw.34).
 	UnrecognizedEnv string
+
+	// RefreshError records that `bd dolt pull`'s own open could not fetch the
+	// remote before the remote-migrate gate routed, or skipped that fetch
+	// (FastForwardAdopter.AnnotateConsentRefusal, gastownhall/beads#8974).
+	// The gate then passed on the last fetch, which can predate another
+	// clone's migration, and this refusal came instead of an adoption. The
+	// text block notes it, so an operator is not left to consent to a
+	// migration another clone may already have made, and the --json block
+	// reports it as migrate_consent.refresh_error, as the gate's refusals
+	// report theirs. Empty on every other open.
+	RefreshError string
+
+	// RefreshSkippedPeer names the remote when that fetch did not run at all,
+	// rather than failed: the remote is a federation peer with stored
+	// credentials, which the pull cannot use before the database is open
+	// (ErrRefreshSkippedForPeer). RefreshError says so too. The next pull
+	// skips the fetch the same way, so the text block names the fetch that
+	// works instead of asking for this one to be fixed. Empty otherwise.
+	RefreshSkippedPeer string
 }
 
 func (e *MigrateConsentError) Error() string {
@@ -161,6 +180,26 @@ func (e *MigrateConsentError) UserMessage() string {
 		msg += fmt.Sprintf(
 			"\nNote: %s=%q was set but not understood (use a boolean value, e.g. \"1\" or \"true\"), so it did not consent.\n",
 			AllowMigrateEnv, e.UnrecognizedEnv)
+	}
+	// "with bd 1.3 or later": bd 1.0.x, 1.1.x and 1.2.2 fetch an embedded peer
+	// with DOLT_REMOTE_USER/PASSWORD instead of the stored pair.
+	if e.RefreshSkippedPeer != "" {
+		msg += fmt.Sprintf("\n"+
+			"Note: this pull did not fetch %[1]s: %[1]s is a federation peer with stored\n"+
+			"credentials, which bd cannot use before the database is open. It decided from\n"+
+			"the last fetch, so it could not check whether another clone has already\n"+
+			"migrated and pushed, and running `bd dolt pull` again will not fetch either.\n"+
+			"If one may have, do not consent here: fetch %[1]s with the bd release this\n"+
+			"database was last used with (with bd 1.3 or later,\n"+
+			"`bd federation status --peer %[1]s` fetches it with the stored credentials),\n"+
+			"then run `bd dolt pull` again with this release.\n",
+			e.RefreshSkippedPeer)
+	} else if e.RefreshError != "" {
+		msg += "\n" +
+			"Note: this pull " + e.RefreshError + ",\n" +
+			"so it could not check whether another clone has already migrated and pushed.\n" +
+			"If one has, fix the fetch and run `bd dolt pull` again to adopt that\n" +
+			"migration instead of consenting here.\n"
 	}
 	return msg
 }

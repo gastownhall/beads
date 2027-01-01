@@ -93,6 +93,11 @@ Examples:
 			return bdpReportProblem(os.Stdout, mode, "get", serverURL, res.Status, res.Problem)
 		}
 		rep := res.Representation
+		if qualifiedGet {
+			if _, err := checkedRemoteReply(rep, ref, true); err != nil {
+				return bdpLocalError("%v", err)
+			}
+		}
 		if local != nil {
 			if rep, err = local.projectOne(rep); err != nil {
 				return bdpLocalError("projecting the answer: %v", err)
