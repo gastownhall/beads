@@ -666,7 +666,7 @@ jobs:
         shell: bash
         env:
           GOCACHE: ${{ runner.temp }}/go-cache/non-race
-        run: go test '-tags=gms_pure_go' -count=1 -run '^TestTestScriptPrebuiltBinaryContract$' ./scripts
+        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestTestScriptPrebuiltBinaryContract|TestTestEnvIsolatesNativeProfileDirs)$' ./scripts
 
       # One go test of ./cmd/bd runs the generated hook timeout boundary and
       # plain go test's own bd build fallback (BEADS_TEST_BD_BINARY unset),
