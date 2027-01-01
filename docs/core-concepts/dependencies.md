@@ -114,6 +114,45 @@ bd blocked
 Shows every blocked issue and what blocks it. Use after closing an issue
 to see what just unblocked.
 
+### Blocked parents block their descendants
+
+A `parent-child` edge passes the parent's blocked state down to its
+children, at every depth. A child is ready only if neither it nor any of its
+ancestors has an open blocker. If an epic is blocked, every issue under it
+(including each step of a molecule poured under it) leaves `bd ready`, even
+one with no blocker of its own:
+
+```bash
+bd dep add epic-a epic-b        # epic-a waits on epic-b
+bd ready                        # nothing under epic-a is listed any more
+bd blocked                      # lists the children, blocked by epic-a
+```
+
+`bd show` on such a child lists only its `parent-child` link, not the
+inherited blocker. `bd blocked` names the direct parent only; for an issue
+deeper down, `bd dep tree <id>` shows the whole chain up to the original
+blocker. The child becomes ready again when the ancestor's blocker closes, or
+when the ancestor itself closes (`bd close` refuses a parent that still has
+open children unless you pass `--force`).
+
+This applies to every blocker kind: an open `blocks` or `conditional-blocks`
+target, or a blocking `waits-for` gate. Two cases do not propagate:
+
+- A parent that is blocked only by its own subtree. A "close gate" epic that
+  `waits-for` one of its own children stays blocked itself while that child has
+  open children (`waits-for` waits for the children of the issue it names, not
+  for that issue), but does not block the issues under it, so they can still be
+  worked and closed. (`bd dep add` refuses a plain `blocks` edge from a parent
+  to its own subtree.)
+- A parent that is closed or pinned.
+
+To record the order of two epics without freezing the children of the later
+one, use a non-blocking type such as `related` instead of `blocks`:
+
+```bash
+bd dep add epic-a epic-b --type related
+```
+
 ## Visualizing Dependencies
 
 ### Dependency Tree
