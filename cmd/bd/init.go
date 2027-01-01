@@ -1511,10 +1511,21 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// so we create the marker directory explicitly.
 		// In embedded mode the engine creates its own directories under .beads/embeddeddolt/,
 		// so skip this to avoid leaving an empty .beads/dolt/ artifact (GH#2903).
+		// The marker is created through initServerMarker so a run that fails
+		// before its clone or store open succeeds can take it back (GH#8836):
+		// left behind, the empty dir is local evidence of an initialization
+		// that never happened, and the retry's guard refuses on it.
+		var marker *initServerMarker
 		if initServerMode {
-			if err := os.MkdirAll(initDBPath, config.BeadsDirPerm); err != nil {
+			created, err := createInitServerMarker(initDBPath)
+			if err != nil {
 				return fmt.Errorf("failed to create storage directory %s: %v", initDBPath, err)
 			}
+			marker = created
+			// Registered before the init lock is acquired below, so the
+			// removal runs after the lock is released and while the init
+			// mutation gate is still held.
+			defer func() { marker.removeIfFailed(retErr) }()
 			// Linux btrfs: disable compression on the dolt data dir to avoid
 			// kworker thrashing on the append-only write path. Best-effort; a
 			// non-btrfs filesystem returns nil from applyNoCOW.
@@ -1732,6 +1743,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				syncFromRemote = false
 			} else {
 				bootstrappedFromRemote = true
+				// The clone (or the server's already holding the database)
+				// turned the data dir into real state: from here, a failure
+				// in this run leaves it exactly as init always has (GH#8836).
+				marker.keep()
 				// Creation-consent for the migration-consent gate
 				// (schema/migrate_consent.go): this invocation just CLONED the
 				// database into a workspace that did not exist before, so the
@@ -1939,6 +1954,12 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			fmt.Fprintf(os.Stderr, "Error: failed to open Dolt store: %s\n", remedy.PrintedMessage(err))
 			return &exitError{Code: 1}
 		}
+
+		// The store opened: the data dir now stands for the workspace's real
+		// state — a database created on or held by the server, or a clone —
+		// so any later failure in this run leaves it in place, exactly as
+		// before the marker learned to take itself back (GH#8836).
+		marker.keep()
 
 		// Initialize global database schema and config in shared-server mode.
 		// Opens a separate store connection to beads_global with CreateIfMissing
@@ -2837,6 +2858,62 @@ func (e *workspaceExistsError) Is(target error) bool {
 // ui.Render styling: a styled sign or command would print as escape text.
 func alreadyInitialized(format string, args ...any) error {
 	return &workspaceExistsError{msg: fmt.Sprintf(format, args...)}
+}
+
+// initServerMarker is the empty data-directory marker a server-mode init
+// creates for itself above the store open (dolt.New() connects via TCP and
+// creates nothing locally, so the local .beads/dolt exists only because init
+// made it). Armed only when this run created the directory, it lets a run
+// that fails before its clone or store open succeeds take the marker back,
+// so the retry's guard does not read an empty .beads/dolt as local evidence
+// of an initialization that never happened (GH#8836).
+//
+// The removal is os.Remove, never RemoveAll: a directory anything has been
+// written into (a CLI clone, an own server's start, a created database)
+// refuses the removal and is kept, and the cleanup is best effort — a
+// removal that fails leaves exactly the state today's init leaves.
+type initServerMarker struct {
+	path string // empty once disarmed: nothing to remove
+}
+
+// createInitServerMarker creates the server-mode marker at path and reports
+// whether this run created it. The marker counts as this run's only when
+// nothing existed at path before the call: a directory an earlier init left,
+// a symlink, or a directory another part of this init already made (the
+// shared server's data dir, an explicit --db path) comes back disarmed, so a
+// failed init leaves it exactly as it found it.
+func createInitServerMarker(path string) (*initServerMarker, error) {
+	_, statErr := os.Lstat(path)
+	created := errors.Is(statErr, os.ErrNotExist)
+	if err := os.MkdirAll(path, config.BeadsDirPerm); err != nil {
+		return nil, err
+	}
+	if !created {
+		return &initServerMarker{}, nil
+	}
+	return &initServerMarker{path: path}, nil
+}
+
+// keep disarms the marker: the directory now records real work — a clone, a
+// database the store open created or the server already held — and a later
+// failure in the same run must leave it in place, as init always has.
+// Nil-safe: a run that created no marker (embedded or proxied mode, a
+// pre-existing directory) has nothing to keep.
+func (m *initServerMarker) keep() {
+	if m != nil {
+		m.path = ""
+	}
+}
+
+// removeIfFailed takes the marker back when the run failed. It is deferred
+// right after the marker's creation and reads the RunE's named return, so
+// only a failing run removes anything, and only a directory that is still
+// empty (os.Remove refuses otherwise). Nil-safe.
+func (m *initServerMarker) removeIfFailed(retErr error) {
+	if m == nil || retErr == nil || m.path == "" {
+		return
+	}
+	_ = os.Remove(m.path)
 }
 
 // checkExistingBeadsDataAt checks for existing database at a specific beadsDir path.
