@@ -1801,6 +1801,18 @@ consent, and needs Dolt 2.6.0 or newer on every server.
   its process group, so a helper that prompts on the terminal keeps working
   (on an interactive Ctrl-C the terminal already sends it SIGINT).
 
+- **A Windows drive path as the git origin gets a Dolt remote again.** With
+  an origin such as `C:/repos/r.git` or `D:\repos\r.git`, `bd init`,
+  `bd bootstrap` and `bd dolt push` built the remote `git+C:/repos/r.git`,
+  which Dolt refuses as the unsupported scheme `git+c`: `bd init` warned,
+  added no remote and exited 0, and a second clone started empty. The drive
+  path now becomes `git+file:///C:/repos/r.git`, with forward slashes and the
+  path escaped as Dolt stores it, so the remote is added and compares equal
+  to the git origin. Writing the origin as `file:///C:/...` is no longer
+  needed (#8936). A drive path whose name needs an escape (a space, `%`, `#`
+  or a non-ASCII letter) is not yet covered on Windows: the pinned Dolt
+  escapes it twice when it pushes (dolthub/dolt#13101).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

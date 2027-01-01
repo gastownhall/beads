@@ -1,6 +1,7 @@
 package doltremote
 
 import (
+	neturl "net/url"
 	"regexp"
 	"strings"
 )
@@ -62,6 +63,7 @@ func Normalize(url string) string {
 // HTTPS URLs get "git+" prefix: https://... -> git+https://...
 // SCP-style SSH URLs are converted: git@host:path -> git+ssh://git@host/path
 // SSH URLs get "git+" prefix: ssh://... -> git+ssh://...
+// Windows drive paths become git+file URLs: C:\r.git -> git+file:///C:/r.git
 // URLs that already have "git+" prefix are returned as-is.
 //
 // The SCP split obeys the same "://" rule as isSCPStyleGitURL, so a scheme URL
@@ -83,7 +85,7 @@ func FromGitURL(url string) string {
 		return "git+" + url
 	}
 	if isWindowsDrivePath(url) {
-		return "git+" + url
+		return windowsDrivePathToGitFileURL(url)
 	}
 	if !strings.Contains(url, "://") {
 		if idx := strings.Index(url, ":"); idx > 0 && !strings.Contains(url[:idx], "/") {
@@ -201,4 +203,14 @@ func isWindowsDrivePath(path string) bool {
 	drive := path[0]
 	return ((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) &&
 		(path[2] == '/' || path[2] == '\\')
+}
+
+// windowsDrivePathToGitFileURL puts a drive path in the path of a git+file
+// URL. Dolt reads "git+C:/r.git" as the unsupported scheme "git+c", so the
+// drive cannot lead. net/url does the escaping so the result is byte-identical
+// to the URL Dolt stores for the same remote, and a "#" or "?" in a directory
+// name stays part of the path.
+func windowsDrivePathToGitFileURL(path string) string {
+	u := neturl.URL{Scheme: "git+file", Path: "/" + strings.ReplaceAll(path, `\`, "/")}
+	return u.String()
 }
