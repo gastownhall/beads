@@ -159,6 +159,10 @@ const hookTimeoutKillAfterSeconds = 2
 //     hook's own status, which runChainedHook passes through verbatim; the
 //     section no longer rewrites it into a "database not initialized" success.
 func generateHookSection(hookName string) string {
+	return hookSectionBeginLine() + "\n" + generateHookBody(hookName) + hookSectionEndLine() + "\n"
+}
+
+func generateHookBody(hookName string) string {
 	// pre-commit and pre-push are the gates a chained hook can refuse with.
 	gate := hookName == "pre-commit" || hookName == "pre-push"
 	chainNeeded := "[ \"$_bd_missing\" -eq 1 ]"
@@ -174,8 +178,7 @@ func generateHookSection(hookName string) string {
 			"    _bd_exit=0\n" +
 			"  fi\n"
 	}
-	return hookSectionBeginLine() + "\n" +
-		"# This section is managed by beads. Do not remove these markers.\n" +
+	return "# This section is managed by beads. Do not remove these markers.\n" +
 		"_bd_exit=0\n" +
 		"_bd_missing=0\n" +
 		"_bd_timed_out=0\n" +
@@ -268,8 +271,7 @@ func generateHookSection(hookName string) string {
 		"if [ \"$_bd_timed_out\" -eq 1 ]; then\n" +
 		timedOut +
 		"fi\n" +
-		"if [ \"$_bd_exit\" -ne 0 ]; then exit \"$_bd_exit\"; fi\n" +
-		hookSectionEndLine() + "\n"
+		"if [ \"$_bd_exit\" -ne 0 ]; then exit \"$_bd_exit\"; fi\n"
 }
 
 // hookShellWordChars is the ASCII word class of Go's regexp \b, spelled out
@@ -338,26 +340,8 @@ func injectHookSectionWithDepth(existing, section string, depth int) string {
 	beginIdx := strings.Index(existing, hookSectionBeginPrefix)
 	endIdx := strings.Index(existing, hookSectionEndPrefix)
 
-	if beginIdx != -1 && endIdx != -1 && beginIdx < endIdx {
-		// Case 1: valid BEGIN...END pair — replace between markers
-		lineStart := strings.LastIndex(existing[:beginIdx], "\n")
-		if lineStart == -1 {
-			lineStart = 0
-		} else {
-			lineStart++ // skip the newline itself
-		}
-
-		// Find end of the end-marker line (including trailing newline)
-		endOfEndMarker := endIdx + len(hookSectionEndPrefix)
-		// Consume the rest of the end-marker line (e.g. " v0.58.0 ---\n")
-		restAfterPrefix := existing[endOfEndMarker:]
-		if nlIdx := strings.Index(restAfterPrefix, "\n"); nlIdx != -1 {
-			endOfEndMarker += nlIdx + 1
-		} else {
-			endOfEndMarker = len(existing)
-		}
-
-		return existing[:lineStart] + section + existing[endOfEndMarker:]
+	if start, end, ok := hookSectionBounds(existing, beginIdx, endIdx); ok {
+		return existing[:start] + section + existing[end:]
 	} else if beginIdx != -1 {
 		// Case 2: broken markers — orphaned BEGIN (no END) or reversed (END before BEGIN).
 		// Remove the orphaned/stale block, then recurse to handle remaining markers.
@@ -503,6 +487,44 @@ func isAllowedAfterExec(trimmed string) bool {
 	return false
 }
 
+// hookSectionBounds returns the byte range to replace or remove. A missing END
+// is recoverable when the generated body is intact: the very next line may
+// belong to the user, even without a blank separator.
+func hookSectionBounds(content string, begin, end int) (int, int, bool) {
+	if begin < 0 {
+		return 0, 0, false
+	}
+	start := strings.LastIndexByte(content[:begin], '\n') + 1
+	if end > begin {
+		if n := strings.IndexByte(content[end:], '\n'); n >= 0 {
+			return start, end + n + 1, true
+		}
+		return start, len(content), true
+	}
+	if end >= 0 || start != begin {
+		return 0, 0, false
+	}
+
+	// Ignore version stamp changes, but only recognize an exact generated body.
+	header, rest, ok := strings.Cut(content[begin:], "\n")
+	if !ok || !strings.HasPrefix(header, hookSectionBeginPrefix+" v") || !strings.HasSuffix(header, " ---") {
+		return 0, 0, false
+	}
+	// Leave multiple BEGIN lines, indented or not, to the existing recursive
+	// marker cleanup. BEGIN text later in a command line is the user's.
+	for _, line := range strings.Split(rest, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), hookSectionBeginPrefix) {
+			return 0, 0, false
+		}
+	}
+	for _, name := range managedHookNames {
+		if suffix, found := strings.CutPrefix(rest, generateHookBody(name)); found {
+			return start, len(content) - len(suffix), true
+		}
+	}
+	return 0, 0, false
+}
+
 // removeOrphanedBeginBlock removes an orphaned BEGIN block starting at beginIdx.
 // Scans forward from the BEGIN line to the next blank line, next BEGIN marker, or EOF.
 func removeOrphanedBeginBlock(content string, beginIdx int) string {
@@ -572,23 +594,7 @@ func removeHookSection(content string) (string, bool) {
 		return content, false
 	}
 
-	if beginIdx != -1 && endIdx != -1 && beginIdx < endIdx {
-		// Valid BEGIN...END pair — remove the whole section
-		lineStart := strings.LastIndex(content[:beginIdx], "\n")
-		if lineStart == -1 {
-			lineStart = 0
-		} else {
-			lineStart++
-		}
-
-		endOfSection := endIdx + len(hookSectionEndPrefix)
-		restAfterPrefix := content[endOfSection:]
-		if nlIdx := strings.Index(restAfterPrefix, "\n"); nlIdx != -1 {
-			endOfSection += nlIdx + 1
-		} else {
-			endOfSection = len(content)
-		}
-
+	if lineStart, endOfSection, ok := hookSectionBounds(content, beginIdx, endIdx); ok {
 		// Also consume a blank line before the section if present
 		if lineStart >= 2 && content[lineStart-1] == '\n' && content[lineStart-2] == '\n' {
 			lineStart--
