@@ -121,15 +121,15 @@ func TestEmbeddedImportChunkedRealStoreResumeConverges(t *testing.T) {
 
 	// Re-run the identical import: it must converge.
 	//
-	// Created counts the rows THIS invocation wrote, not the rows the file
-	// put in the store (it is len(ImportedIDs), the post-filter write set).
+	// Created counts the new rows THIS invocation wrote, not the rows the file
+	// put in the store.
 	// The durable prefix the crash left behind is proven a no-op by the
 	// resume fast path — same updated_at, same columns, every incoming
 	// label, comment and dependency already stored — so those rows leave the
 	// write set and are reported as Unchanged instead (wy-sbgucn). "All 12
-	// rows accounted for" is therefore Created+Unchanged, which is exactly
-	// the total `bd import` reports as its issue count (ImportData sets
-	// result.Issues = Created + Unchanged). Counting the skipped prefix as
+	// rows accounted for" is therefore Created+Unchanged here, where nothing
+	// is updated (the auto-import path sets result.Issues =
+	// Created + Updated + Unchanged). Counting the skipped prefix as
 	// Created again would report rows the import never wrote and would put
 	// the real run out of step with --dry-run, which classifies the same
 	// rows through the same pre-filter.

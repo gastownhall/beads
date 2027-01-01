@@ -430,8 +430,10 @@ func runImportRecordsClassic(ctx context.Context, issues []*types.Issue, memorie
 		applyImportOutcome(&result, importResult)
 	}
 
-	if result.Created > 0 || result.Memories > 0 {
-		commitMsg := fmt.Sprintf("bd import: %d issues", result.Created)
+	// result.IDs holds every row written; an update-only import creates
+	// nothing and still has to commit.
+	if len(result.IDs) > 0 || result.Memories > 0 {
+		commitMsg := fmt.Sprintf("bd import: %d issues", len(result.IDs))
 		if result.Memories > 0 {
 			commitMsg += fmt.Sprintf(", %d memories", result.Memories)
 		}
@@ -561,7 +563,8 @@ func renderImportOutcome(result importResultJSON, source string, dedupHits int) 
 		return outputJSON(result)
 	}
 
-	fmt.Fprintf(os.Stderr, "Imported %d issues", result.Created)
+	// Unchanged rows are reported on their own below.
+	fmt.Fprintf(os.Stderr, "Imported %d issues", result.Created+result.Updated)
 	if result.Memories > 0 {
 		fmt.Fprintf(os.Stderr, " and %d memories", result.Memories)
 	}

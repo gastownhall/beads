@@ -93,14 +93,14 @@ func runImportRecordsProxied(ctx context.Context, issues []*types.Issue, memorie
 	// write is caught by RejectStaleUpserts inside the write transaction.
 	var staleSkippedIDs []string
 	var changePlan importChangePlan
-	if !importAllowStale && len(issues) > 0 {
+	if len(issues) > 0 {
 		type staleOutcome struct {
 			filtered []*types.Issue
 			skipped  []string
 			plan     importChangePlan
 		}
 		out, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (staleOutcome, error) {
-			filtered, skipped, plan, err := filterStaleImportIssues(ctx, uw.IssueUseCase(), issues)
+			filtered, skipped, plan, err := planImportWrite(ctx, uw.IssueUseCase(), issues, importAllowStale)
 			if err != nil {
 				return staleOutcome{}, err
 			}

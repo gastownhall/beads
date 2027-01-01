@@ -75,6 +75,10 @@ type ImportOptions struct {
 
 // ImportResult describes what an import operation did.
 type ImportResult struct {
+	// Created, Updated and Unchanged partition the rows in the write set, plus
+	// the rows proven unchanged and left out of it. A real import and its dry
+	// run derive them from the same importChangePlan. ImportedIDs on a real
+	// import lists every row written, whichever of the three it counts under.
 	Created             int
 	Updated             int
 	Unchanged           int
@@ -159,19 +163,12 @@ func importIssuesCore(ctx context.Context, _ string, store storage.DoltStorage, 
 	// read, though, so a local update that commits between it and the batch
 	// write would slip through — RejectStaleUpserts below closes that race by
 	// re-checking updated_at inside the upsert itself.
-	var staleSkippedIDs []string
-	var changePlan importChangePlan
-	if !opts.AllowStale {
-		filtered, skipped, plan, err := filterStaleImportIssues(ctx, store, issues)
-		if err != nil {
-			return nil, err
-		}
-		issues = filtered
-		staleSkippedIDs = skipped
-		changePlan = plan
-		if len(issues) == 0 {
-			return &ImportResult{Skipped: len(staleSkippedIDs), StaleSkippedIDs: staleSkippedIDs, Unchanged: len(changePlan.Unchanged)}, nil
-		}
+	issues, staleSkippedIDs, changePlan, err := planImportWrite(ctx, store, issues, opts.AllowStale)
+	if err != nil {
+		return nil, err
+	}
+	if len(issues) == 0 {
+		return &ImportResult{Skipped: len(staleSkippedIDs), StaleSkippedIDs: staleSkippedIDs, Unchanged: len(changePlan.Unchanged)}, nil
 	}
 
 	var skippedDependencies []string
@@ -205,7 +202,6 @@ func importIssuesCore(ctx context.Context, _ string, store storage.DoltStorage, 
 			retiredSet[issueID] = struct{}{}
 		},
 	}
-	var err error
 	if len(issues) <= importChunkSize {
 		// Small import: one transaction, dependencies inline — exactly the
 		// pre-chunking behavior. A regular<->wisp edge between two of its
@@ -223,21 +219,47 @@ func importIssuesCore(ctx context.Context, _ string, store storage.DoltStorage, 
 	return assembleImportResult(issues, staleSkippedIDs, changePlan, staleRejectedSet, retiredSet, skippedDependencies), nil
 }
 
+// planImportWrite classifies a real import before it writes, for both the
+// classic and the proxied path, with the same classifiers classifyDryRunImport
+// uses. It returns the rows to write, the rows skipped as stale, and the plan
+// assembleImportResult counts from. --allow-stale writes every row, so there
+// only existence matters.
+func planImportWrite(ctx context.Context, store importIssueLookup, issues []*types.Issue, allowStale bool) ([]*types.Issue, []string, importChangePlan, error) {
+	if allowStale {
+		plan, err := classifyImportIssuesExistence(ctx, store, issues)
+		return issues, nil, plan, err
+	}
+	return filterStaleImportIssues(ctx, store, issues)
+}
+
 // assembleImportResult folds the batch write's in-transaction outcomes (stale
-// rejections, skipped dependencies) into the pre-filter's classification,
-// producing the report both the classic and the proxied import return. Kept
-// as ONE function so the two modes cannot drift on how a stale-rejected row
-// is attributed.
+// rejections, retired ids, skipped dependencies) into the pre-write
+// classification, producing the report both the classic and the proxied import
+// return. Kept as ONE function so the two modes cannot drift on how a row is
+// attributed.
 func assembleImportResult(issues []*types.Issue, staleSkippedIDs []string, changePlan importChangePlan, staleRejectedSet, retiredSet map[string]struct{}, skippedDependencies []string) *ImportResult {
 	importedIDs := make([]string, 0, len(issues))
 	var retiredIDs []string
 	reportedRetired := map[string]bool{}
+	// NewCount counts rows, so every new row the batch skipped comes back out.
+	// Skips are matched by ID; a row that arrived without one is never skipped.
+	newIDs := make(map[string]bool, len(changePlan.NewIDs))
+	for _, id := range changePlan.NewIDs {
+		newIDs[id] = true
+	}
+	created := changePlan.NewCount
 	for _, issue := range issues {
 		if _, rejected := staleRejectedSet[issue.ID]; rejected {
 			staleSkippedIDs = append(staleSkippedIDs, issue.ID)
+			if newIDs[issue.ID] {
+				created--
+			}
 			continue
 		}
 		if _, retired := retiredSet[issue.ID]; retired {
+			if newIDs[issue.ID] {
+				created--
+			}
 			// Deduplicated: a file can carry a retired id more than once.
 			if !reportedRetired[issue.ID] {
 				reportedRetired[issue.ID] = true
@@ -252,7 +274,6 @@ func assembleImportResult(issues []*types.Issue, staleSkippedIDs []string, chang
 	// row a retaining sweep retired in that window: the batch skipped them,
 	// so they were not rewritten.
 	updatedIssues := make([]ImportChange, 0, len(changePlan.Updates))
-	updatedCount := 0
 	for _, change := range changePlan.Updates {
 		if _, rejected := staleRejectedSet[change.ID]; rejected {
 			continue
@@ -261,12 +282,14 @@ func assembleImportResult(issues []*types.Issue, staleSkippedIDs []string, chang
 			continue
 		}
 		updatedIssues = append(updatedIssues, change)
-		updatedCount++
 	}
 	return &ImportResult{
-		Created:             len(importedIDs),
-		Updated:             updatedCount,
-		Unchanged:           len(changePlan.Unchanged),
+		Created: created,
+		Updated: len(updatedIssues),
+		// As in the dry run: a written row that is neither new nor an update
+		// (a timestamp tie) is unchanged, as are the rows left out as proven
+		// unchanged.
+		Unchanged:           len(importedIDs) - created - len(updatedIssues) + len(changePlan.Unchanged),
 		Skipped:             len(staleSkippedIDs),
 		ImportedIDs:         importedIDs,
 		StaleSkippedIDs:     staleSkippedIDs,
@@ -1533,9 +1556,9 @@ func importFromLocalJSONLWithOpts(ctx context.Context, store storage.DoltStorage
 		}
 		// Rows the resume fast path proved already present count as imported
 		// here: this is "rows the file put in the store", not "rows written".
-		// A retired row is in neither (assembleImportResult), ConflictSkip or
-		// not: it is counted apart.
-		result.Issues = importResult.Created + importResult.Unchanged
+		// A retired row is in none of the three (assembleImportResult),
+		// ConflictSkip or not: it is counted apart.
+		result.Issues = importResult.Created + importResult.Updated + importResult.Unchanged
 		result.Retired = len(importResult.RetiredIDs)
 	}
 

@@ -457,6 +457,13 @@ func TestProxiedServerImport(t *testing.T) {
 		if got := proxiedImportQueryString(t, db, "SELECT title FROM issues WHERE id = ?", created.ID); got != "Newer imported title" {
 			t.Errorf("title after newer import = %q, want the imported rewrite", got)
 		}
+
+		// This route rewrites a tie row, but the report still calls it
+		// unchanged, as the dry run does (GH#5199).
+		report = bdProxiedImport(t, bd, p.dir, newerPath)
+		if !strings.Contains(report, "Imported 0 issues") || !strings.Contains(report, "1 already present, unchanged") {
+			t.Errorf("identical re-import report = %q, want 0 imported and 1 unchanged", report)
+		}
 	})
 
 	t.Run("dry_run_classifies_and_writes_nothing", func(t *testing.T) {
