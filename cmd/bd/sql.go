@@ -97,6 +97,11 @@ WARNING: Direct database access bypasses the storage layer. Use with caution.`,
 				return HandleErrorRespectJSON("getting columns: %v", err)
 			}
 			if kind == sqlclass.Mixed && len(columns) == 0 {
+				// Close first: the driver reads the rest of a batch on Close
+				// and returns the error of a later statement from it.
+				if err := rows.Close(); err != nil {
+					return HandleErrorRespectJSON("query error: %v", err)
+				}
 				return printSQLStatusOK()
 			}
 
@@ -125,6 +130,11 @@ WARNING: Direct database access bypasses the storage layer. Use with caution.`,
 			}
 			if err := rows.Err(); err != nil {
 				return HandleErrorRespectJSON("reading rows: %v", err)
+			}
+			// A statement after the first result set of a batch fails here,
+			// not in rows.Err(); the deferred Close would drop that error.
+			if err := rows.Close(); err != nil {
+				return HandleErrorRespectJSON("query error: %v", err)
 			}
 
 			if jsonOutput {
