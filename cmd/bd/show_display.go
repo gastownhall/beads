@@ -212,6 +212,12 @@ func displayShowIssueReturn(ctx context.Context, issueID string, commentsTail in
 		depListing{rows: len(depsWithMeta), err: depsErr},
 		depListing{rows: len(dependentsWithMeta), err: dependentsErr})
 
+	// The held-by-its-parent notice, shared the same way with show.go and
+	// proxiedRenderIssue.
+	noteInheritedBlock(ctx, issue, depsWithMeta,
+		depCountsSnapshot.deps.covers(depListing{rows: len(depsWithMeta), err: depsErr}),
+		directInheritedBlockReads(issueStore))
+
 	// Related (bidirectional, deduplicated)
 	printRelatedSection(relatedSeen)
 
