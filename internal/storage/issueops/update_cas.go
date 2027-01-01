@@ -20,8 +20,8 @@ import (
 // The CAS has the same two limbs as CheckVersionInTx: this read-side check
 // refuses a writer that committed before the caller's transaction began, and a
 // writer that commits DURING the transaction collides at commit time on the
-// row_lock cell (every mutating path rewrites row_lock), which the caller's
-// retry loop replays — the replayed attempt re-reads here and refuses.
+// row_lock cell for field changes or the lifecycle guard cell for guarded
+// label edits. The caller replays the transaction and checks again here.
 // Together they close the read-then-write window.
 //
 // The assignee guard compares under actorMatches, not verbatim ==, so two

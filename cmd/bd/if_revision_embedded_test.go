@@ -548,13 +548,7 @@ func TestEmbeddedIfRevisionComposesWithIfAssigneeIfStatus(t *testing.T) {
 	})
 }
 
-// TestEmbeddedIfRevisionRejectsLabelAndParentEdits pins T4.6: `bd update --if-revision`
-// (alone or composed with --if-assignee/--if-status) refuses when the ONLY
-// edit riding with it is a label or parent change, because those edits do not
-// run inside the guarded issues-row write. Refused before any write, exit 1
-// (a flag-validation refusal, never 13 — 13 is reserved for an actual stale
-// guard).
-func TestEmbeddedIfRevisionRejectsLabelAndParentEdits(t *testing.T) {
+func TestEmbeddedIfRevisionLabelAndParentEdits(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
 	}
@@ -564,22 +558,25 @@ func TestEmbeddedIfRevisionRejectsLabelAndParentEdits(t *testing.T) {
 	dir, _, _ := bdInit(t, bd, "--prefix", "lp")
 
 	issue := bdCreate(t, bd, dir, "Label/parent guard", "--type", "task")
-	rev := bdShowRevision(t, bd, dir, issue.ID)
 
-	t.Run("label_only_edit_rejected", func(t *testing.T) {
-		out, code := bdUpdateFailCode(t, bd, dir, issue.ID, "--if-revision", revStr(rev), "--add-label", "x")
-		if code != 1 {
-			t.Errorf("exit code = %d, want 1 (flag validation, not a guard mismatch)\n%s", code, out)
-		}
-		if !strings.Contains(out, "field update") {
-			t.Errorf("expected the field-update requirement in the error, got:\n%s", out)
-		}
+	t.Run("guarded_labels_keep_issue_revision", func(t *testing.T) {
+		rev := bdShowRevision(t, bd, dir, issue.ID)
+		bdUpdate(t, bd, dir, issue.ID, "--if-revision", revStr(rev), "--if-assignee", "", "--if-status", "open", "--add-label", "x")
 		if got := bdShowRevision(t, bd, dir, issue.ID); got != rev {
-			t.Errorf("rejected label-only edit still wrote: revision = %d, want unchanged %d", got, rev)
+			t.Fatalf("label edit changed revision to %d, want %d", got, rev)
+		}
+		bdUpdate(t, bd, dir, issue.ID, "--title", "New revision")
+		out, code := bdUpdateFailCode(t, bd, dir, issue.ID, "--if-revision", revStr(rev), "--remove-label", "x")
+		if code != ExitGuardMismatch {
+			t.Errorf("stale revision exit = %d, want %d: %s", code, ExitGuardMismatch, out)
+		}
+		if got := showLabels(t, bd, dir, issue.ID); len(got) != 1 || got[0] != "x" {
+			t.Errorf("labels after refused removal = %v, want [x]", got)
 		}
 	})
 
 	t.Run("parent_only_edit_rejected", func(t *testing.T) {
+		rev := bdShowRevision(t, bd, dir, issue.ID)
 		parent := bdCreate(t, bd, dir, "Would-be parent", "--type", "task")
 		out, code := bdUpdateFailCode(t, bd, dir, issue.ID, "--if-revision", revStr(rev), "--parent", parent.ID)
 		if code != 1 {

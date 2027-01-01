@@ -252,6 +252,8 @@ func prepareCreateIssueInTx(ctx context.Context, tx DBTX, bc *BatchContext, issu
 			}
 			return "", "", prepareWrite, idempotencyExpired(retired)
 		}
+	} else if err := TouchLifecycleGuardInTx(ctx, tx, issue.ID); err != nil {
+		return "", "", prepareWrite, err
 	}
 
 	skip, err := checkCrossTableIDCollisionCached(ctx, tx, issue.ID, issueTable, bc.Opts, bc.cache)

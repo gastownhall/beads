@@ -243,12 +243,6 @@ var rowVersionKinds = []rowVersionKind{
 		},
 	},
 	{
-		// expected_version is the only write guard on main; a guard a later
-		// change adds is a different request field and pins its own answer
-		// beside this row. The CLI refuses
-		// --if-revision beside a label-only edit before the role runs
-		// (TestEmbeddedIfRevisionRejectsLabelAndParentEdits); the role and the
-		// v0 wire accept it, and this is what they do.
 		name:  "UpdateLabelOnlyGuardedByExpectedVersion",
 		roles: []string{"Lifecycle"},
 		why:   "the version check reads row_lock (CheckVersionInTx; domain ApplyUpdate's guard read) and the label branch still never writes the issue row",

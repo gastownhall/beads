@@ -254,6 +254,13 @@ func executeUpdate(ctx context.Context, tx *sql.Tx, request publicops.UpdateRequ
 		return publicops.UpdateResult{}, nil, err
 	}
 	if labelsChanged {
+		// A field patch may itself have been a no-op. Only a real row
+		// mutation has already coordinated with concurrent lifecycle writes.
+		if !changedAny && (request.ExpectedVersion != nil || request.ExpectedAssignee != nil || request.ExpectedStatus != nil) {
+			if err := CoordinateGuardedLabelsInTx(ctx, tx, attempt.IssueID); err != nil {
+				return publicops.UpdateResult{}, nil, err
+			}
+		}
 		changedAny = true
 		_, labelTable, eventTable, _ := WispTableRouting(IsActiveWispInTx(ctx, tx, attempt.IssueID))
 		tables.Add(labelTable, eventTable)

@@ -431,7 +431,7 @@ pointless).`,
 		// Conditional-update guards (bd-wsqvw, and A8's --if-revision,
 		// beads#4682): validated against the same status set as --status,
 		// mutually exclusive with --claim (which is its own compare-and-set),
-		// and only meaningful with a field update to ride on.
+		// and allowed on field updates and label-only edits.
 		ifAssignee, ifStatus, ifRevision, err := updateGuardsFromFlags(cmd, claimFlag, updates)
 		if err != nil {
 			return err
@@ -1093,15 +1093,15 @@ func toJSONValue(s string) json.RawMessage {
 	return storage.MetadataEditValue(s)
 }
 
+const guardedUpdateError = "--if-assignee/--if-status/--if-revision require a field update or a label-only edit"
+
 // updateGuardsFromFlags reads the bd-wsqvw conditional-update guards
 // (--if-assignee/--if-status) and A8's --if-revision (beads#4682) with
 // presence detected via Changed(), so `--if-assignee ""` is a real guard
 // meaning "expected unassigned" rather than "no guard" (the unclaim.go
 // idiom). It rejects combining any guard with --claim (--claim is its own
 // compare-and-set with claim-pool semantics; the guards would silently
-// duplicate or contradict it) and guards with no regular field update to ride
-// on (the CAS applies to the issues-row UPDATE; label and parent edits run
-// outside it and would not be guarded). An --if-status value is validated
+// duplicate or contradict it). An --if-status value is validated
 // against the same built-in + custom status set as --status, so a typo fails
 // fast instead of mismatching forever; --if-revision is validated as a
 // decimal int64 the same way.
@@ -1141,8 +1141,8 @@ func updateGuardsFromFlags(cmd *cobra.Command, claimFlag bool, updates map[strin
 			hasFieldUpdate = true
 		}
 	}
-	if !hasFieldUpdate {
-		return nil, nil, nil, HandleErrorRespectJSON("--if-assignee/--if-status/--if-revision require at least one field update (e.g. -a, -s); label and parent edits are not covered by the guard")
+	if _, reparent := updates["parent"]; reparent && !hasFieldUpdate {
+		return nil, nil, nil, HandleErrorRespectJSON(guardedUpdateError)
 	}
 	return ifAssignee, ifStatus, ifRevision, nil
 }
@@ -1191,11 +1191,11 @@ func init() {
 	// blocked-claim refusal.
 	updateCmd.Flags().Bool("force", false, "Override refusals: let -a/--assignee overwrite another actor's live in_progress claim (use only for abandoned claims — crashed agent, expired lease; prefer bd reclaim), let -s/--status move the issue into closed (or a configured done status) despite open children or a live blocker (same as bd close --force), let --notes overwrite existing non-empty notes (use --append-notes to preserve history instead), and let --claim take an issue that still has an open local blocker (an unresolved external dependency still refuses the claim)")
 	// Conditional (compare-and-set) update guards (bd-wsqvw)
-	updateCmd.Flags().String("if-assignee", "", "Apply the update only if the current assignee equals this value (--if-assignee '' requires unassigned); a mismatch writes nothing and exits 13 (vs 1 for other failures). Requires a field update; cannot combine with --claim")
-	updateCmd.Flags().String("if-status", "", "Apply the update only if the current status equals this value; a mismatch writes nothing and exits 13 (vs 1 for other failures). Requires a field update; cannot combine with --claim")
+	updateCmd.Flags().String("if-assignee", "", "Apply the update only if the current assignee equals this value (--if-assignee '' requires unassigned); a mismatch writes nothing and exits 13 (vs 1 for other failures). Accepts label-only edits; cannot combine with --claim")
+	updateCmd.Flags().String("if-status", "", "Apply the update only if the current status equals this value; a mismatch writes nothing and exits 13 (vs 1 for other failures). Accepts label-only edits; cannot combine with --claim")
 	// A8 (beads#4682): composes with --if-assignee/--if-status above — all
 	// guards present must hold, or nothing is written.
-	updateCmd.Flags().String("if-revision", "", ifRevisionFlagHelp+" Composes with --if-assignee/--if-status: all guards present must hold.")
+	updateCmd.Flags().String("if-revision", "", ifRevisionFlagHelp+" Composes with --if-assignee/--if-status: all guards present must hold. Label-only edits do not advance the revision.")
 	// --force and --if-assignee are NOT mutually exclusive: --force still
 	// drives the close-policy and notes-overwrite halves (runCommandUpdateMutation),
 	// and the contract itself refuses ForceAssigneeTransfer alongside

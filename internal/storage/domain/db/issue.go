@@ -33,6 +33,10 @@ type issueSQLRepositoryImpl struct {
 
 var _ domain.IssueSQLRepository = (*issueSQLRepositoryImpl)(nil)
 
+func (r *issueSQLRepositoryImpl) CoordinateGuardedLabels(ctx context.Context, id string) error {
+	return issueops.CoordinateGuardedLabelsInTx(ctx, r.runner, id)
+}
+
 // issueSelectColumns aliases the shared canonical column list; the scan side
 // delegates to issueops.ScanIssueFrom, which scans it positionally.
 const issueSelectColumns = sqlbuild.IssueSelectColumns
@@ -422,7 +426,7 @@ func (r *issueSQLRepositoryImpl) Update(ctx context.Context, id string, updates 
 	}
 	// Snapshot only after all derived blocked-state maintenance has completed.
 	// The no-op early returns above wrote nothing and journal nothing.
-	if err := issueops.RecordEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
+	if err := issueops.RecordLifecycleEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
 		return err
 	}
 	return issueops.RecordVersionInTx(ctx, r.runner, id, actor)
@@ -652,7 +656,7 @@ func (r *issueSQLRepositoryImpl) Claim(ctx context.Context, id, actor string, op
 	// A claim changes assignee and status; the lost-CAS path returns above
 	// without writing and journals nothing — nor mints anything. A claim that
 	// rewrote the row is versioned, as issueops.ClaimIssueInTx is.
-	if err := issueops.RecordEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
+	if err := issueops.RecordLifecycleEventInTx(ctx, r.runner, issueops.EventUpdate, id, actor); err != nil {
 		return domain.ClaimRowResult{}, err
 	}
 	if err := issueops.RecordVersionInTx(ctx, r.runner, id, actor); err != nil {
@@ -788,6 +792,10 @@ func (r *issueSQLRepositoryImpl) RetireIDs(ctx context.Context, ids map[string]t
 // (issueops.CoordinateIDCreatesInTx), in this repository's transaction.
 func (r *issueSQLRepositoryImpl) CoordinateCreates(ctx context.Context, ids []string) error {
 	return issueops.CoordinateIDCreatesInTx(ctx, r.runner, ids)
+}
+
+func (r *issueSQLRepositoryImpl) CoordinateGeneratedID(ctx context.Context, id string) error {
+	return issueops.TouchLifecycleGuardInTx(ctx, r.runner, id)
 }
 
 func (r *issueSQLRepositoryImpl) CountForPrefix(ctx context.Context, prefix string, opts domain.IssueTableOpts) (int, error) {
@@ -1166,6 +1174,9 @@ func (r *issueSQLRepositoryImpl) Delete(ctx context.Context, id string, opts dom
 	if err := issueops.RecordDependencyRemovalsForIssuesInTx(ctx, r.runner, []string{id}, actor); err != nil {
 		return fmt.Errorf("db: IssueSQLRepository.Delete %s: journal dependency removals: %w", id, err)
 	}
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, r.runner, []string{id}); err != nil {
+		return err
+	}
 	if err := reserveRemovedChildSuffixes(ctx, r.runner, []string{id}); err != nil {
 		return fmt.Errorf("db: IssueSQLRepository.Delete %s: %w", id, err)
 	}
@@ -1209,6 +1220,9 @@ func (r *issueSQLRepositoryImpl) DeleteByIDs(ctx context.Context, ids []string, 
 	// still be read.
 	if err := issueops.RecordDependencyRemovalsForIssuesInTx(ctx, r.runner, actualIDs, actor); err != nil {
 		return 0, fmt.Errorf("db: IssueSQLRepository.DeleteByIDs journal dependency removals: %w", err)
+	}
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, r.runner, actualIDs); err != nil {
+		return 0, err
 	}
 	if err := reserveRemovedChildSuffixes(ctx, r.runner, actualIDs); err != nil {
 		return 0, fmt.Errorf("db: IssueSQLRepository.DeleteByIDs: %w", err)

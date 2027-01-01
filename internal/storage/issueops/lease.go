@@ -77,7 +77,9 @@ func leaseTTL(ctx context.Context) time.Duration {
 // no row with a concurrent release or close, so the remint is what makes the
 // two collide (see RenewLeaseInTx). Adding a new path that sets
 // status/assignee outside updateIssueInTx without rewriting row_lock would
-// silently reintroduce the zombie-merge bug.
+// silently reintroduce the zombie-merge bug. When changing row_lock on an
+// existing issue, call RecordLifecycleEventInTx so guarded label edits
+// conflict too, even though they leave row_lock alone.
 //
 // The exemptions are load-bearing in the OTHER direction too (analysis
 // absorbed from gastownhall/beads#4682, Julian Knutsen): row_lock doubles as
@@ -681,7 +683,7 @@ func RenewLeaseInTx(ctx context.Context, tx DBTX, id, actor string) (LeaseRenewa
 			if err := RecordFullEventInTable(ctx, tx, "events", id, types.EventLeaseRearmed, actor, "", actor); err != nil {
 				return LeaseRenewal{}, fmt.Errorf("record lease re-arm event for %s: %w", id, err)
 			}
-			if err := RecordEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
+			if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
 				return LeaseRenewal{}, err
 			}
 			if err := RecordVersionInTx(ctx, tx, id, actor); err != nil {
@@ -1096,7 +1098,7 @@ func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 		// Journal the lease reclaim as an update (assignee cleared, status
 		// reverted to open) so a replayer sees the claim released. Emitted past
 		// both re-checks, so only reverts that actually happened are recorded.
-		if err := RecordEventInTx(ctx, tx, EventUpdate, r.ID, actor); err != nil {
+		if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, r.ID, actor); err != nil {
 			return nil, err
 		}
 		// The revert rewrote assignee, status and started_at — durable state —

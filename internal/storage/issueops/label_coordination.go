@@ -68,6 +68,67 @@ func TouchLabelCoordinationInTx(ctx context.Context, tx DBTX, issueID, table str
 	return nil
 }
 
+// TouchLifecycleGuardInTx orders row changes and generated creates against
+// a guarded label edit. A generated ID may have belonged to a row the edit
+// read before a delete or rename. Use one cell per ID across both planes:
+// unrelated IDs must never collide here, since RunInTransaction cannot
+// replay a batch or molecule callback after a serialization failure.
+func TouchLifecycleGuardInTx(ctx context.Context, tx DBTX, id string) error {
+	return SetLocalMetadataInTx(ctx, tx, lifecycleGuardKey(id), strconv.FormatInt(FreshRowLock(), 10))
+}
+
+// ClearLifecycleGuardsInTx removes the clone-local cells with their rows.
+// A replacement gets a fresh stamp on create, so cleanup cannot hide reuse
+// from an edit that is still holding the old snapshot.
+func ClearLifecycleGuardsInTx(ctx context.Context, tx DBTX, ids []string) error {
+	for start := 0; start < len(ids); start += queryBatchSize {
+		batch := ids[start:min(start+queryBatchSize, len(ids))]
+		keys := make([]string, len(batch))
+		for i, id := range batch {
+			keys[i] = lifecycleGuardKey(id)
+		}
+		in, args := buildSQLInClause(keys)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM local_metadata WHERE `key` IN ("+in+")", args...); err != nil {
+			return fmt.Errorf("clear lifecycle guards: %w", err)
+		}
+	}
+	return nil
+}
+
+// CoordinateGuardedLabelsInTx joins the row's lifecycle cell and the
+// existing create shard used by strict creates, explicit upserts and moves.
+// Neither write advances the issue revision.
+func CoordinateGuardedLabelsInTx(ctx context.Context, tx DBTX, issueID string) error {
+	stamp := strconv.FormatInt(FreshRowLock(), 10)
+	_, err := tx.ExecContext(ctx, "REPLACE INTO local_metadata (`key`, value) VALUES (?, ?), (?, ?)",
+		issueCreateCoordinationKey(issueID), stamp, lifecycleGuardKey(issueID), stamp)
+	if err != nil {
+		return fmt.Errorf("coordinate guarded labels: %w", err)
+	}
+	return nil
+}
+
+func lifecycleGuardKey(issueID string) string {
+	// Keep even long IDs within local_metadata's key length limit.
+	return fmt.Sprintf("lifecycle-guard/v2/%x", sha256.Sum256([]byte(issueID)))
+}
+
+// RecordLifecycleEventInTx replaces RecordEventInTx for changes to an
+// existing issue's row_lock. Coordinate even when journaling is disabled:
+// otherwise a label writer that read the old row can commit after this
+// transaction without replaying its guards.
+func RecordLifecycleEventInTx(ctx context.Context, tx DBTX, op EventOp, id, actor string) error {
+	// A strict create already took the ID cell in this transaction. A
+	// later update of that row still emits its journal event.
+	created, _ := ctx.Value(batchCreatedRowsKey{}).(map[string]bool)
+	if _, ok := created[id]; !ok {
+		if err := TouchLifecycleGuardInTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return RecordEventInTx(ctx, tx, op, id, actor)
+}
+
 // labelCoordinationKey names the cell for issueID's labels in table. A tier
 // has 4096 shard rows, bounding the clone-local state at 8192 rows; the same
 // issue always resolves to the same shard. A hash collision between two issues

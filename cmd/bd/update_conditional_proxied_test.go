@@ -94,6 +94,24 @@ func TestProxiedServerUpdateIfGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("guarded_label_only_update", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ugl")
+		issue := bdProxiedCreate(t, bd, p.dir, "Guarded labels")
+		bdProxiedUpdateOne(t, bd, p.dir, issue.ID, "--if-assignee", "", "--add-label", "keep")
+		out, code := bdProxiedUpdateFailCode(t, bd, p.dir, issue.ID, "--if-status", "closed", "--remove-label", "keep")
+		if code != ExitGuardMismatch {
+			t.Errorf("stale status exit = %d, want %d: %s", code, ExitGuardMismatch, out)
+		}
+		if got := bdProxiedShow(t, bd, p.dir, issue.ID).Labels; len(got) != 1 || got[0] != "keep" {
+			t.Fatalf("labels after refused removal = %v, want [keep]", got)
+		}
+		bdProxiedUpdateOne(t, bd, p.dir, issue.ID, "--if-status", "open", "--set-labels", "")
+		if got := bdProxiedShow(t, bd, p.dir, issue.ID).Labels; len(got) != 0 {
+			t.Errorf("labels after clear = %v, want none", got)
+		}
+	})
+
 	t.Run("guards_with_claim_rejected", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "ugx")

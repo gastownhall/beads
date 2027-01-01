@@ -1305,6 +1305,15 @@ consent, and needs Dolt 2.6.0 or newer on every server.
   `dry_run` on `POST /v0/beads/issues:reclaim` (additive; a server without it
   answers `unknown_parameter` and sweeps nothing).
 
+- **`bd update` accepts guards on label-only edits.** For example,
+  `bd update bd-42 --if-assignee alice --if-status open --add-label reviewed`
+  adds the label only if Alice still owns the open issue. A stale guard
+  exits 13 without changing labels, including when another client running
+  this version closes, reassigns or replaces the issue with `bd import`
+  in the same database and invalidates the guard before the edit commits.
+  A skipped import does not invalidate a guard. `--if-revision` checks the issue row;
+  editing labels alone does not advance its revision. (#8930)
+
 - **`--ttl <duration>` on `bd update --claim`, `bd ready --claim` and
   `bd heartbeat`: a worker chooses its lease length.** A claim's lease
   expires the default lease length after the claim or the last heartbeat,

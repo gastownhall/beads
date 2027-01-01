@@ -68,6 +68,9 @@ func DeleteIssueInTxWithResult(ctx context.Context, tx *sql.Tx, id string, actor
 	if err := RecordDependencyRemovalsForIssuesInTx(ctx, tx, []string{id}, actor); err != nil {
 		return DeleteIssueResult{}, fmt.Errorf("journal dependency removals for %s: %w", id, err)
 	}
+	if err := ClearLifecycleGuardsInTx(ctx, tx, []string{id}); err != nil {
+		return DeleteIssueResult{}, err
+	}
 	// GH#4750: the removed row's suffix stays used under its parent, so the
 	// next generated child never re-mints it.
 	changedTables, err := ReserveChildSuffixesInTx(ctx, tx, []string{id}, map[string]bool{id: true})
@@ -401,6 +404,9 @@ func DeleteResolvedSetInTx(ctx context.Context, tx *sql.Tx, set DeletionSet, dry
 	// tell a consumer to drop a bead this transaction never touched.
 	journaledDeletes, err := journalableDeletesInTx(ctx, tx, "issues", set.RegularIDs)
 	if err != nil {
+		return nil, err
+	}
+	if err := ClearLifecycleGuardsInTx(ctx, tx, set.All); err != nil {
 		return nil, err
 	}
 	// GH#4750: every removed row's suffix stays used under its surviving

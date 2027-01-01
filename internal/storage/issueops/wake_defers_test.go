@@ -23,8 +23,8 @@ import (
 //
 // The mock scripts exactly the statements a one-row sweep issues: the
 // expired-row SELECT, the UPDATE, the event's same-content SELECT and its
-// INSERT, and the empty wisps pass. Nothing else is expected, and the mock is
-// reached through sqlcount, which counts every statement the sweep sends. So
+// INSERT, the lifecycle guard write, and the empty wisps pass. The mock
+// runs through sqlcount, which counts every statement the sweep sends. So
 // a sweep that loaded the row (or read its participation) before or after
 // waking it fails the pin even if it swallowed the error sqlmock answers that
 // statement with, which sqlmock's own checks would not see. The history-on
@@ -46,7 +46,7 @@ func TestWakeExpiredDefersWithHistoryOffLoadsNothingBeforeWaking(t *testing.T) {
 
 // wakeStatements is how many statements the script below holds, and so how
 // many the history-off sweep may send.
-const wakeStatements = 5
+const wakeStatements = 6
 
 // wakeAgainstScript runs a one-row sweep on a mocked transaction scoped with
 // versioned history as asked, against the script of the statements the
@@ -68,6 +68,9 @@ func wakeAgainstScript(t *testing.T, history bool) error {
 	mock.ExpectQuery(`SELECT id FROM events WHERE issue_id`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(`INSERT INTO events`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`REPLACE INTO local_metadata`).
+		WithArgs(lifecycleGuardKey("bd-1"), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT id FROM wisps WHERE status = 'deferred'`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))

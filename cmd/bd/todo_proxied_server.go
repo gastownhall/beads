@@ -53,13 +53,7 @@ func runTodoAddProxiedServer(cmd *cobra.Command, ctx context.Context, args []str
 		CreatedBy:   getActorWithGit(),
 	}
 
-	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (*types.Issue, string, error) {
-		result, err := uw.IssueUseCase().CreateIssue(ctx, domain.CreateIssueParams{Issue: issue}, getActorWithGit())
-		if err != nil {
-			return nil, "", err
-		}
-		return result.Issue, fmt.Sprintf("bd: create %s", result.Issue.ID), nil
-	})
+	res, err := uow.RunCreateIssue(ctx, uowProvider, domain.CreateIssueParams{Issue: issue}, getActorWithGit(), "")
 	if err != nil {
 		return HandleError("failed to create TODO: %v", err)
 	}

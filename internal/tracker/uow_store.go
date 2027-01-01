@@ -140,10 +140,8 @@ func (s *uowStore) GetDependenciesWithMetadata(ctx context.Context, id string) (
 }
 
 func (s *uowStore) CreateIssue(ctx context.Context, issue *types.Issue, actor string) error {
-	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		_, err := uw.IssueUseCase().CreateIssue(ctx, domain.CreateIssueParams{Issue: issue}, actor)
-		return "bd: tracker create", err
-	})
+	_, err := uow.RunCreateIssue(ctx, s.provider, domain.CreateIssueParams{Issue: issue}, actor, "bd: tracker create")
+	return err
 }
 
 func (s *uowStore) UpdateIssue(ctx context.Context, id string, updates map[string]interface{}, actor string) error {

@@ -135,7 +135,7 @@ func wakeExpiredDefersInTable(ctx context.Context, tx DBTX, table, eventsTable s
 		// A wake is a status change, so it journals as an update. Emitted past
 		// the rows-affected re-check, so a concurrently-rescued bead records
 		// nothing.
-		if err := RecordEventInTx(ctx, tx, EventUpdate, id, DeferWakeActor); err != nil {
+		if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, id, DeferWakeActor); err != nil {
 			return woken, err
 		}
 		// The status flip is durable state, so the woken bead is versioned

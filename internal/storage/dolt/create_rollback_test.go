@@ -559,3 +559,66 @@ func TestCreateIssuesFailureRestoresFilledIDs(t *testing.T) {
 		}
 	})
 }
+
+// Hold the first SQL commit after the create has filled the caller's IDs.
+// A peer takes that ID before the commit, so withRetryTx must rerun the
+// create as a mint, not as an explicit upsert over the peer (GH#8457).
+func TestCreateAutomaticReplayKeepsPeerRow(t *testing.T) {
+	skipIfNoServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	store := newMultiConnectionEpochStore(t, ctx, "create_replay")
+	if err := store.SetConfig(ctx, "issue_prefix", "cr"); err != nil {
+		t.Fatal(err)
+	}
+	gate := raceGatedStore(t, store)
+	for _, mode := range []string{"single", "batch", "wisps", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			wisp := mode == "wisps"
+			auto := &types.Issue{Title: mode, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Ephemeral: wisp}
+			explicitID := "cr-fixed-" + mode
+			fixed := &types.Issue{ID: explicitID, Title: "fixed", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Ephemeral: wisp || mode == "mixed"}
+			comment := &types.Comment{Author: "tester", Text: "on the caller's row", CreatedAt: time.Now().UTC()}
+			auto.Comments = []*types.Comment{comment}
+			if mode == "batch" || wisp {
+				auto.Dependencies = []*types.Dependency{{DependsOnID: explicitID, Type: types.DepBlocks}}
+			}
+			var firstID, firstComment string
+			loser, winner := runHeldRace(ctx, t, gate, mode, mode+"-peer", func(ctx context.Context) raceOp {
+				if mode == "single" {
+					return raceOp{err: store.CreateIssue(ctx, auto, "tester")}
+				}
+				return raceOp{err: store.CreateIssues(ctx, []*types.Issue{fixed, auto}, "tester")}
+			}, func(ctx context.Context) raceOp {
+				firstID, firstComment = auto.ID, comment.ID
+				if firstID == "" || firstComment == "" {
+					return raceOp{err: errors.New("held before the create filled its IDs")}
+				}
+				peer := &types.Issue{ID: firstID, Title: "peer", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Ephemeral: wisp}
+				return raceOp{err: store.CreateIssue(ctx, peer, "peer")}
+			})
+			if winner.err != nil || loser.err != nil || loser.Attempts < 2 {
+				t.Fatalf("peer = %v, create = %v after %d attempts", winner.err, loser.err, loser.Attempts)
+			}
+			peer, err := store.GetIssue(ctx, firstID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if peer.Title != "peer" || auto.ID == firstID {
+				t.Fatalf("peer at %q now has title %q; caller ID = %q", firstID, peer.Title, auto.ID)
+			}
+			if fixed.ID != explicitID || comment.ID == "" || comment.ID == firstComment {
+				t.Fatalf("fixed ID = %q, comment ID = %q (first %q)", fixed.ID, comment.ID, firstComment)
+			}
+			comments, err := store.GetIssueComments(ctx, auto.ID)
+			if err != nil || len(comments) != 1 || comments[0].ID != comment.ID {
+				t.Fatalf("committed comments for %q = %v, %v; want %q", auto.ID, comments, err, comment.ID)
+			}
+			for _, dep := range auto.Dependencies {
+				if dep.IssueID != auto.ID {
+					t.Fatalf("dependency source = %q, want %q", dep.IssueID, auto.ID)
+				}
+			}
+		})
+	}
+}

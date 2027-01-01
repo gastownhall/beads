@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	publicops "github.com/steveyegge/beads/issueops"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -499,5 +501,439 @@ func seedLabelCoordinationSentinel(t *testing.T, ctx context.Context, store *Dol
 	}
 	if touched != 1 {
 		t.Fatalf("seed %s coordination sentinel: %d rows, want the one cell", tier, touched)
+	}
+}
+
+func guardedLabelFixture(t *testing.T, name string) (context.Context, *DoltStore) {
+	t.Helper()
+	skipIfNoServer(t)
+	ctx, cancel := testContext(t)
+	t.Cleanup(cancel)
+	store := newMultiConnectionEpochStore(t, ctx, name)
+	store.SetVersionedHistoryEnabled(false)
+	if err := store.SetConfig(ctx, "issue_prefix", "lr"); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, store
+}
+
+func stageGuardedLabelEdit(t *testing.T, ctx context.Context, store *DoltStore, req publicops.UpdateRequest) *sql.Tx {
+	t.Helper()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	if result, _, err := issueops.ExecuteUpdate(ctx, tx, req); err != nil || !result.Changed {
+		t.Fatalf("stage guarded label: changed=%v, err=%v", result.Changed, err)
+	}
+	return tx
+}
+
+// Hold the label transaction open after it has checked the guard and staged
+// the edit. A lifecycle write that commits first must force a replay, even
+// without a journal or version history to cause incidental write conflicts.
+func TestGuardedLabelPatchConflictsWithLifecycleWrite(t *testing.T) {
+	ctx, store := guardedLabelFixture(t, "guarded_label_race")
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{"status", "assignee", "revision"} {
+		t.Run(guard, func(t *testing.T) {
+			id := "lr-" + guard
+			createPerm(t, ctx, store, id)
+			before, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := publicops.UpdateRequest{Actor: "worker", IssueID: id, Patch: publicops.IssuePatch{
+				Labels: publicops.LabelPatch{Add: []string{"reviewed"}},
+			}}
+			var mismatch error
+			switch guard {
+			case "status":
+				req.ExpectedStatus, mismatch = &before.Status, publicops.ErrStatusMismatch
+			case "assignee":
+				req.ExpectedAssignee, mismatch = &before.Assignee, publicops.ErrAssigneeMismatch
+			case "revision":
+				req.ExpectedVersion, mismatch = &before.RowVersion, publicops.ErrVersionMismatch
+			}
+			tx := stageGuardedLabelEdit(t, ctx, store, req)
+			if guard == "assignee" {
+				err = store.UpdateIssue(ctx, id, map[string]any{"assignee": "bob"}, "bob")
+			} else {
+				err = store.CloseIssue(ctx, id, "done", "bob", "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); !isSerializationError(err) {
+				t.Fatalf("guarded label commit = %v, want retryable conflict", err)
+			}
+			if _, err := lifecycle.Update(ctx, req); !errors.Is(err, mismatch) {
+				t.Fatalf("replay = %v, want %v", err, mismatch)
+			}
+			if got, err := store.GetLabels(ctx, id); err != nil || len(got) != 0 {
+				t.Fatalf("labels after refusal = %v, %v; want none", got, err)
+			}
+		})
+	}
+}
+
+// An import can replace a row without going through UpdateIssue. Hold the
+// label edit open across the import's commit, with history and journaling off.
+func TestGuardedLabelPatchConcurrentImport(t *testing.T) {
+	ctx, store := guardedLabelFixture(t, "label_import")
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"status", "assignee", "revision", "forced", "duplicate", "unrelated", "tie", "stale", "skip"} {
+		t.Run(name, func(t *testing.T) {
+			id := "lr-" + name
+			createPerm(t, ctx, store, id)
+			before, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := publicops.UpdateRequest{Actor: "worker", IssueID: id, Patch: publicops.IssuePatch{
+				Labels: publicops.LabelPatch{Add: []string{"reviewed"}},
+			}}
+			incoming := *before
+			incoming.Title = "replacement"
+			incoming.UpdatedAt = before.UpdatedAt.Add(time.Minute)
+			opts := storage.BatchCreateOptions{RejectStaleUpserts: true}
+			var mismatch error
+			switch name {
+			case "status":
+				incoming.Status = types.StatusInProgress
+				req.Patch.Priority = publicops.Field[int]{Set: true, Value: before.Priority} // no-op field
+				req.ExpectedStatus, mismatch = &before.Status, publicops.ErrStatusMismatch
+			case "unrelated":
+				req.ExpectedStatus = &before.Status // a new revision alone does not invalidate status
+			case "assignee":
+				incoming.Assignee = "bob"
+				req.ExpectedAssignee, mismatch = &before.Assignee, publicops.ErrAssigneeMismatch
+			default:
+				req.ExpectedVersion = &before.RowVersion
+				switch name {
+				case "revision", "forced", "duplicate":
+					mismatch = publicops.ErrVersionMismatch
+				case "tie":
+					incoming.UpdatedAt = before.UpdatedAt
+					incoming.Labels = []string{"carried"}
+				case "skip":
+					opts.ConflictSkip = true
+				}
+				if name == "forced" || name == "stale" {
+					incoming.UpdatedAt = before.UpdatedAt.Add(-time.Minute)
+					opts.RejectStaleUpserts = name == "stale"
+				}
+			}
+			tx := stageGuardedLabelEdit(t, ctx, store, req)
+			batch := []*types.Issue{&incoming}
+			if name == "duplicate" {
+				first := *before
+				batch = append([]*types.Issue{&first}, batch...)
+			}
+			if err := store.CreateIssuesWithFullOptions(ctx, batch, "importer", opts); err != nil {
+				t.Fatal(err)
+			}
+			winner, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tx.Commit()
+			if isSerializationError(err) {
+				_, err = lifecycle.Update(ctx, req)
+			}
+			if !errors.Is(err, mismatch) {
+				t.Fatalf("guarded edit after import = %v, want %v", err, mismatch)
+			}
+			after, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels, err := store.GetLabels(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.RowVersion != winner.RowVersion {
+				t.Fatalf("label edit changed revision: got %d, want %d", after.RowVersion, winner.RowVersion)
+			}
+			if mismatch != nil {
+				events, err := store.GetEvents(ctx, id, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range events {
+					if e.Actor == req.Actor {
+						t.Fatalf("refused edit left an event: %+v", e)
+					}
+				}
+				if after.RowVersion == before.RowVersion || after.Title != incoming.Title || len(labels) != 0 {
+					t.Fatalf("replacement or rollback incorrect: revision=%d title=%q labels=%v", after.RowVersion, after.Title, labels)
+				}
+				return
+			}
+			want := []string{"reviewed"}
+			if name == "tie" {
+				want = []string{"carried", "reviewed"}
+			}
+			sort.Strings(labels)
+			if !reflect.DeepEqual(labels, want) {
+				t.Fatalf("labels = %v, want %v", labels, want)
+			}
+			if name == "unrelated" {
+				if after.RowVersion == before.RowVersion || after.Title != incoming.Title {
+					t.Fatal("expected the import to change the row but preserve status")
+				}
+			} else if after.RowVersion != before.RowVersion || after.Title != before.Title {
+				t.Fatal("skipped or tied import changed the issue row")
+			}
+		})
+	}
+}
+
+func TestGuardedLabelPatchConcurrentRemoval(t *testing.T) {
+	ctx, store := guardedLabelFixture(t, "label_delete")
+	for _, name := range []string{"delete", "bulk", "recreate", "rename", "wisp", "promote", "demote"} {
+		t.Run(name, func(t *testing.T) {
+			id := "lr-" + name
+			table := "labels"
+			if name == "wisp" || name == "promote" {
+				createWisp(t, ctx, store, id)
+				table = "wisp_labels"
+			} else {
+				createPerm(t, ctx, store, id)
+			}
+			before, err := store.GetIssue(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := publicops.UpdateRequest{Actor: "worker", IssueID: id, ExpectedVersion: &before.RowVersion, Patch: publicops.IssuePatch{
+				Labels: publicops.LabelPatch{Add: []string{"reviewed"}},
+			}}
+			if name == "bulk" {
+				addLabelInCommittedTx(t, ctx, store, id, "drop")
+				req.Patch.Labels = publicops.LabelPatch{Remove: []string{"drop"}}
+			}
+			tx := stageGuardedLabelEdit(t, ctx, store, req)
+			switch name {
+			case "rename":
+				err = store.UpdateIssueID(ctx, id, "lr-renamed", before, "bob")
+			case "bulk":
+				_, err = store.DeleteIssues(ctx, []string{id}, false, true, false)
+			case "promote":
+				err = store.PromoteFromEphemeral(ctx, id, "bob")
+			case "demote":
+				err = store.DemoteToWisp(ctx, id, nil, "bob")
+			default:
+				err = store.DeleteIssue(ctx, id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "recreate" {
+				createPerm(t, ctx, store, id)
+			}
+			// Disappearance can fail at the labels/events foreign key instead
+			// of serializing. Reuse of the same ID has no such protection.
+			err = tx.Commit()
+			if err == nil {
+				t.Fatal("guarded edit committed against the removed row")
+			}
+			if name == "recreate" {
+				if !isSerializationError(err) {
+					t.Fatalf("commit = %v, want retryable conflict", err)
+				}
+				lifecycle, err := store.IssueLifecycle()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := lifecycle.Update(ctx, req); !errors.Is(err, publicops.ErrVersionMismatch) {
+					t.Fatalf("replay on replacement = %v, want version mismatch", err)
+				}
+			}
+			var n int
+			if err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE issue_id = ?", id).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("orphan labels=%d, err=%v", n, err)
+			}
+		})
+	}
+}
+
+// These three IDs share shard 95f. A mixed transaction may use two separate
+// SQL sessions: don't make its ordinary update and its create contend with
+// each other. Only the guarded edit needs to join both kinds of writers.
+func TestGuardedLabelPatchShardCollision(t *testing.T) {
+	ctx, store := guardedLabelFixture(t, "label_collision")
+	const id = "lr-collision"
+	createPerm(t, ctx, store, id)
+	createPerm(t, ctx, store, "lr-third4523")
+	before, err := store.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := publicops.UpdateRequest{Actor: "worker", IssueID: id, ExpectedVersion: &before.RowVersion,
+		Patch: publicops.IssuePatch{Labels: publicops.LabelPatch{Add: []string{"reviewed"}}}}
+	tx := stageGuardedLabelEdit(t, ctx, store, req)
+	err = store.RunInTransaction(ctx, "unrelated mixed write", func(other storage.Transaction) error {
+		if err := other.UpdateIssue(ctx, "lr-third4523", map[string]any{"assignee": "bob"}, "bob"); err != nil {
+			return err
+		}
+		return other.CreateIssue(ctx, &types.Issue{
+			ID: "lr-wisp3256", Title: "wisp", Ephemeral: true,
+			Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}, "bob")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); !isSerializationError(err) {
+		t.Fatalf("shard collision = %v, want retryable conflict", err)
+	}
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := lifecycle.Update(ctx, req); err != nil || !result.Changed {
+		t.Fatalf("replay after unrelated write: changed=%v err=%v", result.Changed, err)
+	}
+}
+
+// A hash ID becomes available again after a non-retaining delete or a
+// rename. Assignee is not a hash input. The replacement must start with
+// no ID: an explicit replacement already takes the ID coordination cell.
+func TestGuardedLabelPatchGeneratedIDReuse(t *testing.T) {
+	ctx, store := guardedLabelFixture(t, "guard_generated")
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRow := func(title, owner string, wisp bool) *types.Issue {
+		return &types.Issue{
+			Title: title, Description: "stable inputs", Assignee: owner, Ephemeral: wisp,
+			CreatedAt: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+			Status:    types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}
+	}
+	t.Run("parallel-shard", func(t *testing.T) {
+		ctx, store := guardedLabelFixture(t, "parallel_generated")
+		// These distinct IDs share shard 346. Commit the second create
+		// while the first is staged, as two direct batch commands can.
+		// RunInTransaction cannot replay either callback.
+		first, second := newRow("issue29", "alice", false), newRow("issue94", "bob", false)
+		err := store.RunInTransaction(ctx, "first batch", func(tx storage.Transaction) error {
+			if err := tx.CreateIssue(ctx, first, "creator"); err != nil {
+				return err
+			}
+			return store.RunInTransaction(ctx, "second batch", func(other storage.Transaction) error {
+				return other.CreateIssue(ctx, second, "creator")
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.ID != "lr-j69" || second.ID != "lr-3h9" {
+			t.Fatalf("shard collision fixture changed: %s, %s", first.ID, second.ID)
+		}
+		for _, row := range []*types.Issue{first, second} {
+			got, err := store.GetIssue(ctx, row.ID)
+			if err != nil || got.Title != row.Title {
+				t.Fatalf("read %s: got %v, %v", row.ID, got, err)
+			}
+		}
+		// Burning two unrelated molecules must not move the same
+		// conflict to the deletes that release their IDs.
+		err = store.RunInTransaction(ctx, "first delete", func(tx storage.Transaction) error {
+			if err := tx.DeleteIssue(ctx, first.ID); err != nil {
+				return err
+			}
+			return store.RunInTransaction(ctx, "second delete", func(other storage.Transaction) error {
+				return other.DeleteIssue(ctx, second.ID)
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var remaining int
+		if err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM local_metadata WHERE `key` LIKE 'lifecycle-guard/%'").Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("lifecycle cells after delete = %d, %v; want none", remaining, err)
+		}
+	})
+	t.Run("mixed-shard", func(t *testing.T) {
+		// The two generated IDs share shard 346. RunInTransaction may
+		// commit the two planes on separate sessions. Don't make a
+		// single callback conflict with itself.
+		regular, wisp := newRow("issue29", "alice", false), newRow("wisp25", "alice", true)
+		if err := store.RunInTransaction(ctx, "create mixed pair", func(tx storage.Transaction) error {
+			return tx.CreateIssues(ctx, []*types.Issue{regular, wisp}, "creator")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if regular.ID != "lr-j69" || wisp.ID != "lr-wisp-qoz" {
+			t.Fatalf("shard collision fixture changed: %s, %s", regular.ID, wisp.ID)
+		}
+	})
+	for _, mode := range []string{"single", "batch", "rename", "wisp"} {
+		t.Run(mode, func(t *testing.T) {
+			create := func(owner string) *types.Issue {
+				t.Helper()
+				row := newRow(mode, owner, mode == "wisp")
+				var err error
+				if mode == "rename" && owner == "alice" {
+					// Rename retains the original create event. Seed the ID
+					// the next create will mint under a different actor so
+					// their deterministic event IDs do not coincide.
+					row.ID = "lr-28k"
+					err = store.CreateIssue(ctx, row, "original")
+				} else if mode == "batch" {
+					// Two rows enable the batch cache. The other ID must not
+					// incidentally coordinate the generated one.
+					other := &types.Issue{ID: "lr-other-" + owner, Title: "other", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
+					err = store.CreateIssues(ctx, []*types.Issue{row, other}, "creator")
+				} else {
+					err = store.CreateIssue(ctx, row, "creator")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := store.GetIssue(ctx, row.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			before := create("alice")
+			req := publicops.UpdateRequest{Actor: "worker", IssueID: before.ID, ExpectedVersion: &before.RowVersion,
+				Patch: publicops.IssuePatch{Labels: publicops.LabelPatch{Add: []string{"stale"}}}}
+			tx := stageGuardedLabelEdit(t, ctx, store, req)
+			if mode == "rename" {
+				if err := store.UpdateIssueID(ctx, before.ID, "lr-moved", before, "creator"); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "batch" {
+				if _, err := store.DeleteIssues(ctx, []string{before.ID}, false, true, false); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := store.DeleteIssue(ctx, before.ID); err != nil {
+				t.Fatal(err)
+			}
+			after := create("bob")
+			if after.ID != req.IssueID || after.RowVersion == *req.ExpectedVersion || after.Assignee != "bob" {
+				t.Fatalf("expected replacement of %s@%d, got %s@%d assigned to %q", req.IssueID, *req.ExpectedVersion, after.ID, after.RowVersion, after.Assignee)
+			}
+			if err := tx.Commit(); !isSerializationError(err) {
+				t.Errorf("guarded commit after generated ID reuse = %v, want retryable conflict", err)
+			}
+			if _, err := lifecycle.Update(ctx, req); !errors.Is(err, publicops.ErrVersionMismatch) {
+				t.Fatalf("replay = %v, want version mismatch", err)
+			}
+			if got, err := store.GetLabels(ctx, after.ID); err != nil || len(got) != 0 {
+				t.Fatalf("labels on replacement = %v, %v; want none", got, err)
+			}
+		})
 	}
 }

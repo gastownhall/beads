@@ -273,6 +273,9 @@ func (s *DoltStore) deleteWisp(ctx context.Context, id string) error {
 		return fmt.Errorf("journal dependency removals for wisp %s: %w", id, err)
 	}
 
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, tx, []string{id}); err != nil {
+		return err
+	}
 	// GH#4750: the wisp's suffix stays used under its surviving parent.
 	reserved, err := issueops.ReserveChildSuffixesInTx(ctx, tx, []string{id}, map[string]bool{id: true})
 	if err != nil {
@@ -386,6 +389,9 @@ func (s *DoltStore) deleteWispBatchTx(ctx context.Context, ids []string) (int, e
 		return 0, fmt.Errorf("journal dependency removals for batched wisp delete: %w", err)
 	}
 
+	if err := issueops.ClearLifecycleGuardsInTx(ctx, tx, deletedIDs); err != nil {
+		return 0, err
+	}
 	// GH#4750: each removed wisp's suffix stays used under a parent that
 	// survives this batch.
 	departing := make(map[string]bool, len(ids))

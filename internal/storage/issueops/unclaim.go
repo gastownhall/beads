@@ -151,7 +151,7 @@ func finishUnclaimInTx(ctx context.Context, tx DBTX, eventTable string, id strin
 	// unclaim entry points funnel through here after their CAS succeeded, so
 	// this covers the conditional release too — and the version row minted
 	// beside it, for the same durable-state change.
-	if err := RecordEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
+	if err := RecordLifecycleEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
 		return err
 	}
 	return RecordVersionInTx(ctx, tx, id, actor)
