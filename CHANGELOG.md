@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd repo add` warns when it records a URL that may contain credentials
+  ([#9045](https://github.com/gastownhall/beads/issues/9045)).** The URL is
+  stored as given under `repos.additional` in `.beads/config.yaml`, which git
+  tracks, while every line the command prints leaves the credentials out, so
+  nothing said that a token was now in a tracked file. `bd repo add` now says
+  so on stderr, in text and `--json` output, as the writes of `sync.remote`
+  do: only where git tracks the file (not in a stealth workspace or outside a
+  repository), and naming the URL without its credentials. The URL is still
+  stored as given.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

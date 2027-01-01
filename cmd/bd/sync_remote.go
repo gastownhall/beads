@@ -201,6 +201,23 @@ func warnRecordedRemoteURLCredentialsIn(beadsDir, url string) {
 	}
 }
 
+// warnRepoAddURLCredentials is `bd repo add`'s warning for url, the entry it
+// recorded under repos.additional in the config.yaml of configDir. The entry
+// is stored as given, so a URL with credentials in it puts them in that file,
+// while every line the repo commands print spells the URL without them. It
+// follows the sync.remote warnings above: it fires exactly when
+// redactRemoteURL changes the URL, names the URL only in that spelling,
+// prints on stderr in every output mode, and stays silent where git does not
+// track the file (a stealth workspace, a directory outside a repository). It
+// makes no claim about a commit, because bd repo add commits nothing.
+func warnRepoAddURLCredentials(configDir, url string) {
+	if !remoteURLHasCredentials(url) || !gitTracksBeadsConfig(configDir) {
+		return
+	}
+	WarnError("bd recorded the repository's URL (%s) under repos.additional in .beads/config.yaml, which git tracks, and the URL may contain credentials. Use a URL without credentials and supply them through the environment or a git credential helper.",
+		remedy.PrintedValue(redactRemoteURL(url)))
+}
+
 // normalizeRemoteURL converts a remote URL to a Dolt-compatible format.
 // See doltremote.Normalize for the scheme rules - this wrapper adds nothing and
 // exists only so call sites in this package read against one local name.

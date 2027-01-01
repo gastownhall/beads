@@ -1045,6 +1045,81 @@ func TestRepoListNamesRemoteURLsWithoutCredentials(t *testing.T) {
 	}
 }
 
+// repoAddCredentialsWarning is the warning `bd repo add` prints once it has
+// recorded a URL that may contain credentials under repos.additional in a
+// config.yaml git tracks.
+const repoAddCredentialsWarning = "Warning: bd recorded the repository's URL (%s) under repos.additional in .beads/config.yaml, which git tracks, and the URL may contain credentials. Use a URL without credentials and supply them through the environment or a git credential helper.\n"
+
+// TestRepoAddWarnsOfCredentialsInTrackedConfig covers `bd repo add` of a
+// remote URL, text and --json. The entry is stored as given in every case.
+// Where git tracks config.yaml and the URL may contain credentials, stderr
+// holds the warning, which names the URL without them; a URL without
+// credentials, a stealth workspace and a directory outside a repository get
+// no warning. Stdout is what the same URL without credentials prints.
+func TestRepoAddWarnsOfCredentialsInTrackedConfig(t *testing.T) {
+	const adding = "Adding remote repository: %s\n"
+	urls := []struct{ name, url, printed string }{
+		{"a user name and a token", credentialedRemoteURL, plainRemoteURL},
+		{"a user name alone", "https://" + remoteURLCredential + "@example.com/org/repo.git", plainRemoteURL},
+		{"an ssh password", "ssh://git:" + remoteURLCredential + "@example.com/org/repo.git", "ssh://git@example.com/org/repo.git"},
+		{"no credentials", plainRemoteURL, plainRemoteURL},
+	}
+	for _, where := range []string{"git tracks config.yaml", "a stealth workspace", "outside a git repository"} {
+		for _, u := range urls {
+			for _, asJSON := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/json=%v", where, u.name, asJSON), func(t *testing.T) {
+					add := func(url string) (string, string) {
+						t.Helper()
+						dir := remoteWriteWorkspace(t, where != "outside a git repository")
+						if where == "a stealth workspace" {
+							if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte(".beads/\n"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
+						saveAndRestoreGlobals(t)
+						resetCommandContext()
+						savedJSON := jsonOutput
+						t.Cleanup(func() { jsonOutput = savedJSON })
+						jsonOutput = asJSON
+						config.ResetForTesting()
+						t.Cleanup(config.ResetForTesting)
+						if err := config.Initialize(); err != nil {
+							t.Fatalf("config.Initialize: %v", err)
+						}
+						var err error
+						stdout, stderr := captureStdio(t, func() { err = repoAddCmd.RunE(repoAddCmd, []string{url}) })
+						if err != nil {
+							t.Fatalf("bd repo add: %v\n%s%s", err, stdout, stderr)
+						}
+						repos, err := config.GetReposFromYAML(filepath.Join(dir, ".beads", "config.yaml"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Equal(repos.Additional, []string{url}) {
+							t.Errorf("repos.additional = %q, want the URL as given, %q", repos.Additional, url)
+						}
+						return stdout, stderr
+					}
+					stdout, stderr := add(u.url)
+					if strings.Contains(stdout+stderr, remoteURLCredential) {
+						t.Errorf("the output prints the URL's credentials:\n%s%s", stdout, stderr)
+					}
+					want := fmt.Sprintf(adding, u.printed)
+					if where == "git tracks config.yaml" && u.url != u.printed {
+						want += fmt.Sprintf(repoAddCredentialsWarning, u.printed)
+					}
+					if stderr != want {
+						t.Errorf("stderr =\n%q\nwant\n%q", stderr, want)
+					}
+					if plainStdout, _ := add(u.printed); stdout != plainStdout || !strings.Contains(stdout, u.printed) {
+						t.Errorf("stdout =\n%s\nwant what the URL without credentials prints:\n%s", stdout, plainStdout)
+					}
+				})
+			}
+		}
+	}
+}
+
 // failingRemoteAddStore is a store whose AddRemote fails with an error that
 // repeats the URL, as a Dolt error can.
 type failingRemoteAddStore struct{ recordingRemoteStore }

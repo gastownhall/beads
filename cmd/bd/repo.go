@@ -112,6 +112,7 @@ shared across all clones of this repository.`,
 		if err := config.AddRepo(configPath, repoPath); err != nil {
 			return HandleError("failed to add repository: %s", scrubURLCredentials(err.Error()))
 		}
+		warnRepoAddURLCredentials(filepath.Dir(configPath), repoPath)
 
 		if jsonOutput {
 			result := map[string]interface{}{
