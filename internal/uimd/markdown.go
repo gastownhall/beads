@@ -6,6 +6,7 @@
 package uimd
 
 import (
+	"html"
 	"os"
 	"strings"
 	"unicode"
@@ -14,6 +15,7 @@ import (
 	"charm.land/glamour/v2/styles"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/steveyegge/beads/internal/ui"
+	goldmarkutil "github.com/yuin/goldmark/util"
 	"golang.org/x/term"
 )
 
@@ -79,12 +81,14 @@ func RenderMarkdown(markdown string) string {
 	// next ">", across lines). Escape angle brackets before rendering so nothing
 	// is ever parsed as raw HTML, then unescape the entities glamour leaves intact
 	// in its plain-text output so the visible result matches the stored text.
-	rendered, err := renderer.Render(escapeAngleBrackets(neutralizeAmbiguousEmphasis(markdown)))
+	protected, restoreEscapes := neutralizeEscapedPunctuation(neutralizeAmbiguousEmphasis(markdown))
+	rendered, err := renderer.Render(escapeAngleBrackets(protected))
 	if err != nil {
 		return markdown
 	}
 	rendered = unescapeAngleBrackets(rendered)
 	rendered = restoreAmbiguousEmphasis(rendered)
+	rendered = restoreEscapedPunctuation(rendered, restoreEscapes)
 
 	if !useHyperlinks {
 		rendered = stripOSC8Hyperlinks(rendered)
@@ -151,10 +155,253 @@ const (
 	underscoreSentinel = ''
 )
 
-var emphasisRestorer = strings.NewReplacer(
-	string(asteriskSentinel), "*",
-	string(underscoreSentinel), "_",
+var (
+	emphasisRestorer = strings.NewReplacer(
+		string(asteriskSentinel), "*",
+		string(underscoreSentinel), "_",
+	)
 )
+
+func isMarkdownEscapablePunctuation(r rune) bool {
+	return r >= '!' && r <= '/' || r >= ':' && r <= '@' || r >= '[' && r <= rune(96) || r >= '{' && r <= '~'
+}
+
+// neutralizeEscapedPunctuation protects stored backslashes from Goldmark's
+// Markdown escape pass. An odd run also hides its punctuation target so an
+// escaped block or inline marker stays literal. Even runs leave punctuation
+// active, matching Markdown structure, while keeping every stored slash
+// visible. Punctuation-class sentinels preserve CommonMark delimiter
+// classification. The existing emphasis neutralizer retains ownership of *
+// and _ escapes.
+func neutralizeEscapedPunctuation(s string) (string, escapedPunctuationRestore) {
+	runes := []rune(s)
+	var out strings.Builder
+	out.Grow(len(s))
+	restore, ok := newEscapedPunctuationRestore(s)
+	if !ok {
+		return s, escapedPunctuationRestore{}
+	}
+	for i := 0; i < len(runes); {
+		if runes[i] != '\\' {
+			out.WriteRune(runes[i])
+			i++
+			continue
+		}
+		end := i
+		for end < len(runes) && runes[end] == '\\' {
+			end++
+		}
+		if end < len(runes) && (runes[end] == '*' || runes[end] == '_') {
+			out.WriteString(string(runes[i : end+1]))
+			i = end + 1
+			continue
+		}
+		for range end - i {
+			out.WriteRune(restore.backslash)
+		}
+		if end < len(runes) && isMarkdownEscapablePunctuation(runes[end]) &&
+			runes[end] != '*' && runes[end] != '_' && (end-i)%2 == 1 {
+			target, ok := restore.target(runes[end])
+			if !ok {
+				return s, escapedPunctuationRestore{}
+			}
+			out.WriteRune(target)
+			i = end + 1
+			continue
+		}
+		i = end
+	}
+	return out.String(), restore
+}
+
+type escapedPunctuationRestore struct {
+	backslash rune
+	used      map[rune]rune
+	source    string
+}
+
+func newEscapedPunctuationRestore(source string) (escapedPunctuationRestore, bool) {
+	// Goldmark decodes HTML character references before Glamour formats its
+	// output. Exclude those decoded runes so later restoration cannot mistake
+	// user-authored entities for our sentinels.
+	r := escapedPunctuationRestore{used: make(map[rune]rune), source: html.UnescapeString(source)}
+	backslash, ok := r.nextSentinel()
+	if !ok {
+		return escapedPunctuationRestore{}, false
+	}
+	r.backslash = backslash
+	return r, true
+}
+
+func (r escapedPunctuationRestore) target(target rune) (rune, bool) {
+	for sentinel, original := range r.used {
+		if original == target {
+			return sentinel, true
+		}
+	}
+	sentinel, ok := r.nextSentinel()
+	if !ok {
+		return 0, false
+	}
+	r.used[sentinel] = target
+	return sentinel, true
+}
+
+func (r *escapedPunctuationRestore) nextSentinel() (rune, bool) {
+	for candidate := rune(0x00a1); candidate <= unicode.MaxRune; candidate++ {
+		if candidate == r.backslash {
+			continue
+		}
+		if !unicode.IsPunct(candidate) && !unicode.IsSymbol(candidate) {
+			continue
+		}
+		if xansi.StringWidth(string(candidate)) != 1 || strings.ContainsRune(r.source, candidate) {
+			continue
+		}
+		if strings.Contains(strings.ToUpper(r.source), strings.ToUpper(urlEncodedRune(candidate))) {
+			continue
+		}
+		if _, ok := r.used[candidate]; ok {
+			continue
+		}
+		return candidate, true
+	}
+	return 0, false
+}
+
+func urlEncodedRune(r rune) string {
+	var encoded strings.Builder
+	for _, b := range []byte(string(r)) {
+		const hex = "0123456789ABCDEF"
+		encoded.WriteByte('%')
+		encoded.WriteByte(hex[b>>4])
+		encoded.WriteByte(hex[b&0x0f])
+	}
+	return encoded.String()
+}
+
+func restoreEscapedPunctuation(s string, restore escapedPunctuationRestore) string {
+	if restore.backslash == 0 {
+		return s
+	}
+	s = restoreEscapedURLPunctuation(s, restore)
+	s = restoreEscapedOSC8URLs(s, restore)
+	s = strings.ReplaceAll(s, string(restore.backslash), "\\")
+	for sentinel, target := range restore.used {
+		s = strings.ReplaceAll(s, urlEncodedRune(sentinel), string(goldmarkutil.URLEscape([]byte(string(target)), true)))
+		s = strings.ReplaceAll(s, string(sentinel), string(target))
+	}
+	return s
+}
+
+func restoreEscapedOSC8URLs(s string, restore escapedPunctuationRestore) string {
+	const prefix = "\x1b]8;"
+	var out strings.Builder
+	for cursor := 0; cursor < len(s); {
+		relativeStart := strings.Index(s[cursor:], prefix)
+		if relativeStart < 0 {
+			out.WriteString(s[cursor:])
+			break
+		}
+		start := cursor + relativeStart
+		uriStart := start + len(prefix)
+		separator := strings.IndexByte(s[uriStart:], ';')
+		if separator < 0 {
+			out.WriteString(s[cursor:])
+			break
+		}
+		uriStart += separator + 1
+		end := len(s)
+		for _, terminator := range []string{"\x07", "\x1b\\"} {
+			if relativeEnd := strings.Index(s[uriStart:], terminator); relativeEnd >= 0 && uriStart+relativeEnd < end {
+				end = uriStart + relativeEnd
+			}
+		}
+		if end == len(s) {
+			out.WriteString(s[cursor:])
+			break
+		}
+		out.WriteString(s[cursor:uriStart])
+		out.WriteString(restoreRawEscapedURLPunctuation(s[uriStart:end], restore))
+		cursor = end
+	}
+	return out.String()
+}
+
+func restoreRawEscapedURLPunctuation(s string, restore escapedPunctuationRestore) string {
+	runes := []rune(s)
+	var out strings.Builder
+	for i := 0; i < len(runes); {
+		if runes[i] != restore.backslash {
+			out.WriteRune(runes[i])
+			i++
+			continue
+		}
+		end := i
+		for end < len(runes) && runes[end] == restore.backslash {
+			end++
+		}
+		if end < len(runes) {
+			if target, ok := restore.used[runes[end]]; ok {
+				out.WriteString(strings.Repeat("%5C", (end-i)/2))
+				out.WriteString(string(goldmarkutil.URLEscape([]byte(string(target)), true)))
+				i = end + 1
+				continue
+			}
+		}
+		count := (end - i) / 2
+		if (end-i)%2 == 1 && end < len(runes) {
+			count++
+		}
+		out.WriteString(strings.Repeat("%5C", count))
+		i = end
+	}
+	return out.String()
+}
+
+// restoreEscapedURLPunctuation keeps escaped punctuation in Markdown link
+// destinations at Goldmark's original URL semantics. A pair of backslashes
+// becomes one URL backslash, while an odd final slash escapes its punctuation.
+func restoreEscapedURLPunctuation(s string, restore escapedPunctuationRestore) string {
+	encodedBackslash := urlEncodedRune(restore.backslash)
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if !strings.HasPrefix(s[i:], encodedBackslash) {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+
+		count := 0
+		for strings.HasPrefix(s[i:], encodedBackslash) {
+			i += len(encodedBackslash)
+			count++
+		}
+		if target, marker, ok := encodedEscapedTarget(s[i:], restore); ok {
+			out.WriteString(strings.Repeat("%5C", count/2))
+			out.WriteString(string(goldmarkutil.URLEscape([]byte(string(target)), true)))
+			i += len(marker)
+			continue
+		}
+		backslashes := count / 2
+		if count%2 == 1 && i < len(s) {
+			backslashes++
+		}
+		out.WriteString(strings.Repeat("%5C", backslashes))
+	}
+	return out.String()
+}
+
+func encodedEscapedTarget(s string, restore escapedPunctuationRestore) (rune, string, bool) {
+	for sentinel, target := range restore.used {
+		marker := urlEncodedRune(sentinel)
+		if strings.HasPrefix(s, marker) {
+			return target, marker, true
+		}
+	}
+	return 0, "", false
+}
 
 // neutralizeAmbiguousEmphasis hides "*" and "_" delimiter runs that CommonMark
 // would let act as BOTH an opener and a closer.
