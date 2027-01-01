@@ -18,12 +18,10 @@
 # scripts/ci/fmt-check.sh, the Makefile fmt target, and .githooks/pre-commit.
 # Add new shell call sites to that list rather than reaching for a bare gofmt.
 #
-# One front door is deliberately not on that list, because it does not run from
-# this repo's checkout: cmd/bd/preflight.go's "Formatting" doctor check execs a
-# bare PATH `gofmt -l .` (and prescribes `gofmt -w .`) against whatever project
-# the user points bd at, so it has no scripts/ci/ to call and is reporting on
-# the developer's own environment rather than reproducing CI's verdict. Routing
-# it through a resolver is a separate change.
+# cmd/bd/preflight.go's "Formatting" check cannot call this script, because bd
+# runs against projects that do not have it, so selectGofmt there resolves the
+# formatter in Go. In this repository the two follow the same GOFMT override and
+# toolchain/go precedence; preflight differs in never downloading a toolchain.
 #
 # Set GOFMT to override the resolution entirely.
 
