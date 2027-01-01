@@ -343,12 +343,19 @@ func applyFixList(path string, fixes []doctorCheck) {
 	fixedCount := 0
 	skippedCount := 0
 	errorCount := 0
+	// graphMutated: a dependency-graph fix succeeded, so is_blocked may be stale.
+	// blockedStateInList: the scan already queued the full recompute (#6608).
+	graphMutated := false
+	blockedStateInList := false
 
 	for _, check := range fixes {
 		// shown is the check as the text printers show it; the switch below
 		// still dispatches on the check's own name.
 		shown := check.printed()
 		fmt.Printf("\nFixing %s...\n", shown.Name)
+		if check.Name == "Blocked State" {
+			blockedStateInList = true
+		}
 
 		var err error
 		switch check.Name {
@@ -534,6 +541,32 @@ func applyFixList(path string, fixes []doctorCheck) {
 			errorCount++
 			fmt.Printf("  %s Error: %s\n", ui.RenderFail("✗"), remedy.PrintedMessage(err))
 			fmt.Printf("  Manual fix: %s\n", shown.Fix)
+		default:
+			fixedCount++
+			fmt.Printf("  %s Fixed\n", ui.RenderPass("✓"))
+			switch check.Name {
+			case "Dependency Keys", "Orphaned Dependencies", "Child-Parent Dependencies", "Cross-Table Duplicates":
+				graphMutated = true
+			}
+		}
+	}
+
+	// #6608: a graph that was consistently deadlocked at scan time passes
+	// CheckBlockedState, so "Blocked State" is never queued. Removing the
+	// offending dependency then leaves is_blocked stale, so recompute once here.
+	if graphMutated && !blockedStateInList {
+		fmt.Printf("\nRecomputing blocked state after dependency fixes...\n")
+		err := fix.RecomputeBlocked(path)
+		var skip *fix.SkipError
+		switch {
+		case errors.As(err, &skip):
+			skippedCount++
+			fmt.Printf("  %s Skipped: %s\n", ui.RenderWarn("⚠"), remedy.PrintedMessage(skip.Reason))
+			fmt.Printf("  Manual fix: bd recompute-blocked\n")
+		case err != nil:
+			errorCount++
+			fmt.Printf("  %s Error: %s\n", ui.RenderFail("✗"), remedy.PrintedMessage(err))
+			fmt.Printf("  Manual fix: bd recompute-blocked\n")
 		default:
 			fixedCount++
 			fmt.Printf("  %s Fixed\n", ui.RenderPass("✓"))
