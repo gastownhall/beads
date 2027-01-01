@@ -1392,11 +1392,17 @@ func applyBoundedText(prefix, member string, value *string) *Result {
 		res := InvalidArgument(prefix+member, ReasonInvalidValue, detail)
 		return &res
 	}
-	switch {
-	case types.CheckFieldLen(member, *value) != nil:
+	if member == "title" {
+		// Titles use the canonical issue-title bound rather than the generic
+		// MaxFieldLen bound ordinary bounded text carries.
+		if err := types.ValidateIssueTitle(*value); err != nil {
+			return refuse(err.Error())
+		}
+	} else if types.CheckFieldLen(member, *value) != nil {
 		return refuse(fmt.Sprintf("`%s` is %d characters; storage holds at most %d",
 			member, utf8.RuneCountInString(*value), types.MaxFieldLen))
-	case strings.ContainsFunc(*value, isControlChar):
+	}
+	if strings.ContainsFunc(*value, isControlChar) {
 		return refuse("`" + member + "` must not contain control characters")
 	}
 	return nil

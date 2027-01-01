@@ -596,6 +596,49 @@ func TestCreateRefusesTheShapesTheDocumentRefuses(t *testing.T) {
 	}
 }
 
+// TestCreateTitleUsesTheCanonicalLengthLimit pins the CLI's canonical title
+// bound: titles from 256 through 500 bytes reach the role, and only byte 501
+// is refused at the edge.
+func TestCreateTitleUsesTheCanonicalLengthLimit(t *testing.T) {
+	for _, length := range []int{256, 500} {
+		t.Run(fmt.Sprintf("accepts %d bytes", length), func(t *testing.T) {
+			lifecycle := &roleLifecycle{createResult: issueops.CreateResult{Issue: createdIssue("bd-1")}}
+			ts := newCreateServer(t, lifecycle)
+			title := strings.Repeat("x", length)
+
+			resp := ts.createIssue(t, fmt.Sprintf(`{"actor":"alice","title":%q}`, title))
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+			}
+			got := lifecycle.createRequests()
+			if len(got) != 1 || got[0].Issue == nil || got[0].Issue.Title != title {
+				t.Fatalf("the role received %+v, want the %d-byte title", got, length)
+			}
+		})
+	}
+
+	t.Run("rejects 501 bytes", func(t *testing.T) {
+		lifecycle := &roleLifecycle{createResult: issueops.CreateResult{Issue: createdIssue("bd-1")}}
+		ts := newCreateServer(t, lifecycle)
+		title := strings.Repeat("x", 501)
+
+		resp := ts.createIssue(t, fmt.Sprintf(`{"actor":"alice","title":%q}`, title))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+		}
+		body := decodeBody(t, resp)
+		if body["param"] != "title" {
+			t.Errorf("param = %v, want title", body["param"])
+		}
+		if detail, _ := body["detail"].(string); !strings.Contains(detail, "500") || strings.Contains(detail, "255") {
+			t.Errorf("detail = %q, want the canonical 500-byte title limit", detail)
+		}
+		if len(lifecycle.createRequests()) != 0 {
+			t.Error("the role was called for a refused request; nothing may reach it")
+		}
+	})
+}
+
 // TestCreateRefusesAnExplicitNullOnEveryMemberButMetadata pins the rule that
 // makes this body's nullable set empty.
 //

@@ -573,7 +573,9 @@ type ApplyCreateItem struct {
 
 	// Timeout The gate's timeout in NANOSECONDS, the encoding `Issue.timeout` reads back. A negative value is a `400` naming this member. Requires the behavior token `issues.create.gates`.
 	Timeout *int64 `json:"timeout,omitempty"`
-	Title   string `json:"title"`
+
+	// Title Must not be blank after trimming. The canonical title validator bounds the UTF-8 encoding at 500 bytes; `maxLength` counts characters, so a non-ASCII title can be refused below 500 characters.
+	Title string `json:"title"`
 
 	// Waiters The addresses woken when the gate clears, stored as sent: duplicates are kept and nothing is trimmed, as a local create stores them. The list's JSON encoding must fit the stored TEXT column (65535 bytes); a larger one is a `400` naming this member. Requires the behavior token `issues.create.gates`.
 	Waiters *[]string `json:"waiters,omitempty"`
@@ -796,7 +798,7 @@ type ApplyPatchBody struct {
 	// A STATUS THAT CROSSES INTO THE DONE CATEGORY ANSWERS TO CLOSE POLICY: the item is refused with `409 not_closable` for open children or a live blocker unless `force_close_policy` is set. A done-to-done change and a move OUT of the done category are unaffected — which is how a plan reopens a row, since there is no reopen item.
 	Status *string `json:"status,omitempty"`
 
-	// Title Must not be blank after trimming; the length bound is what the column holds.
+	// Title Must not be blank after trimming. The canonical title validator bounds the UTF-8 encoding at 500 bytes; `maxLength` counts characters, so a non-ASCII title can be refused below 500 characters.
 	Title *string `json:"title,omitempty"`
 
 	// Waiters A WHOLE-VALUE replacement of the gate's waiter list; `[]` clears it. Not nullable. Stored as sent (duplicates kept: deduplicating is the caller's, as `bd gate add-waiter` does). The list's JSON encoding must fit the stored TEXT column (65535 bytes); a larger one is a `400` naming this member. Requires the behavior token `issues.update.gates`.
@@ -925,8 +927,10 @@ type BatchCreateItem struct {
 	Labels    *[]string `json:"labels,omitempty"`
 
 	// Priority 0 is P0/critical. Absent means the create default, P2 (`2`), on a server advertising `issues.create.defaultPriority`; such a server never reads an absent member as `0`. An older server stores P0 for an absent member, so a client that does not see the token sends `2` explicitly.
-	Priority *int   `json:"priority,omitempty"`
-	Title    string `json:"title"`
+	Priority *int `json:"priority,omitempty"`
+
+	// Title Must not be blank after trimming. The canonical title validator bounds the UTF-8 encoding at 500 bytes; `maxLength` counts characters, so a non-ASCII title can be refused below 500 characters.
+	Title string `json:"title"`
 }
 
 // BatchCreateRequest defines model for BatchCreateRequest.
@@ -1434,7 +1438,7 @@ type CreateIssueRequest struct {
 	// Timeout The gate's timeout in NANOSECONDS, the encoding `Issue.timeout` reads back. A negative value is a `400` naming this member. Requires the behavior token `issues.create.gates`.
 	Timeout *int64 `json:"timeout,omitempty"`
 
-	// Title The issue's title. Must not be blank after trimming.
+	// Title The issue's title. Must not be blank after trimming. The canonical title validator bounds the UTF-8 encoding at 500 bytes; `maxLength` counts characters, so a non-ASCII title can be refused below 500 characters.
 	Title string `json:"title"`
 
 	// Waiters The addresses woken when the gate clears, stored as sent: duplicates are kept and nothing is trimmed, as a local create stores them. The list's JSON encoding must fit the stored TEXT column (65535 bytes); a larger one is a `400` naming this member. Requires the behavior token `issues.create.gates`.
@@ -1770,7 +1774,7 @@ type IssuePatchBody struct {
 	// IT IS NOT A SECOND SPELLING OF `{id}:close` AND `{id}:reopen`. Those two carry semantics a status write has nowhere to put — the reason and session under first-close-wins, the done-status normalization, the `already_closed`/`already_open` idempotence flags — and they remain the operations to reach for when what you mean is "close this". This member is for the edit that moves a status ALONGSIDE other fields in one transaction, which is the thing two calls cannot do. `ApplyPatchBody.status` has meant exactly this since `issues:batchApply` landed.
 	Status *string `json:"status,omitempty"`
 
-	// Title The issue's title. Must not be blank after trimming; the length bound is what the column holds.
+	// Title The issue's title. Must not be blank after trimming. The canonical title validator bounds the UTF-8 encoding at 500 bytes; `maxLength` counts characters, so a non-ASCII title can be refused below 500 characters.
 	Title *string `json:"title,omitempty"`
 
 	// Waiters A WHOLE-VALUE replacement of the gate's waiter list; `[]` clears it. Not nullable. Stored as sent (duplicates kept: deduplicating is the caller's, as `bd gate add-waiter` does). The list's JSON encoding must fit the stored TEXT column (65535 bytes); a larger one is a `400` naming this member. Requires the behavior token `issues.update.gates`.
