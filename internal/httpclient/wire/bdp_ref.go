@@ -20,8 +20,9 @@ const RefRevisionSeparator = "@"
 // Ref is a parsed ref<T>: an id and, when pinned, a revision. It marshals as
 // the ResourceId object a ref<T> is on the wire.
 type Ref struct {
-	ID  string `json:"id"`
-	Rev string `json:"rev,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	ID    string `json:"id"`
+	Rev   string `json:"rev,omitempty"`
 }
 
 // Pinned reports whether r names one revision rather than the current one.

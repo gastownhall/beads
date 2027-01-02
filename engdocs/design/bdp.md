@@ -210,6 +210,12 @@ release.
 
 The pin moves only in a pin-bump PR approved by Julian Knutsen.
 
+That approval is a step in merging to gastownhall/beads `main`: Julian gives
+it when he reviews and merges the PR. Work on a fork or an integration branch
+can move the pin as often as it needs to. It uses the same script and the
+same kinds of tags, and needs no separate sign-off. A pin set there reaches
+`main` only through a pin-bump PR that Julian approves.
+
 - **Target.** An annotated bdp checkpoint tag, `spec/*` or a release tag
   `bdp-core-*` (for example `spec/v0.1` or `bdp-core-0.2.3-rc3.1`), whose
   commit is reachable from

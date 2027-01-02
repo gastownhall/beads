@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -139,5 +140,53 @@ func TestCreateRemoteWithRefValidatesArguments(t *testing.T) {
 	}
 	if want := []string{"add origin git+file:///srv/ledgers ref=refs/dolt/units/k"}; !reflect.DeepEqual(repo.calls, want) {
 		t.Fatalf("calls = %v, want %v", repo.calls, want)
+	}
+}
+
+// failingRemoteRepo is fakeRemoteRepo whose AddRemoteWithRef fails, naming the
+// URL as a Dolt error can, for every URL in fail.
+type failingRemoteRepo struct {
+	fakeRemoteRepo
+	fail map[string]bool
+}
+
+func (f *failingRemoteRepo) AddRemoteWithRef(ctx context.Context, name, url, ref string) error {
+	if f.fail[url] {
+		return errors.New("cannot add " + url)
+	}
+	return f.fakeRemoteRepo.AddRemoteWithRef(ctx, name, url, ref)
+}
+
+// TestUpdateRemoteErrorsNameURLsWithoutCredentials pins that UpdateRemote's
+// errors for a failed replacement, with the previous URL restored or not, name
+// both URLs without credentials: each is exactly the error for the same URLs
+// without them.
+func TestUpdateRemoteErrorsNameURLsWithoutCredentials(t *testing.T) {
+	const credential = "cred-3e8b-not-real"
+	for _, restoreFails := range []bool{false, true} {
+		errs := map[bool]string{}
+		for _, withCreds := range []bool{true, false} {
+			userinfo := ""
+			if withCreds {
+				userinfo = "x-access-token:" + credential + "@"
+			}
+			oldURL := "https://" + userinfo + "old.example.com/org/repo"
+			newURL := "https://" + userinfo + "new.example.com/org/repo"
+			repo := &failingRemoteRepo{
+				fakeRemoteRepo: fakeRemoteRepo{remotes: []Remote{{Name: "origin", URL: oldURL}}},
+				fail:           map[string]bool{newURL: true, oldURL: restoreFails},
+			}
+			err := NewDoltRemoteUseCase(repo).UpdateRemote(context.Background(), "origin", newURL)
+			if err == nil {
+				t.Fatalf("restoreFails=%v: UpdateRemote succeeded with a failing replacement", restoreFails)
+			}
+			errs[withCreds] = err.Error()
+		}
+		if strings.Contains(errs[true], credential) || errs[true] != errs[false] {
+			t.Errorf("restoreFails=%v: error = %q, want %q", restoreFails, errs[true], errs[false])
+		}
+		if !strings.Contains(errs[false], "old.example.com") {
+			t.Errorf("restoreFails=%v: error does not name the previous URL: %q", restoreFails, errs[false])
+		}
 	}
 }

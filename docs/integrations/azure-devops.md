@@ -3,9 +3,11 @@ title: Azure DevOps (ADO) Integration Configuration
 description: Configuration reference for bd ado sync, which bidirectionally syncs beads issues with Azure DevOps work items
 ---
 
+{/*
 Last reviewed: 2026-11-07
 
 Freshness source: `cmd/bd/ado*.go` and `internal/ado/`.
+*/}
 
 This guide covers all configuration options for the `bd ado sync` command, which synchronizes beads issues with Azure DevOps work items.
 

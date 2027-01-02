@@ -59,7 +59,9 @@ func contextProxiedError(format string, args ...any) error {
 // the redirect and worktree flags, the absolute host paths, the database bind
 // endpoint, the role, and the sync remote — which is exactly the member the
 // shared projection has no room for, because a remote URL routinely embeds a
-// credential and an HTTP client is not the person who configured it.
+// credential and an HTTP client is not the person who configured it. Even
+// here the sync remote is named without credentials (redactRemoteURL), as bd
+// prints every remote URL: terminal output ends up in CI logs.
 func contextInfoView(d domain.ContextInfo) ContextInfo {
 	published := domain.PublishedContext(d)
 	return ContextInfo{
@@ -79,7 +81,7 @@ func contextInfoView(d domain.ContextInfo) ContextInfo {
 		ProxiedDir:    d.ProxiedDir,
 		DataDir:       d.DataDir,
 		Role:          d.Role,
-		SyncRemote:    d.SyncRemote,
-		SyncGitRemote: d.SyncRemote,
+		SyncRemote:    redactRemoteURL(d.SyncRemote),
+		SyncGitRemote: redactRemoteURL(d.SyncRemote),
 	}
 }

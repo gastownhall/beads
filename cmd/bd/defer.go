@@ -12,6 +12,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 // deferUntilFormatHint restates the vocabulary of
@@ -96,35 +97,55 @@ Examples:
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
+		// One id's failure does not stop the others, and it does make the
+		// command fail: printing it and exiting 0 told a script the issue was
+		// deferred when nothing was written.
+		hasError := false
+		var written []string
+		// A bd connect workspace does not serve the store's UpdateIssue: the
+		// write goes to the server's updateIssue instead (#8919).
+		remote := storeIsRemoteBackend(store)
 		for _, fullID := range resolvedIDs {
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
-			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
-			}
-			if reason != "" {
-				issue, err := store.GetIssue(ctx, fullID)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+			if remote {
+				if err := updateOnRemoteBackend(ctx, store, issueops.UpdateRequest{IssueID: fullID, Patch: deferPatch(deferUntil, reason)}); err != nil {
+					printRemoteUpdateFailure("deferring", fullID, err)
+					hasError = true
 					continue
 				}
-				if issue == nil {
-					fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+			} else {
+				updates := map[string]interface{}{
+					"status": string(types.StatusDeferred),
+				}
+				if deferUntil != nil {
+					updates["defer_until"] = *deferUntil
+				}
+				if reason != "" {
+					issue, err := store.GetIssue(ctx, fullID)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+						hasError = true
+						continue
+					}
+					if issue == nil {
+						fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+						hasError = true
+						continue
+					}
+					notes := issue.Notes
+					if notes != "" {
+						notes += "\n"
+					}
+					updates["notes"] = notes + reason
+				}
+
+				if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
+					fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
+					hasError = true
 					continue
 				}
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
 			}
 
-			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
-				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
-				continue
-			}
-
+			written = append(written, fullID)
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
 				if issue != nil {
@@ -132,6 +153,20 @@ Examples:
 				}
 			} else {
 				fmt.Printf("%s Deferred %s\n", ui.RenderAccent("*"), fullID)
+			}
+		}
+
+		// A failure's nonzero exit skips the post-run hook that commits a
+		// successful write, so commit what was written here, as bd close does
+		// for a partial failure. It is a no-op off the embedded route and
+		// honors dolt.auto-commit. It comes before the --json report, so a
+		// commit failure is the only document on stdout.
+		if hasError && len(written) > 0 {
+			if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+				Command:  "defer",
+				IssueIDs: written,
+			}); err != nil {
+				return HandleErrorRespectJSON("failed to commit: %v", err)
 			}
 		}
 
@@ -144,8 +179,26 @@ Examples:
 		if len(args) > 0 {
 			commandDidWrite.Store(true)
 		}
+		if hasError {
+			return SilentExit()
+		}
 		return nil
 	},
+}
+
+// deferPatch is bd defer's write as one patch, for a remote backend: the
+// status, the date when --until gave one, and the reason as an append the
+// server makes inside the write (bd update --append-notes's operation), which
+// joins it to existing notes with a newline as the local route does.
+func deferPatch(until *time.Time, reason string) issueops.IssuePatch {
+	patch := issueops.IssuePatch{Status: setField(types.StatusDeferred)}
+	if until != nil {
+		patch.DeferUntil = setField(until)
+	}
+	if reason != "" {
+		patch.AppendNotes = setField(reason)
+	}
+	return patch
 }
 
 func init() {

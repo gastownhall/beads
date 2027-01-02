@@ -8,16 +8,18 @@ load(":defs.bzl", "historical_upgrade_tests")
 # against the non-race bd_for_tests. Every historical bd a release's lanes run
 # is pinned: the published releases from the release catalog (@bd_releases,
 # sha256-verified when Bazel fetches them), the source-tag v0.9.1 built
-# offline below (:bd_source_tag). Where the lanes host a server-Dolt fixture
-# or read the wisp plane, the pinned external Dolt runtime
-# (@dolt_test_runtime_linux_amd64) is DOLT_BIN. Nothing is downloaded at test
+# offline below (:bd_source_tag). Where the lanes host a server-Dolt fixture,
+# the pinned external Dolt runtime (@dolt_test_runtime_linux_amd64) is
+# DOLT_BIN; where they read the wisp plane, the hermetic Dolt
+# (@dolt_linux_amd64) is DOLT_ORACLE_BIN. Nothing is downloaded at test
 # time, so the targets run remotely like any other, in the PR-core lane
 # (bazel-test), and a target re-runs only when the candidate, the harness or
 # a pinned binary changes.
 #
 # _CORPUS must equal scripts/migration-test/lib/versions.sh's corpus (the
-# SQLite bridges, HISTORICAL_DOLT_VERSIONS and EMBEDDED_DOLT_VERSIONS), and
-# _DOLT_RUNTIME its HISTORICAL_DOLT_VERSIONS plus WISP_PLANE_VERSIONS
+# SQLite bridges, HISTORICAL_DOLT_VERSIONS and EMBEDDED_DOLT_VERSIONS),
+# _DOLT_RUNTIME its HISTORICAL_DOLT_VERSIONS plus WISP_PLANE_VERSIONS, and
+# _SERVER_DOLT its HISTORICAL_DOLT_VERSIONS
 # (scripts/migration_corpus_bazel_test.go). _HELPERS are the releases a lane
 # runs besides its own: the classic SQLite bridge (v0.49.6) and the
 # server-Dolt canonicalizer (v0.62.0).
@@ -40,6 +42,8 @@ _CORPUS = [
     "v1.2.2",
     "v1.3.3",
     "v1.3.4",
+    "v1.4.1",
+    "v1.4.2",
 ]
 
 _DOLT_RUNTIME = [
@@ -53,6 +57,15 @@ _DOLT_RUNTIME = [
     "v1.2.2",
     "v1.3.3",
     "v1.3.4",
+    "v1.4.1",
+    "v1.4.2",
+]
+
+_SERVER_DOLT = [
+    "v0.55.4",
+    "v0.56.1",
+    "v0.57.0",
+    "v0.62.0",
 ]
 
 _HELPERS = [
@@ -68,6 +81,7 @@ historical_upgrade_tests(
     corpus = _CORPUS,
     dolt_runtime = _DOLT_RUNTIME,
     helpers = _HELPERS,
+    server_dolt = _SERVER_DOLT,
     source_tag = _SOURCE_TAG,
     source_tag_bin = ":bd_source_tag",
     tags = ["pr-core-only"],

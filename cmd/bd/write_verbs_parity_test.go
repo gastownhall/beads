@@ -1215,8 +1215,14 @@ func TestParityUpdateGuardMismatchExits13(t *testing.T) {
 	if !strings.Contains(res.stderr, "assignee mismatch") {
 		t.Errorf("stderr lacks the machine-greppable %q sentinel:\n%s", "assignee mismatch", res.stderr)
 	}
-	if !strings.Contains(res.stderr, "Error: 1 of 1 issues failed to update") {
-		t.Errorf("stderr lacks the per-ID failure summary:\n%s", res.stderr)
+	// One id, one line: the inline refusal already names the id, so the
+	// text-mode batch summary is printed for more than one id only (the
+	// reportCloseFailures rule). The exit code is unchanged.
+	if strings.Contains(res.stderr, "issues failed to update") {
+		t.Errorf("a single-id failure printed the batch summary:\n%s", res.stderr)
+	}
+	if lines := strings.Split(strings.TrimRight(res.stderr, "\n"), "\n"); len(lines) != 1 {
+		t.Errorf("a single-id failure printed %d stderr lines, want 1:\n%s", len(lines), res.stderr)
 	}
 	if got := env.get("test-upd8").Priority; got != 2 {
 		t.Errorf("priority = %d; a refused guard must write nothing (seeded 2)", got)

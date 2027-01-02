@@ -62,7 +62,9 @@ func forcedRemoteBackedOpen(t *testing.T, proxied, forced bool) string {
 // mode it is pinned byte for byte. On a proxied-server workspace the front
 // door refuses `bd dolt push` and the bare `bd migrate`, so the warning must
 // neither prescribe that push here nor name `bd migrate --force` as the
-// consent when the operator typed `bd migrate schema --force`.
+// consent when the operator typed `bd migrate schema --force`. On every
+// topology the forced consent is named by that two-word form, the one forced
+// verb they all accept (gastownhall/beads#8975).
 func TestForcedRemoteMigrateWarning(t *testing.T) {
 	pending := schema.LatestVersion() - 1
 	for _, tc := range []struct {
@@ -70,10 +72,10 @@ func TestForcedRemoteMigrateWarning(t *testing.T) {
 		forced bool
 		how    string
 	}{
-		{name: "--force override", forced: true, how: "bd migrate --force"},
+		{name: "--force override", forced: true, how: schema.SharedConsentCommandForced},
 		{name: "env hatch", how: schema.AllowRemoteMigrateEnv + "=1"},
 	} {
-		t.Run("server mode unchanged: "+tc.name, func(t *testing.T) {
+		t.Run("server mode: "+tc.name, func(t *testing.T) {
 			got := forcedRemoteBackedOpen(t, false, tc.forced)
 			want := fmt.Sprintf("Warning: applying %d pending schema migration(s) to a remote-backed database (%s); only one clone should migrate, then `bd dolt push`\n", pending, tc.how)
 			if !strings.Contains(got, want) {

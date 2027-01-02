@@ -50,14 +50,19 @@ var _ issueops.Sweeper = (*httpSweeper)(nil)
 
 // Sweep dials POST /v0/beads/issues:sweep.
 //
-// BOTH BOOLEANS ARE SENT EXPLICITLY, and protect_referenced is the one that
-// matters: the wire DEFAULTS it ON when the member is absent (an unauthenticated
-// surface is where a default must be the guarded one), while the role's zero
-// value is off. A client that omitted it would turn `bd prune
-// --ignore-references` into a protected sweep and report the protection as
-// skips the caller never asked for — a narrower answer than the request, which
-// is the same failure class refuse-not-drop exists to stop, in the other
-// direction.
+// protect_referenced and dry_run are sent explicitly on every request, and
+// protect_referenced is the one that matters: the wire defaults it on when the
+// member is absent (an unauthenticated surface is where a default must be the
+// guarded one), while the role's zero value is off. A client that omitted it
+// would turn `bd prune --ignore-references` into a protected sweep and report
+// the protection as skips the caller never asked for — a narrower answer than
+// the request, which is the same failure class refuse-not-drop exists to stop,
+// in the other direction.
+//
+// protect_live_dependents has the same wire default and is sent explicitly, a
+// false included, to every server that advertises issues.sweep.liveDependents.
+// A server without the token refuses the member by name, so there it stays off
+// the wire; the comment at the assignment below has the reason.
 func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (result issueops.SweepResult, err error) {
 	// Write-side parity with reads: decorates a bare *encode.RefusedError into
 	// *InexpressibleError so errors.As(err, &unsupported) reaches
@@ -81,7 +86,8 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 	// never pays for a round trip that 400s anyway, and never silently gets an
 	// unprotected or unbounded sweep from a server too old to honor the
 	// request as asked.
-	if err := s.refuseUnservedSweep(ctx, tier, req); err != nil {
+	liveDependentsServed, err := s.refuseUnservedSweep(ctx, tier, req)
+	if err != nil {
 		return issueops.SweepResult{}, err
 	}
 
@@ -108,7 +114,14 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 		cutoff := *req.ClosedBefore
 		body.ClosedBefore = &cutoff
 	}
-	if req.ProtectLiveDependents {
+	if liveDependentsServed {
+		// Sent whenever the server knows the member, a false included. The
+		// server protects live dependents when the member is absent, so a
+		// caller that asked this role for the unprotected sweep gets it only
+		// if the false is on the wire. A server that does not advertise the
+		// token refuses the member by name and protects nothing, so there the
+		// member stays off the wire, and refuseUnservedSweep has already
+		// refused a request that asked such a server for the protection.
 		body.ProtectLiveDependents = &req.ProtectLiveDependents
 	}
 	if req.Limit != 0 {
@@ -136,6 +149,10 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 // snapshot, including one that uses none of them: a plain sweep is checked
 // against issues.sweep.retainedTypes below.
 //
+// It also reports whether the server advertises issues.sweep.liveDependents,
+// because Sweep sends protect_live_dependents to every server that knows the
+// member, whatever its value.
+//
 // RetainIDs is the fourth, and the one whose refusal matters most: a server
 // that predates the token would 400 the member, but a client that dropped it
 // to get past that would run a sweep leaving every swept id reusable — the
@@ -143,10 +160,10 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 //
 // A PLAIN sweep against a server without issues.sweep.retainedTypes goes on to
 // refuseAnUnguardedPlainSweep.
-func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) error {
+func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) (liveDependentsServed bool, err error) {
 	snap, err := s.store.snapshot(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
 	// handshake (a Store built with a nil wire): nothing was ever advertised,
@@ -157,21 +174,22 @@ func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.Sweep
 		capabilities = snap.Capabilities
 	}
 	if tier == apigen.WispsPlane && !slices.Contains(capabilities, wire.CapSweepWispsPlane) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepWispsPlane)
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepWispsPlane)
 	}
-	if req.ProtectLiveDependents && !slices.Contains(capabilities, wire.CapSweepLiveDependents) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
+	liveDependentsServed = slices.Contains(capabilities, wire.CapSweepLiveDependents)
+	if req.ProtectLiveDependents && !liveDependentsServed {
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
 	}
 	if req.Limit != 0 && !slices.Contains(capabilities, wire.CapSweepLimit) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)
 	}
 	if req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainIDs) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainIDs)
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainIDs)
 	}
 	if !req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainedTypes) {
-		return s.refuseAnUnguardedPlainSweep(ctx)
+		return liveDependentsServed, s.refuseAnUnguardedPlainSweep(ctx)
 	}
-	return nil
+	return liveDependentsServed, nil
 }
 
 // refuseAnUnguardedPlainSweep is the client's defense in depth for the
