@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Mutating commands run in a git repository no longer exit 1 with
+  `auto-export: git add failed: exit status 128` when `export.git-add` is on
+  and the beads directory is outside every git work tree (an exported
+  `BEADS_DIR`, for example). The export is written and nothing is staged
+  (#4351).
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
