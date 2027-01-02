@@ -66,8 +66,8 @@ func (f *fakeEmbeddedStore) GetConfig(_ context.Context, _ string) (string, erro
 	return "", nil
 }
 
-func (f *fakeEmbeddedStore) SearchIssues(_ context.Context, _ string, _ types.IssueFilter) ([]*types.Issue, error) {
-	return f.issues, nil
+func (f *fakeEmbeddedStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
+	return autoExportTestIssues(f.issues, filter), nil
 }
 
 func (f *fakeEmbeddedStore) GetLabelsForIssues(_ context.Context, _ []string) (map[string][]string, error) {
