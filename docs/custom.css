@@ -1,0 +1,658 @@
+/* Gas City docs theme.
+
+   This is the shared base and Site theme from the Gas City design system
+   (@gascity/tokens 0.10.0, tokens.css and site.css), fitted to Mintlify's
+   markup. The Tokens section keeps the design system's names and values: change a
+   value there first, then here. Everything above "Site-specific rules" is the same
+   in the Gas City and Beads docs, and so is theme.js.
+
+   docs.json repeats a few values, because Mintlify needs them at build time:
+   colors.primary and colors.light are --color-label by day and by night,
+   colors.dark is the day --color-label, and background.color is
+   --color-bg-canvas. */
+
+/* docs.json loads one weight each of the heading and body fonts. This adds the
+   code font and the heavier body weights. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Saira:wght@500;600;700&display=swap');
+
+/* ── Tokens ── */
+
+:root {
+  --font-heading: "Space Grotesk", "Avenir Next", ui-sans-serif, system-ui, sans-serif;
+  --font-text: "Saira", "Gill Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-code: "IBM Plex Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
+
+  --text-xs: 0.78rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.06rem;
+  --text-xl: 1.5rem;
+  --text-4xl: 2.75rem;
+  --heading-tracking: 0.04em;
+  --gc-tracking-eyebrow: 0.14em;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-pill: 999px;
+
+  /* the gold main button, day and night */
+  --button-fill: linear-gradient(135deg, #f2d995, #d7b35d 55%, #a97e37);
+  --button-fill-hover: #f2d995;
+  --button-fg: #08111a;
+  --button-line: #a97e37;
+
+  /* day */
+  --color-bg-canvas: #f5f7fb;
+  --color-bg-inset: #eaeef5;
+  --color-surface: #ffffff;
+  --color-header: #ffffff;
+  --color-surface-border: #dde3ec;
+  --color-control-border: #7e8898;
+  --color-control: #0f1722;
+  --color-title: #7f5d28;
+  --color-label: #7f5d28;
+  --color-subtitle: #3c5777;
+  --color-text-primary: #0f1722;
+  --color-text-muted: #4a586b;
+  --color-link: #3c5777;
+  --color-status-success: #167246;
+  --color-status-warn: #7f6106;
+  --color-status-danger: #a63f29;
+  --color-status-info: #3d6693;
+  --panel-background: linear-gradient(180deg, #ffffff, #f5f7fb);
+  --panel-shadow: 0 10px 28px rgba(15, 23, 34, 0.07);
+
+  /* the website's day/night values that are not in the tokens */
+  --code-inline: #e8edf5;
+  --code-block: #0d1726;
+  --title-glow: none;
+  --page-art: url('/images/factory-floor-day.webp');
+  --page-wash: linear-gradient(180deg, rgba(245, 247, 251, 0.76), rgba(245, 247, 251, 0.88) 55%);
+}
+
+.dark {
+  --color-bg-canvas: #0a1422;
+  --color-bg-inset: #050912;
+  --color-surface: #101a28;
+  --color-header: #050912;
+  --color-surface-border: #22304a;
+  --color-control-border: rgba(206, 215, 226, 0.45);
+  --color-control: #d9ebff;
+  --color-title: #f2d995;
+  --color-label: #cfa548;
+  --color-subtitle: #d9ebff;
+  --color-text-primary: #e8eef7;
+  --color-text-muted: #b1c0d1;
+  --color-link: #a9ceff;
+  --color-status-success: #6db58a;
+  --color-status-warn: #d8b45a;
+  --color-status-danger: #e0735f;
+  --color-status-info: #7aa0cb;
+  --panel-background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 18%),
+    linear-gradient(135deg, #162233, #070d17);
+  --panel-shadow: 0 16px 36px rgba(3, 6, 13, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --code-inline: rgba(3, 8, 14, 0.85);
+  --code-block: #050912;
+  --title-glow: 0 0 22px rgba(207, 165, 72, 0.16);
+  --page-art: url('/images/factory-floor-night.webp');
+  --page-wash: linear-gradient(180deg, rgba(10, 20, 34, 0.8), rgba(10, 20, 34, 0.88) 55%);
+}
+
+/* ── Mintlify's own scales, pointed at the token palette ──
+   Its menus, search and assistant read these, so they follow without a rule each. */
+
+html:root {
+  --gray-50: 248 251 255;
+  --gray-100: 232 238 247;
+  --gray-200: 221 227 236;
+  --gray-300: 206 215 226;
+  --gray-400: 74 88 107;
+  --gray-500: 74 88 107;
+  --gray-600: 74 88 107;
+  --gray-700: 74 88 107;
+  --gray-800: 34 48 74;
+  --gray-900: 15 23 34;
+  --gray-950: 10 20 34;
+
+  --rounded: var(--radius-md);
+  --rounded-md: var(--radius-md);
+  --rounded-lg: var(--radius-md);
+  --rounded-xl: var(--radius-md);
+  --rounded-xt: var(--radius-md);
+  --rounded-2xl: var(--radius-md);
+  --rounded-3xl: var(--radius-md);
+  --rounded-search: var(--radius-md);
+}
+
+html.dark {
+  --gray-400: 177 192 209;
+  --gray-500: 154 171 191;
+}
+
+/* ── Page: the factory floor, washed so text stays easy to read ── */
+
+body {
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--page-wash), var(--page-art) center 58% / cover no-repeat;
+  pointer-events: none;
+}
+
+/* Mintlify fades the sidebar's top edge into a flat page color. */
+#sidebar-content .sticky.bg-linear-to-b {
+  background: none;
+}
+
+/* ── Header ── */
+
+#navbar-transition {
+  border-color: var(--color-surface-border);
+  background: color-mix(in srgb, var(--color-header) 90%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.nav-logo {
+  height: 2rem;
+}
+
+@media (min-width: 1024px) {
+  .nav-logo {
+    height: 2.5rem;
+  }
+}
+
+.navbar-link a {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-primary);
+}
+
+.navbar-link a:hover {
+  color: var(--color-title);
+}
+
+/* One day/night button, as on gascity.com: the icon shows what a click gives, a moon by
+   day and a sun at night. theme.js puts it beside each of Mintlify's own theme controls
+   (header, and the phone drawer), which then hide; until then they are drawn the same
+   way. Pages follow the device until someone picks. */
+.theme-toggle,
+#theme-preference-menu-trigger,
+:has(> [aria-label="Switch to system theme"]) {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-control);
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  border-color: currentColor;
+  color: var(--color-title);
+}
+
+.theme-toggle:focus-visible {
+  outline: 3px solid var(--color-title);
+  outline-offset: 2px;
+}
+
+:is(#theme-preference-menu-trigger, :has(> [aria-label="Switch to system theme"])) svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  color: inherit;
+}
+
+:has(> [aria-label="Switch to system theme"]):has(+ .theme-toggle),
+#theme-preference-menu-trigger:has(+ .theme-toggle),
+#theme-preference-menu-trigger [data-theme-preference-icon="system"],
+[aria-label="Switch to system theme"],
+html:not(.dark) :is(.theme-toggle [data-icon="light"], [data-theme-preference-icon="light"], [aria-label="Switch to light theme"]),
+.dark :is(.theme-toggle [data-icon="dark"], [data-theme-preference-icon="dark"], [aria-label="Switch to dark theme"]) {
+  display: none !important;
+}
+
+@media (max-width: 1023px) {
+  .theme-toggle,
+  :has(> [aria-label="Switch to system theme"]) {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+#banner {
+  border-bottom: 1px solid var(--color-surface-border);
+  background: #3c5777;
+}
+
+.dark #banner {
+  background: #162233;
+}
+
+/* ── Labels ── */
+
+.eyebrow,
+.sidebar-title,
+#table-of-contents [data-layout-item="toc-title"] {
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: var(--gc-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--color-label);
+}
+
+/* ── Titles and headings ── */
+
+#page-title {
+  font-family: var(--font-heading);
+  font-size: clamp(2rem, 4vw, var(--text-4xl));
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: var(--heading-tracking);
+  text-transform: uppercase;
+  text-shadow: var(--title-glow);
+  word-break: normal;
+  overflow-wrap: break-word;
+  color: var(--color-title);
+}
+
+#content h2 {
+  margin-top: 3rem;
+  font-family: var(--font-heading);
+  font-size: var(--text-xl);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: var(--heading-tracking);
+  text-transform: uppercase;
+  color: var(--color-subtitle);
+}
+
+#content :is(h3, h4) {
+  font-family: var(--font-text);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--color-text-primary);
+}
+
+/* Commands, flags and field names are case-sensitive, so they keep their case. */
+#content :is(h2, th) code,
+#content-area:has(#content[data-page-href*="reference/"]) #page-title,
+#content[data-page-href*="reference/"] h2 {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ── Text ── */
+
+#header .prose,
+#content {
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+#content {
+  overflow-wrap: break-word;
+  color: var(--color-text-primary);
+}
+
+#content strong {
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+#content a.link {
+  color: var(--color-link);
+}
+
+:focus-visible {
+  outline-color: var(--color-title);
+}
+
+/* ── Reading panels: text sits on a panel, never on the artwork ──
+   gascity.com keeps the artwork behind its large headings and sets text on panels or
+   plain color. Here the navigation, the article and "On this page" are each a panel. */
+
+#content-area {
+  padding: 1.5rem 1.125rem 0;
+  border: 1px solid var(--color-surface-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--panel-shadow);
+}
+
+#footer {
+  padding-bottom: 2.5rem;
+}
+
+@media (max-width: 1023px) {
+  #content-area {
+    width: auto;
+    margin-inline: -0.5rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  /* The columns fill the window, one gutter apart, up to a very wide screen. Mintlify
+     stops the page at 92rem and the article at 36rem. */
+  html:root {
+    --gutter: 1.5rem;
+    --container-8xl: 126rem;
+    --sidebar-width: clamp(16rem, 18vw, 22rem);
+  }
+
+  div:has(> #content-container),
+  #navbar .max-w-8xl {
+    max-width: var(--container-8xl) !important;
+  }
+
+  div:has(> #content-container),
+  #navbar .max-w-8xl .h-16 {
+    padding-inline: var(--gutter) !important;
+  }
+
+  #content-container {
+    padding-bottom: var(--gutter);
+  }
+
+  #content-container > :has(> #content-area) {
+    gap: var(--gutter);
+    padding-top: var(--gutter);
+  }
+
+  #content-area {
+    max-width: none;
+    padding: 2.5rem clamp(1.5rem, 2vw, 2.5rem) 0;
+  }
+
+  /* Tables, code and images use the full width; running text stops where lines would
+     get hard to follow. */
+  #header .prose,
+  #content > :is(span, p, ul, ol, blockquote) {
+    max-width: 60rem;
+  }
+
+  #sidebar-content {
+    inset: var(--gutter) var(--gutter) var(--gutter) 0;
+    overflow: hidden;
+    border: 1px solid var(--color-surface-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--panel-shadow);
+  }
+
+  #sidebar-content [data-component-part="scroll-area-viewport"],
+  #sidebar-content > .base-ui-disable-scrollbar {
+    padding-inline: 0.5rem 0.75rem;
+  }
+}
+
+/* Links people read, in the main text color. The muted gray is left for small extras. */
+#header .prose,
+#navigation-items :is(a, button):not([data-active="true"], [aria-current="page"]),
+#table-of-contents a:not([data-active="true"], [aria-current]) {
+  color: var(--color-text-primary);
+}
+
+/* ── On this page ── */
+
+@media (min-width: 1280px) {
+  /* level with the article, with or without a banner */
+  html #content-side-layout {
+    --side-top: calc(4rem + var(--gutter) + var(--banner-height, 0px));
+    top: var(--side-top) !important;
+    width: clamp(14rem, 16vw, 20rem);
+    height: calc(100vh - var(--side-top) - var(--gutter)) !important;
+  }
+
+  #content-side-layout > * {
+    width: 100%;
+    padding-left: 0;
+  }
+
+  #table-of-contents {
+    margin-block: 0;
+    padding-left: 1.375rem;
+    border: 1px solid var(--color-surface-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--panel-shadow);
+  }
+
+  #table-of-contents [data-component-part="scroll-area-viewport"] {
+    padding: 1.25rem 1rem 1.25rem 0;
+  }
+}
+
+/* ── Code: dark by day and by night ── */
+
+code,
+kbd,
+pre {
+  font-family: var(--font-code);
+}
+
+#content :not(pre) > code {
+  border: 1px solid var(--color-surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--code-inline);
+  color: var(--color-text-primary);
+}
+
+.code-block {
+  border-color: var(--color-surface-border);
+  box-shadow: var(--panel-shadow);
+}
+
+/* Mintlify sets these fills inline. */
+.code-block,
+.code-block-background,
+.code-block pre {
+  --shiki-dark-bg: var(--code-block) !important;
+  background: var(--code-block) !important;
+}
+
+/* Code is dark in both themes, so its titles and buttons keep the night gray. */
+.code-block,
+.code-group {
+  --gray-400: 177 192 209;
+  --gray-500: 177 192 209;
+}
+
+/* The fade behind the copy button on a block that scrolls. */
+.code-block-fade-overlay {
+  --fade-color-light: var(--code-block) !important;
+  --fade-color-dark: var(--code-block) !important;
+}
+
+/* ── Diagrams: Mermaid draws its own gray plate behind the labels on lines ── */
+
+.mermaid .edgeLabel,
+.mermaid .edgeLabel p {
+  background-color: var(--color-surface) !important;
+  color: var(--color-text-primary) !important;
+}
+
+/* ── Panels: tables, callouts, accordions, images ── */
+
+#content table {
+  border: 1px solid var(--color-surface-border);
+  border-spacing: 0;
+  border-collapse: separate;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--panel-background);
+  box-shadow: var(--panel-shadow);
+}
+
+#content :is(th, td) {
+  padding: 0.7rem 0.9rem;
+  border-top: 1px solid var(--color-surface-border);
+  border-bottom: 0;
+  line-height: 1.55;
+  text-align: left;
+  vertical-align: top;
+}
+
+#content thead th {
+  border-top: 0;
+  background: var(--color-bg-inset);
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-label);
+}
+
+/* Mintlify makes every column at least 150px, even an empty one. Here columns shrink to
+   their text, and the last one wraps a long name or path instead of pushing the table
+   past the panel. */
+@media (min-width: 1024px) {
+  #content td {
+    min-width: 0 !important;
+  }
+
+  #content td:not(:last-child) :is(code, a) {
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  #content td:first-child code {
+    white-space: nowrap;
+  }
+
+  #content td:last-child {
+    min-width: 9rem !important;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1439px) {
+  #content :is(th, td) {
+    padding-inline: 0.6rem;
+  }
+}
+
+#content blockquote {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--color-surface-border);
+  border-left: 4px solid var(--color-label);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-inset);
+  font-style: normal;
+  color: var(--color-text-primary);
+}
+
+#content blockquote > :first-child {
+  margin-top: 0 !important;
+}
+
+#content blockquote > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.callout {
+  --tone: var(--color-status-info);
+  border-color: color-mix(in srgb, var(--tone) 40%, transparent);
+  background: color-mix(in srgb, var(--tone) 14%, var(--color-surface));
+}
+
+.callout:is([data-callout-type="tip"], [data-callout-type="check"]) {
+  --tone: var(--color-status-success);
+}
+
+.callout[data-callout-type="warning"] {
+  --tone: var(--color-status-warn);
+}
+
+.callout[data-callout-type="danger"] {
+  --tone: var(--color-status-danger);
+}
+
+.callout [data-component-part="callout-icon"],
+.callout [data-component-part="callout-icon"] svg {
+  color: var(--tone);
+}
+
+.callout [data-component-part="callout-content"] {
+  font-size: var(--text-base);
+  line-height: 1.6;
+  color: var(--color-text-primary);
+}
+
+#content img {
+  border: 1px solid var(--color-surface-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--panel-shadow);
+}
+
+/* A quote that opens with an image: the fox beside the text, without a frame. */
+#content blockquote:has(> :first-child:is(img, :has(> img:only-child))) {
+  display: flex;
+  align-items: center;
+  gap: 1.125rem;
+}
+
+#content blockquote:has(> :first-child:is(img, :has(> img:only-child))) > * {
+  margin: 0 !important;
+}
+
+#content blockquote > :first-child:is(img, :has(> img:only-child)) {
+  flex: none;
+}
+
+#content blockquote img {
+  width: 3.5rem;
+  height: 3.5rem;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ── Previous and next: the outlined and gold buttons ── */
+
+#pagination a {
+  padding: 0.7rem 1.5rem;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  font-size: var(--text-base);
+  color: var(--color-subtitle);
+}
+
+#pagination a:hover {
+  border-color: var(--color-title);
+  color: var(--color-title);
+}
+
+#pagination a.pagination-next {
+  border-color: var(--button-line);
+  background: var(--button-fill);
+  color: var(--button-fg);
+}
+
+#pagination a.pagination-next:hover {
+  background: var(--button-fill-hover);
+}
+
+#pagination [data-component-part="pagination-title"] {
+  text-transform: none;
+}

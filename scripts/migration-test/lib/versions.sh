@@ -60,17 +60,18 @@ declare -ar EMBEDDED_DOLT_VERSIONS=(
 # plane is already complete (main cursor at 0066, ignored cursor at 0026,
 # trusted via leases.granted_node, events already in the ignored plane), so the
 # candidate runs only the trailing main 0067-onward + ignored 0027-onward chain
-# over populated rows, including the ignored-0031 events restore. Also selects
-# the external Dolt oracle (DOLT_BIN) in tests/migration's targets.
+# over populated rows, including the ignored-0031 events restore. v1.4.1 and
+# v1.4.2 (the N-2 and N-1 releases for 1.5.0) are a fourth regime: main cursor
+# at 0074 and ignored cursor at 0031, so the candidate runs the main
+# 0075-onward + ignored 0032-onward chain, including the ignored-0032 is_blocked
+# repair over a populated wisp plane.
 #
-# v1.4.1 and v1.4.2 (the N-2 and N-1 releases for 1.5.0) are in
-# EMBEDDED_DOLT_VERSIONS but not here: the pinned oracle, Dolt
-# DOLT_TEST_RUNTIME_VERSION, cannot read a store a 1.4.x binary created
-# (INFORMATION_SCHEMA and dolt_status answer "table has unknown fields"), so
-# this lane cannot inspect their wisp plane until it gets an oracle at least as
-# new as the Dolt 1.4.x embeds (GH#8965). Both start from main 0074 and ignored
-# 0031, so that lane would cover the candidate's main 0075-onward + ignored
-# 0032-onward chain.
+# The lane reads the plane through an external Dolt CLI, DOLT_ORACLE_BIN, which
+# has to be at least as new as the Dolt the source release embeds: Dolt
+# DOLT_TEST_RUNTIME_VERSION cannot read a store a 1.4.x binary created
+# (INFORMATION_SCHEMA and dolt_status answer "table has unknown fields",
+# GH#8965). tests/migration's targets give these sources the hermetic Dolt
+# (@dolt_linux_amd64, tools/bazel/dolt.bzl's DOLT_VERSION) as that oracle.
 declare -ar WISP_PLANE_VERSIONS=(
     "v1.0.1"
     "v1.1.0"
@@ -78,10 +79,14 @@ declare -ar WISP_PLANE_VERSIONS=(
     "v1.2.2"
     "v1.3.3"
     "v1.3.4"
+    "v1.4.1"
+    "v1.4.2"
 )
 
-# The test server is an external compatibility fixture, not the runner's
-# ambient Dolt installation. CI downloads this exact linux/amd64 archive.
+# The server-Dolt corpus host (HISTORICAL_DOLT_VERSIONS): an external
+# compatibility fixture, not the runner's ambient Dolt installation, and
+# deliberately older than DOLT_VERSION. CI downloads this exact linux/amd64
+# archive. The wisp-plane oracle is not pinned here (see WISP_PLANE_VERSIONS).
 readonly DOLT_TEST_RUNTIME_VERSION="v2.1.8"
 readonly DOLT_TEST_RUNTIME_SHA256="f66318f08ed66e409fc39363ae0fff8ce6fbf6dba9f5bac632b91527b9632a74"
 

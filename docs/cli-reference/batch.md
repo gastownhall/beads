@@ -27,6 +27,7 @@ Grammar (one command per line):
   #comment  (blank lines and '# ...' comments are ignored)
 
 Supported 'update' keys: status, priority, title, assignee, force
+'assignee=', 'assignee=-' and a whitespace-only assignee clear the assignee.
 Supported dependency types: see 'bd dep add --help' (default: blocks)
 
 'force' is not a field. An update whose status moves the issue into closed
@@ -41,7 +42,7 @@ contain spaces; use \" to embed a quote and \\ for a backslash.
 
 Examples:
   # From a pipe
-  bd list --status stale -q | awk '&#123;print "close",$1," stale"&#125;' | bd batch
+  bd list --status stale -q | awk '&#123;print "close",&#36;1," stale"&#125;' | bd batch
 
   # From a file
   bd batch -f operations.txt
