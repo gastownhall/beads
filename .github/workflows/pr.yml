@@ -694,6 +694,21 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-cache/non-race
         run: bash scripts/ci/test-init-gateway-credential.sh "$RUNNER_OS"
 
+      # bd's named-remote login stores on the two OSes whose keychains no
+      # Linux lane can reach: the keychain and file-store tests, then one
+      # round trip through the runner's own macOS Keychain or Windows
+      # Credential Manager (TestRealKeychainRoundTrip, which the script opts
+      # in with BD_TEST_REAL_KEYCHAIN=1; a random service name, removed at
+      # the end). The script owns the test list and requires each PASS; it
+      # runs nothing on a branch without those tests. Same GOCACHE as the
+      # steps above, so this is a relink of ./cmd/bd's test binary.
+      # TestPRPreflightPlatformsRunsTheOSKeychainTests pins this step.
+      - name: Exercise the OS keychain and the login file store
+        shell: bash
+        env:
+          GOCACHE: ${{ runner.temp }}/go-cache/non-race
+        run: bash scripts/ci/test-os-keychain.sh "$RUNNER_OS"
+
       - name: Exercise credential command fixtures on Windows
         if: matrix.os == 'windows-latest'
         shell: pwsh

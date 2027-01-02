@@ -107,6 +107,20 @@ func (r *httpReadyClaimer) ClaimNext(ctx context.Context, req issueops.ClaimNext
 		return issueops.ClaimNextResult{}, err
 	}
 
+	// A METADATA-FILTERED CLAIM NEVER TAKES THE SERVED LEG
+	// (gastownhall/beads#8991). Some servers ignore metadata_field and
+	// has_metadata_key, and issues:claimNext against one of them claims the
+	// next ready row whether or not its metadata matches: a claim landing on
+	// the wrong bead, which a later check could only undo, not prevent. So a
+	// claim narrowed by metadata is composed here instead, where this client
+	// sees every candidate before it claims one and re-checks it against the
+	// filter (composeClaimNext). It gives up the served leg's one-transaction
+	// atomicity and takes the composed leg's residues (see httpReadyClaimer);
+	// a claim without a metadata filter is unchanged.
+	if newMetadataFilter(req.Filter.HasMetadataKey, req.Filter.MetadataFields) != nil {
+		return r.composeClaimNext(ctx, req)
+	}
+
 	served, err := r.servesClaimNext(ctx)
 	if err != nil {
 		return issueops.ClaimNextResult{}, err
@@ -199,8 +213,18 @@ func checkServedClaimNext(claimed *types.IssueWithCounts) error {
 }
 
 // composeClaimNext is the DOWN-LEVEL leg: one listReadyWork page, then claimIssue
-// down it until one lands. It is reached only when issues.claimNext is absent,
-// and L14 is the ledger row for everything it cannot promise.
+// down it until one lands. It is reached when issues.claimNext is absent, and
+// for every claim narrowed by metadata (gastownhall/beads#8991; see ClaimNext).
+// L14 is the ledger row for everything it cannot promise.
+//
+// WITH A METADATA FILTER every listed row is re-checked against it before it is
+// claimed, since the server may have ignored the filter, and the claimed row the
+// claim answers is checked again: a row whose metadata changed between the
+// listing and the claim is released, under a compare-and-set on this actor, and
+// the walk moves on. A full first page with no row the filter admits is what a
+// server ignoring the filter answers when the matching rows lie beyond it, and
+// the operation has no cursor to reach them, so the one refetch then reads the
+// whole front, bounded by the client's unlimited-read cap (unlimited_read.go).
 func (r *httpReadyClaimer) composeClaimNext(ctx context.Context, req issueops.ClaimNextRequest) (issueops.ClaimNextResult, error) {
 	// A copy, because the request is the caller's and the page size is ours.
 	filter := req.Filter
@@ -210,6 +234,11 @@ func (r *httpReadyClaimer) composeClaimNext(ctx context.Context, req issueops.Cl
 	if err != nil {
 		return issueops.ClaimNextResult{}, err
 	}
+	metadata := newMetadataFilter(filter.HasMetadataKey, filter.MetadataFields)
+	if metadata != nil {
+		params = withoutBrief(params)
+	}
+	readCap := 0
 
 	// At most one refetch, and only after a FULL page was lost end to end: a
 	// short page means the front really is that short, so refetching it would
@@ -221,19 +250,32 @@ func (r *httpReadyClaimer) composeClaimNext(ctx context.Context, req issueops.Cl
 		if err != nil {
 			return issueops.ClaimNextResult{}, err
 		}
+		if err := checkUnlimitedPage(wire.OpListReadyWork, readCap, len(ready.Items), ready.HasMore); err != nil {
+			return issueops.ClaimNextResult{}, err
+		}
 		if len(ready.Items) == 0 {
 			// The steady state of a drained queue, and a normal outcome: nil
 			// Claimed, nil error, nothing written.
 			return issueops.ClaimNextResult{}, nil
 		}
 
+		candidates := 0
 		for i := range ready.Items {
 			row := ready.Items[i]
-			if row.Issue == nil {
+			if row.Issue == nil || !metadata.admits(row.Issue) {
 				continue
 			}
+			candidates++
 			claimed, err := r.composedClaim(ctx, req.Actor, row)
 			switch {
+			case err == nil && !metadata.admits(claimed.Issue):
+				// The row's metadata changed between the listing and the
+				// claim. Give it back rather than hand the caller a bead the
+				// filter does not admit.
+				if err := r.releaseMismatch(ctx, req.Actor, claimed.Issue.ID); err != nil {
+					return issueops.ClaimNextResult{}, err
+				}
+				lost++
 			case err == nil:
 				return issueops.ClaimNextResult{Claimed: claimed}, nil
 			case isLostRace(err):
@@ -242,9 +284,21 @@ func (r *httpReadyClaimer) composeClaimNext(ctx context.Context, req issueops.Cl
 				return issueops.ClaimNextResult{}, err
 			}
 		}
-		if len(ready.Items) < page {
+		if len(ready.Items) < page || readCap > 0 {
 			break
 		}
+		if metadata != nil && candidates == 0 {
+			// A full page and no row the filter admits: read the whole front.
+			if readCap, err = boundUnlimitedPage(params, true); err != nil {
+				return issueops.ClaimNextResult{}, err
+			}
+			continue
+		}
+	}
+	if metadata != nil && lost == 0 {
+		// Every listed row was one the metadata filter does not admit: the
+		// front holds nothing for this claim.
+		return issueops.ClaimNextResult{}, nil
 	}
 	return issueops.ClaimNextResult{}, &ClaimRacesLostError{
 		Actor: req.Actor, Attempts: lost, ServerURL: r.store.target.String(),
@@ -275,6 +329,18 @@ func (r *httpReadyClaimer) composedClaim(ctx context.Context, actor string, row 
 		CommentCount:    row.CommentCount,
 		Parent:          row.Parent,
 	}, nil
+}
+
+// releaseMismatch gives back a composed claim whose row no longer matches the
+// claim's metadata filter (gastownhall/beads#8991). The release is a
+// compare-and-set on this actor, so it can never release a claim someone else
+// has taken since; a row already released or reassigned is left as it is.
+func (r *httpReadyClaimer) releaseMismatch(ctx context.Context, actor, id string) error {
+	_, err := r.wire.ReleaseIssue(ctx, id, apigen.ReleaseIssueRequest{Actor: actor, ExpectedAssignee: &actor})
+	if err == nil || errors.Is(err, issueops.ErrNotFound) || errors.Is(err, issueops.ErrAssigneeMismatch) {
+		return nil
+	}
+	return fmt.Errorf("release %s after its metadata stopped matching the claim's filter: %w", id, err)
 }
 
 // isLostRace classifies the refusals that mean "someone else got there first",

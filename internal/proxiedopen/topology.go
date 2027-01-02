@@ -36,6 +36,12 @@ type Topology struct {
 	ExpectedProjectID string
 	ProxyPort         int
 	ProxyIdle         time.Duration
+	// ProxyHeldByOpener keeps a proxy this open spawns up for as long as the
+	// opening process lives (uow.WithProxyHeldByOpener,
+	// gastownhall/beads#8985); ProxyIdle then applies once that process is
+	// gone. Only `bd serve`'s server-mode topology sets it. A proxied
+	// workspace's topology never does.
+	ProxyHeldByOpener bool
 	External          *configfile.ExternalDoltConfig
 	RootPassword      string
 }

@@ -12,7 +12,7 @@ Designed for scripting and AI agent integration.
 
 Example:
   bd q "Fix login bug"           # Outputs: bd-a1b2
-  ISSUE=$(bd q "New feature")    # Capture ID in variable
+  ISSUE=&#36;(bd q "New feature")    # Capture ID in variable
   bd q "Task" | xargs bd show    # Pipe to other commands
   bd q "Subtask" --parent=bd-a1b2  # Hierarchical child (outputs: bd-a1b2.1)
 

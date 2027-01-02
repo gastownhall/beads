@@ -173,7 +173,7 @@ func lsRemoteDoltDataRefs(ctx context.Context, gitURL string) ([]string, error) 
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", gitURL, gitDoltDataRef, gitDoltInfoRef) // #nosec G204 -- URL from configured remote, after "--"
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("git ls-remote %s failed: %s: %w", gitURL, strings.TrimSpace(string(out)), err)
+		return nil, fmt.Errorf("git ls-remote %s failed: %s: %w", redactRemoteURL(gitURL), scrubURLCredentials(strings.TrimSpace(string(out))), err)
 	}
 	var refs []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -201,7 +201,7 @@ func deleteGitDoltDataRefs(ctx context.Context, gitURL string, refs []string) er
 	cmd.Env = envWithNoGitHooks()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("git push (delete %s) failed: %s: %w", strings.Join(refs, ", "), strings.TrimSpace(string(out)), err)
+		return fmt.Errorf("git push (delete %s) failed: %s: %w", strings.Join(refs, ", "), scrubURLCredentials(strings.TrimSpace(string(out))), err)
 	}
 	return nil
 }
@@ -335,7 +335,7 @@ Examples:
 			// The URL is the remote's, which a pull can carry; the name goes
 			// into the commands only as one shell word.
 			remote, note := remedy.CommandArg(runtime.GOOS, name, "<remote>")
-			msg := fmt.Sprintf("cannot clear stored data on remote %q (%s)", name, remedy.PrintedValue(url))
+			msg := fmt.Sprintf("cannot clear stored data on remote %q (%s)", name, remedy.PrintedValue(redactRemoteURL(url)))
 			if kind == resetDataFileInGitRepo {
 				msg += ": the directory is a git repository, and Dolt keeps a file:// remote's data in it as a file store, mixed in with the repository's files"
 			}
@@ -349,11 +349,11 @@ Examples:
 		if !doltRemoteResetDataYes {
 			if !term.IsTerminal(int(os.Stdin.Fd())) {
 				return HandleErrorWithHint(
-					fmt.Sprintf("reset-data replaces all Dolt data stored on remote %q (%s)", name, url),
+					fmt.Sprintf("reset-data replaces all Dolt data stored on remote %q (%s)", name, redactRemoteURL(url)),
 					"Re-run with --yes to confirm.")
 			}
 			fmt.Printf("This replaces all Dolt data stored on remote %q:\n", name)
-			fmt.Printf("  %s\n", url)
+			fmt.Printf("  %s\n", redactRemoteURL(url))
 			fmt.Println("The remote is rebuilt from local HEAD, including any pending changes; other clones must re-clone.")
 			fmt.Print("Proceed? (y/N): ")
 			reader := bufio.NewReader(os.Stdin)
@@ -700,7 +700,7 @@ func resetGitBackedThroughServer(ctx context.Context, st storage.DoltStorage, na
 	// leftover names the temporary ref a failed delete left on the remote,
 	// with the command that deletes it.
 	leftover := func(err error) string {
-		u, unote := remedy.CommandArg(runtime.GOOS, gitURL, "<url>")
+		u, unote := remedy.CommandArg(runtime.GOOS, redactRemoteURL(gitURL), "<url>")
 		return fmt.Sprintf("the temporary ref %s holding a copy of the fresh store remains on the remote; delete it by running git push %s :%s in a clone of that remote (git pushes only from a repository of the remote's object format)%s: %v", tmpRef, u, tmpRef, unote, err)
 	}
 	// failWith deletes the temporary ref after a failed step and returns
@@ -779,7 +779,7 @@ func deleteTempGitRef(ctx context.Context, gitURL, ref string) error {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", dir}, args...)...) // #nosec G204 -- URL from configured remote, fixed refspec
 		cmd.Env = envWithNoGitHooks()
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git %s (delete %s) failed: %s: %w", args[0], ref, strings.TrimSpace(string(out)), err)
+			return fmt.Errorf("git %s (delete %s) failed: %s: %w", args[0], ref, scrubURLCredentials(strings.TrimSpace(string(out))), err)
 		}
 		return nil
 	}
@@ -813,7 +813,7 @@ func lsRemoteRefOID(ctx context.Context, gitURL, ref string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--", gitURL, ref).CombinedOutput() // #nosec G204 -- URL from configured remote, after "--"
 	if err != nil {
-		return "", fmt.Errorf("git ls-remote %s failed: %s: %w", gitURL, strings.TrimSpace(string(out)), err)
+		return "", fmt.Errorf("git ls-remote %s failed: %s: %w", redactRemoteURL(gitURL), scrubURLCredentials(strings.TrimSpace(string(out))), err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == ref {
@@ -846,7 +846,7 @@ func moveGitRef(ctx context.Context, gitURL, src, srcOID, ref, before string) er
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", dir}, args...)...) // #nosec G204 -- URL from configured remote, fixed refspecs
 		cmd.Env = envWithNoGitHooks()
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git %s failed: %s: %w", args[0], strings.TrimSpace(string(out)), err)
+			return fmt.Errorf("git %s failed: %s: %w", args[0], scrubURLCredentials(strings.TrimSpace(string(out))), err)
 		}
 		return nil
 	}
