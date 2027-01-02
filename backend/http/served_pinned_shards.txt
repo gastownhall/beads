@@ -4,52 +4,58 @@
 # Every top-level test measured at >= 3s, bin-packed
 # longest-first onto these shards; every other test runs in the
 # binary's own round-robin shards. Measured seconds per pinned shard
-# (each test's maximum over 30 runs' test.xml):
-# 243 237 235 230 231 224 242 222 223 242
-# Unpinned tests: 31, 1s in total.
+# (each test's maximum over 15 runs' test.xml):
+# 181 189 189 183 181 184 184 184 183 183
+# Unpinned tests: 32, 2s in total.
 # Only tests backend/http/*_test.go defines; other measured names were dropped.
 # rr <TestName>: an unpinned test these runs measured; it runs in the
 # round-robin shards like any test not listed. A test listed neither
 # way was added since (scripts/pinned_shards_sources_test.go).
 #
 # <pinned shard> <TestName>
-1 TestE2E_ClaimOfAbsentIDIsGCNotFound
-1 TestE2E_ConnectFrontDoorMatrixPart1
-1 TestE2E_ShowMissingIDIsNotFoundInOneLookup
-2 TestE2E_ConnectClearRestoresThePreviousBackend
-2 TestE2E_ConnectFrontDoorMatrixPart4
-2 TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges
-3 TestE2E_ConnectFrontDoorMatrixPart2
+1 TestE2E_BlockedFlagsOverHTTP
+1 TestE2E_PingOverHTTP
+2 TestE2E_ConnectAllowPlaintextCoversOnlyConnect
+2 TestE2E_ConnectFrontDoorMatrixPart2
+2 TestE2E_MoleculeCloseAgainstAnOlderServer
+2 TestE2E_ShowMissingIDIsNotFoundInOneLookup
+3 TestE2E_ClaimOfAbsentIDIsGCNotFound
+3 TestE2E_ConnectFrontDoorMatrixPart1
 3 TestE2E_ForceConnectWritesSucceedDespiteDifferingLocalProjectID
-3 TestE2E_ShowFetchesTheIssueOnce
-4 TestE2E_CloseRereadsItsOwnWrite
+3 TestE2E_RecomputeBlockedOverHTTP
+4 TestE2E_ConnectDetectsTheProtocol
 4 TestE2E_ConnectFrontDoorMatrixPart3
-4 TestE2E_ExportOverHTTP
-5 TestE2E_BlockedFlagsOverHTTP
+4 TestE2E_ShowCurrentOverHTTP
+4 TestE2E_SwitchingBackToDoltLeavesOriginalIdentityIntact
+5 TestE2E_ConnectFrontDoorMatrixPart4
+5 TestE2E_ExternalDependencyBlockingStillEnforced
+5 TestE2E_MoleculesOverHTTP
 5 TestE2E_PromoteOverHTTP
-5 TestE2E_ReconnectRefusesADifferentProjectUnlessForced
 6 TestE2E_AdvertisedExternalPolicyIsPassedThrough
-6 TestE2E_BlockedOverHTTP
-6 TestE2E_DefaultDepTreeOverHTTP
-6 TestE2E_MoleculeCloseAgainstAnOlderServer
-7 TestE2E_GatesOverHTTP
-7 TestE2E_PerCommandRequestBudget
-7 TestE2E_PingOverHTTP
-7 TestE2E_RecomputeBlockedOverHTTP
-7 TestE2E_ShowJSONCountsMatchEmbedded
-8 TestE2E_LinkOverHTTP
+6 TestE2E_BDOverHTTP
+6 TestE2E_HeartbeatOverHTTP
+6 TestE2E_LinkOverHTTP
+6 TestE2E_PerCommandRequestBudget
+7 TestE2E_BlockedOverHTTP
+7 TestE2E_DefaultDepTreeOverHTTP
+7 TestE2E_ExportOverHTTP
+7 TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges
+7 TestE2E_SidecarCAFileInsideWorkspaceRecovers
+8 TestE2E_GatesOverHTTP
 8 TestE2E_ListFilterParityOverHTTP
-8 TestE2E_MoleculesOverHTTP
+8 TestE2E_LocalAndConnectedReposStayApart
 8 TestE2E_SearchOverHTTP
-9 TestE2E_BDOverHTTP
-9 TestE2E_BlockedFlagsRawAgainstAPolicyServer
+8 TestE2E_UnclaimDuplicateSupersedeCapabilityFloor
 9 TestE2E_CloseAndReopenUnderClaudeSession
-9 TestE2E_ShowCurrentOverHTTP
-10 TestE2E_ExternalDependencyBlockingStillEnforced
-10 TestE2E_HeartbeatOverHTTP
-10 TestE2E_ListScopeFiltersOverHTTP
+9 TestE2E_ConnectClearRestoresThePreviousBackend
+9 TestE2E_ListScopeFiltersOverHTTP
+9 TestE2E_ReconnectRefusesADifferentProjectUnlessForced
+9 TestE2E_ShowFetchesTheIssueOnce
+10 TestE2E_BlockedFlagsRawAgainstAPolicyServer
+10 TestE2E_CloseRereadsItsOwnWrite
+10 TestE2E_ConnectRecordsTheProjectPrefix
 10 TestE2E_ListWithGCFiltersMatchesEmbedded
-10 TestE2E_SwitchingBackToDoltLeavesOriginalIdentityIntact
+10 TestE2E_ShowJSONCountsMatchEmbedded
 rr TestABearerProviderIsBuildableFromThePublicSurface
 rr TestAttachConnectAndSaveTargetRefuseAHistoricalSQLiteWorkspace
 rr TestAttachGitignoresBothPerUserFiles
@@ -62,6 +68,7 @@ rr TestConnectFrontDoorClassifiesEveryCommand
 rr TestE2E_ConnectRedactsCredentialsEverywhereItPrintsTheURL
 rr TestE2E_ConnectRefusesPlainHTTPToNonLoopback
 rr TestE2E_ConnectRefusesSwitchingBackendWithoutForce
+rr TestE2E_SidecarCannotWeakenTransportSecurity
 rr TestExplicitCredentialIgnoresTheEnvPlaintextGrant
 rr TestExplicitCredentialOverridesTheAmbientToken
 rr TestExplicitCredentialSurvivesBrokenAmbientEnv

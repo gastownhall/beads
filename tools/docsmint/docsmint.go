@@ -18,6 +18,8 @@ var (
 	// Relative page links in the generic index (./show.md). The deployed
 	// Mintlify site serves extensionless routes.
 	relativePageLinkRE = regexp.MustCompile(`\]\(\./([A-Za-z0-9_-]+)\.md\)`)
+	// A whole inline code span, or a dollar sign outside one.
+	codeSpanOrDollarRE = regexp.MustCompile("`+[^`]*`+|\\$")
 )
 
 // run post-processes the generic staging tree at <root>/build/cli-docs into
@@ -101,12 +103,18 @@ func run(root string) error {
 
 // transformPage converts one generic page to Mintlify form. Every rewrite
 // skips fenced code blocks: fence contents are literal example text (an HTML
-// comment or relative link inside a fence must render verbatim).
+// comment or relative link inside a fence must render verbatim). Frontmatter is
+// YAML, not Markdown, so it is left alone too.
 func transformPage(content string) string {
 	lines := strings.Split(content, "\n")
+	inFrontmatter := lines[0] == "---"
 	inFence := false
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		if inFrontmatter {
+			inFrontmatter = i == 0 || trimmed != "---"
+			continue
+		}
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
 			continue
@@ -116,9 +124,22 @@ func transformPage(content string) string {
 		}
 		line = htmlCommentRE.ReplaceAllString(line, "{/* $1 */}")
 		line = relativePageLinkRE.ReplaceAllString(line, "](/cli-reference/$1)")
-		lines[i] = neutralizeESMLine(line)
+		lines[i] = escapeDollars(neutralizeESMLine(line))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// escapeDollars entity-escapes dollar signs so Mintlify does not typeset the
+// text between two shell variables ("$BEADS_DIR ... $XDG_CONFIG_HOME") as math.
+// Code spans are left alone: they are never math, and entities inside them
+// would show literally.
+func escapeDollars(line string) string {
+	return codeSpanOrDollarRE.ReplaceAllStringFunc(line, func(m string) string {
+		if m == "$" {
+			return "&#36;"
+		}
+		return m
+	})
 }
 
 // neutralizeESMHazards applies neutralizeESMLine to every line outside code

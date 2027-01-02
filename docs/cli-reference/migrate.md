@@ -40,7 +40,6 @@ bd migrate [command]
       --dry-run          Show what would be done without making changes
       --force            Bypass the remote-migrate gate as the single designated migrator (equivalent to BD_ALLOW_REMOTE_MIGRATE=1)
       --inspect          Show migration plan and database state for AI agent analysis
-      --json             Output migration statistics in JSON format
       --update-repo-id   Update repository ID (use after changing git remote)
       --yes              Auto-confirm prompts
 ```
@@ -154,7 +153,6 @@ bd migrate hooks [path] [flags]
 ```
       --apply     Apply planned hook migration changes
       --dry-run   Show what would be done without making changes
-      --json      Output in JSON format
       --yes       Skip confirmation prompt for --apply
 ```
 
@@ -221,9 +219,28 @@ bd migrate legacy-sqlite --source-db PATH --output PATH|- [flags]
 
 Apply pending schema migrations idempotently.
 
-Schema migrations also run automatically on store open, so this subcommand
-is typically a no-op. It exists to make migration explicit and observable
-in CI, release gates, and recovery scenarios.
+bd does not apply pending schema migrations to an existing database without
+the operator's consent, and running this command is that consent
+(BD_ALLOW_MIGRATE=1 is the scripted form). On a remote-backed database the
+remote-migrate gate still applies: --force confirms you are the single
+designated migrator. Migrating is one-way: bd releases built for an older
+schema refuse the migrated database.
+
+On a proxied-server workspace it is refused unless you pass --force:
+there, opening the store applies the migration, which changes the schema
+underneath every library client connected to the proxy's backend, and the
+proxy does not track those clients. Stop them, run
+"bd migrate schema --force", then restart them. BD_ALLOW_REMOTE_MIGRATE=1
+does not get past that refusal. If the database has a Dolt remote, that
+--force is also the designated-migrator confirmation above, so the gate's
+adopt and pull-first stops do not run: run a read command such as "bd list"
+first, and if it prints one of those stops, follow it instead of forcing.
+On a team-server workspace the team server owns the schema, so even --force
+only verifies it.
+
+Outside proxied-server mode, on an up-to-date database this is a no-op, so
+it is safe to run in CI, release gates, and recovery scenarios. In
+proxied-server mode the bare command is refused, so it is not a CI check.
 
 Example:
   bd migrate schema
@@ -236,8 +253,7 @@ bd migrate schema [flags]
 **Flags:**
 
 ```
-      --force   Bypass the remote-migrate gate as the single designated migrator (equivalent to BD_ALLOW_REMOTE_MIGRATE=1)
-      --json    Output in JSON format
+      --force   Bypass the remote-migrate gate as the single designated migrator, as BD_ALLOW_REMOTE_MIGRATE=1 does; in proxied-server mode, also the opt-in past this command's refusal, which BD_ALLOW_REMOTE_MIGRATE=1 does not give
 ```
 
 ## bd migrate sync
@@ -258,5 +274,4 @@ bd migrate sync <branch> [flags]
 
 ```
       --dry-run   Show what would be done without making changes
-      --json      Output in JSON format
 ```

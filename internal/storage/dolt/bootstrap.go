@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/doltremote"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/githooksenv"
 	"github.com/steveyegge/beads/internal/gittraceenv"
@@ -107,13 +108,13 @@ func BootstrapFromRemoteWithDBRef(ctx context.Context, doltDir, remoteURL, datab
 	cmd := bootstrapCloneCmd(ctx, remoteURL, cloneTarget, ref)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if targetPreExisted {
-			return false, fmt.Errorf("dolt clone failed: %w\nOutput: %s\nClone target %q already existed before this attempt; left untouched to avoid deleting a pre-existing Dolt repo", err, output, cloneTarget)
+			return false, fmt.Errorf("dolt clone failed: %w\nOutput: %s\nClone target %q already existed before this attempt; left untouched to avoid deleting a pre-existing Dolt repo", err, doltremote.RedactText(string(output)), cloneTarget)
 		}
 		cleaned, cleanupErr := removeFailedCloneTargetWithRetry(cloneTarget)
 		return false, formatFailedCloneTargetError(err, output, cloneTarget, cleaned, cleanupErr)
 	}
 
-	fmt.Fprintf(os.Stderr, "Bootstrapped from remote: %s\n", remoteURL)
+	fmt.Fprintf(os.Stderr, "Bootstrapped from remote: %s\n", doltremote.Redact(remoteURL))
 	return true, nil
 }
 
@@ -157,7 +158,9 @@ func removeFailedCloneTargetWithRetry(path string) (bool, error) {
 	}
 }
 
-func formatFailedCloneTargetError(cloneErr error, output []byte, cloneTarget string, cleaned bool, cleanupErr error) error {
+func formatFailedCloneTargetError(cloneErr error, rawOutput []byte, cloneTarget string, cleaned bool, cleanupErr error) error {
+	// Dolt's output can repeat the remote URL, credentials included.
+	output := doltremote.RedactText(string(rawOutput))
 	if cleanupErr == nil && cleaned {
 		return fmt.Errorf("dolt clone failed: %w\nOutput: %s\nCleaned up failed clone target %q; fix the clone error above and retry `bd bootstrap`", cloneErr, output, cloneTarget)
 	}

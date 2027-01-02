@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
@@ -294,6 +295,19 @@ func TestTheCodeTableIsSetEqualWithTheDocumentedVocabulary(t *testing.T) {
 	// And the converse, so the probe above is meaningful.
 	if got := sentinelFor(&ProblemError{Code: "no_such_code", Status: 418}, target{}); !errors.Is(got, ErrBadRequest) {
 		t.Errorf("an unmapped code did not take the default branch: %v", got)
+	}
+}
+
+// TestTheGatewaysNotForwardedMarkerIsNotBdServes: bd serve never answers with
+// the hosted gateway's not-forwarded refusal, so a write sent straight to it is
+// never resent (ProblemError.NotForwarded). Its documented vocabulary names
+// neither the gateway's code nor its reason.
+func TestTheGatewaysNotForwardedMarkerIsNotBdServes(t *testing.T) {
+	if slices.Contains(documentedCodes(t), CodeGatewayUnavailable) {
+		t.Errorf("bd serve documents the code %q, which the client reads as the gateway's", CodeGatewayUnavailable)
+	}
+	if bytes.Contains(spec.OpenAPIV0(), []byte(ReasonNotForwarded)) {
+		t.Errorf("bd serve's document names %q, which the client reads as the gateway's", ReasonNotForwarded)
 	}
 }
 

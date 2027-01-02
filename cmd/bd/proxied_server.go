@@ -60,7 +60,11 @@ func validateProxiedServerRootPath(path string) error { return proxiedopen.Valid
 
 func validateProxiedServerLogPath(path string) error { return proxiedopen.ValidateLogPath(path) }
 
-func renderProxiedServerConfig(port int) ([]byte, error) { return proxiedopen.RenderConfig(port) }
+// renderProxiedServerConfig is a seam for tests, which need the bytes of a
+// generated config (proxiedopen.RenderGeneratedConfig).
+func renderProxiedServerConfig(port int) ([]byte, error) {
+	return proxiedopen.RenderGeneratedConfig(port)
+}
 
 func renderLegacyProxiedServerConfig(port int) ([]byte, error) {
 	return proxiedopen.RenderLegacyConfig(port)
@@ -167,7 +171,7 @@ func validateManagedProxiedServerConfigAtInit(beadsDir, explicitPath, explicitRo
 //			proxy.BackendLocalServer,
 //			false, // autoSyncToOriginRemote — wired in a future iteration
 //			"root",
-//			"", // rootPassword: proxy is loopback-only, no auth
+//			"", // rootPassword: read from the server root (server.RootPasswordFileName)
 //			doltBin,
 //		)
 //	}

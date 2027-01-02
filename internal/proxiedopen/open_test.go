@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 )
 
 // TestZeroOptionsAreTheSafePosture pins that a caller who fills in nothing
@@ -91,7 +92,8 @@ func TestEnsureConfigGeneratesALoopbackConfig(t *testing.T) {
 	t.Cleanup(func() { ListenerOwnershipProvable = orig })
 
 	beadsDir := t.TempDir()
-	t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", filepath.Join(t.TempDir(), "root"))
+	rootParent := t.TempDir()
+	t.Setenv("BEADS_PROXIED_SERVER_ROOT_PATH", filepath.Join(rootParent, "root"))
 	path, err := EnsureConfig(beadsDir)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +117,103 @@ func TestEnsureConfigGeneratesALoopbackConfig(t *testing.T) {
 	}
 	if port, _, ok := CutManagedPortRecord(body[len(ManagedConfigMarker):]); !ok || port != cfg.Port() {
 		t.Errorf("port record = %d (ok %t), want listener.port %d", port, ok, cfg.Port())
+	}
+	// The generated config sets no secure_file_priv: the launch sets the
+	// root's private directory, wherever the workspace is moved later.
+	if got, ok := cfg.SystemVars()["secure_file_priv"]; ok {
+		t.Errorf("system_variables.secure_file_priv = %v, want it unset in the generated config", got)
+	}
+	filesDir := filepath.Join(rootParent, doltserver.ServerFilesDirName)
+	for _, dir := range []string{filesDir, filepath.Join(beadsDir, doltserver.ServerFilesDirName)} {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("EnsureConfig created %s (stat error %v); Beads leaves it to the operator", dir, err)
+		}
+	}
+}
+
+// TestValidateConfigRefusesWhatTheLaunchCannotConfine: a config the proxy
+// child could not launch a confined server from (server.ErrFileConfinement)
+// is refused when it is validated, before any child is spawned, with the
+// reason and the config's path. A config an earlier bd generated, which sets
+// no secure_file_priv, is not refused: its launch adds the setting.
+func TestValidateConfigRefusesWhatTheLaunchCannotConfine(t *testing.T) {
+	t.Setenv("BD_TEST_SFP_KEY", "SECURE_FILE_PRIV")
+	base, err := RenderLegacyConfig(54321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ extra, want string }{
+		"an anchored system_variables": {"system_variables: &sv {max_connections: 200}\n",
+			"system_variables carries the YAML anchor &sv, which bd does not edit"},
+		"a placeholder that adds a second spelling": {"system_variables:\n  ${BD_TEST_SFP_KEY}: ''\n",
+			"more than once"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, append(append([]byte{}, base...), tc.extra...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := ValidateConfig(path)
+			if !errors.Is(err, server.ErrFileConfinement) {
+				t.Fatalf("ValidateConfig = %v, want server.ErrFileConfinement", err)
+			}
+			for _, want := range []string{tc.want, path} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("ValidateConfig = %v, want it to say %q", err, want)
+				}
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateConfig(path); err != nil {
+		t.Errorf("ValidateConfig of a config an earlier bd generated = %v, want nil", err)
+	}
+}
+
+// TestRenderConfigDoublesADollarInTheDirectory pins that the path survives
+// Dolt's reading of the file: Dolt expands ${VAR} and unescapes "$$" in a
+// config, so a "$" written single would confine the server to another
+// directory, or stop the config loading.
+func TestRenderConfigDoublesADollarInTheDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a${BD_NO_SUCH_VARIABLE}b$c", doltserver.ServerFilesDirName)
+	body, err := RenderConfig(40001, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := servercfg.NewYamlConfig(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.SystemVars()["secure_file_priv"], strings.ReplaceAll(dir, "$", "$$"); got != want {
+		t.Errorf("secure_file_priv as written = %v, want %s (each $ doubled)", got, want)
+	}
+}
+
+// TestRenderConfigRefusesADirectoryThatIsNotAbsolute pins that RenderConfig
+// cannot write a config that confines nothing: an empty secure_file_priv is
+// Dolt's allow-everything default, and a relative one would resolve against
+// the server's working directory.
+func TestRenderConfigRefusesADirectoryThatIsNotAbsolute(t *testing.T) {
+	for _, dir := range []string{"", "dolt-server-files"} {
+		if body, err := RenderConfig(40001, dir); err == nil {
+			t.Errorf("RenderConfig(40001, %q) rendered a config, want a refusal:\n%s", dir, body)
+		}
+	}
+}
+
+// TestRenderLegacyConfigSetsNoSecureFilePriv pins the other side: the legacy
+// rendering reproduces configs written before the setting existed, and
+// ManagedPortConflictPolicy compares it with them byte for byte.
+func TestRenderLegacyConfigSetsNoSecureFilePriv(t *testing.T) {
+	legacy, err := RenderLegacyConfig(40001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacy), "secure_file_priv") || strings.Contains(string(legacy), "system_variables") {
+		t.Errorf("the legacy rendering gained a system variable, so it no longer matches the configs it stands for:\n%s", legacy)
 	}
 }
 

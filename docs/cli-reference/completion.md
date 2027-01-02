@@ -34,7 +34,7 @@ To load completions for every new session, execute once:
 
 #### macOS:
 
-	bd completion bash &gt; $(brew --prefix)/etc/bash_completion.d/bd
+	bd completion bash &gt; &#36;(brew --prefix)/etc/bash_completion.d/bd
 
 You will need to start a new shell for this setup to take effect.
 
@@ -113,11 +113,11 @@ To load completions for every new session, execute once:
 
 #### Linux:
 
-	bd completion zsh &gt; "$&#123;fpath[1]&#125;/_bd"
+	bd completion zsh &gt; "&#36;&#123;fpath[1]&#125;/_bd"
 
 #### macOS:
 
-	bd completion zsh &gt; $(brew --prefix)/share/zsh/site-functions/_bd
+	bd completion zsh &gt; &#36;(brew --prefix)/share/zsh/site-functions/_bd
 
 You will need to start a new shell for this setup to take effect.
 

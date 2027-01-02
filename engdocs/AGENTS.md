@@ -19,6 +19,7 @@ follows the `beads-docs` skill.
 | `design/` | Design documents for subsystems (Dolt concurrency, `bd serve`, ownership hand-off, …). |
 | `adr/` | Architecture decision records, `<NNNN>-<slug>.md`, each with a `## Status` section. Accepted ADRs are superseded by a new ADR, not rewritten. |
 | `decisions/` | Dated decision records for the docs tooling. |
+| [plans/](plans/README.md) | Documentation plans, verification evidence and remaining work. |
 | `staged-for-removal/` | Docs that no longer meet the active-doc bar (see `staged-for-removal/MANIFEST.md`). Do not link to or update them. |
 
 ## Code orientation

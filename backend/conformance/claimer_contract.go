@@ -715,6 +715,46 @@ func RunClaimerGrantsALiveLeaseOnTheRowItWonAndLeavesARefusedOneAlone(t *testing
 	assertClaimerCommittedNothing(t, ctx, fixture, before, "a claim refused by a foreign holder")
 }
 
+// RunClaimerLeasesAClaimThatHasNoLease pins the lease half of the idempotent
+// clause: a claim handed over by a generic update holds no lease, and the new
+// holder's re-claim grants one while still reporting Changed false, moving no
+// column and committing nothing. A second re-claim finds that lease and leaves
+// it alone.
+func RunClaimerLeasesAClaimThatHasNoLease(t *testing.T, ctx context.Context, fixture ClaimerFixture) {
+	t.Helper()
+	id := fixture.IssuePrefix + "-clnolease"
+	seeded := claimerIssue(id, types.StatusInProgress)
+	seeded.Assignee = claimerStranger
+	seedClaimerIssue(t, ctx, fixture, seeded)
+	if leases := claimerLeaseCount(t, ctx, fixture, id); leases != 0 {
+		t.Fatalf("the seeded claim on %s holds %d lease row(s), want 0", id, leases)
+	}
+
+	history := claimerHistoryCount(t, ctx, fixture)
+	updatedBefore := claimerUpdatedAt(t, ctx, fixture, id)
+	for _, call := range []string{"first", "second"} {
+		result, err := fixture.Claimer.Claim(ctx, publicops.ClaimRequest{Actor: claimerStranger, IssueID: id})
+		if err != nil {
+			t.Fatalf("%s re-claim by the holder: %v", call, err)
+		}
+		if result.Changed {
+			t.Errorf("%s re-claim: Changed = true, want false; a lease is not a mutation of the issue", call)
+		}
+		if leases := claimerLeaseCount(t, ctx, fixture, id); leases != 1 {
+			t.Fatalf("after the %s re-claim %s holds %d lease row(s), want 1; without one bd reclaim never sees the claim",
+				call, id, leases)
+		}
+		if holder, live, _ := claimerLeaseGrant(t, ctx, fixture, id); holder != claimerStranger || !live {
+			t.Errorf("after the %s re-claim the lease = (holder %q, live %t), want (%q, true)", call, holder, live, claimerStranger)
+		}
+	}
+	if got := claimerUpdatedAt(t, ctx, fixture, id); got != updatedBefore {
+		t.Errorf("updated_at moved %q -> %q across re-claims that reported Changed false", updatedBefore, got)
+	}
+	assertClaimerRowState(t, ctx, fixture, id, string(types.StatusInProgress), claimerStranger)
+	assertClaimerCommittedNothing(t, ctx, fixture, history, "a re-claim that only granted a lease")
+}
+
 // RunClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween pins the
 // clause issueops.ClaimIssueInTx states beside its compare-and-set — "set
 // started_at on first transition to in_progress (GH#2796); preserve any
