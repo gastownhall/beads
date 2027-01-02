@@ -87,9 +87,54 @@ bd init
 BEADS_DIR=/path/to/.beads bd list
 ```
 
+### "embedded Dolt cannot use HOME=... for its global configuration"
+
+In embedded mode, Dolt keeps its global configuration in
+`.dolt/config_global.json` under `DOLT_ROOT_PATH` when that is set, and under
+`HOME` otherwise. When Dolt cannot use that directory, every command on the
+workspace, `bd init` included, stops with this error, which names the
+variable and the path. That happens when `HOME` is missing (Dolt never
+creates it), when `DOLT_ROOT_PATH` is missing and cannot be created, when
+the directory is a regular file or is read-only without a `.dolt` directory
+inside, or when its `.dolt/config_global.json` cannot be read or is not
+valid JSON:
+
+```text
+Error: embedded Dolt cannot use HOME=/nonexistent/home for its global configuration: ...; no database was opened; the store is unchanged; ...
+```
+
+`bd --json` writes the same message as `error`, the remedy as `hint`, and
+`dolt_root_source` (`HOME`, `DOLT_ROOT_PATH`, or `account_home` when `HOME`
+is unset) and `dolt_root` (the path). Nothing in the store is touched, and bd
+does not create the directory for you.
+
+Earlier releases reported the same cause as
+`Error 1049: database not found` on a healthy store, and `bd init` could
+panic. Do not run `bd init` or restore a backup over it: the data is intact.
+
+```bash
+# Point HOME at a writable directory
+HOME=/path/to/writable/home bd list
+
+# Or give Dolt its own writable root and keep HOME as it is
+export DOLT_ROOT_PATH=/path/to/writable/dolt-root
+bd list
+```
+
+When the cause is the file itself, a hand-edited `config_global.json` that
+is not valid JSON (`invalid character ...`, `unexpected end of JSON input`)
+or one this account cannot read, fix the file or its permissions, or remove
+it: Dolt writes a fresh one on the next command. Pointing `HOME` or
+`DOLT_ROOT_PATH` elsewhere also works, but leaves your Dolt settings behind.
+
+Set `DOLT_ROOT_PATH` in the environment (your shell profile, the service
+unit, or the CI job), not in `.beads/.env`: bd ignores `DOLT_ROOT_PATH`
+there, as it does every `DOLT_*` key other than `DOLT_REMOTE_USER` and
+`DOLT_REMOTE_PASSWORD`.
+
 ### Missing metadata.json: bd refuses to open, or picked the wrong database
 
-In 1.4.0, losing `.beads/metadata.json` can make Beads open a new,
+In 1.4.0 and 1.4.1, losing `.beads/metadata.json` can make Beads open a new,
 empty database named `beads` beside your original. Preserve both.
 [Restore the metadata](/reference/configuration#missing-metadata-json)
 from a known-good copy before opening the workspace again.
@@ -570,7 +615,7 @@ cat .git/hooks/pre-commit
 
 **Symptom:** commits warn `beads: pre-commit export warning: exit status 1`
 (sometimes after an error such as `check wisps table … table has unknown
-fields`), or `bd hooks install` / `bd init` prints
+fields`), or, on `main`, `bd hooks install` / `bd init` prints
 `⚠ Git hooks run the bd that PATH selects, a different file from this bd` or
 `⚠ Git hooks run bd from PATH, but PATH has no bd`.
 
@@ -632,17 +677,19 @@ BD_DEBUG=1 git commit ...
 
 ### Hook timeout kills chained pre-commit hooks
 
-**Symptom:** After `bd hooks install`, a commit or push with chained hooks
-(eslint, prettier, ruff, etc.) fails with:
+**Symptom:** After `bd hooks install`, chained hooks (eslint, prettier, ruff,
+etc.) stop running. In 1.4.0 and 1.4.1 every hook prints
+`beads: hook '<hook>' timed out after 300s — continuing without beads`
+and git proceeds. On `main`, a commit or push with chained hooks fails with:
 `beads: hook 'pre-commit' timed out after 300s; chained hook <path> is not known to have passed, so the hook refuses`.
-Hooks without a gate to protect (`post-merge`, `post-checkout`,
+There, hooks without a gate to protect (`post-merge`, `post-checkout`,
 `prepare-commit-msg`, or a gate hook with no chained hook) instead warn
 `timed out after 300s — continuing without beads` and let git proceed.
 
 **Cause:** The beads hook shim wraps `bd hooks run` with an OS-level timeout.
 Since `bd hooks run` chains to your original hook internally, the timeout
-covers both beads' own work and your entire hook pipeline. When the deadline
-expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
+covers both beads' own work and your entire hook pipeline. On `main`, when the
+deadline expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
 hook's result is unknown (it may already have passed before beads hung), so the
 hook exits with the timeout helper's status (124 or 142) rather than letting an
 unchecked commit or push through.

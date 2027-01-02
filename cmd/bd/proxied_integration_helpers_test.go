@@ -7,7 +7,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -484,6 +486,20 @@ func shutdownProxyOnInterrupt(t *testing.T, proxyRoot string) {
 	})
 }
 
+// proxiedRootPassword is the password a test presents as root through the
+// proxy at p: the root password a managed-local proxy's server keeps in its
+// root (server.RootPasswordFileName), or "" for an external server, whose
+// root the harness starts without one. It is hex, so it needs no escaping
+// in a DSN.
+func proxiedRootPassword(t *testing.T, p proxiedProject) string {
+	t.Helper()
+	pw, err := storedRootPasswordForTest(p.proxyRoot)
+	if err != nil {
+		t.Fatalf("managed server root password in %s: %v", p.proxyRoot, err)
+	}
+	return pw
+}
+
 func openProxiedDB(t *testing.T, p proxiedProject) *sql.DB {
 	t.Helper()
 	pf, err := pidfile.Read(p.proxyRoot, proxy.PIDFileName)
@@ -492,11 +508,11 @@ func openProxiedDB(t *testing.T, p proxiedProject) *sql.DB {
 	}
 
 	proxy.RegisterDataAddress(p.proxyRoot, proxy.Endpoint{Host: "127.0.0.1", Port: pf.Port})
-	dsn := fmt.Sprintf("root:@%s(127.0.0.1:%d)/%s?multiStatements=true&parseTime=true",
-		proxy.DataNetwork, pf.Port, p.database)
+	dsn := fmt.Sprintf("root:%s@%s(127.0.0.1:%d)/%s?multiStatements=true&parseTime=true",
+		proxiedRootPassword(t, p), proxy.DataNetwork, pf.Port, p.database)
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
-		t.Fatalf("sql.Open mysql %s: %v", dsn, err)
+		t.Fatalf("sql.Open mysql via the proxy at 127.0.0.1:%d: %v", pf.Port, err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -556,4 +572,19 @@ func getProxiedLabels(t *testing.T, db *sql.DB, issueID string) []string {
 		t.Fatalf("label rows iter: %v", err)
 	}
 	return out
+}
+
+// storedRootPasswordForTest is the password a managed root's root_password
+// holds, read as written, without bd's binding check: this test process may
+// run with another home directory (so another binding key) than the bd
+// subprocesses it drives. "" with no error when there is no such file.
+func storedRootPasswordForTest(root string) (string, error) {
+	if _, err := os.Lstat(managedroot.Path(root)); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	pw, ok := managedroot.ReadUnbound(root)
+	if !ok {
+		return "", fmt.Errorf("root_password in %s is not usable", root)
+	}
+	return pw, nil
 }

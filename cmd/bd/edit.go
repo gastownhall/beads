@@ -10,6 +10,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var editCmd = &cobra.Command{
@@ -150,18 +151,28 @@ Examples:
 			fieldToEdit: newValue,
 		}
 
-		err = issueStore.UpdateIssue(ctx, id, updates, currentActor())
-		if err != nil {
-			if accessor, ok := storage.UnwrapStore(issueStore).(storage.RawDBAccessor); ok {
-				if pingErr := accessor.DB().PingContext(ctx); pingErr != nil {
-					accessor.DB().SetConnMaxIdleTime(0)
-					_ = accessor.DB().PingContext(ctx)
-				}
-			}
+		if storeIsRemoteBackend(issueStore) {
+			// A bd connect workspace does not serve the store's UpdateIssue,
+			// so there the edit goes to the server's updateIssue (#8919).
+			err = updateOnRemoteBackend(ctx, issueStore, editRequest(id, fieldToEdit, newValue))
+		} else {
 			err = issueStore.UpdateIssue(ctx, id, updates, currentActor())
+			if err != nil {
+				if accessor, ok := storage.UnwrapStore(issueStore).(storage.RawDBAccessor); ok {
+					if pingErr := accessor.DB().PingContext(ctx); pingErr != nil {
+						accessor.DB().SetConnMaxIdleTime(0)
+						_ = accessor.DB().PingContext(ctx)
+					}
+				}
+				err = issueStore.UpdateIssue(ctx, id, updates, currentActor())
+			}
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Your edits are preserved in: %s\n", tmpPath)
+			if refusal, ok := templateReadOnlyRefusal(id, err); ok {
+				// The server's template refusal, in the CLI's words (bd connect).
+				return HandleErrorRespectJSON("%s", refusal)
+			}
 			return HandleErrorRespectJSON("updating issue: %v", err)
 		}
 		editSaved = true
@@ -182,6 +193,28 @@ Examples:
 		fmt.Printf("%s Updated %s for issue: %s\n", ui.RenderPass("✓"), fieldName, formatFeedbackID(id, displayTitle))
 		return nil
 	},
+}
+
+// editRequest is bd edit's write as one update, for a remote backend: the one
+// field the editor changed. Notes are replaced whole, deliberately, so the
+// request overrides the server's notes-overwrite fence, which the local
+// route's write has never had.
+func editRequest(id, field, value string) issueops.UpdateRequest {
+	req := issueops.UpdateRequest{IssueID: id}
+	switch field {
+	case "title":
+		req.Patch.Title = setField(value)
+	case "design":
+		req.Patch.Design = setField(value)
+	case "notes":
+		req.Patch.Notes = setField(value)
+		req.ForceNotesOverwrite = true
+	case "acceptance_criteria":
+		req.Patch.AcceptanceCriteria = setField(value)
+	default:
+		req.Patch.Description = setField(value)
+	}
+	return req
 }
 
 func init() {

@@ -350,7 +350,7 @@ Formula search paths (checked in order):
   1. &lt;resolved-beads-dir&gt;/formulas/ (active project)
   2. &lt;checkout-root&gt;/.beads/formulas/ (repo-local formulas)
   3. ~/.beads/formulas/ (user level)
-  4. $GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
+  4. &#36;GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
 
 Examples:
   bd mol seed mol-feature                 # Verify specific formula
@@ -585,6 +585,14 @@ if you want to preserve a summary before garbage collection.
 Use --closed to purge ALL closed wisps (regardless of age). This is the
 fastest way to reclaim space from accumulated wisp bloat. Safe by default:
 requires --force to actually delete.
+
+--closed --force deletes in batches of 200 wisps, each committed on its own,
+so a failure keeps the batches already committed. The summary then reports
+only the deletions that committed, plus remaining_count, error and hint in
+--json output, and the command exits nonzero; rerun it to delete the rest.
+A scan reads at most 5000 closed wisps: when it reaches that limit the output
+says more may remain (candidates_capped in --json), even if every wisp it
+read was excluded.
 
 Note: This uses time-based cleanup, appropriate for ephemeral wisps.
 For graph-pressure staleness detection (blocking other work), see 'bd mol stale'.

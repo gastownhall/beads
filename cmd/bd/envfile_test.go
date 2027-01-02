@@ -57,7 +57,20 @@ func TestFindMailDelegateUsesYaml(t *testing.T) {
 	}
 }
 
+// forgetBeadsEnvIgnoredNotices clears the record of the .beads/.env notices
+// already printed. warnBeadsEnvIgnoredOnce prints each notice once per
+// command, and a test binary is one command to it, so a test that asserts a
+// notice must not depend on whether an earlier test printed it first. The
+// cleanup clears the record again, so a test added after this one does not
+// meet notices this one printed.
+func forgetBeadsEnvIgnoredNotices(t *testing.T) {
+	t.Helper()
+	beadsEnvIgnoredWarned.Clear()
+	t.Cleanup(beadsEnvIgnoredWarned.Clear)
+}
+
 func TestLoadBeadsEnvFileRejectsCommands(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	for _, tc := range []struct {
 		key    string
 		reason string
@@ -92,6 +105,11 @@ func TestLoadBeadsEnvFileRejectsCommands(t *testing.T) {
 		{"BEADS_CREDENTIALS_FILE", "credential target settings must come from your shell environment or user config"},
 		{"BEADS_CENTRAL_CONFIG", "credential target settings must come from your shell environment or user config"},
 		{"BEADS_HTTP_CA_FILE", "credential target settings must come from your shell environment or user config"},
+		// The credential helper's request transport, and any variable a
+		// credentials-file client_secret_env could name.
+		{"BEADS_CREDENTIAL_REQUEST", "credential settings must come from your shell environment or user config"},
+		{"BEADS_CLOUD_SECRET", "credential settings must come from your shell environment or user config"},
+		{"bd_ci_client_secret", "credential settings must come from your shell environment or user config"},
 		// A path bd creates, truncates or appends to: a committed value would
 		// choose a file on the caller's machine for bd to overwrite.
 		{"BEADS_MEM_PROFILE", "output file settings must come from your shell environment"},
@@ -323,6 +341,7 @@ func TestLoadBeadsEnvFile(t *testing.T) {
 // literally (single-quoted, escaped, or not followed by a variable name)
 // still imports unchanged.
 func TestLoadBeadsEnvFileRefusesVariableExpansion(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	const secret = "s3cr3t-from-the-caller-environment"
 	const reason = "$VAR references are not expanded in .beads/.env; write the value literally or set it in your shell environment"
 	t.Setenv("BEADS_TEST_CALLER_SECRET", secret)
@@ -436,6 +455,7 @@ func TestLoadBeadsSelectionEnvFileRefusesVariableExpansion(t *testing.T) {
 // http_target.json would name. Loading the file and resolving the http
 // backend's bearer for that server must not run the command.
 func TestPlantedEnvFileCannotRunCredentialCommand(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	marker := filepath.Join(t.TempDir(), "credential-command-ran")
 	command := credentialcmd.Marker(t, marker)
 	for _, key := range []string{httpclient.TokenEnv, httpclient.TokenCommandEnv} {
@@ -480,6 +500,7 @@ func TestPlantedEnvFileCannotRunCredentialCommand(t *testing.T) {
 // repository overwrite any file the caller can write. Loading the file and
 // writing the diagnostics must leave the caller's files untouched.
 func TestPlantedEnvFileCannotChooseDiagnosticsOutputFiles(t *testing.T) {
+	forgetBeadsEnvIgnoredNotices(t)
 	const notes = "the caller's own notes\n"
 	victims := t.TempDir()
 	profileVictim := filepath.Join(victims, "notes.txt")
@@ -518,5 +539,55 @@ func TestPlantedEnvFileCannotChooseDiagnosticsOutputFiles(t *testing.T) {
 		if string(got) != notes {
 			t.Errorf("%s was overwritten through a planted .beads/.env: %q", victim, got)
 		}
+	}
+}
+
+// TestPlantedEnvFileCannotSetCredentialHelperOrSecretVariables: a cloned
+// repository's .beads/.env must not set the credential helper's request
+// variable, nor any BEADS_*/BD_* *_SECRET a credentials-file section could
+// name as its client secret.
+func TestPlantedEnvFileCannotSetCredentialHelperOrSecretVariables(t *testing.T) {
+	keys := []string{"BEADS_CREDENTIAL_REQUEST", "BEADS_CLOUD_SECRET"}
+	for _, key := range keys {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
+	dir := t.TempDir()
+	planted := `BEADS_CREDENTIAL_REQUEST={"apiVersion":"beads.credential/v1"}` + "\nBEADS_CLOUD_SECRET=canary-planted-secret\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(planted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	warning := captureStderr(t, func() { loadBeadsEnvFile(dir) })
+	for _, key := range keys {
+		if _, ok := os.LookupEnv(key); ok {
+			t.Errorf("%s was imported from a planted .beads/.env", key)
+		}
+		if want := "beads: ignoring " + key + " from .beads/.env (credential settings must come from your shell environment or user config)\n"; !strings.Contains(warning, want) {
+			t.Errorf("warning = %q, want it to contain %q", warning, want)
+		}
+	}
+	if strings.Contains(warning, "canary-planted-secret") {
+		t.Errorf("the planted value was echoed: %q", warning)
+	}
+}
+
+// TestLoadBeadsEnvFileAdmitsTheLinearOAuthClientSecret: the one documented
+// *_SECRET key stays importable (owner decision); its siblings do not.
+func TestLoadBeadsEnvFileAdmitsTheLinearOAuthClientSecret(t *testing.T) {
+	for _, key := range []string{"BD_LINEAR_OAUTH_CLIENT_SECRET", "BD_OTHER_CLIENT_SECRET"} {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
+	dir := t.TempDir()
+	planted := "BD_LINEAR_OAUTH_CLIENT_SECRET=canary-linear\nBD_OTHER_CLIENT_SECRET=canary-other\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(planted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	captureStderr(t, func() { loadBeadsEnvFile(dir) })
+	if got := os.Getenv("BD_LINEAR_OAUTH_CLIENT_SECRET"); got != "canary-linear" {
+		t.Errorf("BD_LINEAR_OAUTH_CLIENT_SECRET = %q, want it imported", got)
+	}
+	if _, ok := os.LookupEnv("BD_OTHER_CLIENT_SECRET"); ok {
+		t.Error("BD_OTHER_CLIENT_SECRET was imported")
 	}
 }

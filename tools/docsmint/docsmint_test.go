@@ -267,6 +267,45 @@ See [the index](./index.md).
 	}
 }
 
+// Mintlify typesets the text between two dollar signs as math, which garbles
+// help text that names two shell variables (observed on cli-reference/prime).
+func TestRunKeepsShellVariablesOutOfMath(t *testing.T) {
+	root := t.TempDir()
+	seedStaging(t, root)
+	writeFile(t, filepath.Join(root, "build", "cli-docs", "vars.md"), `---
+title: "bd vars"
+description: "Open $EDITOR"
+---
+
+Honors $BEADS_DIR, then $XDG_CONFIG_HOME, but not `+"`$HOME`"+`.
+
+	export EDITOR=$VISUAL
+
+`+"```"+`
+bd vars --dir $BEADS_DIR
+`+"```"+`
+`)
+
+	if err := run(root); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "docs", "cli-reference", "vars.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`description: "Open $EDITOR"`,
+		"Honors &#36;BEADS_DIR, then &#36;XDG_CONFIG_HOME, but not `$HOME`.",
+		"`export EDITOR=$VISUAL`",
+		"bd vars --dir $BEADS_DIR",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("vars.md is missing %q:\n%s", want, data)
+		}
+	}
+}
+
 // docs/CLI_REFERENCE.md is served by Mintlify as a hidden page but is emitted
 // by bd without docsmint's per-page transforms, so it carries the same MDX ESM
 // hazard (bare indented `export ...` from bd mail). docsmint must neutralize it.

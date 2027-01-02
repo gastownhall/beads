@@ -1043,7 +1043,7 @@ func TestReadCAFileRefusesFileSwappedAfterPermissionCheck(t *testing.T) {
 		}
 	}
 
-	_, err := readCAFile(path, "ca_file")
+	_, err := readCAFile(path, resolvedCA{label: "ca_file"})
 	if err == nil {
 		t.Fatal("readCAFile accepted a file swapped out from under it between the permission check and the read")
 	}
@@ -1084,7 +1084,7 @@ func TestReadCAFileRefusesSymlinkSwappedInAfterPermissionCheck(t *testing.T) {
 		}
 	}
 
-	_, err := readCAFile(path, "ca_file")
+	_, err := readCAFile(path, resolvedCA{label: "ca_file"})
 	if err == nil {
 		t.Fatal("readCAFile accepted a symlink swapped in after the permission check, in violation of O_NOFOLLOW")
 	}
