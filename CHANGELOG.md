@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd federation sync --json` says why a sync failed.** `Error` and `PushError`
+  hold the message. They were `{}` for every failure, a merge conflict included,
+  so a script could not tell what went wrong. They are still `null` when nothing
+  failed.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
