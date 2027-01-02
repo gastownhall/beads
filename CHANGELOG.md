@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `bd create --metadata` and `bd update --metadata` now refuse a top-level
+  key outside the metadata key grammar (`storage.ValidateMetadataKey`), with
+  the same `invalid metadata key` message `--set-metadata`, `--unset-metadata`
+  and the metadata filters already give (GH#7921). Such a key used to be
+  stored without complaint and could then not be filtered on, set with
+  `--set-metadata` or removed with `--unset-metadata`. Values, including
+  nested objects, are unchanged.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
