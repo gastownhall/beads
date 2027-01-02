@@ -689,7 +689,7 @@ func adoptGitOriginRemoteForPush(ctx context.Context, st storage.DoltStorage, po
 	}
 	// Named only for a commit that happened: a stealth workspace's
 	// config.yaml, or a .beads in a subdirectory, is not committed.
-	if commitBeadsConfigForActiveRepo(ctx, "bd: update sync.remote") {
+	if commitBeadsConfigInDir(ctx, beadsDir, "bd: update sync.remote") {
 		fmt.Fprintln(os.Stderr, "Committing .beads/config.yaml (sync.remote) under your git identity.")
 	}
 	warnRecordedRemoteURLCredentialsIn(beadsDir, remoteURL)
@@ -2303,10 +2303,10 @@ var doltRemoteRemoveCmd = &cobra.Command{
 
 		if name == "origin" {
 			if current := config.GetYamlConfig("sync.remote"); current != "" {
-				if _, err := config.UnsetYamlConfig("sync.remote"); err != nil {
+				changed, err := config.UnsetYamlConfig("sync.remote")
+				if err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to clear sync.remote from config.yaml: %v\n", err)
-				}
-				if isGitRepo() {
+				} else if changed && isGitRepo() {
 					commitBeadsConfig("bd: clear sync.remote")
 				}
 			}

@@ -31,10 +31,10 @@ func runDoltRemoteRemoveProxied(ctx context.Context, name string) error {
 
 	if name == "origin" {
 		if current := config.GetYamlConfig("sync.remote"); current != "" {
-			if _, err := config.UnsetYamlConfig("sync.remote"); err != nil {
+			changed, err := config.UnsetYamlConfig("sync.remote")
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to clear sync.remote from config.yaml: %v\n", err)
-			}
-			if isGitRepo() {
+			} else if changed && isGitRepo() {
 				commitBeadsConfig("bd: clear sync.remote")
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/beads"
@@ -14,6 +15,7 @@ import (
 	"github.com/steveyegge/beads/internal/gitenv"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/remotecache"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 // resolveSyncRemote returns the effective sync remote URL.
@@ -71,34 +73,168 @@ func resolveSyncRemoteFromDir(beadsDir string) string {
 	return config.GetStringFromDir(beadsDir, "sync.git-remote")
 }
 
-// commitBeadsConfig stages .beads/config.yaml and commits it.
-// Silently no-ops if the file is clean or the commit fails (e.g. hooks,
-// nothing to commit). Used by bd dolt remote add/remove to keep the
+const beadsConfigRelPath = ".beads/config.yaml"
+
+// beadsConfigGitCmd constructs a git command running in dir with routing
+// environment variables scrubbed, hooks/templates disabled (SEC-001/002), and
+// C message locale forced so git diagnostics stay locale-independent.
+func beadsConfigGitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	gitArgs := append([]string{"-c", "core.hooksPath="}, args...)
+	cmd := exec.CommandContext(ctx, "git", gitArgs...) // #nosec G204 G702 -- no shell is involved: binary is literal "git" and subcommands/pathspecs are fixed internal arguments
+	cmd.Dir = dir
+	cmd.Env = append(gitenv.ScrubRouting(os.Environ()), "GIT_TEMPLATE_DIR=", "LC_ALL=C", "LC_MESSAGES=C")
+	return cmd
+}
+
+// activeGitOperation reports whether worktreeRoot has an unfinished git
+// operation in progress (merge, cherry-pick, revert, or rebase). It inspects
+// the per-worktree gitdir so linked worktrees check their own state rather
+// than the main checkout's.
+func activeGitOperation(ctx context.Context, worktreeRoot string) string {
+	gitDirOut, err := beadsConfigGitCmd(ctx, worktreeRoot, "rev-parse", "--git-dir").Output()
+	if err != nil {
+		return ""
+	}
+	gitDir := strings.TrimRight(string(gitDirOut), "\r\n")
+	if gitDir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(worktreeRoot, gitDir)
+	}
+	markers := []struct {
+		path string
+		op   string
+	}{
+		{"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
+		{"rebase-merge", "rebase"},
+		{"rebase-apply", "rebase"},
+	}
+	for _, m := range markers {
+		if _, err := os.Stat(filepath.Join(gitDir, m.path)); err == nil {
+			return m.op
+		}
+	}
+	return ""
+}
+
+func isNothingToCommitOutput(out string) bool {
+	return strings.Contains(out, "nothing to commit") ||
+		strings.Contains(out, "nothing added to commit") ||
+		strings.Contains(out, "no changes added to commit")
+}
+
+// commitBeadsConfig commits only .beads/config.yaml without sweeping in
+// unrelated staged files. Silently no-ops if the file is clean, ignored, or
+// not at the repository root. Used by bd dolt remote add/remove to keep the
 // working tree clean after persisting sync.remote.
 func commitBeadsConfig(msg string) {
 	commitBeadsConfigForActiveRepo(context.Background(), msg)
 }
 
-// commitBeadsConfigForActiveRepo is commitBeadsConfig, reporting whether the
-// commit went through: it succeeded, or there was nothing to commit. The add
-// fails, and nothing is committed, for a file git ignores (a stealth
-// workspace's .beads) and for a .beads that is not at the root of the git
-// repository (a subdirectory, or BEADS_DIR elsewhere).
+// commitBeadsConfigForActiveRepo resolves the active config.yaml and commits
+// only that file in its own git worktree, reporting whether a commit was made.
 func commitBeadsConfigForActiveRepo(ctx context.Context, msg string) (committed bool) {
+	if configPath, err := config.FindConfigYAMLPath(); err == nil {
+		return commitBeadsConfigInDir(ctx, filepath.Dir(configPath), msg)
+	}
 	rc, err := beads.GetRepoContext()
 	if err != nil {
 		return false
 	}
-	addCmd := rc.GitCmd(ctx, "add", ".beads/config.yaml")
-	if err := addCmd.Run(); err != nil {
+	return commitBeadsConfigInDir(ctx, rc.BeadsDir, msg)
+}
+
+// commitBeadsConfigInDir commits only <worktreeRoot>/.beads/config.yaml in the
+// git worktree containing beadsDir, leaving unrelated staged files untouched.
+// Returns true iff a commit was created.
+//
+// It silently returns false when:
+//   - beadsDir is not inside a git worktree or config.yaml does not exist
+//   - config.yaml is not at <worktreeRoot>/.beads/config.yaml (e.g. a nested
+//     monorepo subdirectory)
+//   - config.yaml is ignored by git (e.g. a stealth workspace)
+//   - config.yaml is already tracked and matches HEAD (no changes to commit)
+//
+// It warns and returns false without mutating the index when a merge,
+// cherry-pick, revert, or rebase is in progress in the target worktree.
+func commitBeadsConfigInDir(ctx context.Context, beadsDir, msg string) (committed bool) {
+	if beadsDir == "" {
 		return false
 	}
-	commitCmd := rc.GitCmd(ctx, "commit", "-m", msg)
-	if out, err := commitCmd.CombinedOutput(); err != nil {
-		if !strings.Contains(string(out), "nothing to commit") {
-			fmt.Fprintf(os.Stderr, "Warning: failed to commit config change: %v\n", err)
+	configPath := filepath.Join(beadsDir, "config.yaml")
+	if _, err := os.Stat(configPath); err != nil {
+		return false
+	}
+
+	// Resolve the git worktree root for beadsDir directly (not the main repo
+	// root) so linked worktrees target their own branch and index rather than
+	// committing in the main checkout.
+	topOut, err := beadsConfigGitCmd(ctx, beadsDir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return false
+	}
+	worktreeRoot := strings.TrimRight(string(topOut), "\r\n")
+	if worktreeRoot == "" {
+		return false
+	}
+
+	// Only auto-commit when config.yaml sits at <worktreeRoot>/.beads/config.yaml.
+	expectedConfigPath := filepath.Join(worktreeRoot, ".beads", "config.yaml")
+	if !utils.PathsEqual(configPath, expectedConfigPath) {
+		return false
+	}
+
+	// Determine whether config.yaml is already tracked in the index.
+	isTracked := beadsConfigGitCmd(ctx, worktreeRoot, "ls-files", "--error-unmatch", "--", beadsConfigRelPath).Run() == nil
+	if !isTracked {
+		// Respect git ignore rules (e.g. stealth workspaces excluding .beads/).
+		// check-ignore exits 0 if ignored, 1 if not ignored, 128 on error.
+		var exitErr *exec.ExitError
+		err := beadsConfigGitCmd(ctx, worktreeRoot, "check-ignore", "-q", "--", beadsConfigRelPath).Run()
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 			return false
 		}
+	} else {
+		// Already tracked: skip if working tree matches HEAD (e.g. re-running
+		// `bd dolt remote add origin` with the same URL). On an unborn branch
+		// `git diff --quiet HEAD` exits 128 (non-nil), so we proceed to commit.
+		if beadsConfigGitCmd(ctx, worktreeRoot, "diff", "--quiet", "HEAD", "--", beadsConfigRelPath).Run() == nil {
+			return false
+		}
+	}
+
+	// Never commit or mutate the index while a merge, cherry-pick, revert, or
+	// rebase is in progress in this worktree.
+	if op := activeGitOperation(ctx, worktreeRoot); op != "" {
+		fmt.Fprintf(os.Stderr, "Warning: skipping auto-commit of %s because a git %s is in progress\n", beadsConfigRelPath, op)
+		return false
+	}
+
+	// `git commit --only -- <path>` requires the path to be known to git.
+	// For a newly created, untracked config.yaml, register it with intent-to-add
+	// (`git add -N`) so `--only` commits only config.yaml without sweeping in
+	// unrelated staged files. If the commit fails, remove the index entry.
+	addedIntent := false
+	if !isTracked {
+		if err := beadsConfigGitCmd(ctx, worktreeRoot, "add", "-N", "--", beadsConfigRelPath).Run(); err != nil {
+			return false
+		}
+		addedIntent = true
+	}
+
+	commitCmd := beadsConfigGitCmd(ctx, worktreeRoot, "commit", "--only", "-m", msg, "--", beadsConfigRelPath)
+	if out, err := commitCmd.CombinedOutput(); err != nil {
+		if addedIntent {
+			_ = beadsConfigGitCmd(ctx, worktreeRoot, "rm", "--cached", "--quiet", "--", beadsConfigRelPath).Run()
+		}
+		if isNothingToCommitOutput(string(out)) {
+			return false
+		}
+		fmt.Fprintf(os.Stderr, "Warning: failed to commit config change: %v\n", err)
+		return false
 	}
 	return true
 }
