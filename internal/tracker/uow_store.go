@@ -166,6 +166,14 @@ func (s *uowStore) ApplyIssueUpdate(ctx context.Context, id string, updates map[
 	})
 }
 
+var _ ParentReplacer = (*uowStore)(nil)
+
+func (s *uowStore) ReplaceParent(ctx context.Context, childID, parentID, actor string) error {
+	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+		return "bd: tracker reparent", uw.DependencyUseCase().Reparent(ctx, childID, parentID, actor)
+	})
+}
+
 func (s *uowStore) AddDependency(ctx context.Context, dep *types.Dependency, actor string) error {
 	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
 		_, err := uw.DependencyUseCase().AddDependencies(ctx, []*types.Dependency{dep}, actor, domain.BulkAddDepsOpts{})

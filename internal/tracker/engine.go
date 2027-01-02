@@ -1912,6 +1912,15 @@ func (e *Engine) createDependencies(ctx context.Context, deps []DependencyInfo) 
 		if fromIssue == nil || toIssue == nil {
 			continue // Not found (no error) — expected if issue wasn't imported
 		}
+		if dep.ReplaceExisting && dep.Type == string(types.DepParentChild) {
+			if replacer, ok := e.Store.(ParentReplacer); ok {
+				if err := replacer.ReplaceParent(ctx, fromIssue.ID, toIssue.ID, e.Actor); err != nil {
+					e.warn("Failed to set parent %s -> %s: %v", fromIssue.ID, toIssue.ID, err)
+					errCount++
+				}
+				continue
+			}
+		}
 		if dependencyExists(ctx, e.Store, fromIssue.ID, toIssue.ID, types.DependencyType(dep.Type)) {
 			continue
 		}

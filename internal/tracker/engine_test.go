@@ -5,6 +5,7 @@ package tracker
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -2797,6 +2798,82 @@ func TestEnginePullFiltersLinearRelationsBySource(t *testing.T) {
 	if depRecords[0].DependsOnID != "bd-source-parent" || depRecords[0].Type != types.DepParentChild {
 		t.Fatalf("dependency = %s -> %s (%s), want bd-source-child -> bd-source-parent (%s)",
 			depRecords[0].IssueID, depRecords[0].DependsOnID, depRecords[0].Type, types.DepParentChild)
+	}
+}
+
+// A parent moved on the tracker must replace the bead's parent edge when the
+// tracker's parent field is authoritative (ReplaceExisting). Without it the pull
+// adds a second edge beside the old one and the child ends up with two parents.
+func TestEnginePullReplacesParentWhenTrackerParentIsAuthoritative(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		want    []string
+	}{
+		{"replace existing", true, []string{"bd-rp-new"}},
+		{"add beside existing", false, []string{"bd-rp-new", "bd-rp-old"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := newTestStore(t)
+			defer store.Close()
+
+			for i, id := range []string{"bd-rp-child", "bd-rp-old", "bd-rp-new"} {
+				issue := &types.Issue{ID: id, Title: id, Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2}
+				if err := store.CreateIssue(ctx, issue, "test-actor"); err != nil {
+					t.Fatalf("CreateIssue error: %v", err)
+				}
+				ref := fmt.Sprintf("https://test.test/EXT-RP-%d", i+1)
+				if err := store.UpdateIssue(ctx, id, map[string]interface{}{"external_ref": ref}, "test-actor"); err != nil {
+					t.Fatalf("UpdateIssue external_ref: %v", err)
+				}
+			}
+			if err := store.AddDependency(ctx, &types.Dependency{
+				IssueID: "bd-rp-child", DependsOnID: "bd-rp-old", Type: types.DepParentChild,
+			}, "test-actor"); err != nil {
+				t.Fatalf("AddDependency error: %v", err)
+			}
+
+			tracker := newMockTracker("test")
+			tracker.issues = []TrackerIssue{
+				{Identifier: "EXT-RP-1", Title: "bd-rp-child"},
+				{Identifier: "EXT-RP-2", Title: "bd-rp-old"},
+				{Identifier: "EXT-RP-3", Title: "bd-rp-new"},
+			}
+			tracker.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+				conv := (&mockMapper{}).IssueToBeads(ti)
+				if ti.Identifier == "EXT-RP-1" {
+					conv.Dependencies = []DependencyInfo{{
+						FromExternalID:  "EXT-RP-1",
+						ToExternalID:    "EXT-RP-3",
+						Type:            string(types.DepParentChild),
+						Source:          DependencySourceParent,
+						ReplaceExisting: tc.replace,
+					}}
+				}
+				return conv
+			}}
+
+			engine := NewEngine(tracker, store, "test-actor")
+			if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+				t.Fatalf("Sync error: %v", err)
+			}
+
+			records, err := store.GetDependencyRecords(ctx, "bd-rp-child")
+			if err != nil {
+				t.Fatalf("GetDependencyRecords error: %v", err)
+			}
+			var got []string
+			for _, r := range records {
+				if r.Type == types.DepParentChild {
+					got = append(got, r.DependsOnID)
+				}
+			}
+			sort.Strings(got)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("parent edges = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

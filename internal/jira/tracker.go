@@ -253,12 +253,38 @@ func (t *Tracker) CreateIssue(ctx context.Context, issue *types.Issue) (*tracker
 	// Set project to primary (first) project key.
 	fields["project"] = map[string]string{"key": t.PrimaryProjectKey()}
 
+	var warnings []string
+	parentKey, parentWarning := t.resolveParentForCreate(ctx, issue, mapper)
+	if parentWarning != "" {
+		warnings = append(warnings, parentWarning)
+	}
+	if parentKey != "" && !t.SupportsParentSync() {
+		// Jira Server/Data Center: parent sync is Cloud (API v3) only.
+		parentKey = ""
+	}
+	if parentKey != "" {
+		fields["parent"] = map[string]string{"key": parentKey}
+	}
+
 	created, err := t.client.CreateIssue(ctx, fields)
+	if err != nil && parentKey != "" && isJiraBadRequest(err) {
+		// Jira refused the create, most likely over the parent (an issue-type
+		// hierarchy this site configures differently). Retry once without it
+		// rather than losing the issue.
+		parentErr := err
+		delete(fields, "parent")
+		created, err = t.client.CreateIssue(ctx, fields)
+		if err == nil {
+			warnings = append(warnings, fmt.Sprintf("created %s in Jira without parent %s: Jira rejected the parent (%v)",
+				issue.ID, parentKey, parentErr))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	ti := jiraToTrackerIssue(created, t.priorityMap)
+	ti.Warnings = append(ti.Warnings, warnings...)
 	return &ti, nil
 }
 
@@ -426,6 +452,12 @@ func jiraToTrackerIssue(ji *Issue, priorityMap map[string]string) tracker.Tracke
 		ti.Assignee = ji.Fields.Assignee.DisplayName
 		ti.AssigneeEmail = ji.Fields.Assignee.EmailAddress
 		ti.AssigneeID = ji.Fields.Assignee.AccountID
+	}
+
+	// Parent
+	if ji.Fields.Parent != nil {
+		ti.ParentID = ji.Fields.Parent.Key
+		ti.ParentInternalID = ji.Fields.Parent.ID
 	}
 
 	// Timestamps
