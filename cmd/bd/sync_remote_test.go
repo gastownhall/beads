@@ -1291,3 +1291,805 @@ func TestDoltPushAdoptionInAStealthWorkspaceNamesNoCommit(t *testing.T) {
 	}
 	assertSyncRemoteRecorded(t, dir, "git+"+credentialedRemoteURL, false)
 }
+
+// runGitMayFail runs git in dir and returns combined output and error without
+// failing the test, for setting up conflict states (cherry-pick, revert, rebase).
+func runGitMayFail(dir string, args ...string) (string, error) {
+	cmd := gitCommand(args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func setupIsolatedGitRepoForCommitConfig(t *testing.T, withInitialCommit bool) string {
+	t.Helper()
+	isolateBeadsDirForTest(t)
+	repo := t.TempDir()
+	gitHome := t.TempDir()
+	t.Setenv("HOME", gitHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(gitHome, ".config"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(gitHome, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(repo))
+
+	runGitForCommitConfigTest(t, repo, "init", "--initial-branch=main")
+	runGitForCommitConfigTest(t, repo, "config", "user.email", "test@example.com")
+	runGitForCommitConfigTest(t, repo, "config", "user.name", "Test User")
+	runGitForCommitConfigTest(t, repo, "config", "core.hooksPath", filepath.Join(repo, ".empty-hooks"))
+
+	if withInitialCommit {
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0o644); err != nil {
+			t.Fatalf("write README.md: %v", err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "README.md")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "initial commit")
+	}
+
+	beadsDir := filepath.Join(repo, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatalf("mkdir .beads: %v", err)
+	}
+	t.Setenv("BEADS_DIR", beadsDir)
+	t.Chdir(repo)
+	internalbeads.ResetCaches()
+	internalgit.ResetCaches()
+	config.ResetForTesting()
+	t.Cleanup(func() {
+		internalbeads.ResetCaches()
+		internalgit.ResetCaches()
+		config.ResetForTesting()
+	})
+	return repo
+}
+
+// TestCommitBeadsConfigPreservesUnrelatedStagedFiles verifies GH#9085:
+// committing .beads/config.yaml must only commit .beads/config.yaml and leave
+// all unrelated user-staged changes (added, partially modified, deleted,
+// renamed) intact in the index, whether config.yaml is already tracked,
+// newly untracked, or committed on an unborn branch.
+func TestCommitBeadsConfigPreservesUnrelatedStagedFiles(t *testing.T) {
+	t.Run("tracked config.yaml preserves diverse staged changes", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("line1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "gone.txt"), []byte("bye\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "old.txt"), []byte("move me\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml", "other.txt", "gone.txt", "old.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "track config and fixtures")
+
+		// Stage unrelated changes of every kind: add, partial modify, delete, rename.
+		if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("wip\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "work.txt")
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("line1\nstaged\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "other.txt")
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("line1\nstaged\nunstaged\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "rm", "gone.txt")
+		runGitForCommitConfigTest(t, repo, "mv", "old.txt", "new.txt")
+
+		beforeStatus := runGitForCommitConfigTest(t, repo, "status", "--porcelain")
+		beforeCached := runGitForCommitConfigTest(t, repo, "diff", "--cached")
+
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\nsync:\n  remote: git+https://example.com/repo.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		stderr := captureStderr(t, func() {
+			if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+				t.Errorf("commitBeadsConfigForActiveRepo = false, want true")
+			}
+		})
+		if stderr != "" {
+			t.Errorf("unexpected stderr: %q", stderr)
+		}
+
+		if got := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "log", "-1", "--format=%s")); got != "bd: update sync.remote" {
+			t.Fatalf("commit subject = %q, want %q", got, "bd: update sync.remote")
+		}
+		if files := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+			t.Fatalf("committed files = %q, want only .beads/config.yaml", files)
+		}
+		if afterStatus := runGitForCommitConfigTest(t, repo, "status", "--porcelain"); afterStatus != beforeStatus {
+			t.Fatalf("git status changed:\nBEFORE:\n%s\nAFTER:\n%s", beforeStatus, afterStatus)
+		}
+		if afterCached := runGitForCommitConfigTest(t, repo, "diff", "--cached"); afterCached != beforeCached {
+			t.Fatalf("staged diff changed:\nBEFORE:\n%s\nAFTER:\n%s", beforeCached, afterCached)
+		}
+	})
+
+	t.Run("untracked config.yaml with existing commits preserves staged work.txt", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("wip\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "work.txt")
+
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("sync:\n  remote: git+https://example.com/repo.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+			t.Fatalf("commitBeadsConfigForActiveRepo = false, want true")
+		}
+		if files := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+			t.Fatalf("committed files = %q, want only .beads/config.yaml", files)
+		}
+		if status := runGitForCommitConfigTest(t, repo, "status", "--porcelain"); status != "A  work.txt\n" {
+			t.Fatalf("git status = %q, want %q", status, "A  work.txt\n")
+		}
+	})
+
+	t.Run("untracked config.yaml on unborn branch preserves staged work.txt", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, false)
+		if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("wip\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "work.txt")
+
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("sync:\n  remote: git+https://example.com/repo.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+			t.Fatalf("commitBeadsConfigForActiveRepo = false, want true")
+		}
+		if files := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+			t.Fatalf("committed files = %q, want only .beads/config.yaml", files)
+		}
+		if status := runGitForCommitConfigTest(t, repo, "status", "--porcelain"); status != "A  work.txt\n" {
+			t.Fatalf("git status = %q, want %q", status, "A  work.txt\n")
+		}
+	})
+}
+
+// TestCommitBeadsConfigUnchangedNoOpWithStagedFiles verifies that when
+// .beads/config.yaml has no diff vs HEAD (e.g. re-running `bd dolt remote add
+// origin` with the same URL), no commit is created, unrelated staged files
+// stay staged, and no warning is printed.
+func TestCommitBeadsConfigUnchangedNoOpWithStagedFiles(t *testing.T) {
+	repo := setupIsolatedGitRepoForCommitConfig(t, true)
+	configPath := filepath.Join(repo, ".beads", "config.yaml")
+	if err := os.WriteFile(configPath, []byte("sync:\n  remote: git+https://example.com/repo.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml")
+	runGitForCommitConfigTest(t, repo, "commit", "-m", "initial config")
+
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForCommitConfigTest(t, repo, "add", "work.txt")
+
+	beforeHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+	var committed bool
+	stderr := captureStderr(t, func() {
+		committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+	})
+	if committed {
+		t.Fatalf("commitBeadsConfigForActiveRepo = true, want false when config.yaml is unchanged")
+	}
+	if stderr != "" {
+		t.Fatalf("unexpected stderr: %q", stderr)
+	}
+	afterHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+	if afterHead != beforeHead {
+		t.Fatalf("HEAD moved from %s to %s; unchanged config must not create a commit", beforeHead, afterHead)
+	}
+	if status := runGitForCommitConfigTest(t, repo, "status", "--porcelain"); status != "A  work.txt\n" {
+		t.Fatalf("git status = %q, want %q", status, "A  work.txt\n")
+	}
+}
+
+// TestCommitBeadsConfigSkipsDuringInProgressGitOperation verifies that
+// unfinished merges (MERGE_HEAD), cherry-picks (CHERRY_PICK_HEAD), reverts
+// (REVERT_HEAD), and rebases (rebase-merge) are never silently finalized or
+// polluted with an auto-commit of .beads/config.yaml.
+func TestCommitBeadsConfigSkipsDuringInProgressGitOperation(t *testing.T) {
+	t.Run("merge --no-commit (tracked config.yaml)", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "track config")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "-b", "other")
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("other\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "other.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "other branch")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "main")
+		if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "main.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "main branch")
+
+		runGitForCommitConfigTest(t, repo, "merge", "--no-commit", "--no-ff", "other")
+		beforeHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/beads.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("commitBeadsConfigForActiveRepo = true during merge, want false")
+		}
+		if !strings.Contains(stderr, "git merge is in progress") {
+			t.Fatalf("stderr = %q, want warning naming merge in progress", stderr)
+		}
+		if afterHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD")); afterHead != beforeHead {
+			t.Fatalf("HEAD changed during unfinished merge: %s -> %s", beforeHead, afterHead)
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".git", "MERGE_HEAD")); err != nil {
+			t.Fatalf("MERGE_HEAD disappeared: %v", err)
+		}
+		// .beads/config.yaml must not have been staged into the merge index.
+		if status := runGitForCommitConfigTest(t, repo, "status", "--porcelain", "--", ".beads/config.yaml"); status != " M .beads/config.yaml\n" {
+			t.Fatalf("config.yaml status = %q, want unstaged modification %q", status, " M .beads/config.yaml\n")
+		}
+	})
+
+	t.Run("merge --no-commit (untracked config.yaml stays untracked)", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		runGitForCommitConfigTest(t, repo, "checkout", "-b", "other")
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("other\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "other.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "other branch")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "main")
+		if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "main.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "main branch")
+		runGitForCommitConfigTest(t, repo, "merge", "--no-commit", "--no-ff", "other")
+
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("sync:\n  remote: https://example.com/beads.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("commitBeadsConfigForActiveRepo = true during merge, want false")
+		}
+		if !strings.Contains(stderr, "git merge is in progress") {
+			t.Fatalf("stderr = %q, want warning naming merge in progress", stderr)
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".git", "MERGE_HEAD")); err != nil {
+			t.Fatalf("MERGE_HEAD disappeared: %v", err)
+		}
+		if status := runGitForCommitConfigTest(t, repo, "status", "--porcelain", "--", ".beads/config.yaml"); status != "?? .beads/config.yaml\n" {
+			t.Fatalf("config.yaml status = %q, want untracked %q", status, "?? .beads/config.yaml\n")
+		}
+	})
+
+	t.Run("cherry-pick conflict (CHERRY_PICK_HEAD)", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("base\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "base")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "-b", "other")
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("other\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "other")
+		otherSHA := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		runGitForCommitConfigTest(t, repo, "checkout", "main")
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "main")
+		beforeHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		if _, err := runGitMayFail(repo, "cherry-pick", otherSHA); err == nil {
+			t.Fatalf("expected cherry-pick conflict")
+		}
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/beads.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("commitBeadsConfigForActiveRepo = true during cherry-pick, want false")
+		}
+		if !strings.Contains(stderr, "git cherry-pick is in progress") {
+			t.Fatalf("stderr = %q, want warning naming cherry-pick in progress", stderr)
+		}
+		if afterHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD")); afterHead != beforeHead {
+			t.Fatalf("HEAD changed during cherry-pick: %s -> %s", beforeHead, afterHead)
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".git", "CHERRY_PICK_HEAD")); err != nil {
+			t.Fatalf("CHERRY_PICK_HEAD disappeared: %v", err)
+		}
+	})
+
+	t.Run("revert conflict (REVERT_HEAD)", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "v1")
+
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "v2")
+		v2SHA := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("v3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "v3")
+		beforeHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		if _, err := runGitMayFail(repo, "revert", v2SHA); err == nil {
+			t.Fatalf("expected revert conflict")
+		}
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/beads.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("commitBeadsConfigForActiveRepo = true during revert, want false")
+		}
+		if !strings.Contains(stderr, "git revert is in progress") {
+			t.Fatalf("stderr = %q, want warning naming revert in progress", stderr)
+		}
+		if afterHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD")); afterHead != beforeHead {
+			t.Fatalf("HEAD changed during revert: %s -> %s", beforeHead, afterHead)
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".git", "REVERT_HEAD")); err != nil {
+			t.Fatalf("REVERT_HEAD disappeared: %v", err)
+		}
+	})
+
+	t.Run("rebase conflict (rebase-merge)", func(t *testing.T) {
+		repo := setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(repo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("base\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", ".beads/config.yaml", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "base")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "-b", "feat")
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("feat\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "feat")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "main")
+		if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, repo, "add", "conflict.txt")
+		runGitForCommitConfigTest(t, repo, "commit", "-m", "main")
+
+		runGitForCommitConfigTest(t, repo, "checkout", "feat")
+		if _, err := runGitMayFail(repo, "rebase", "main"); err == nil {
+			t.Fatalf("expected rebase conflict")
+		}
+		beforeHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD"))
+
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/beads.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("commitBeadsConfigForActiveRepo = true during rebase, want false")
+		}
+		if !strings.Contains(stderr, "git rebase is in progress") {
+			t.Fatalf("stderr = %q, want warning naming rebase in progress", stderr)
+		}
+		if afterHead := strings.TrimSpace(runGitForCommitConfigTest(t, repo, "rev-parse", "HEAD")); afterHead != beforeHead {
+			t.Fatalf("HEAD changed during rebase: %s -> %s", beforeHead, afterHead)
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".git", "rebase-merge")); err != nil {
+			t.Fatalf("rebase-merge disappeared: %v", err)
+		}
+	})
+}
+
+// TestCommitBeadsConfigFailedCommitRestoresUntrackedIndex verifies that if
+// committing a newly created, untracked .beads/config.yaml fails (e.g. GPG
+// signing failure), the intent-to-add entry is rolled back so the user's index
+// is left untouched and config.yaml remains on disk.
+func TestCommitBeadsConfigFailedCommitRestoresUntrackedIndex(t *testing.T) {
+	repo := setupIsolatedGitRepoForCommitConfig(t, false)
+	runGitForCommitConfigTest(t, repo, "config", "commit.gpgsign", "true")
+	runGitForCommitConfigTest(t, repo, "config", "gpg.program", "false")
+
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForCommitConfigTest(t, repo, "add", "work.txt")
+
+	configPath := filepath.Join(repo, ".beads", "config.yaml")
+	if err := os.WriteFile(configPath, []byte("sync:\n  remote: https://example.com/repo.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeStatus := runGitForCommitConfigTest(t, repo, "status", "--porcelain")
+
+	var committed bool
+	stderr := captureStderr(t, func() {
+		committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+	})
+	if committed {
+		t.Fatalf("commitBeadsConfigForActiveRepo = true on signing failure, want false")
+	}
+	if !strings.Contains(stderr, "failed to commit config change") {
+		t.Fatalf("stderr = %q, want failure warning", stderr)
+	}
+	if afterStatus := runGitForCommitConfigTest(t, repo, "status", "--porcelain"); afterStatus != beforeStatus {
+		t.Fatalf("git status after failed commit = %q, want unchanged %q", afterStatus, beforeStatus)
+	}
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("config.yaml was removed from disk: %v", err)
+	}
+}
+
+// TestCommitBeadsConfigLinkedWorktree verifies that in a linked git worktree,
+// config commits target the worktree owning the modified .beads/config.yaml
+// (its branch and index), never sweep staged files from either checkout, and
+// inspect the target worktree's own gitdir for in-progress operations.
+func TestCommitBeadsConfigLinkedWorktree(t *testing.T) {
+	setupWorktreePair := func(t *testing.T) (mainRepo, wtDir string) {
+		t.Helper()
+		mainRepo = setupIsolatedGitRepoForCommitConfig(t, true)
+		configPath := filepath.Join(mainRepo, ".beads", "config.yaml")
+		if err := os.WriteFile(configPath, []byte("issue-prefix: tst\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, mainRepo, "add", ".beads/config.yaml")
+		runGitForCommitConfigTest(t, mainRepo, "commit", "-m", "track config")
+
+		wtDir = filepath.Join(t.TempDir(), "wt-feature")
+		runGitForCommitConfigTest(t, mainRepo, "worktree", "add", "-b", "feature", wtDir)
+
+		// Stage unrelated files in BOTH checkouts.
+		if err := os.WriteFile(filepath.Join(mainRepo, "main-work.txt"), []byte("main wip\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, mainRepo, "add", "main-work.txt")
+
+		if err := os.WriteFile(filepath.Join(wtDir, "wt-work.txt"), []byte("wt wip\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, wtDir, "add", "wt-work.txt")
+		return mainRepo, wtDir
+	}
+
+	t.Run("worktree commits its own config.yaml without touching main checkout", func(t *testing.T) {
+		mainRepo, wtDir := setupWorktreePair(t)
+		mainHeadBefore := strings.TrimSpace(runGitForCommitConfigTest(t, mainRepo, "rev-parse", "HEAD"))
+
+		// Unset BEADS_DIR and stand in the linked worktree, matching normal CLI usage.
+		t.Setenv("BEADS_DIR", "")
+		t.Chdir(wtDir)
+		internalbeads.ResetCaches()
+		internalgit.ResetCaches()
+		config.ResetForTesting()
+
+		wtConfig := filepath.Join(wtDir, ".beads", "config.yaml")
+		if err := os.WriteFile(wtConfig, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/wt.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+			t.Fatalf("commitBeadsConfigForActiveRepo = false in linked worktree, want true")
+		}
+
+		// Linked worktree (branch feature) got the config-only commit; wt-work.txt stays staged.
+		if got := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "log", "-1", "--format=%s")); got != "bd: update sync.remote" {
+			t.Fatalf("worktree HEAD subject = %q, want %q", got, "bd: update sync.remote")
+		}
+		if files := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+			t.Fatalf("worktree committed files = %q, want only .beads/config.yaml", files)
+		}
+		if status := runGitForCommitConfigTest(t, wtDir, "status", "--porcelain"); status != "A  wt-work.txt\n" {
+			t.Fatalf("worktree status = %q, want %q", status, "A  wt-work.txt\n")
+		}
+
+		// Main checkout (branch main) was completely untouched.
+		if mainHeadAfter := strings.TrimSpace(runGitForCommitConfigTest(t, mainRepo, "rev-parse", "HEAD")); mainHeadAfter != mainHeadBefore {
+			t.Fatalf("main checkout HEAD changed from %s to %s when committing from linked worktree", mainHeadBefore, mainHeadAfter)
+		}
+		if status := runGitForCommitConfigTest(t, mainRepo, "status", "--porcelain"); status != "A  main-work.txt\n" {
+			t.Fatalf("main checkout status = %q, want %q", status, "A  main-work.txt\n")
+		}
+	})
+
+	t.Run("worktree pointing BEADS_DIR at main commits only main config.yaml", func(t *testing.T) {
+		mainRepo, wtDir := setupWorktreePair(t)
+		wtHeadBefore := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "rev-parse", "HEAD"))
+
+		t.Setenv("BEADS_DIR", filepath.Join(mainRepo, ".beads"))
+		t.Chdir(wtDir)
+		internalbeads.ResetCaches()
+		internalgit.ResetCaches()
+		config.ResetForTesting()
+
+		mainConfig := filepath.Join(mainRepo, ".beads", "config.yaml")
+		if err := os.WriteFile(mainConfig, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/main.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+			t.Fatalf("commitBeadsConfigForActiveRepo = false, want true")
+		}
+
+		// Main checkout got ONLY .beads/config.yaml; main-work.txt stayed staged.
+		if files := strings.TrimSpace(runGitForCommitConfigTest(t, mainRepo, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+			t.Fatalf("main committed files = %q, want only .beads/config.yaml", files)
+		}
+		if status := runGitForCommitConfigTest(t, mainRepo, "status", "--porcelain"); status != "A  main-work.txt\n" {
+			t.Fatalf("main status = %q, want %q", status, "A  main-work.txt\n")
+		}
+
+		// Worktree stayed untouched.
+		if wtHeadAfter := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "rev-parse", "HEAD")); wtHeadAfter != wtHeadBefore {
+			t.Fatalf("worktree HEAD changed from %s to %s", wtHeadBefore, wtHeadAfter)
+		}
+		if status := runGitForCommitConfigTest(t, wtDir, "status", "--porcelain"); status != "A  wt-work.txt\n" {
+			t.Fatalf("worktree status = %q, want %q", status, "A  wt-work.txt\n")
+		}
+	})
+
+	t.Run("merge in main does not block linked worktree; merge in worktree blocks worktree", func(t *testing.T) {
+		mainRepo, wtDir := setupWorktreePair(t)
+		// Unstage main-work.txt so main can start a clean merge --no-commit.
+		runGitForCommitConfigTest(t, mainRepo, "reset", "--hard", "HEAD")
+		runGitForCommitConfigTest(t, mainRepo, "checkout", "-b", "side")
+		if err := os.WriteFile(filepath.Join(mainRepo, "side.txt"), []byte("side\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, mainRepo, "add", "side.txt")
+		runGitForCommitConfigTest(t, mainRepo, "commit", "-m", "side")
+		runGitForCommitConfigTest(t, mainRepo, "checkout", "main")
+		if err := os.WriteFile(filepath.Join(mainRepo, "main2.txt"), []byte("main2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitForCommitConfigTest(t, mainRepo, "add", "main2.txt")
+		runGitForCommitConfigTest(t, mainRepo, "commit", "-m", "main2")
+		runGitForCommitConfigTest(t, mainRepo, "merge", "--no-commit", "--no-ff", "side")
+
+		// Linked worktree has NO merge in progress, so committing wt/.beads/config.yaml succeeds.
+		t.Setenv("BEADS_DIR", "")
+		t.Chdir(wtDir)
+		internalbeads.ResetCaches()
+		internalgit.ResetCaches()
+		config.ResetForTesting()
+
+		wtConfig := filepath.Join(wtDir, ".beads", "config.yaml")
+		if err := os.WriteFile(wtConfig, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/wt1.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote") {
+			t.Fatalf("worktree commit was blocked by main checkout's merge")
+		}
+		if _, err := os.Stat(filepath.Join(mainRepo, ".git", "MERGE_HEAD")); err != nil {
+			t.Fatalf("main checkout MERGE_HEAD disappeared: %v", err)
+		}
+
+		// Now start a merge in the linked worktree itself and verify it IS blocked.
+		runGitForCommitConfigTest(t, wtDir, "reset", "--hard", "HEAD")
+		runGitForCommitConfigTest(t, wtDir, "merge", "--no-commit", "--no-ff", "side")
+		wtHeadBefore := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "rev-parse", "HEAD"))
+		if err := os.WriteFile(wtConfig, []byte("issue-prefix: tst\nsync:\n  remote: https://example.com/wt2.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var committed bool
+		stderr := captureStderr(t, func() {
+			committed = commitBeadsConfigForActiveRepo(context.Background(), "bd: update sync.remote")
+		})
+		if committed {
+			t.Fatalf("worktree commit succeeded during worktree merge, want false")
+		}
+		if !strings.Contains(stderr, "git merge is in progress") {
+			t.Fatalf("stderr = %q, want merge-in-progress warning", stderr)
+		}
+		if wtHeadAfter := strings.TrimSpace(runGitForCommitConfigTest(t, wtDir, "rev-parse", "HEAD")); wtHeadAfter != wtHeadBefore {
+			t.Fatalf("worktree HEAD changed during worktree merge: %s -> %s", wtHeadBefore, wtHeadAfter)
+		}
+	})
+}
+
+// statefulRemoteStore tracks added/removed remotes in memory so end-to-end
+// remote add, idempotent re-add, and remove tests exercise real store paths.
+type statefulRemoteStore struct {
+	fakeSyncStore
+}
+
+func (s *statefulRemoteStore) AddRemote(_ context.Context, name, url string) error {
+	s.remotes = append(s.remotes, storage.RemoteInfo{Name: name, URL: url})
+	return nil
+}
+
+func (s *statefulRemoteStore) RemoveRemote(_ context.Context, name string) error {
+	out := s.remotes[:0]
+	for _, r := range s.remotes {
+		if r.Name != name {
+			out = append(out, r)
+		}
+	}
+	s.remotes = out
+	return nil
+}
+
+// TestDoltRemoteAddAndRemovePreserveUserStagedFiles exercises the full CLI
+// handlers (`bd dolt remote add origin`, re-running with the same URL, and
+// `bd dolt remote remove origin`) with unrelated user-staged files present.
+func TestDoltRemoteAddAndRemovePreserveUserStagedFiles(t *testing.T) {
+	dir := remoteWriteWorkspace(t, true)
+	runGitForCommitConfigTest(t, dir, "add", ".beads/config.yaml")
+	runGitForCommitConfigTest(t, dir, "commit", "-m", "track config")
+
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte("user work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForCommitConfigTest(t, dir, "add", "work.txt")
+
+	st := &statefulRemoteStore{}
+	const url = "https://example.com/org/beads.git"
+
+	// 1. Add origin: commits only .beads/config.yaml; work.txt stays staged.
+	_, stderr := runDoltRemoteAdd(t, st, false, "origin", url)
+	if stderr != "" {
+		t.Fatalf("unexpected stderr on remote add: %q", stderr)
+	}
+	if got := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "log", "-1", "--format=%s")); got != "bd: update sync.remote" {
+		t.Fatalf("HEAD subject after add = %q, want %q", got, "bd: update sync.remote")
+	}
+	if files := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+		t.Fatalf("files in add commit = %q, want only .beads/config.yaml", files)
+	}
+	if status := runGitForCommitConfigTest(t, dir, "status", "--porcelain"); status != "A  work.txt\n" {
+		t.Fatalf("status after add = %q, want %q", status, "A  work.txt\n")
+	}
+
+	// 2. Re-run add origin with the SAME URL: no diff in config.yaml, so NO
+	// new commit is created and work.txt stays staged.
+	headAfterFirstAdd := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "rev-parse", "HEAD"))
+	_, stderr = runDoltRemoteAdd(t, st, false, "origin", url)
+	if stderr != "" {
+		t.Fatalf("unexpected stderr on idempotent remote add: %q", stderr)
+	}
+	if headAfterSecondAdd := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "rev-parse", "HEAD")); headAfterSecondAdd != headAfterFirstAdd {
+		t.Fatalf("re-running remote add with same URL created commit %s (was %s)", headAfterSecondAdd, headAfterFirstAdd)
+	}
+	if status := runGitForCommitConfigTest(t, dir, "status", "--porcelain"); status != "A  work.txt\n" {
+		t.Fatalf("status after idempotent add = %q, want %q", status, "A  work.txt\n")
+	}
+
+	// 3. Remove origin: commits only .beads/config.yaml; work.txt stays staged.
+	saveAndRestoreGlobals(t)
+	resetCommandContext()
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	store = st
+	jsonOutput = false
+	var removeErr error
+	stdout, stderr := captureStdio(t, func() {
+		removeErr = doltRemoteRemoveCmd.RunE(doltRemoteRemoveCmd, []string{"origin"})
+	})
+	if removeErr != nil {
+		t.Fatalf("bd dolt remote remove origin: %v\nstdout:\n%s\nstderr:\n%s", removeErr, stdout, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("unexpected stderr on remote remove: %q", stderr)
+	}
+	if got := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "log", "-1", "--format=%s")); got != "bd: clear sync.remote" {
+		t.Fatalf("HEAD subject after remove = %q, want %q", got, "bd: clear sync.remote")
+	}
+	if files := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+		t.Fatalf("files in remove commit = %q, want only .beads/config.yaml", files)
+	}
+	if status := runGitForCommitConfigTest(t, dir, "status", "--porcelain"); status != "A  work.txt\n" {
+		t.Fatalf("status after remove = %q, want %q", status, "A  work.txt\n")
+	}
+}
+
+// TestDoltPushAdoptionPreservesUserStagedFiles verifies that `bd dolt push
+// --yes` (and `bd sync --yes`, which shares adoptGitOriginRemoteForPush) only
+// commits .beads/config.yaml and preserves unrelated user-staged files.
+func TestDoltPushAdoptionPreservesUserStagedFiles(t *testing.T) {
+	dir := remoteWriteWorkspace(t, true)
+	runGitForCommitConfigTest(t, dir, "add", ".beads/config.yaml")
+	runGitForCommitConfigTest(t, dir, "commit", "-m", "track config")
+	runGitCommand(t, dir, "remote", "add", "origin", "https://example.com/org/repo.git")
+
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte("user work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForCommitConfigTest(t, dir, "add", "work.txt")
+
+	raw := &recordingRemoteStore{}
+	setupSyncCommandTest(t, &raw.fakeSyncStore)
+	store = raw
+	jsonOutput = false
+	for _, f := range []struct{ name, value string }{
+		{"yes", "true"}, {"no-adopt", "false"}, {"force", "false"}, {"remote", ""},
+	} {
+		if err := doltPushCmd.Flags().Set(f.name, f.value); err != nil {
+			t.Fatalf("set --%s: %v", f.name, err)
+		}
+	}
+	t.Cleanup(func() { _ = doltPushCmd.Flags().Set("yes", "false") })
+
+	var err error
+	stdout, stderr := captureStdio(t, func() { err = doltPushCmd.RunE(doltPushCmd, nil) })
+	if err != nil {
+		t.Fatalf("bd dolt push --yes: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if files := strings.TrimSpace(runGitForCommitConfigTest(t, dir, "show", "--name-only", "--format=", "HEAD")); files != ".beads/config.yaml" {
+		t.Fatalf("files in push-adoption commit = %q, want only .beads/config.yaml", files)
+	}
+	if status := runGitForCommitConfigTest(t, dir, "status", "--porcelain"); status != "A  work.txt\n" {
+		t.Fatalf("status after push adoption = %q, want %q", status, "A  work.txt\n")
+	}
+}
