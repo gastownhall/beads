@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/steveyegge/beads/internal/storage"
 )
 
 // conflictRowFor builds a rawConflictRow the way dolt_conflicts_<table> reports
@@ -861,5 +865,102 @@ func TestFreshRowLockDistinctFrom(t *testing.T) {
 		if v == 0 {
 			t.Fatal("minted token must be non-zero")
 		}
+	}
+}
+
+// TestSetOperatorIssueIDs covers what the embedded engine cannot produce or
+// make fail; TestEmbeddedMergeAndSettleNamesConflictingIssues covers the rest.
+func TestSetOperatorIssueIDs(t *testing.T) {
+	dependencyCols := []string{"our_id", "their_id", "our_issue_id", "their_issue_id",
+		"our_depends_on_issue_id", "their_depends_on_issue_id", "our_depends_on_wisp_id", "their_depends_on_wisp_id",
+		"our_depends_on_external", "their_depends_on_external", "our_type", "their_type"}
+	labelCols := []string{"base_issue_id", "our_issue_id", "their_issue_id", "base_label", "our_label", "their_label"}
+	cases := []struct {
+		name   string
+		table  string
+		rows   *sqlmock.Rows
+		want   []string
+		unread bool
+	}{
+		{name: "issue rows unreadable", table: "issues"},
+		{name: "dependency rows unreadable", table: "dependencies"},
+		{
+			name: "labels, one side removed", table: "labels", want: []string{"bd-a", "bd-b"},
+			rows: sqlmock.NewRows(labelCols).
+				AddRow("bd-b", nil, "bd-b", "x", nil, "x").
+				AddRow("bd-a", "bd-a", nil, "x", "x", nil).
+				AddRow("bd-same", "bd-same", "bd-same", "x", "x", "x"),
+		},
+		{
+			name: "comment under another issue", table: "comments", want: []string{"bd-new", "bd-old"},
+			rows: sqlmock.NewRows([]string{"base_id", "our_id", "their_id", "base_issue_id", "our_issue_id", "their_issue_id"}).
+				AddRow("c1", "c1", "c1", "bd-old", "bd-old", "bd-new"),
+		},
+		{
+			name: "events are only an audit trail", table: "events", unread: true,
+			rows: sqlmock.NewRows([]string{"our_id", "their_id", "our_issue_id", "their_issue_id"}).
+				AddRow("e1", nil, "bd-a", nil),
+		},
+		{
+			name: "dependency removed on one side", table: "dependencies", want: []string{"bd-a", "bd-b"},
+			rows: sqlmock.NewRows(dependencyCols).
+				AddRow(nil, "d1", nil, "bd-b", nil, "bd-t", nil, nil, nil, nil, nil, "blocks").
+				AddRow("d2", nil, "bd-a", nil, "bd-t", nil, nil, nil, nil, nil, "blocks", nil),
+		},
+		{
+			name: "dependency with a different source or target", table: "dependencies", want: []string{"bd-new", "bd-old", "bd-x"},
+			rows: sqlmock.NewRows(dependencyCols).
+				AddRow("d1", "d1", "bd-old", "bd-new", "bd-t", "bd-t", nil, nil, nil, nil, "blocks", "blocks").
+				AddRow("d2", "d2", "bd-x", "bd-x", "bd-t", "bd-u", nil, nil, nil, nil, "blocks", "blocks"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			query := mock.ExpectQuery("FROM `?dolt_conflicts_" + tc.table)
+			if tc.rows != nil {
+				query.WillReturnRows(tc.rows)
+			} else {
+				query.WillReturnError(errors.New("boom"))
+			}
+			conflicts := []storage.Conflict{{Field: "child_counters"}, {Field: tc.table}}
+			SetOperatorIssueIDs(context.Background(), db, conflicts)
+			if conflicts[0].IssueIDs != nil || !slices.Equal(conflicts[1].IssueIDs, tc.want) {
+				t.Errorf("conflicts = %+v, want only %s to name %v", conflicts, tc.table, tc.want)
+			}
+			if read := mock.ExpectationsWereMet() == nil; read == tc.unread {
+				t.Errorf("%s rows read = %v, want %v", tc.table, read, !tc.unread)
+			}
+		})
+	}
+}
+
+func TestMergeConflictsErrorNamesIssues(t *testing.T) {
+	const base = "merge conflicts in dependencies, issues require operator resolution; merge aborted and working set restored"
+	many := make([]string, maxNamedIssues+2)
+	for i := range many {
+		many[i] = fmt.Sprintf("bd-%02d", i)
+	}
+	limit := strings.Join(many[:maxNamedIssues], ", ")
+	cases := []struct {
+		name         string
+		dependencies []string
+		issues       []string
+		want         string
+	}{
+		{name: "none", want: base},
+		{name: "an issue in both tables", dependencies: []string{"bd-b"}, issues: []string{"bd-a", "bd-b"}, want: base + " (conflicting issues: bd-a, bd-b)"},
+		{name: "at the limit", issues: many[:maxNamedIssues], want: base + " (conflicting issues: " + limit + ")"},
+		{name: "past the limit", issues: many, want: base + " (conflicting issues: " + limit + " and 2 more)"},
+		{name: "control characters", issues: []string{"bd-\x1b[2J"}, want: base + ` (conflicting issues: "bd-\x1b[2J")`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &MergeConflictsError{Conflicts: []storage.Conflict{
+				{Field: "dependencies", IssueIDs: tc.dependencies}, {Field: "issues", IssueIDs: tc.issues}}}
+			if got := err.Error(); got != tc.want {
+				t.Errorf("Error() = %q\nwant      %q", got, tc.want)
+			}
+		})
 	}
 }

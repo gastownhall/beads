@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -346,6 +347,88 @@ func TestEmbeddedMergeAndSettleReportsOperatorConflicts(t *testing.T) {
 	}
 	if title != "ours" {
 		t.Errorf("local title = %q after aborted merge, want %q", title, "ours")
+	}
+}
+
+// TestEmbeddedMergeAndSettleNamesConflictingIssues: a refused merge names the
+// issues that need an operator, whichever side still has the row, and none of
+// those it would have settled had they conflicted alone.
+func TestEmbeddedMergeAndSettleNamesConflictingIssues(t *testing.T) {
+	te := newTestEnv(t, "nameissues")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	insert := func(id, title string) string {
+		return fmt.Sprintf("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type, updated_at) "+
+			"VALUES ('%s', '%s', '', '', '', '', 'open', 2, 'task', '2026-01-01 00:00:00')", id, title)
+	}
+	set := func(id, assignment string, day int) string {
+		return fmt.Sprintf("UPDATE issues SET %s, updated_at = '2026-01-%02d 00:00:00' WHERE id = '%s'", assignment, day, id)
+	}
+	dependency := func(id, issue, depType, by string) string {
+		return fmt.Sprintf("INSERT INTO dependencies (id, issue_id, depends_on_issue_id, type, created_at, created_by) "+
+			"VALUES ('%s', '%s', 'nci-target', '%s', '2026-01-02 00:00:00', '%s')", id, issue, depType, by)
+	}
+	const commentID = "00000000-0000-0000-0000-0000000000c1"
+	var stmts []string
+	for _, id := range []string{"nci-both", "nci-gone-here", "nci-gone-there", "nci-one-side", "nci-newer-wins", "nci-disjoint", "nci-dep-type", "nci-dep-audit", "nci-comment", "nci-target"} {
+		stmts = append(stmts, insert(id, "base"))
+	}
+	stmts = append(stmts,
+		"INSERT INTO comments (id, issue_id, author, text, created_at) VALUES ('"+commentID+"', 'nci-comment', 'peer', 'base', '2026-01-01 00:00:00')",
+		"CALL DOLT_COMMIT('-Am', 'seed')",
+		"CALL DOLT_BRANCH('ncipeer', 'HEAD')",
+
+		set("nci-both", "title = 'ours'", 2),
+		"DELETE FROM issues WHERE id = 'nci-gone-here'",
+		set("nci-gone-there", "title = 'ours'", 2),
+		insert("nci-added", "ours"),
+		set("nci-newer-wins", "title = 'ours'", 2),
+		set("nci-disjoint", "title = 'ours'", 2),
+		dependency("00000000-0000-0000-0000-0000000000d1", "nci-dep-type", "blocks", "ours"),
+		dependency("00000000-0000-0000-0000-0000000000d2", "nci-dep-audit", "blocks", "ours"),
+		"UPDATE comments SET text = 'ours' WHERE id = '"+commentID+"'",
+		"CALL DOLT_COMMIT('-Am', 'ours')",
+
+		"CALL DOLT_CHECKOUT('ncipeer')",
+		set("nci-both", "title = 'theirs'", 2),
+		set("nci-gone-here", "title = 'theirs'", 2),
+		"DELETE FROM issues WHERE id = 'nci-gone-there'",
+		insert("nci-added", "theirs"),
+		set("nci-one-side", "title = 'theirs'", 2),
+		set("nci-newer-wins", "title = 'theirs'", 3),
+		set("nci-disjoint", "priority = 1", 3),
+		dependency("00000000-0000-0000-0000-0000000000d1", "nci-dep-type", "related", "theirs"),
+		dependency("00000000-0000-0000-0000-0000000000d2", "nci-dep-audit", "blocks", "theirs"),
+		"UPDATE comments SET text = 'theirs' WHERE id = '"+commentID+"'",
+		"CALL DOLT_COMMIT('-Am', 'theirs')",
+		"CALL DOLT_CHECKOUT('main')",
+	)
+	for _, q := range stmts {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	err := versioncontrolops.MergeAndSettle(ctx, conn, "ncipeer")
+	var mce *versioncontrolops.MergeConflictsError
+	if !errors.As(err, &mce) {
+		t.Fatalf("want MergeConflictsError, got: %v", err)
+	}
+	want := map[string][]string{
+		"issues":       {"nci-added", "nci-both", "nci-gone-here", "nci-gone-there"},
+		"dependencies": {"nci-dep-type"},
+		"comments":     {"nci-comment"},
+	}
+	got := map[string][]string{}
+	for _, c := range mce.Conflicts {
+		got[c.Field] = c.IssueIDs
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("issues by table = %v, want %v", got, want)
+	}
+	if named := "(conflicting issues: nci-added, nci-both, nci-comment, nci-dep-type, nci-gone-here, nci-gone-there)"; !strings.HasSuffix(err.Error(), named) {
+		t.Errorf("error does not end with %q: %v", named, err)
 	}
 }
 

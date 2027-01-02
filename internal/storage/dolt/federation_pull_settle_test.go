@@ -192,6 +192,9 @@ func TestPullFromReportsOperatorConflicts(t *testing.T) {
 	for _, c := range conflicts {
 		if c.Field == "issues" {
 			foundIssues = true
+			if len(c.IssueIDs) != 1 || c.IssueIDs[0] != "opcpeer-x" {
+				t.Errorf("IssueIDs = %v, want [opcpeer-x]", c.IssueIDs)
+			}
 		}
 	}
 	if !foundIssues {

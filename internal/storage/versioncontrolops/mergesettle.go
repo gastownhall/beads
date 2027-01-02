@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/kvkeys"
@@ -99,13 +100,26 @@ type MergeConflictsError struct {
 	MergeErr error
 }
 
+// maxNamedIssues bounds the issue IDs MergeConflictsError prints; Conflicts
+// carries all of them.
+const maxNamedIssues = 10
+
 func (e *MergeConflictsError) Error() string {
 	tables := make([]string, len(e.Conflicts))
 	for i, c := range e.Conflicts {
 		tables[i] = c.Field
 	}
-	return fmt.Sprintf("merge conflicts in %s require operator resolution; merge aborted and working set restored",
+	msg := fmt.Sprintf("merge conflicts in %s require operator resolution; merge aborted and working set restored",
 		strings.Join(tables, ", "))
+	issues := storage.ConflictIssueIDs(e.Conflicts)
+	if len(issues) == 0 {
+		return msg
+	}
+	more := ""
+	if extra := len(issues) - maxNamedIssues; extra > 0 {
+		issues, more = issues[:maxNamedIssues], fmt.Sprintf(" and %d more", extra)
+	}
+	return fmt.Sprintf("%s (conflicting issues: %s%s)", msg, remedy.PrintedList(issues, ", "), more)
 }
 
 func (e *MergeConflictsError) Unwrap() error { return e.MergeErr }
@@ -158,6 +172,7 @@ func SettleMerge(ctx context.Context, db DBConn, mergeErr error, preMergeClean b
 	if !resolved {
 		if conflicts, err := GetConflicts(ctx, db); err == nil && len(conflicts) > 0 {
 			if strategy == "" {
+				SetOperatorIssueIDs(ctx, db, conflicts)
 				abortMerge(ctx, db, preMergeClean)
 				return &MergeConflictsError{Conflicts: conflicts, MergeErr: mergeErr}
 			}
@@ -802,6 +817,13 @@ func CommitSettledMerge(ctx context.Context, db DBConn, resolved, repaired bool)
 // conflict audit-only. It returns false if any conflicted row differs in identity or
 // type, or was deleted on one side (an add/delete conflict).
 func dependencyConflictsAreAuditOnly(ctx context.Context, db DBConn) (bool, error) {
+	declined, err := operatorDependencyConflicts(ctx, db)
+	return err == nil && len(declined) == 0, err
+}
+
+// operatorDependencyConflicts returns the source issue of every conflicted
+// dependency that dependencyConflictsAreAuditOnly's rules leave to an operator.
+func operatorDependencyConflicts(ctx context.Context, db DBConn) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT our_id, their_id,
 		       our_issue_id, their_issue_id,
@@ -811,10 +833,11 @@ func dependencyConflictsAreAuditOnly(ctx context.Context, db DBConn) (bool, erro
 		       our_type, their_type
 		FROM dolt_conflicts_dependencies`)
 	if err != nil {
-		return false, fmt.Errorf("query dependency conflicts: %w", err)
+		return nil, fmt.Errorf("query dependency conflicts: %w", err)
 	}
 	defer rows.Close()
 
+	var declined []string
 	for rows.Next() {
 		var (
 			ourID, theirID             sql.NullString
@@ -827,29 +850,36 @@ func dependencyConflictsAreAuditOnly(ctx context.Context, db DBConn) (bool, erro
 		if err := rows.Scan(&ourID, &theirID, &ourIssue, &theirIssue,
 			&ourDepIssue, &theirDepIssue, &ourDepWisp, &theirDepWisp,
 			&ourDepExt, &theirDepExt, &ourType, &theirType); err != nil {
-			return false, fmt.Errorf("scan dependency conflict: %w", err)
+			return nil, fmt.Errorf("scan dependency conflict: %w", err)
+		}
+		source := ourIssue.String
+		if !ourID.Valid {
+			source = theirIssue.String
 		}
 		// One side deleted the edge (add/delete conflict): leave for the operator.
 		if !ourID.Valid || !theirID.Valid {
-			return false, nil
+			declined = append(declined, source)
+			continue
 		}
 		// Same edge requires the same source issue. A differing issue_id means the
 		// shared id is stale on one side (e.g. a rename), not a shared edge.
 		if ourIssue.Valid != theirIssue.Valid || ourIssue.String != theirIssue.String {
-			return false, nil
+			declined = append(declined, source, theirIssue.String)
+			continue
 		}
 		// ...and the same resolved target.
 		ourTarget, ourOK := resolveConflictDepTarget(ourDepIssue, ourDepWisp, ourDepExt)
 		theirTarget, theirOK := resolveConflictDepTarget(theirDepIssue, theirDepWisp, theirDepExt)
 		if ourOK != theirOK || ourTarget != theirTarget {
-			return false, nil
+			declined = append(declined, source)
+			continue
 		}
 		// A differing type is the only remaining way this is a real semantic conflict.
 		if ourType.Valid != theirType.Valid || ourType.String != theirType.String {
-			return false, nil
+			declined = append(declined, source)
 		}
 	}
-	return true, rows.Err()
+	return declined, rows.Err()
 }
 
 // configConflictsAreMemoryConvergent reports whether every conflicted config

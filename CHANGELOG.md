@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A pull stopped by a merge conflict names the issues that conflict.** The
+  error ends with the IDs of the issues that need an operator, for example
+  `(conflicting issues: bd-a1b2)`, up to ten of them. It named only the table,
+  and the merge is aborted before `bd conflicts list` could show them. Issues bd
+  would have merged by itself are not listed. The rest of the message is
+  unchanged. (GH#8684)
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

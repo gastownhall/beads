@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 )
 
@@ -720,4 +722,57 @@ func resolveUnionConflicts(ctx context.Context, db DBConn, table string, plan []
 		}
 	}
 	return nil
+}
+
+// SetOperatorIssueIDs fills in the IssueIDs of conflicts, the live conflicts of
+// a merge TryAutoResolveMergeConflicts declined. Call it before the abort.
+func SetOperatorIssueIDs(ctx context.Context, db DBConn, conflicts []storage.Conflict) {
+	for i := range conflicts {
+		conflicts[i].IssueIDs = operatorIssueIDs(ctx, db, conflicts[i].Field)
+	}
+}
+
+// operatorIssueIDs returns, sorted, the issues whose conflicts in table the
+// auto-merge leaves to an operator. One such conflict refuses the whole merge,
+// so table can also hold rows it would have settled, which are left out. It is
+// nil when the rows cannot be read, and for a table whose rows do not each
+// belong to one issue an operator would look at; events is an audit trail.
+func operatorIssueIDs(ctx context.Context, db DBConn, table string) []string {
+	var ids []string
+	switch table {
+	case "dependencies":
+		declined, err := operatorDependencyConflicts(ctx, db)
+		if err != nil {
+			return nil
+		}
+		ids = declined
+	case "issues", "labels", "comments":
+		rows, err := loadConflictRows(ctx, db, table)
+		if err != nil {
+			return nil
+		}
+		issueCol := "issue_id"
+		if table == "issues" {
+			issueCol = issuesKeyColumn
+		}
+		for _, row := range rows {
+			var settled bool
+			if table == "issues" {
+				_, settled = mergeIssuesConflictRow(row)
+			} else {
+				_, settled = unionRowIsSafe(row, unionConflictKeyColumns[table])
+			}
+			if settled {
+				continue
+			}
+			// A side that deleted the row has no ID.
+			for _, side := range []string{"our", "their"} {
+				if id := formatConflictValue(mustValue(row, side, issueCol)); id != nil {
+					ids = append(ids, *id)
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
