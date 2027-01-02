@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An embedded workspace whose `metadata.json` names a database it does not
+  hold is refused.** bd created the named database, empty, beside the real
+  one: `bd list` answered `No issues found.` with exit 0, and a later write
+  imported `issues.jsonl` into the new database and was missing once the name
+  was corrected. A `metadata.json` without `dolt_database` did the same with
+  `beads`, and so did a stale `BEADS_DOLT_SERVER_DATABASE`. bd now exits 1
+  before opening anything and names the databases the workspace holds. A
+  workspace that holds no database yet opens as before. (GH#4381)
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a
