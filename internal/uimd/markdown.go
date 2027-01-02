@@ -90,10 +90,23 @@ func RenderMarkdown(markdown string) string {
 		rendered = stripOSC8Hyperlinks(rendered)
 	}
 	if !useANSI && !useHyperlinks {
-		rendered = xansi.Strip(rendered)
+		rendered = trimLinePadding(xansi.Strip(rendered))
 	}
 
 	return rendered
+}
+
+// trimLinePadding drops the spaces Glamour fills each row with up to the wrap
+// width. In styled output that fill carries the block's background. In plain
+// output it is invisible, and a pipe or an agent that captures the text pays
+// for it on every row. Only a row's end is cut, so wrapping and indentation
+// stay as they are.
+func trimLinePadding(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // glamourStylePath picks the glamour style name for the markdown body.

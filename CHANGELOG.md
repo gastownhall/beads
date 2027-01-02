@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`bd show` and `bd comments` no longer pad plain-text rows with spaces.**
+  The markdown renderer fills every row of a description, a design, notes,
+  acceptance criteria, a close reason and a comment with spaces up to the
+  wrap width, which is 80 columns when bd reads no terminal width. In styled
+  output the fill carries a block's background. In output with no ANSI
+  styling and no hyperlinks (a pipe, a file, `NO_COLOR`, a dumb terminal) it
+  is invisible, and a script or an agent that captures the text read it on
+  every row: about a quarter of the characters, on a sample of real issue
+  text. bd now cuts the spaces at the end of each row on that path. Wrapping,
+  indentation and blank rows stay as they were, and so does styled output.
+  A script that compares this output byte for byte against an older
+  capture sees each row end sooner.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

@@ -60,6 +60,40 @@ func TestRenderMarkdownStripsEscapesWhenANSIUnsupported(t *testing.T) {
 	}
 }
 
+// TestRenderMarkdownPlainOutputHasNoLinePadding pins that plain output carries
+// no fill at the row ends. Glamour pads every row with spaces to the wrap
+// width; with no styling the fill is invisible, and a pipe or an agent that
+// captures the output pays for it on every row. Only the row's end is cut:
+// wrapping, blank rows and the indentation inside a code block stay.
+func TestRenderMarkdownPlainOutputHasNoLinePadding(t *testing.T) {
+	withMarkdownEnv(t, map[string]string{
+		"NO_COLOR":        "1",
+		"TERM":            "dumb",
+		"CLICOLOR_FORCE":  "",
+		"FORCE_HYPERLINK": "",
+		"BD_AGENT_MODE":   "",
+		"CLAUDE_CODE":     "",
+	})
+
+	in := "A first paragraph that is long enough to be wrapped by the renderer at eighty columns, twice over, so that it fills rows.\n\n" +
+		"- one item\n- another item\n\n```\nindented := true\n    deeper := true\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nlast"
+	out := RenderMarkdown(in)
+
+	for i, line := range strings.Split(out, "\n") {
+		if strings.TrimRight(line, " ") != line {
+			t.Errorf("row %d carries trailing padding: %q", i, line)
+		}
+	}
+	for _, want := range []string{"\n\n", "indented := true\n", "    deeper := true\n", "last"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered text lost %q:\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "\n"); n < 10 {
+		t.Errorf("rendered text is no longer wrapped into rows (%d newlines):\n%s", n, out)
+	}
+}
+
 func TestRenderMarkdownStripsOSC8WhenHyperlinksUnsupported(t *testing.T) {
 	withMarkdownEnv(t, map[string]string{
 		"NO_COLOR":        "",
