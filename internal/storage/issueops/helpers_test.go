@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/steveyegge/beads/internal/config"
@@ -466,6 +467,81 @@ func TestTableRouting(t *testing.T) {
 			}
 			if gotEvent != tc.wantEvent {
 				t.Errorf("TableRouting() eventTable = %q, want %q", gotEvent, tc.wantEvent)
+			}
+		})
+	}
+}
+
+// GH#8891: an import upsert that advances updated_at must carry these columns
+// with it, and updated_at must stay last so the stale guard compares the stored
+// value. Under the guard an equal timestamp keeps them, empty ones included.
+// Every other upsert keeps them, and source_system is written once.
+func TestIssueUpsertAssignmentsSchedulingFields(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		for _, imp := range []bool{false, true} {
+			sql := issueUpsertAssignments("issues", storage.BatchCreateOptions{RejectStaleUpserts: stale, RewriteSchedulingFields: imp})
+			updatedAt := strings.Index(sql, "updated_at = ")
+			for _, col := range []string{"due_at", "defer_until", "spec_id", "pinned"} {
+				at := strings.Index(sql, col+" = ")
+				if imp && (at < 0 || at > updatedAt) {
+					t.Errorf("stale=%t import: %s assignment at %d, want present before updated_at at %d", stale, col, at, updatedAt)
+				}
+				if guarded := col + " = IF(VALUES(updated_at) > issues.updated_at, VALUES(" + col + "), issues." + col + ")"; imp && stale && !strings.Contains(sql, guarded) {
+					t.Errorf("import: %s is not guarded by a strictly newer updated_at: %s", col, sql)
+				}
+				if !imp && at >= 0 {
+					t.Errorf("stale=%t: %s must not be rewritten outside an import: %s", stale, col, sql)
+				}
+			}
+			if strings.Contains(sql, "source_system = ") {
+				t.Errorf("stale=%t import=%t: source_system must not be rewritten by an upsert: %s", stale, imp, sql)
+			}
+		}
+	}
+}
+
+// GH#8891: when an import row wins, an empty scheduling field clears the stored
+// one only if the row carried its key, and content_hash describes the result.
+func TestResolveImportRow(t *testing.T) {
+	due := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	later := due.Add(time.Hour)
+	stored := types.Issue{ID: "bd-1", Title: "old", DueAt: &due, DeferUntil: &due, SpecID: "spec-a", Pinned: true}
+	stored.ContentHash = stored.ComputeContentHash()
+	incoming := func(mutate func(*types.Issue)) types.Issue {
+		row := types.Issue{ID: "bd-1", Title: "new"}
+		mutate(&row)
+		row.ContentHash = row.ComputeContentHash()
+		return row
+	}
+	for _, tc := range []struct {
+		name       string
+		row        types.Issue
+		due, until *time.Time
+		spec       string
+		pinned     bool
+	}{
+		{"no keys keeps all", incoming(func(*types.Issue) {}), &due, &due, "spec-a", true},
+		{"all keys clears all", incoming(func(i *types.Issue) {
+			i.ImportKeys = types.ImportKeys{DueAt: true, DeferUntil: true, SpecID: true, Pinned: true}
+		}), nil, nil, "", false},
+		{"one key clears one", incoming(func(i *types.Issue) { i.ImportKeys.SpecID = true }), &due, &due, "", true},
+		{"values need no key", incoming(func(i *types.Issue) { i.DueAt, i.SpecID = &later, "spec-b" }), &later, &due, "spec-b", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, storedBefore := tc.row, stored
+			got := ResolveImportRow(&stored, &tc.row)
+			if got.DueAt != tc.due || got.DeferUntil != tc.until || got.SpecID != tc.spec || got.Pinned != tc.pinned {
+				t.Errorf("got due %v defer %v spec %q pinned %t", got.DueAt, got.DeferUntil, got.SpecID, got.Pinned)
+			}
+			if got.Title != "new" {
+				t.Errorf("title = %q, want the incoming one", got.Title)
+			}
+			if want := got.ComputeContentHash(); got.ContentHash != want {
+				t.Errorf("content hash = %s, want %s", got.ContentHash, want)
+			}
+			if tc.row.SpecID != before.SpecID || tc.row.Pinned != before.Pinned || tc.row.DueAt != before.DueAt ||
+				tc.row.ContentHash != before.ContentHash || stored.ContentHash != storedBefore.ContentHash {
+				t.Error("an argument was modified; a retried transaction would see the change")
 			}
 		})
 	}

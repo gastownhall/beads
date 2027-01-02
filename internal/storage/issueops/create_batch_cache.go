@@ -460,7 +460,7 @@ func (d *deferredCreates) flush(ctx context.Context, tx DBTX, bc *BatchContext, 
 		byTable[c.issueTable] = append(byTable[c.issueTable], c.issue)
 	}
 	for _, table := range tables {
-		if err := insertIssueRowsIntoTable(ctx, tx, table, byTable[table], bc.Opts.RejectStaleUpserts); err != nil {
+		if err := insertIssueRowsIntoTable(ctx, tx, table, byTable[table], bc.Opts); err != nil {
 			return nil, err
 		}
 	}

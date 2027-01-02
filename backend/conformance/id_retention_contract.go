@@ -125,6 +125,7 @@ func (i idRetentionUpsertImporter) ImportBatch(ctx context.Context, request publ
 	err := i.store.CreateIssuesWithFullOptions(ctx, request.Issues, request.Actor, storage.BatchCreateOptions{
 		SkipPrefixValidation:           request.SkipPrefixValidation,
 		RejectStaleUpserts:             !request.AllowStale,
+		RewriteSchedulingFields:        true,
 		SkipDependencyValidationErrors: true,
 		OnSkippedDependency: func(issueID, dependsOnID, reason string) {
 			edge := publicops.SkippedDependency{IssueID: issueID, DependsOnID: dependsOnID, Reason: reason}

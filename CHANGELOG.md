@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bd import` rewrites `due_at`, `defer_until`, `spec_id` and `pinned` on an
+  existing issue** ([#8891](https://github.com/gastownhall/beads/issues/8891)).
+  A newer row moved `updated_at` but kept the stored values of these four and
+  did not report them. The import now writes them and `updated_issues` names
+  them. `bd init --from-jsonl` and `bd bootstrap` share this; `bd repo sync` and
+  other batch writes keep the stored four, as before. `source_system` is still
+  never rewritten on an existing issue, so the identity a tracker pull recorded
+  survives an import.
+  - `bd export` and auto-export now always write the four keys, as `null`,
+    `null`, `""` and `false` when empty. An import clears a stored value only
+    when the row carries the key; a row without it, such as one from an older
+    bd, keeps the value. A tracked `issues.jsonl` changes once on most lines as
+    they are rewritten.
+  - A row with the stored `updated_at` still changes no field, even one that is
+    empty locally, because it may have been cleared on purpose. If it carries a
+    different value for one of the four, the import now lists it in
+    `tie_kept_local_ids`.
+  - A store still on an older bd can send back a previous value with a newer
+    `updated_at`. An import applies it and lists it in `updated_issues`.
+
+### Upgrade notes
+
+- **Check for dropped `due_at`, `defer_until`, `spec_id` and `pinned` values
+  before you share an export.** bd 1.5.1 and earlier drop these when they import
+  onto an existing issue, but take the row's `updated_at`. Upgrading does not
+  bring them back, and neither does importing the same file again. If the issue
+  was edited in that store afterwards, its next export is a newer row with the
+  four keys empty, which clears the values in every store that imports it. For
+  each store that imported with an older bd:
+  1. Before you upgrade it, run `bd config set export.auto false` if auto-export
+     is on, and copy a known good JSONL file, such as the latest export from the
+     store that set the values, out of `.beads/`.
+  2. After upgrading, run `bd import --dry-run --json good.jsonl`, which writes
+     nothing. Compare each issue in `tie_kept_local_ids` and `stale_skipped_ids`
+     with `bd show <id> --json`. Issues are also listed there for other
+     differences, and an empty value may be a deliberate clear, so decide for
+     each one.
+  3. Set the lost values with `bd update <id> --due <date> --spec-id <spec>` and
+     `bd update <id> --defer <date> --status <current status>`. Without
+     `--status`, a future defer date also changes the status to `deferred`.
+  4. Restore `pinned` last, because `--status` clears it. No command sets it, so
+     run `bd export --all -o current.jsonl`, keep only that issue's line, change
+     `pinned` to `true` and `updated_at` to the current time, and import the
+     file. `updated_issues` must list only `pinned`. Like any import, this also
+     resets the source repo of an issue that came from `bd repo sync`.
+  5. Export again and turn auto-export back on. The repaired issues are newer, so
+     other stores take the values.
+
+  Do not use `--allow-stale` for this: it also puts older rows in the file over
+  newer local ones.
+
 ## [1.5.1] - 2026-12-30
 
 A patch release on [1.5.0] with one fix, the root-password race: a

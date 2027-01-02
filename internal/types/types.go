@@ -163,6 +163,11 @@ type Issue struct {
 	// flags", which is the behavior everywhere outside import.
 	WispPlaneOverride *bool `json:"-"`
 
+	// ImportKeys records which of the clearable scheduling keys this row's JSONL
+	// line carried. Only the JSONL import sets it. Never serialized, never
+	// persisted; the zero value means "no key information".
+	ImportKeys ImportKeys `json:"-"`
+
 	// ===== Relational Data (populated for export/import) =====
 	Labels       []string      `json:"labels,omitempty"`
 	Dependencies []*Dependency `json:"dependencies,omitempty"`
@@ -265,6 +270,17 @@ type IssueSummary struct {
 	NoHistory    bool         `json:"no_history,omitempty"`
 	WispType     WispType     `json:"wisp_type,omitempty"`
 	StorageClass StorageClass `json:"storage_class,omitempty"`
+}
+
+// ImportKeys names the fields whose JSON key was present on an import row, even
+// when its value was empty. due_at, defer_until, spec_id and pinned are omitted
+// from Issue's own JSON when empty, so the decoded value alone cannot tell "the
+// writer cleared this" from "the writer said nothing about it" - and a bd that
+// predates GH#8891 says nothing about values it dropped. An import clears a
+// stored value only when the key was there. A value type, so a shallow copy of
+// an Issue keeps it.
+type ImportKeys struct {
+	DueAt, DeferUntil, SpecID, Pinned bool
 }
 
 // ComputeContentHash creates a deterministic hash of the issue's content.

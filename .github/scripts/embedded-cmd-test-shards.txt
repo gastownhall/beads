@@ -83,6 +83,7 @@
 
 100 18 TestEmbeddedLabelPropagateRename
 100 18 TestEmbeddedPrune_protectsBeadCitedByCustomStatusBead
+100 18 TestEmbeddedRepoSyncKeepsSchedulingFields
 100 18 TestEmbeddedUnusableHomeCreateWritesNothing
 
 100 19 TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles
@@ -126,6 +127,7 @@
 
 100 26 TestEmbeddedDoltRemoteAdd_JSON_AllowGitOrigin_WarningOnStderr
 100 26 TestEmbeddedExternalMutationPolicy
+100 26 TestEmbeddedImportRewritesSchedulingFields
 100 26 TestEmbeddedPersistentPreRunLogsAndSkipsIdentityCheckForFreshEmbeddedWorkspace
 100 26 TestEmbeddedUnusableHomeListJSONNamesHome
 

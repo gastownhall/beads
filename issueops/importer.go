@@ -14,6 +14,11 @@ type ImportBatchRequest struct {
 	// import's standing upsert contract: a new ID inserts, an existing ID is
 	// conditionally rewritten (see AllowStale), and labels, comments and
 	// dependencies merge idempotently.
+	//
+	// On an existing ID, an empty DueAt, DeferUntil, SpecID or Pinned keeps
+	// the stored value unless the row's ImportKeys marks that field as given;
+	// only then does it clear it. A row with the stored updated_at keeps every
+	// stored column, these four included, even where the stored one is empty.
 	Issues []*Issue
 	// Memories are the memory records, in file order, imported alongside the
 	// issues in the same transaction. Keys are full config keys (the caller

@@ -982,7 +982,11 @@ func insertIssueIfNewCached(ctx context.Context, tx DBTX, issueTable string, iss
 			return false, true, nil
 		}
 	}
-	if err := insertIssueIntoTable(ctx, tx, issueTable, issue, opts.RejectStaleUpserts); err != nil {
+	write := insertIssueIntoTable
+	if opts.RewriteSchedulingFields && existingCount > 0 {
+		write = upsertImportRow
+	}
+	if err := write(ctx, tx, issueTable, issue, opts); err != nil {
 		return false, false, fmt.Errorf("failed to insert issue %s: %w", issue.ID, err)
 	}
 	cache.markInserted(issueTable, issue.ID)

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/dolthub/vitess/go/vt/sqlparser"
+
+	"github.com/steveyegge/beads/internal/storage"
 )
 
 // Structural guards for arrival_seq, the create sequence the journal stamps on
@@ -264,14 +266,17 @@ func TestArrivalSeqIsWrittenOnlyByTheJournalSeam(t *testing.T) {
 func TestIssueInsertAndUpsertColumnsExcludeArrivalSeq(t *testing.T) {
 	for _, table := range []string{"issues", "wisps"} {
 		for _, stale := range []bool{false, true} {
-			if sql := issueInsertSQL(table, 2, "ON DUPLICATE KEY UPDATE "+issueUpsertAssignments(table, stale)); strings.Contains(sql, "arrival_seq") {
-				t.Errorf("the %s insert/upsert (reject stale %v) names arrival_seq:\n%s", table, stale, sql)
+			for _, imp := range []bool{false, true} {
+				opts := storage.BatchCreateOptions{RejectStaleUpserts: stale, RewriteSchedulingFields: imp}
+				if sql := issueInsertSQL(table, 2, "ON DUPLICATE KEY UPDATE "+issueUpsertAssignments(table, opts)); strings.Contains(sql, "arrival_seq") {
+					t.Errorf("the %s insert/upsert (reject stale %v, import %v) names arrival_seq:\n%s", table, stale, imp, sql)
+				}
 			}
 		}
 	}
-	for _, col := range issueUpsertColumns {
+	for _, col := range issueImportUpsertColumns {
 		if col == "arrival_seq" {
-			t.Error("issueUpsertColumns lists arrival_seq")
+			t.Error("the upsert column lists name arrival_seq")
 		}
 	}
 }

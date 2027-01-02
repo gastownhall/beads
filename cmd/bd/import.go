@@ -76,6 +76,16 @@ an import is visible. To deliberately restore an older snapshot, pass
 --allow-stale, which imports every row even when it overwrites newer
 local state.
 
+Import replaces a row's other columns whole, but due_at, defer_until,
+spec_id and pinned follow the keys the row carries. An empty value (null,
+"" or false) clears the stored one; a row without the key keeps it.
+'bd export' always writes these four keys; bd 1.5.1 and earlier left out
+empty ones and dropped the values when importing onto an existing issue.
+Importing the same file again does not bring those back: with the same
+updated_at the local row wins even where it is empty, because it may
+have been cleared on purpose. tie_kept_local_ids lists such rows;
+compare them with a known good copy, then set the lost values again.
+
 The staleness guard is import's ONLY overwrite guard: the per-field
 fences that bd update enforces (notes overwrite, live-claim reassign,
 close policy) do not apply to imported rows. Import replaces rows
@@ -282,9 +292,10 @@ func runImportFromReader(ctx context.Context, r io.Reader, source string) error 
 // parseImportRecords scans one JSONL stream into issue rows and memory
 // records — the `bd import` / `bd import -` parse loop, shared by the classic
 // and proxied modes. Same record vocabulary as parseJSONLFile (the bootstrap
-// reader): the optional _schema header and tombstones are skipped, and the
+// reader): the optional _schema header and tombstones are skipped, the
 // "wisp_plane" boolean is honored as the explicit wisps-plane marker (and
-// the legacy "wisp" alias for "ephemeral") via applyImportWispPlane.
+// the legacy "wisp" alias for "ephemeral") via applyImportWispPlane, and the
+// scheduling keys the record carried are noted via applyImportKeys.
 func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 64*1024*1024)
@@ -337,6 +348,7 @@ func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 			continue
 		}
 		applyImportWispPlane(peek, &issue)
+		applyImportKeys(peek, &issue)
 		issue.SetDefaults()
 		issues = append(issues, &issue)
 	}

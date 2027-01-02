@@ -63,6 +63,11 @@ func TableRouting(issue *types.Issue) (issueTable, eventTable string) {
 // any write that can change status/assignee must rewrite it to collide with a
 // concurrent reclaim/close on the same row (see freshRowLock in lease.go).
 //
+// The columns only an import rewrites are in issueImportUpsertColumns.
+// source_system stays out of both: it is the identity a tracker pull records
+// once (gitlab's LocalIdentityKey survives a project rename by it), and a row
+// that omits the key would otherwise clear it (GH#8891).
+//
 // arrival_seq must NEVER join this list or issueInsertSQL's column list: it is
 // written by the journal's create seam alone (stampArrivalSeqInTx), and leaving
 // it out of every generic insert/upsert is what keeps a caller-supplied value —
@@ -77,10 +82,17 @@ var issueUpsertColumns = []string{
 	"row_lock", "updated_at",
 }
 
-// issueUpsertAssignments renders the ON DUPLICATE KEY UPDATE clause. With
-// rejectStaleUpdate, each assignment keeps the stored value unless the
-// incoming row is strictly newer (VALUES(updated_at) > updated_at) — the
-// transactional import stale guard (bd-pkim8). Strictly-older AND
+// issueImportUpsertColumns is the list for a write that asks for
+// BatchCreateOptions.RewriteSchedulingFields. The added columns go first, so
+// updated_at stays last. upsertImportRow decides the values an existing row
+// gets in them.
+var issueImportUpsertColumns = append([]string{"due_at", "defer_until", "spec_id", "pinned"}, issueUpsertColumns...)
+
+// issueUpsertAssignments renders the ON DUPLICATE KEY UPDATE clause, over the
+// columns opts.RewriteSchedulingFields selects. With opts.RejectStaleUpserts,
+// each assignment keeps the stored value unless the incoming row is strictly
+// newer (VALUES(updated_at) > updated_at) — the transactional import stale
+// guard (bd-pkim8). Strictly-older AND
 // equal-timestamp rows keep every stored column: updated_at is DATETIME with
 // second granularity, so two distinct updates in the same second tie, and an
 // incoming tie row with an empty field (e.g. notes) must not wipe the
@@ -89,10 +101,14 @@ var issueUpsertColumns = []string{
 // Tie rows are deliberately NOT short-circuited by the staleRejected
 // pre-check in InsertIssueIfNew, so their aux data (labels/comments/deps,
 // which never bump updated_at) still merges additively.
-func issueUpsertAssignments(table string, rejectStaleUpdate bool) string {
-	assignments := make([]string, 0, len(issueUpsertColumns))
-	for _, col := range issueUpsertColumns {
-		if rejectStaleUpdate {
+func issueUpsertAssignments(table string, opts storage.BatchCreateOptions) string {
+	columns := issueUpsertColumns
+	if opts.RewriteSchedulingFields {
+		columns = issueImportUpsertColumns
+	}
+	assignments := make([]string, 0, len(columns))
+	for _, col := range columns {
+		if opts.RejectStaleUpserts {
 			// Qualify existing-row references with the table name so the target value
 			// remains unambiguous after the SQLite upsert translation. VALUES(...) is
 			// the incoming row in the canonical Dolt/MySQL-dialect statement.
@@ -105,15 +121,59 @@ func issueUpsertAssignments(table string, rejectStaleUpdate bool) string {
 	return strings.Join(assignments, ",\n\t\t\t")
 }
 
+// ResolveImportRow returns the row an import stores when incoming wins over
+// stored: incoming, except that a scheduling field it leaves empty without
+// carrying the key (types.ImportKeys) keeps the stored value. content_hash is
+// recomputed when a kept value is part of it, so it describes the stored row.
+// Neither argument is modified.
+func ResolveImportRow(stored, incoming *types.Issue) *types.Issue {
+	row, keys := *incoming, incoming.ImportKeys
+	if row.DueAt == nil && !keys.DueAt {
+		row.DueAt = stored.DueAt
+	}
+	if row.DeferUntil == nil && !keys.DeferUntil {
+		row.DeferUntil = stored.DeferUntil
+	}
+	if row.SpecID == "" && !keys.SpecID {
+		row.SpecID = stored.SpecID
+	}
+	if !row.Pinned && !keys.Pinned {
+		row.Pinned = stored.Pinned
+	}
+	if row.SpecID != incoming.SpecID || row.Pinned != incoming.Pinned {
+		row.ContentHash = row.ComputeContentHash()
+	}
+	return &row
+}
+
+// upsertImportRow writes an import row over the existing row with its id,
+// applying ResolveImportRow. The caller has already rejected a row older than
+// the stored one. Under opts.RejectStaleUpserts an equal-timestamp row changes
+// no column, the scheduling fields included: an empty stored value may be a
+// deliberate clear, and nothing on the row tells that from a dropped one.
+func upsertImportRow(ctx context.Context, tx DBTX, table string, issue *types.Issue, opts storage.BatchCreateOptions) error {
+	keys := issue.ImportKeys
+	mayKeep := (issue.DueAt == nil && !keys.DueAt) || (issue.DeferUntil == nil && !keys.DeferUntil) ||
+		(issue.SpecID == "" && !keys.SpecID) || (!issue.Pinned && !keys.Pinned)
+	if !mayKeep {
+		return insertIssueIntoTable(ctx, tx, table, issue, opts)
+	}
+	stored, err := getIssueRowInTx(ctx, tx, table, issue.ID)
+	if err != nil {
+		return fmt.Errorf("read stored issue: %w", err)
+	}
+	return insertIssueIntoTable(ctx, tx, table, ResolveImportRow(stored, issue), opts)
+}
+
 // InsertIssueIntoTable inserts an issue into the specified table ("issues" or "wisps"),
 // using ON DUPLICATE KEY UPDATE to handle pre-existing records gracefully.
 func InsertIssueIntoTable(ctx context.Context, tx DBTX, table string, issue *types.Issue) error {
-	return insertIssueIntoTable(ctx, tx, table, issue, false)
+	return insertIssueIntoTable(ctx, tx, table, issue, storage.BatchCreateOptions{})
 }
 
 //nolint:gosec // G201: table is a hardcoded constant ("issues" or "wisps")
-func insertIssueIntoTable(ctx context.Context, tx DBTX, table string, issue *types.Issue, rejectStaleUpdate bool) error {
-	return executeIssueInsert(ctx, tx, table, issue, "ON DUPLICATE KEY UPDATE\n\t\t\t"+issueUpsertAssignments(table, rejectStaleUpdate))
+func insertIssueIntoTable(ctx context.Context, tx DBTX, table string, issue *types.Issue, opts storage.BatchCreateOptions) error {
+	return executeIssueInsert(ctx, tx, table, issue, "ON DUPLICATE KEY UPDATE\n\t\t\t"+issueUpsertAssignments(table, opts))
 }
 
 //nolint:gosec // G201: table is a hardcoded constant ("issues" or "wisps")
@@ -243,8 +303,8 @@ func issueInsertChunks(issues []*types.Issue) [][]*types.Issue {
 // have.
 //
 //nolint:gosec // G201: table is a hardcoded constant ("issues" or "wisps")
-func insertIssueRowsIntoTable(ctx context.Context, tx DBTX, table string, issues []*types.Issue, rejectStaleUpdate bool) error {
-	suffix := "ON DUPLICATE KEY UPDATE\n\t\t\t" + issueUpsertAssignments(table, rejectStaleUpdate)
+func insertIssueRowsIntoTable(ctx context.Context, tx DBTX, table string, issues []*types.Issue, opts storage.BatchCreateOptions) error {
+	suffix := "ON DUPLICATE KEY UPDATE\n\t\t\t" + issueUpsertAssignments(table, opts)
 	for _, chunk := range issueInsertChunks(issues) {
 		args := make([]any, 0, len(chunk)*49)
 		for _, issue := range chunk {
@@ -254,7 +314,7 @@ func insertIssueRowsIntoTable(ctx context.Context, tx DBTX, table string, issues
 			continue
 		}
 		for _, issue := range chunk {
-			if err := insertIssueIntoTable(ctx, tx, table, issue, rejectStaleUpdate); err != nil {
+			if err := insertIssueIntoTable(ctx, tx, table, issue, opts); err != nil {
 				return fmt.Errorf("failed to insert issue %s: %w", issue.ID, err)
 			}
 		}

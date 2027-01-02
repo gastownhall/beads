@@ -189,6 +189,7 @@ func importIssuesCore(ctx context.Context, _ string, store storage.DoltStorage, 
 		SkipPrefixValidation:           opts.SkipPrefixValidation,
 		ConflictSkip:                   opts.ConflictSkip,
 		RejectStaleUpserts:             !opts.AllowStale,
+		RewriteSchedulingFields:        true,
 		SkipDependencyValidationErrors: true,
 		OnSkippedDependency: func(issueID, dependsOnID, reason string) {
 			skipped := fmt.Sprintf("%s -> %s: %s", issueID, dependsOnID, reason)
@@ -1242,10 +1243,12 @@ func excludeRetiredFromImportPlan(ctx context.Context, store importIssueLookup, 
 
 // importRowChangeSummary summarizes the differences between the local issue
 // row and the incoming import row, restricted to the columns the import
-// upsert rewrites. Returns "" when none of those fields differ. Status,
-// priority, and type transitions show old → new; long-form fields are listed
-// by name only.
+// upsert rewrites. A scheduling field the row leaves out keeps its stored value
+// (issueops.ResolveImportRow), so it is not a difference. Returns "" when none
+// of those fields differ. Status, priority, and type transitions show old →
+// new; long-form fields are listed by name only.
 func importRowChangeSummary(local, incoming *types.Issue) string {
+	incoming = issueops.ResolveImportRow(local, incoming)
 	var parts []string
 	if local.Status != incoming.Status {
 		parts = append(parts, fmt.Sprintf("status %s → %s", local.Status, incoming.Status))
@@ -1290,7 +1293,29 @@ func importRowChangeSummary(local, incoming *types.Issue) string {
 	if string(local.Metadata) != string(incoming.Metadata) {
 		parts = append(parts, "metadata")
 	}
+	if !storedTimePtrEqual(local.DueAt, incoming.DueAt) {
+		parts = append(parts, "due_at")
+	}
+	if !storedTimePtrEqual(local.DeferUntil, incoming.DeferUntil) {
+		parts = append(parts, "defer_until")
+	}
+	if local.SpecID != incoming.SpecID {
+		parts = append(parts, "spec_id")
+	}
+	if local.Pinned != incoming.Pinned {
+		parts = append(parts, "pinned")
+	}
 	return strings.Join(parts, ", ")
+}
+
+// storedTimePtrEqual reports whether two optional timestamps are stored as the
+// same value. due_at and defer_until are DATETIME(0), and Dolt rounds an
+// incoming fraction to the nearest second, half up, as time.Round does.
+func storedTimePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Round(time.Second).Equal(b.Round(time.Second))
 }
 
 func stringPtrEqual(a, b *string) bool {
@@ -1403,6 +1428,7 @@ func parseJSONLFile(path string) ([]*types.Issue, map[string]string, error) {
 		}
 
 		applyImportWispPlane(peek, &issue)
+		applyImportKeys(peek, &issue)
 
 		issue.SetDefaults()
 		issues = append(issues, &issue)
@@ -1412,6 +1438,23 @@ func parseJSONLFile(path string) ([]*types.Issue, map[string]string, error) {
 	}
 
 	return issues, configEntries, nil
+}
+
+// applyImportKeys records which clearable scheduling keys a parsed import record
+// carried, shared by every JSONL parse loop like applyImportWispPlane. A key
+// present with an empty value (null, "" or false) clears the stored value; a
+// missing key leaves it alone (types.ImportKeys).
+func applyImportKeys(peek map[string]json.RawMessage, issue *types.Issue) {
+	has := func(key string) bool {
+		_, ok := peek[key]
+		return ok
+	}
+	issue.ImportKeys = types.ImportKeys{
+		DueAt:      has("due_at"),
+		DeferUntil: has("defer_until"),
+		SpecID:     has("spec_id"),
+		Pinned:     has("pinned"),
+	}
 }
 
 // applyImportWispPlane resolves which storage plane (wisps vs issues table) a

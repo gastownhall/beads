@@ -4443,6 +4443,16 @@ bd import
     | --allow-stale, which imports every row even when it overwrites newer
     | local state.
     |
+    | Import replaces a row's other columns whole, but due_at, defer_until,
+    | spec_id and pinned follow the keys the row carries. An empty value (null,
+    | "" or false) clears the stored one; a row without the key keeps it.
+    | 'bd export' always writes these four keys; bd 1.5.1 and earlier left out
+    | empty ones and dropped the values when importing onto an existing issue.
+    | Importing the same file again does not bring those back: with the same
+    | updated_at the local row wins even where it is empty, because it may
+    | have been cleared on purpose. tie_kept_local_ids lists such rows;
+    | compare them with a known good copy, then set the lost values again.
+    |
     | The staleness guard is import's ONLY overwrite guard: the per-field
     | fences that bd update enforces (notes overwrite, live-claim reassign,
     | close policy) do not apply to imported rows. Import replaces rows

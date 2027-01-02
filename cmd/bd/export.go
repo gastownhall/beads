@@ -358,6 +358,27 @@ type exportIssueRecord struct {
 	WispPlane bool `json:"wisp_plane,omitempty"`
 }
 
+// MarshalJSON writes due_at, defer_until, spec_id and pinned on every issue
+// line, as null, null, "" and false when empty. types.Issue omits them, and an
+// import cannot tell an omitted key from a value an older bd dropped, so it
+// clears a stored value only when the line says so (types.ImportKeys, GH#8891).
+// It lives on the record, not in its builders, so no export path can leave the
+// keys out, and types.Issue keeps its shape everywhere else.
+func (r exportIssueRecord) MarshalJSON() ([]byte, error) {
+	type record exportIssueRecord // drops this method
+	if r.IssueWithCounts == nil || r.Issue == nil {
+		return json.Marshal(record(r))
+	}
+	// The shallower fields win over the omitempty ones embedded below them.
+	return json.Marshal(struct {
+		record
+		DueAt      *time.Time `json:"due_at"`
+		DeferUntil *time.Time `json:"defer_until"`
+		SpecID     string     `json:"spec_id"`
+		Pinned     bool       `json:"pinned"`
+	}{record(r), r.DueAt, r.DeferUntil, r.SpecID, r.Pinned})
+}
+
 // sanitizeZeroTime replaces Go zero-value time.Time fields with Unix epoch.
 // NULL datetime columns in Dolt scan as time.Time{} (year 0001-01-01), which
 // causes json.Marshal to fail with "year outside of range [0,9999]". (GH#2488)

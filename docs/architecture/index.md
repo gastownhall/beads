@@ -56,7 +56,7 @@ Issue IDs are content-derived hashes (`bd-a1b2`) so that concurrent writers neve
 
 ### Issue Schema
 
-Core fields on every issue, as stored in Dolt and emitted in `bd export` JSONL. Optional fields are omitted when empty.
+Core fields on every issue, as stored in Dolt and emitted in `bd export` JSONL. Optional fields are omitted when empty, except that exports from releases after 1.5.1 always write `due_at`, `defer_until`, `spec_id` and `pinned`.
 
 | Field | Type | Description |
 |-------|------|-------------|

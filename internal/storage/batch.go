@@ -29,6 +29,15 @@ type BatchCreateOptions struct {
 	// PR 4204 race). Set by `bd import` unless --allow-stale; create paths
 	// leave it false.
 	RejectStaleUpserts bool
+	// RewriteSchedulingFields makes the issue-row UPSERT also rewrite due_at,
+	// defer_until, spec_id and pinned on an existing issue (GH#8891). A
+	// non-empty incoming value is written. An empty one clears the stored value
+	// only when types.Issue.ImportKeys says the row carried that key; otherwise
+	// the stored value stays. Under RejectStaleUpserts an equal-timestamp row
+	// keeps these stored values like every other column, empty ones included.
+	// Only the JSONL import sets it. Every other batch write, `bd repo sync`
+	// among them, leaves it false and keeps the stored values.
+	RewriteSchedulingFields bool
 	// SkipDependencyValidationErrors skips dependency validation failures that
 	// legacy imports tolerated: typed refusals of an edge (a cycle, a
 	// self-dependency, or a blocker in the issue's own hierarchy). An error

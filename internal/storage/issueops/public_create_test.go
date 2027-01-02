@@ -99,6 +99,9 @@ func TestPublicCreateIssueFieldClassificationIsComplete(t *testing.T) {
 		// plane marker, bd-r9uce); a public create routes by the flags it
 		// accepts (Ephemeral/NoHistory), so the override is dropped here.
 		"WispPlaneOverride": true,
+		// ImportKeys is import-plumbing too (which keys a JSONL row carried,
+		// GH#8891); a create has no stored value to keep or clear.
+		"ImportKeys": true,
 	}
 	rejected := map[string]bool{"Dependencies": true, "Comments": true}
 	issueType := reflect.TypeFor[types.Issue]()

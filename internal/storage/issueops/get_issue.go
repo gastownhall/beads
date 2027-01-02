@@ -44,15 +44,9 @@ func missingOptionalIssueTable(err error, issueTable string) bool {
 }
 
 func getIssueFromTableInTx(ctx context.Context, tx DBTX, issueTable, labelTable, id string) (*types.Issue, error) {
-	//nolint:gosec // G201: issueTable is a hardcoded literal supplied by GetIssueInTx ("issues" or "wisps")
-	row := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s FROM %s %s WHERE id = ?`,
-		IssueSelectColumns, issueTable, sqlbuild.LeaseJoin(issueTable)), id)
-	issue, err := ScanIssueFrom(row)
-	if err == sql.ErrNoRows || missingOptionalIssueTable(err, issueTable) {
-		return nil, storage.ErrNotFound
-	}
+	issue, err := getIssueRowInTx(ctx, tx, issueTable, id)
 	if err != nil {
-		return nil, fmt.Errorf("get issue: %w", err)
+		return nil, err
 	}
 
 	// Fetch labels in the same transaction to avoid MaxOpenConns=1 deadlock.
@@ -62,5 +56,20 @@ func getIssueFromTableInTx(ctx context.Context, tx DBTX, issueTable, labelTable,
 	}
 	issue.Labels = labels
 
+	return issue, nil
+}
+
+// getIssueRowInTx reads one row of issueTable without its labels.
+func getIssueRowInTx(ctx context.Context, tx DBTX, issueTable, id string) (*types.Issue, error) {
+	//nolint:gosec // G201: issueTable is a hardcoded constant ("issues" or "wisps")
+	row := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s FROM %s %s WHERE id = ?`,
+		IssueSelectColumns, issueTable, sqlbuild.LeaseJoin(issueTable)), id)
+	issue, err := ScanIssueFrom(row)
+	if err == sql.ErrNoRows || missingOptionalIssueTable(err, issueTable) {
+		return nil, storage.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get issue: %w", err)
+	}
 	return issue, nil
 }
