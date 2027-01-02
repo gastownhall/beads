@@ -4,10 +4,14 @@ package embeddeddolt_test
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/sqlcount"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -100,6 +104,59 @@ func TestIDRetentionContract(t *testing.T) {
 	})
 	t.Run("RefusesARenameOntoARetiredID", func(t *testing.T) {
 		conformance.RunIDRetentionRefusesARenameOntoARetiredID(t, ctx, fixture)
+	})
+	t.Run("OccupancyProbeUsesPrimaryKeyIndexes", func(t *testing.T) {
+		db, cleanup, err := openCountedConn(ctx, te.dataDir, te.database, &sqlcount.Counts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		rec := &statementRecorder{DBTX: tx}
+		if err := issueops.EnsureIssueIDAvailableInTx(ctx, rec, "idr-plan-probe"); err != nil {
+			t.Fatalf("EnsureIssueIDAvailableInTx: %v", err)
+		}
+
+		var probe *recordedStatement
+		for i := range rec.stmts {
+			if strings.Contains(rec.stmts[i].query, "id_tombstones") && strings.Contains(rec.stmts[i].query, "UNION ALL") {
+				probe = &rec.stmts[i]
+				break
+			}
+		}
+		if probe == nil {
+			t.Fatalf("did not record occupancy probe statement; recorded %d statements", len(rec.stmts))
+		}
+
+		rows, err := tx.QueryContext(ctx, "EXPLAIN PLAN "+probe.query, probe.args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN PLAN: %v\n%s", err, probe.query)
+		}
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var line sql.NullString
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, line.String)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		plan := strings.Join(lines, "\n")
+		for _, table := range []string{"issues", "wisps", "id_tombstones", "wisp_id_tombstones"} {
+			want := "IndexedTableAccess(" + table + ")"
+			if !strings.Contains(plan, want) {
+				t.Errorf("occupancy probe does not use primary key index on %s (want %s):\n%s", table, want, plan)
+			}
+		}
 	})
 }
 
